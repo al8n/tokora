@@ -8,14 +8,14 @@
 //! While [`UnexpectedToken`](super::UnexpectedToken) is general-purpose, `UnexpectedKeyword`
 //! is optimized for the common case of keyword-based languages where:
 //! - The found value is always a string (or string-like type)
-//! - The expected values are always known string literals (keywords)
+//! - The expected values are always known string literals (keyword)
 //! - There's always a found value (unlike tokens which might hit end-of-input)
 //!
 //! # Common Use Cases
 //!
-//! - Language keywords: `if`, `while`, `for`, `class`, `fn`, etc.
-//! - Control flow keywords: `break`, `continue`, `return`
-//! - Declaration keywords: `let`, `const`, `var`, `type`
+//! - Language keyword: `if`, `while`, `for`, `class`, `fn`, etc.
+//! - Control flow keyword: `break`, `continue`, `return`
+//! - Declaration keyword: `let`, `const`, `var`, `type`
 //! - Access modifiers: `pub`, `private`, `protected`
 //!
 //! # Example
@@ -34,7 +34,7 @@
 //! assert_eq!(error.span(), Span::new(0, 4));
 //! assert_eq!(
 //!     format!("{}", error),
-//!     "unexpected keyword 'sync', expected 'async'"
+//!     "unexpected 'sync', expected 'async' keyword"
 //! );
 //! ```
 
@@ -43,7 +43,7 @@ use crate::utils::{Expected, Span};
 /// An error representing an unexpected keyword encountered during parsing.
 ///
 /// This error type is specifically designed for keyword-based parsing where the
-/// expected values are known string literals (keywords). Unlike `UnexpectedToken`,
+/// expected values are known string literals (keyword). Unlike `UnexpectedToken`,
 /// this type always has a found value and the expected values are always static strings.
 ///
 /// # Type Parameters
@@ -63,9 +63,9 @@ use crate::utils::{Expected, Span};
 /// );
 /// assert_eq!(error.found(), &"return");
 /// assert_eq!(error.span(), Span::new(10, 16));
-/// assert_eq!(format!("{}", error), "unexpected keyword 'return', expected 'fn'");
+/// assert_eq!(format!("{}", error), "unexpected 'return', expected 'fn' keyword");
 ///
-/// // Error when expecting one of multiple keywords
+/// // Error when expecting one of multiple keyword
 /// let error = UnexpectedKeyword::expected_one_of(
 ///     Span::new(0, 5),
 ///     "class",
@@ -73,7 +73,7 @@ use crate::utils::{Expected, Span};
 /// );
 /// assert_eq!(
 ///     format!("{}", error),
-///     "unexpected keyword 'class', expected one of: 'struct', 'enum', 'trait'"
+///     "unexpected 'class', expected one of: 'struct', 'enum', 'trait' keyword"
 /// );
 /// ```
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
@@ -101,7 +101,7 @@ impl<'a, S> UnexpectedKeyword<'a, S> {
   /// );
   /// assert_eq!(error.found(), &"let");
   /// assert_eq!(error.span(), Span::new(5, 8));
-  /// assert_eq!(format!("{}", error), "unexpected keyword 'let', expected 'const'");
+  /// assert_eq!(format!("{}", error), "unexpected 'let', expected 'const' keyword");
   /// ```
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn new(span: Span, found: S, expected: Expected<'a, &'a str>) -> Self {
@@ -127,14 +127,14 @@ impl<'a, S> UnexpectedKeyword<'a, S> {
   ///     "let"
   /// );
   /// assert_eq!(error.found(), &"var");
-  /// assert_eq!(format!("{}", error), "unexpected keyword 'var', expected 'let'");
+  /// assert_eq!(format!("{}", error), "unexpected 'var', expected 'let' keyword");
   /// ```
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn expected_one(span: Span, found: S, expected: &'a str) -> Self {
     Self::new(span, found, Expected::one(expected))
   }
 
-  /// Creates a new unexpected keyword error with multiple expected keywords.
+  /// Creates a new unexpected keywords error with multiple expected keyword.
   ///
   /// This is a convenience method that combines `new` with `Expected::one_of`.
   ///
@@ -151,7 +151,7 @@ impl<'a, S> UnexpectedKeyword<'a, S> {
   /// assert_eq!(error.found(), &"function");
   /// assert_eq!(
   ///     format!("{}", error),
-  ///     "unexpected keyword 'function', expected one of: 'fn', 'async', 'const'"
+  ///     "unexpected 'function', expected one of: 'fn', 'async', 'const' keyword"
   /// );
   /// ```
   #[cfg_attr(not(tarpaulin), inline(always))]
@@ -246,7 +246,25 @@ impl<'a, S> UnexpectedKeyword<'a, S> {
 impl<S: core::fmt::Display> core::fmt::Display for UnexpectedKeyword<'_, S> {
   #[cfg_attr(not(tarpaulin), inline(always))]
   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    write!(f, "unexpected keyword '{}', {}", self.found, self.expected)
+    match self.expected {
+      Expected::One(expected) => {
+        write!(
+          f,
+          "unexpected '{}', expected '{}' keyword",
+          self.found, expected
+        )
+      }
+      Expected::OneOf(expected) => {
+        write!(f, "unexpected '{}', expected one of: ", self.found)?;
+        for (i, kw) in expected.iter().enumerate() {
+          if i > 0 {
+            write!(f, ", ")?;
+          }
+          write!(f, "'{}'", kw)?;
+        }
+        write!(f, " keyword")
+      }
+    }
   }
 }
 
