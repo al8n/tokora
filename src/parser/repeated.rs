@@ -2,13 +2,6 @@ use core::marker::PhantomData;
 
 use super::*;
 
-pub use at_least::*;
-pub use at_most::*;
-pub use bounded::*;
-
-mod at_least;
-mod at_most;
-mod bounded;
 mod parse;
 
 /// A parser that repeatedly applies an element parser until a condition signals to stop.
@@ -136,31 +129,21 @@ mod parse;
 /// - [`delimited_by`](Repeated::delimited_by) - Wrap in delimiters
 /// - [`collect`](Repeated::collect) - Collect into a container
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Repeated<F, Condition, O, W, L, Ctx, Lang: ?Sized = ()> {
+pub struct Repeated<F, O, L, Ctx, Lang: ?Sized = ()> {
   pub(super) f: F,
-  pub(super) condition: Condition,
   _m: PhantomData<O>,
-  _cap: PhantomData<W>,
   _l: PhantomData<L>,
   _ctx: PhantomData<Ctx>,
   _lang: PhantomData<Lang>,
 }
 
-impl<F, Condition, O, W, L, Ctx, Lang: ?Sized> Repeated<F, Condition, O, W, L, Ctx, Lang> {
+impl<F, O, L, Ctx, Lang: ?Sized> Repeated<F, O, L, Ctx, Lang> {
   /// Creates a new `Repeated` parser.
   #[cfg_attr(not(tarpaulin), inline(always))]
-  pub(crate) const fn new(f: F, condition: Condition) -> Self {
-    Self::new_in(f, condition)
-  }
-
-  /// Creates a new `Repeated` parser with the given container.
-  #[cfg_attr(not(tarpaulin), inline(always))]
-  const fn new_in(f: F, condition: Condition) -> Self {
+  pub(crate) const fn new(f: F) -> Self {
     Self {
       f,
-      condition,
       _m: PhantomData,
-      _cap: PhantomData,
       _l: PhantomData,
       _ctx: PhantomData,
       _lang: PhantomData,
@@ -168,10 +151,10 @@ impl<F, Condition, O, W, L, Ctx, Lang: ?Sized> Repeated<F, Condition, O, W, L, C
   }
 }
 
-impl<F, Condition, O, W, L, Ctx, Lang: ?Sized> Repeated<F, Condition, O, W, L, Ctx, Lang> {
+impl<F, O, L, Ctx, Lang: ?Sized> Repeated<F, O, L, Ctx, Lang> {
   /// Collects the parsed elements into the specified container.
   #[cfg_attr(not(tarpaulin), inline(always))]
-  pub fn collect<Container>(self) -> Collect<Self, Container, (), ()>
+  pub fn collect<Container>(self) -> Collect<Self, Container, Ctx, Lang>
   where
     Container: Default,
   {
@@ -183,7 +166,7 @@ impl<F, Condition, O, W, L, Ctx, Lang: ?Sized> Repeated<F, Condition, O, W, L, C
   pub const fn collect_with<Container>(
     self,
     container: Container,
-  ) -> Collect<Self, Container, (), ()> {
+  ) -> Collect<Self, Container, Ctx, Lang> {
     Collect::new(self, container)
   }
 
@@ -199,33 +182,27 @@ impl<F, Condition, O, W, L, Ctx, Lang: ?Sized> Repeated<F, Condition, O, W, L, C
   }
 }
 
-impl<F, Condition, O, W, L, Ctx, Lang: ?Sized> Repeated<F, Condition, O, W, L, Ctx, Lang> {
+impl<F, O, L, Ctx, Lang: ?Sized> Repeated<F, O, L, Ctx, Lang> {
   /// Sets the minimum number of elements to parse.
   #[cfg_attr(not(tarpaulin), inline(always))]
-  pub fn at_least(self, n: usize) -> AtLeast<Repeated<F, Condition, O, W, L, Ctx, Lang>> {
+  pub fn at_least(self, n: usize) -> AtLeast<Repeated<F, O, L, Ctx, Lang>> {
     self.apply(Minimum::new(n))
   }
 
   /// Sets the maximum number of elements to parse.
   #[cfg_attr(not(tarpaulin), inline(always))]
-  pub fn at_most(self, n: usize) -> AtMost<Repeated<F, Condition, O, W, L, Ctx, Lang>> {
+  pub fn at_most(self, n: usize) -> AtMost<Repeated<F, O, L, Ctx, Lang>> {
     self.apply(Maximum::new(n))
   }
 
   /// Sets both the minimum and maximum number of elements to parse.
   #[cfg_attr(not(tarpaulin), inline(always))]
-  pub fn bounded(
-    self,
-    min: usize,
-    max: usize,
-  ) -> Bounded<Repeated<F, Condition, O, W, L, Ctx, Lang>> {
+  pub fn bounded(self, min: usize, max: usize) -> Bounded<Repeated<F, O, L, Ctx, Lang>> {
     self.apply(With::new(Maximum::new(max), Minimum::new(min)))
   }
 }
 
-impl<F, Condition, O, W, L, Ctx, Lang: ?Sized> Apply<AtLeast<Self>>
-  for Repeated<F, Condition, O, W, L, Ctx, Lang>
-{
+impl<F, O, L, Ctx, Lang: ?Sized> Apply<AtLeast<Self>> for Repeated<F, O, L, Ctx, Lang> {
   type Options = Minimum;
 
   #[cfg_attr(not(tarpaulin), inline(always))]
@@ -234,9 +211,7 @@ impl<F, Condition, O, W, L, Ctx, Lang: ?Sized> Apply<AtLeast<Self>>
   }
 }
 
-impl<F, Condition, O, W, L, Ctx, Lang: ?Sized> Apply<AtMost<Self>>
-  for Repeated<F, Condition, O, W, L, Ctx, Lang>
-{
+impl<F, O, L, Ctx, Lang: ?Sized> Apply<AtMost<Self>> for Repeated<F, O, L, Ctx, Lang> {
   type Options = Maximum;
 
   #[cfg_attr(not(tarpaulin), inline(always))]
@@ -245,9 +220,7 @@ impl<F, Condition, O, W, L, Ctx, Lang: ?Sized> Apply<AtMost<Self>>
   }
 }
 
-impl<F, Condition, O, W, L, Ctx, Lang: ?Sized> Apply<Bounded<Self>>
-  for Repeated<F, Condition, O, W, L, Ctx, Lang>
-{
+impl<F, O, L, Ctx, Lang: ?Sized> Apply<Bounded<Self>> for Repeated<F, O, L, Ctx, Lang> {
   type Options = With<Maximum, Minimum>;
 
   #[cfg_attr(not(tarpaulin), inline(always))]
@@ -256,26 +229,24 @@ impl<F, Condition, O, W, L, Ctx, Lang: ?Sized> Apply<Bounded<Self>>
   }
 }
 
-impl<F, Condition, O, W, L, Ctx, Lang: ?Sized>
-  Apply<Bounded<Repeated<F, Condition, O, W, L, Ctx, Lang>>>
-  for AtMost<Repeated<F, Condition, O, W, L, Ctx, Lang>>
+impl<F, O, L, Ctx, Lang: ?Sized> Apply<Bounded<Repeated<F, O, L, Ctx, Lang>>>
+  for AtMost<Repeated<F, O, L, Ctx, Lang>>
 {
   type Options = Minimum;
 
   #[cfg_attr(not(tarpaulin), inline(always))]
-  fn apply(self, options: Self::Options) -> Bounded<Repeated<F, Condition, O, W, L, Ctx, Lang>> {
+  fn apply(self, options: Self::Options) -> Bounded<Repeated<F, O, L, Ctx, Lang>> {
     Bounded::new(self.parser, self.maximum.get(), options.get())
   }
 }
 
-impl<F, Condition, O, W, L, Ctx, Lang: ?Sized>
-  Apply<Bounded<Repeated<F, Condition, O, W, L, Ctx, Lang>>>
-  for AtLeast<Repeated<F, Condition, O, W, L, Ctx, Lang>>
+impl<F, O, L, Ctx, Lang: ?Sized> Apply<Bounded<Repeated<F, O, L, Ctx, Lang>>>
+  for AtLeast<Repeated<F, O, L, Ctx, Lang>>
 {
   type Options = Maximum;
 
   #[cfg_attr(not(tarpaulin), inline(always))]
-  fn apply(self, options: Self::Options) -> Bounded<Repeated<F, Condition, O, W, L, Ctx, Lang>> {
+  fn apply(self, options: Self::Options) -> Bounded<Repeated<F, O, L, Ctx, Lang>> {
     Bounded::new(self.parser, options.get(), self.minimum.get())
   }
 }
