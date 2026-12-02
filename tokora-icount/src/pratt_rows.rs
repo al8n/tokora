@@ -16,11 +16,14 @@
 //! | `pratt_flat_control_left`, `pratt_flat_control_right`, `pratt_flat_control_shallow` | the first design's loop, written by hand below, with the same handler | what `bare()` is read against; it has no scanner-trip check |
 //! | `pratt_token_left`, `pratt_token_right` | `InputRef::pratt` | the token-level driver's instrument (#366) |
 //! | `pratt_token_shallow` | `InputRef::pratt`, over many expressions of one operator each | its per-expression costs |
+//! | `pratt_token_mixed` | `InputRef::pratt`, over many expressions of seven operands that mix both precedences and both associativities | what a driver costs where it changes level, which real grammars do and the three rows above do not |
 //!
 //! ## One table, one source
 //!
-//! Every row reads `PTok`'s `PrattToken` implementation, and a source is one of three: a
-//! left-associative chain, a right-associative chain, and many expressions of one operator each.
+//! Every row reads `PTok`'s `PrattToken` implementation, and a source is one of four: a
+//! left-associative chain, a right-associative chain, many expressions of one operator each, and
+//! many expressions of `a ^ b + c ^ d ^ e + f + g` (`mixed`, which `pratt_token_mixed` alone reads).
+//! The table has two operators, so `mixed` mixes two precedences, not more.
 //! `pratt_fixture.rs` has them, with the accumulators a driver must produce over each. A row
 //! compares its driver's result with the accumulator on every iteration, before it folds the
 //! result into the run's checksum, so a driver that skips a fold, or an operator, fails the run
@@ -68,7 +71,8 @@
 //! `tokora/src` untouched, so its library is the branch's. The x86_64 column is a GitHub-hosted
 //! `ubuntu-latest` runner (image `ubuntu-26.04`, version 20261116.202.1); the aarch64 column is the
 //! `ubuntu-26.04-arm` runner (version 20261116.190.1). The readings do not record the CPU. A source
-//! holds 256 operands: 4 chains of 63 operators, or 128 expressions of one.
+//! holds 256 operands: 4 chains of 63 operators, or 128 expressions of one. `mixed` holds 252: 36
+//! expressions of seven operands, which do not divide 256.
 //!
 //! | row | x86_64 Ir/iteration | against | aarch64 Ir/iteration | against |
 //! |---|---:|---|---:|---|
@@ -87,6 +91,7 @@
 //! | `pratt_token_left` | 203,059 | PR 3's before | 169,482 | PR 3's before |
 //! | `pratt_token_right` | 187,187 | PR 3's before | 157,583 | PR 3's before |
 //! | `pratt_token_shallow` | 210,871 | PR 3's before | 177,295 | PR 3's before |
+//! | `pratt_token_mixed` | first CI read | | first CI read | |
 //!
 //! The +50 and +1,538 that the account of the control's omission above covers are the x86_64
 //! differences. The aarch64 differences are as read, and that account does not cover them.
@@ -476,4 +481,5 @@ pratt_workloads! {
   "pratt_token_left" => token_drain(left_chain(), fold),
   "pratt_token_right" => token_drain(right_chain(), fold),
   "pratt_token_shallow" => token_drain(shallow(), fold),
+  "pratt_token_mixed" => token_drain(mixed(), fold),
 }

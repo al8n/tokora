@@ -10,8 +10,8 @@
 //! driver and the token-level driver read it directly, and the typed driver reads it through
 //! [`PrattTable::lhs`] and [`PrattTable::rhs`], so no row spells an operator of its own.
 //!
-//! **One source for each family of rows.** [`left_chain`], [`right_chain`] and [`shallow`] each
-//! return the bytes and the two accumulators a driver must produce over them, computed from the
+//! **One source for each family of rows.** [`left_chain`], [`right_chain`], [`shallow`] and [`mixed`]
+//! each return the bytes and the two accumulators a driver must produce over them, computed from the
 //! operands the generator wrote and never by running a parser.
 
 use core::fmt::Write as _;
@@ -512,6 +512,43 @@ pub fn shallow() -> Source {
     let _ = writeln!(text, "{a} + {b} ;");
     fold = fold.wrapping_add(expected_fold(a, b));
     collect = collect.wrapping_add(a + b + 1);
+  }
+  Source {
+    text,
+    fold,
+    collect,
+  }
+}
+
+/// Operands in each expression of [`mixed`].
+const MIXED_OPERANDS: usize = 7;
+
+/// `a ^ b + c ^ d ^ e + f + g ;` over and over: many expressions that mix the table's two
+/// precedences and both of its associativities, where `shallow` has one operator and a chain has
+/// one. The table has only `+` and `^`, so this is as far as it reaches: `^` binds tighter than
+/// `+`, so the expression is `(a ^ b) + (c ^ (d ^ e)) + f + g`, and the driver leaves the `+` level
+/// for the `^` level, and returns to it, three times in each expression.
+///
+/// A source holds `ELEMENTS / 7` of them, 36, which is 252 operands, four short of the other
+/// sources': the expression does not divide `ELEMENTS`.
+pub fn mixed() -> Source {
+  let mut text = String::with_capacity(ELEMENTS * 8);
+  let mut fold = 0i64;
+  let mut collect = 0i64;
+  for e in 0..ELEMENTS / MIXED_OPERANDS {
+    let o: [i64; MIXED_OPERANDS] = core::array::from_fn(|k| operand(MIXED_OPERANDS * e + k));
+    let _ = writeln!(
+      text,
+      "{} ^ {} + {} ^ {} ^ {} + {} + {} ;",
+      o[0], o[1], o[2], o[3], o[4], o[5], o[6]
+    );
+    // `^` binds tighter than `+` and associates to the right; `+` associates to the left.
+    let first = expected_fold(o[0], o[1]);
+    let second = expected_fold(o[2], expected_fold(o[3], o[4]));
+    let sum = expected_fold(expected_fold(expected_fold(first, second), o[5]), o[6]);
+    fold = fold.wrapping_add(sum);
+    // Seven operands and six operators.
+    collect = collect.wrapping_add(o.iter().sum::<i64>() + 6);
   }
   Source {
     text,
