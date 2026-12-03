@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Take an instruction-count reading of every workload a `tokora-icount` binary declares.
+"""Take an instruction-count reading of every workload the `tokora-icount` binaries declare.
+
+One side of a comparison is two builds of `tokora-icount`, one with its `cst` feature and one
+without, and each binary lists only its own rows (`tokora-icount/src/main.rs`). So `--bin` is
+given once for each build, every workload is read from the one binary that lists it, and the
+readings go into one file, which `compare.py` reads as one table and one gate. A name listed by
+two binaries is refused: it would be two programs under one name.
 
 The reading is a DIFFERENCE of two callgrind runs of the same binary at two iteration counts:
 
@@ -19,7 +25,8 @@ the gate. It is visible only to `--linearity`, which reads a third iteration cou
 check therefore carries a tolerance and prints what it measured.
 
 Usage:
-    measure.py --bin <path> --out <file.json> [--iters-lo N] [--iters-hi M] [--linearity]
+    measure.py --bin <path> [--bin <path> ...] --out <file.json> [--iters-lo N] [--iters-hi M]
+               [--linearity]
 """
 
 import argparse
@@ -102,7 +109,12 @@ def parse_callgrind(path):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--bin", required=True)
+    ap.add_argument(
+        "--bin",
+        required=True,
+        action="append",
+        help="a tokora-icount binary; give it once for each build",
+    )
     ap.add_argument("--out", required=True)
     ap.add_argument("--label", default="", help="side name, for the log")
     ap.add_argument("--iters-lo", type=int, default=DEFAULT_LO)
@@ -117,11 +129,24 @@ def main():
     if args.iters_hi <= args.iters_lo:
         sys.exit("::error::--iters-hi must exceed --iters-lo")
 
-    names = subprocess.run(
-        [args.bin, "--list"], capture_output=True, text=True, check=True
-    ).stdout.split()
-    if not names:
-        sys.exit("::error::the binary declared no workloads")
+    # Every workload, with the binary that lists it. A binary that lists nothing is refused: a build
+    # that lost its rows would otherwise read as a smaller gate rather than a failing one.
+    rows = []
+    owner = {}
+    for binary in args.bin:
+        names = subprocess.run(
+            [binary, "--list"], capture_output=True, text=True, check=True
+        ).stdout.split()
+        if not names:
+            sys.exit(f"::error::{binary} declared no workloads")
+        for name in names:
+            if name in owner:
+                sys.exit(
+                    f"::error::{name} is listed by {owner[name]} and by {binary}. Each build "
+                    "lists only its own rows, so a row is read from the one binary it belongs to."
+                )
+            owner[name] = binary
+            rows.append((name, binary))
 
     span = args.iters_hi - args.iters_lo
     out = {
@@ -131,9 +156,9 @@ def main():
     }
     tmp = tempfile.mkdtemp(prefix="icount.")
     try:
-        for name in names:
-            ir_lo, line_lo = callgrind(args.bin, [name, str(args.iters_lo)], tmp, f"{name}.lo")
-            ir_hi, line_hi = callgrind(args.bin, [name, str(args.iters_hi)], tmp, f"{name}.hi")
+        for name, binary in rows:
+            ir_lo, line_lo = callgrind(binary, [name, str(args.iters_lo)], tmp, f"{name}.lo")
+            ir_hi, line_hi = callgrind(binary, [name, str(args.iters_hi)], tmp, f"{name}.hi")
 
             # A workload whose checksum does not scale with its iteration count did not run the
             # loop it was asked to run. That is a broken instrument, not a measurement.
@@ -163,7 +188,7 @@ def main():
 
             if args.linearity:
                 far = 2 * args.iters_hi - args.iters_lo
-                ir_far, _ = callgrind(args.bin, [name, str(far)], tmp, f"{name}.far")
+                ir_far, _ = callgrind(binary, [name, str(far)], tmp, f"{name}.far")
                 second = abs((ir_far - ir_hi) - delta)
                 limit = max(1, int(delta * LINEARITY_TOLERANCE))
                 verdict = "ok" if second <= limit else "FAILED"
