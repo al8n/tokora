@@ -341,10 +341,12 @@ impl EventMark {
 ///   IS a truncation) and never removes from it — forgetting a truncation would false-accept
 ///   exactly the stale mark the record existed to kill.
 ///
-/// The ledger stays small: a new truncation subsumes every recorded truncation at an equal
-/// or higher low-water mark (any mark the older entry would invalidate, the newer one also
-/// invalidates), so entries are merged on push and the stack is strictly increasing in both
-/// era and low-water mark.
+/// Merging removes only what a new truncation subsumes: a new truncation subsumes every
+/// recorded truncation at an equal or higher low-water mark (any mark the older entry would
+/// invalidate, the newer one also invalidates), so those entries are merged away on push and
+/// the stack is strictly increasing in both era and low-water mark. A run of rollbacks at
+/// rising positions subsumes nothing, and leaves one entry each: the ledger is as long as that
+/// run, not small.
 #[cfg(feature = "rowan_0_17")]
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TruncationLedger {
@@ -374,12 +376,34 @@ impl TruncationLedger {
     self.era
   }
 
+  /// The era the next truncation takes. The era is checked in every profile: a wrap would
+  /// let [`is_stale`](Self::is_stale)'s exit accept a stale mark. One ledger's era is
+  /// exhausted after 2^64 - 1 truncations, and the next truncation panics before the rewind
+  /// changes anything. During an unwind that panic is a second panic and aborts, as std's `Rc`
+  /// does on a reference-count overflow; the horizon is unreachable in practice.
+  #[inline]
+  fn next_era(&self) -> u64 {
+    match self.era.checked_add(1) {
+      Some(era) => era,
+      None => panic!("truncation ledger era exhausted: 2^64 - 1 truncations recorded"),
+    }
+  }
+
+  /// Panics if the next truncation could not be recorded. A caller that mutates state before
+  /// [`record_truncation`](Self::record_truncation) calls this first, so that an exhausted
+  /// era leaves no half-applied rollback. The horizon is the one [`next_era`](Self::next_era)
+  /// states: 2^64 - 1 truncations, and an abort if the panic lands during an unwind.
+  #[inline]
+  pub(crate) fn assert_headroom(&self) {
+    let _ = self.next_era();
+  }
+
   /// Records a suffix-truncation of the buffer to length `low`: bumps the era and pushes
   /// the merged `(era, low)` entry. Entries whose low-water mark is `>= low` are subsumed
   /// (every index they invalidate for older marks, this entry invalidates too) and popped,
   /// keeping the stack strictly increasing in `low`.
   pub(crate) fn record_truncation(&mut self, low: u64) {
-    self.era += 1;
+    self.era = self.next_era();
     while matches!(self.entries.last(), Some((_, l)) if *l >= low) {
       self.entries.pop();
     }
@@ -390,15 +414,55 @@ impl TruncationLedger {
   /// by a later truncation: true iff some truncation younger than the mark reached the
   /// mark's index or below.
   ///
-  /// The stack is strictly increasing in both fields, so the younger-than-`mark_era`
-  /// entries are a suffix and the smallest low-water mark among them is the suffix's first
-  /// entry: one binary search decides.
+  /// A mark of the current era is answered from the era alone: no truncation is younger
+  /// than it. An older mark is answered by one binary search: the stack is strictly
+  /// increasing in both fields, so the younger-than-`mark_era` entries are a suffix and the
+  /// smallest low-water mark among them is the suffix's first entry.
+  #[inline]
   pub(crate) fn is_stale(&self, mark_era: u64, index: u64) -> bool {
-    let split = self.entries.partition_point(|(e, _)| *e <= mark_era);
+    // No entry is younger than a mark of the current era. `record_truncation` stamps each
+    // entry with `self.era` after raising it, and the era never falls, so no entry's era
+    // exceeds it.
+    if mark_era >= self.era {
+      return false;
+    }
+    self.stale_after(mark_era, index)
+  }
+
+  /// The search for a mark older than the current era, out of line: the exit in
+  /// [`is_stale`](Self::is_stale) is what the callers inline.
+  fn stale_after(&self, mark_era: u64, index: u64) -> bool {
+    let split = self.entries.partition_point(|(e, _)| {
+      #[cfg(test)]
+      comparisons::bump();
+      *e <= mark_era
+    });
     match self.entries.get(split) {
       Some((_, low)) => *low <= index,
       None => false,
     }
+  }
+}
+
+/// The count of entry comparisons `stale_after` makes on this thread, for the cost test.
+#[cfg(all(test, feature = "rowan_0_17"))]
+pub(crate) mod comparisons {
+  use core::cell::Cell;
+
+  std::thread_local! {
+    static COUNT: Cell<u64> = const { Cell::new(0) };
+  }
+
+  pub(super) fn bump() {
+    COUNT.with(|c| c.set(c.get() + 1));
+  }
+
+  pub(crate) fn reset() {
+    COUNT.with(|c| c.set(0));
+  }
+
+  pub(crate) fn read() -> u64 {
+    COUNT.with(Cell::get)
   }
 }
 

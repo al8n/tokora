@@ -2009,6 +2009,15 @@ where
       return;
     }
 
+    // A truncating rewind records into the ledger last; an exhausted era must panic before
+    // any cell below changes, so that no half-applied rollback is left. One sink's era is
+    // exhausted after 2^64 - 1 truncations; during an unwind that panic is a second panic and
+    // aborts, as std's `Rc` does on a reference-count overflow. The horizon is unreachable in
+    // practice.
+    if mark < len {
+      self.ledger.assert_headroom();
+    }
+
     // Spend the captures at or above the mark, capturing the target row's inner reading as
     // it is spent: everything strictly above dies with the branch; the newest capture at
     // exactly the mark is the one being rewound to, and it carries the exact inner reading to
