@@ -51,7 +51,8 @@ description = "tokora's instruction-count workloads over the repetition matrix a
 # three drivers are the rest of it. `logos` supplies the lexer the workloads drive, and `std` is
 # what `Vec` and the process's own `println!` need.
 # NOT `rowan`, NOT `unstable-raw`, NOT `trace`: nothing here names them, and every feature
-# that is on is more code for both sides of a comparison to compile.
+# that is on is more code for both sides of a comparison to compile. The one exception is the
+# `cst` feature below, which turns `rowan_0_17` on in a build of its own.
 tokora = { path = "../tokora", default-features = false, features = [
   "std",
   "logos",
@@ -61,6 +62,14 @@ tokora = { path = "../tokora", default-features = false, features = [
 hybrid-arraydeque = { version = "0.1", default-features = false, features = [
   "unstable",
 ] }
+
+[features]
+# The CST rows (`src/cst_rows.rs`). The truncation ledger they measure exists only under tokora's
+# `rowan_0_17`, and a feature applies to the whole build, so turning it on for the package would
+# change the program every other row measures. So the rows have a feature of their own, and
+# `ci/icount/run.sh` builds each side twice: without it for the other rows, and with it for these.
+# Each build's binary lists only its own rows (`src/main.rs`).
+cst = ["tokora/rowan_0_17"]
 
 [lints]
 workspace = true
