@@ -1,5 +1,6 @@
 //! Runs one workload a given number of times, and prints a checksum. A workload is a repetition
-//! engine (`workloads.rs`) or a Pratt driver (`pratt_rows.rs`).
+//! engine (`workloads.rs`), a Pratt driver (`pratt_rows.rs`), or, in the `cst` build, a tree
+//! built through a recording CST sink (`cst_rows.rs`).
 //!
 //! It counts nothing. Everything that counts instructions is outside the compiled artefact,
 //! in valgrind — `ci/icount/measure.py` runs this binary under `--tool=callgrind` at two
@@ -21,6 +22,19 @@
 //! so a runner with a longer `PATH` shifts a whole-process count; it does not shift a
 //! difference of two counts from the same process image.
 //!
+//! # Two builds
+//!
+//! The CST rows need tokora's `rowan_0_17`, and a feature applies to the whole build, so they
+//! live behind this package's `cst` feature. Built without it, the binary lists the repetition
+//! and Pratt rows, and it is the program those rows have always measured. Built with it, the
+//! binary lists the CST rows and runs nothing else. `ci/icount/run.sh` makes both builds on
+//! each side of a comparison, and `ci/icount/measure.py` reads each row from the binary that
+//! lists it.
+//!
+//! The `cst` build still compiles the other modules, so that `cargo clippy --all-features`
+//! lints them, but nothing in it reaches them, which is what their `dead_code` allowance below
+//! is for. The build without the feature is the one whose dead-code lint covers them.
+//!
 //! # Usage
 //!
 //! ```text
@@ -29,13 +43,20 @@
 //! ```
 
 mod compat;
+#[cfg(feature = "cst")]
+mod cst_rows;
+#[cfg_attr(feature = "cst", allow(dead_code))]
 mod fixture;
+#[cfg_attr(feature = "cst", allow(dead_code))]
 mod pratt_fixture;
+#[cfg_attr(feature = "cst", allow(dead_code))]
 mod pratt_rows;
+#[cfg_attr(feature = "cst", allow(dead_code))]
 mod workloads;
 
 use std::process::ExitCode;
 
+#[cfg(not(feature = "cst"))]
 fn main() -> ExitCode {
   let args: Vec<String> = std::env::args().skip(1).collect();
   match args.as_slice() {
@@ -63,6 +84,48 @@ fn main() -> ExitCode {
             .copied()
             .collect();
           eprintln!("tokora-icount: known workloads: {}", known.join(", "));
+          ExitCode::FAILURE
+        }
+      },
+      Err(e) => {
+        eprintln!("tokora-icount: `{iters}` is not an iteration count: {e}");
+        ExitCode::FAILURE
+      }
+    },
+    _ => {
+      eprintln!("usage: tokora-icount --list");
+      eprintln!("       tokora-icount <workload> <iterations>");
+      ExitCode::FAILURE
+    }
+  }
+}
+
+/// The `cst` build's entry: the same interface, over the CST rows alone. It is a second function
+/// rather than a branch in the first, so that the build without the feature compiles the `main`
+/// it always has, token for token.
+#[cfg(feature = "cst")]
+fn main() -> ExitCode {
+  let args: Vec<String> = std::env::args().skip(1).collect();
+  match args.as_slice() {
+    [flag] if flag == "--list" => {
+      for name in cst_rows::NAMES {
+        println!("{name}");
+      }
+      ExitCode::SUCCESS
+    }
+    [name, iters] => match iters.parse::<u64>() {
+      Ok(iters) => match cst_rows::run(name, iters) {
+        // Printed for the reason the other build's `main` gives.
+        Some(acc) => {
+          println!("{name} {iters} {acc}");
+          ExitCode::SUCCESS
+        }
+        None => {
+          eprintln!("tokora-icount: no workload named `{name}` in the `cst` build");
+          eprintln!(
+            "tokora-icount: known workloads: {}",
+            cst_rows::NAMES.join(", ")
+          );
           ExitCode::FAILURE
         }
       },

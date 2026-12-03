@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Instruction-count regression gate: this branch's repetition engines and Pratt drivers against
-# its merge-base's.
+# Instruction-count regression gate: this branch's repetition engines, Pratt drivers and CST
+# builder against its merge-base's.
 #
 # ── THE ONE DECISION THIS SCRIPT IS ─────────────────────────────────────────────────────────
 #
@@ -30,6 +30,18 @@
 # instrument depends on, the base side fails to BUILD, and this script reds saying so. That is
 # correct and is not a false positive — it means the two revisions cannot be compared by this
 # instrument, and a gate that answered anyway would be answering about something else.
+#
+# ── TWO BUILDS A SIDE ───────────────────────────────────────────────────────────────────────
+#
+# The CST rows (`tokora-icount/src/cst_rows.rs`) need tokora's `rowan_0_17`, and a feature
+# applies to the whole build, so turning it on would change the program every other row
+# measures. So they are the package's `cst` feature, and each side is built twice: as it always
+# was, into the target directory it always had, for every other row; and with `--features cst`,
+# into a directory of its own, for the CST rows. Each build's binary lists only its own rows
+# (`tokora-icount/src/main.rs`), and `measure.py` reads every row from the binary that lists it,
+# into the one reading a side has always had, so the CST rows are in the same table and the same
+# gate as the rest. The base side's `cst` build is the head's harness over the merge-base's
+# `tokora/`, as its other build is.
 #
 # ── USAGE ───────────────────────────────────────────────────────────────────────────────────
 #
@@ -204,30 +216,44 @@ cp "$ICOUNT_WORK/head/Cargo.lock" "$ICOUNT_WORK/base/Cargo.lock"
 
 for side in head base; do
   dir="$ICOUNT_WORK/$side"
-  # `--remap-path-prefix` so the two builds embed identical source paths. Panic locations and
-  # `file!()` strings are baked into the binary, and two sides whose strings differ in LENGTH
-  # are two binaries that could differ in ways nothing here changed. Both map to the same name.
-  #
-  # `--profile bench` is the profile `[profile.bench]` in the root manifest configures — the
-  # one the criterion benches are held to. Measuring a different optimisation level would be
-  # measuring a different program. Cargo writes that profile's artefacts into `release/`, so
-  # the path is read out of the JSON message stream rather than guessed.
-  ( cd "$dir" \
-    && CARGO_TARGET_DIR="$ICOUNT_WORK/target-$side" \
-       RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$dir=/tokora" \
-       cargo build -p tokora-icount --profile bench --message-format=json-render-diagnostics \
-         > "$ICOUNT_WORK/$side.build.json" ) || {
-    echo "::error::the $side side did not build."
-    if [ "$side" = base ]; then
-      echo "::error::That means this branch's instrument cannot be compiled against the"
-      echo "::error::merge-base's \`tokora\`, so the two revisions are not comparable by it."
-      echo "::error::Usually this is a manifest or public-API change under \`tokora/\` that"
-      echo "::error::\`tokora-icount\` names; the fix is in the instrument, not in this script."
-    fi
-    exit 1
-  }
-  bin="$(python3 ci/icount/exe_path.py "$ICOUNT_WORK/$side.build.json")"
-  if [ "$side" = head ]; then bin_head="$bin"; else bin_base="$bin"; fi
+  # The two builds of a side; see TWO BUILDS A SIDE above. The first is the one this loop always
+  # made: no feature, `target-$side`, `$side.build.json`.
+  for feature in "" cst; do
+    # head, head-cst, base, base-cst: the build's target directory and its JSON stream are
+    # named after it, and the two `cst` directories' names are as long as each other, as
+    # `target-head` and `target-base` are.
+    build="$side${feature:+-$feature}"
+    # `--remap-path-prefix` so the two builds embed identical source paths. Panic locations and
+    # `file!()` strings are baked into the binary, and two sides whose strings differ in LENGTH
+    # are two binaries that could differ in ways nothing here changed. Both map to the same name.
+    #
+    # `--profile bench` is the profile `[profile.bench]` in the root manifest configures — the
+    # one the criterion benches are held to. Measuring a different optimisation level would be
+    # measuring a different program. Cargo writes that profile's artefacts into `release/`, so
+    # the path is read out of the JSON message stream rather than guessed.
+    ( cd "$dir" \
+      && CARGO_TARGET_DIR="$ICOUNT_WORK/target-$build" \
+         RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$dir=/tokora" \
+         cargo build -p tokora-icount --profile bench ${feature:+--features "$feature"} \
+           --message-format=json-render-diagnostics \
+           > "$ICOUNT_WORK/$build.build.json" ) || {
+      echo "::error::the $side side did not build${feature:+ with \`--features $feature\`}."
+      if [ "$side" = base ]; then
+        echo "::error::That means this branch's instrument cannot be compiled against the"
+        echo "::error::merge-base's \`tokora\`, so the two revisions are not comparable by it."
+        echo "::error::Usually this is a manifest or public-API change under \`tokora/\` that"
+        echo "::error::\`tokora-icount\` names; the fix is in the instrument, not in this script."
+      fi
+      exit 1
+    }
+    bin="$(python3 ci/icount/exe_path.py "$ICOUNT_WORK/$build.build.json")"
+    case "$build" in
+      head) bin_head="$bin" ;;
+      head-cst) bin_head_cst="$bin" ;;
+      base) bin_base="$bin" ;;
+      base-cst) bin_base_cst="$bin" ;;
+    esac
+  done
 done
 
 if cmp -s "$ICOUNT_WORK/head/Cargo.lock" "$ICOUNT_WORK/base/Cargo.lock"; then
@@ -244,9 +270,11 @@ fi
 # two points on a line the model assumes is straight, and this is the check that the line is
 # straight. One side is enough — it is a property of the instrument, and the instrument is the
 # same code on both sides.
-python3 ci/icount/measure.py --bin "$bin_head" --out "$ICOUNT_WORK/head.json" \
+python3 ci/icount/measure.py --bin "$bin_head" --bin "$bin_head_cst" \
+  --out "$ICOUNT_WORK/head.json" \
   --label " head" --iters-lo "$ICOUNT_LO" --iters-hi "$ICOUNT_HI" --linearity
-python3 ci/icount/measure.py --bin "$bin_base" --out "$ICOUNT_WORK/base.json" \
+python3 ci/icount/measure.py --bin "$bin_base" --bin "$bin_base_cst" \
+  --out "$ICOUNT_WORK/base.json" \
   --label " base" --iters-lo "$ICOUNT_LO" --iters-hi "$ICOUNT_HI"
 
 # The acceptances, harvested from THIS BRANCH'S OWN COMMITS. That is what makes an acceptance
