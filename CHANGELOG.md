@@ -417,6 +417,14 @@ method by name.
 
 ### Performance
 
+- **A current-era mark is answered without searching the truncation ledger (#374).** The CST
+  event buffer's `TruncationLedger::is_stale`, which every `cst_start_at` and `cst_demote` calls,
+  ran one binary search over the whole ledger, and the ledger gains an entry for each rollback
+  at a rising position. A mark minted after the last truncation has no younger entry to find, so
+  it now returns at once on a comparison of two `u64` fields, and only an older mark searches,
+  as before. The answer is unchanged. A mark held across its own expression's rollbacks still
+  pays the search; carrying the split's position in the mark would remove that, and is a
+  follow-up. Internal: no public item changes.
 - **A delimited many-builder's opener test only classifies.** All four delimited many-builders
   (`repeated`, `repeated_while`, `separated_by_*`, `separated_by_*_while`) tested the opening
   delimiter with a predicate that, on a wrong opener, cloned the token and its span and built the
