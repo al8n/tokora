@@ -377,18 +377,22 @@ impl TruncationLedger {
   }
 
   /// The era the next truncation takes. The era is checked in every profile: a wrap would
-  /// let [`is_stale`](Self::is_stale)'s exit accept a stale mark.
+  /// let [`is_stale`](Self::is_stale)'s exit accept a stale mark. One ledger's era is
+  /// exhausted after 2^64 - 1 truncations, and the next truncation panics before the rewind
+  /// changes anything. During an unwind that panic is a second panic and aborts, as std's `Rc`
+  /// does on a reference-count overflow; the horizon is unreachable in practice.
   #[inline]
   fn next_era(&self) -> u64 {
     match self.era.checked_add(1) {
       Some(era) => era,
-      None => panic!("truncation ledger era exhausted: 2^64 truncations were recorded"),
+      None => panic!("truncation ledger era exhausted: 2^64 - 1 truncations recorded"),
     }
   }
 
   /// Panics if the next truncation could not be recorded. A caller that mutates state before
   /// [`record_truncation`](Self::record_truncation) calls this first, so that an exhausted
-  /// era leaves no half-applied rollback.
+  /// era leaves no half-applied rollback. The horizon is the one [`next_era`](Self::next_era)
+  /// states: 2^64 - 1 truncations, and an abort if the panic lands during an unwind.
   #[inline]
   pub(crate) fn assert_headroom(&self) {
     let _ = self.next_era();

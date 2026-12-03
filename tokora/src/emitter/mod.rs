@@ -461,7 +461,10 @@ pub trait Emitter<'a, L, Lang: ?Sized = ()> {
   /// rollback arm on the unwind edge. A panic raised here mid-unwind is a double panic and
   /// aborts the process. The clause [`release`](Self::release) already carries applies in full:
   /// stay observably total on the restore path. The crate's rollback-on-drop guarantee is
-  /// conditional on yours being so.
+  /// conditional on yours being so. The CST sink's own rewind has one exception: after 2^64 - 1
+  /// truncations of one sink its era is exhausted and the next truncation panics, which mid-unwind
+  /// aborts, as std's `Rc` does on a reference-count overflow. That horizon is unreachable in
+  /// practice.
   ///
   /// Most of the built-in emitters are structurally non-panicking there because their rollback
   /// is *empty*: `Fatal`, `Silent` and `Ignored` keep nothing to unwind. `Verbose` is the
