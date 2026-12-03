@@ -10,9 +10,11 @@
 //! driver and the token-level driver read it directly, and the typed driver reads it through
 //! [`PrattTable::lhs`] and [`PrattTable::rhs`], so no row spells an operator of its own.
 //!
-//! **One source for each family of rows.** [`left_chain`], [`right_chain`] and [`shallow`] each
-//! return the bytes and the two accumulators a driver must produce over them, computed from the
-//! operands the generator wrote and never by running a parser.
+//! **One source for each family of rows.** [`left_chain`], [`right_chain`], [`shallow`] and [`mixed`]
+//! each return the bytes and the two accumulators a driver must produce over them, computed from the
+//! operands the generator wrote and never by running a parser. [`mixed`] alone is read under its own
+//! token, [`PMixTok`], whose table has three precedence levels; `PTok`'s table is `pratt_typed.rs`'s
+//! two.
 
 use core::fmt::Write as _;
 use std::hint::black_box;
@@ -518,4 +520,200 @@ pub fn shallow() -> Source {
     fold,
     collect,
   }
+}
+
+/// Operands in each expression of [`mixed`].
+const MIXED_OPERANDS: usize = 7;
+
+/// `o0 ^ o1 + o2 * o3 - o4 / o5 + o6 ;` over and over, for [`PMixTok`]: `tokora-benches`'s
+/// `pratt_expr` expression, `d ^ 3 + a * b - c / 2 + a`, with a number for each name. Many
+/// expressions that cross three precedence levels, where `shallow` has one operator and a chain has
+/// one. `^` binds tightest and associates to the right, `* /` next and `+ -` loosest, both left, so
+/// the expression is `(((o0 ^ o1) + (o2 * o3)) - (o4 / o5)) + o6`, and the driver leaves the `+ -`
+/// level for the `^` and `* /` levels and returns to it three times in each.
+///
+/// The folds are operator-agnostic, as [`fold_infix`] is: the expectation is the tree's shape with
+/// `expected_fold` at each node.
+///
+/// A source holds `ELEMENTS / 7` of them, 36, which is 252 operands, four short of the other
+/// sources': the expression does not divide `ELEMENTS`.
+pub fn mixed() -> Source {
+  let mut text = String::with_capacity(ELEMENTS * 8);
+  let mut fold = 0i64;
+  let mut collect = 0i64;
+  for e in 0..ELEMENTS / MIXED_OPERANDS {
+    let o: [i64; MIXED_OPERANDS] = core::array::from_fn(|k| operand(MIXED_OPERANDS * e + k));
+    let _ = writeln!(
+      text,
+      "{} ^ {} + {} * {} - {} / {} + {} ;",
+      o[0], o[1], o[2], o[3], o[4], o[5], o[6]
+    );
+    let exp = expected_fold(o[0], o[1]);
+    let prod = expected_fold(o[2], o[3]);
+    let quot = expected_fold(o[4], o[5]);
+    let sum = expected_fold(expected_fold(expected_fold(exp, prod), quot), o[6]);
+    fold = fold.wrapping_add(sum);
+    // Seven operands and six operators.
+    collect = collect.wrapping_add(o.iter().sum::<i64>() + 6);
+  }
+  Source {
+    text,
+    fold,
+    collect,
+  }
+}
+
+// ── The mixed row's token type ──────────────────────────────────────────────────────────────
+
+/// [`note_operand`] for [`PMixTok`]: the same body, since the callback is typed over its token.
+fn note_mix_operand(lex: &mut logos::Lexer<'_, PMixTok>) -> Option<i64> {
+  let value = lex.slice().parse::<i64>().ok()?;
+  let column = u16::try_from(lex.span().start % 4096).unwrap_or(0);
+  let state = &mut lex.extras;
+
+  let indent_slot = usize::from(state.indent_top) % state.indents.len();
+  state.indents[indent_slot] = column;
+  state.indent_top = state.indent_top.wrapping_add(1);
+
+  let mode_slot = usize::from(state.mode_top) % state.modes.len();
+  let previous_mode = state.modes[mode_slot];
+  state.modes[mode_slot] = MODE_OPERAND;
+  state.mode_top = state.mode_top.wrapping_add(1);
+  state.last_kind = MODE_OPERAND.wrapping_add(previous_mode);
+
+  Some(value)
+}
+
+/// The token of `pratt_token_mixed` alone: [`PTok`] with the other three operators of
+/// `tokora-benches`'s `BenchTok`, over the same lexer state. `PTok` stays the two-operator table
+/// that `pratt_typed.rs`'s grammar is, and every other row reads it.
+#[derive(Debug, Clone, PartialEq, Logos)]
+#[logos(crate = logos, extras = PState, skip r"[ \t\r\n]+")]
+pub enum PMixTok {
+  #[regex(r"[0-9]+", note_mix_operand)]
+  Int(i64),
+  #[token("+")]
+  Plus,
+  #[token("-")]
+  Minus,
+  #[token("*")]
+  Star,
+  #[token("/")]
+  Slash,
+  /// The right-associative operator.
+  #[token("^")]
+  Caret,
+  /// The expression's terminator.
+  #[token(";")]
+  Semi,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PMixKind {
+  Int,
+  Plus,
+  Minus,
+  Star,
+  Slash,
+  Caret,
+  Semi,
+}
+
+impl core::fmt::Display for PMixKind {
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    f.write_str(match self {
+      PMixKind::Int => "integer",
+      PMixKind::Plus => "'+'",
+      PMixKind::Minus => "'-'",
+      PMixKind::Star => "'*'",
+      PMixKind::Slash => "'/'",
+      PMixKind::Caret => "'^'",
+      PMixKind::Semi => "';'",
+    })
+  }
+}
+
+impl core::fmt::Display for PMixTok {
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    match self {
+      PMixTok::Int(n) => write!(f, "{n}"),
+      other => core::fmt::Display::fmt(&other.kind(), f),
+    }
+  }
+}
+
+impl Token<'_> for PMixTok {
+  type Kind = PMixKind;
+  type Error = ();
+
+  const SCAN_LOOKAHEAD: ScanLookahead = ScanLookahead::Unbounded;
+
+  fn kind(&self) -> PMixKind {
+    match self {
+      PMixTok::Int(_) => PMixKind::Int,
+      PMixTok::Plus => PMixKind::Plus,
+      PMixTok::Minus => PMixKind::Minus,
+      PMixTok::Star => PMixKind::Star,
+      PMixTok::Slash => PMixKind::Slash,
+      PMixTok::Caret => PMixKind::Caret,
+      PMixTok::Semi => PMixKind::Semi,
+    }
+  }
+
+  fn is_trivia(&self) -> bool {
+    false
+  }
+}
+
+pub type PMixLex<'a> = LogosLexer<'a, PMixTok>;
+
+/// `+` and `-`: left-associative, the loosest.
+const MIX_PREC_SUM: i64 = 1;
+
+/// `*` and `/`: left-associative.
+const MIX_PREC_PROD: i64 = 2;
+
+/// `^`: right-associative, the tightest. Four, as `BenchTok`'s is: that table's three is its
+/// prefix minus, which this one has no use for, and only the order of the powers matters.
+const MIX_PREC_EXP: i64 = 4;
+
+impl PrattToken<'_, PExpr, i64> for PMixTok {
+  fn try_pratt_lhs(&self) -> Option<PrattLHS<(), (), i64>> {
+    match self {
+      PMixTok::Int(_) => Some(PrattLHS::Operand(())),
+      PMixTok::Plus
+      | PMixTok::Minus
+      | PMixTok::Star
+      | PMixTok::Slash
+      | PMixTok::Caret
+      | PMixTok::Semi => None,
+    }
+  }
+
+  fn try_pratt_rhs(&self) -> Option<PrattRHS<(), (), (), (), i64>> {
+    match self {
+      PMixTok::Plus | PMixTok::Minus => Some(PrattRHS::Infix(Precedenced::new(
+        PrattInfix::Left(()),
+        MIX_PREC_SUM,
+      ))),
+      PMixTok::Star | PMixTok::Slash => Some(PrattRHS::Infix(Precedenced::new(
+        PrattInfix::Left(()),
+        MIX_PREC_PROD,
+      ))),
+      PMixTok::Caret => Some(PrattRHS::Infix(Precedenced::new(
+        PrattInfix::Right(()),
+        MIX_PREC_EXP,
+      ))),
+      PMixTok::Int(_) | PMixTok::Semi => None,
+    }
+  }
+}
+
+/// [`pratt_parser`] over [`PMixTok`]: the same context and the same ceiling.
+pub fn pratt_mix_parser<'inp>()
+-> Parser<(), PMixLex<'inp>, i64, FatalContext<'inp, PMixLex<'inp>, PErr>> {
+  Parser::with_context(
+    ParserContext::of(Fatal::of())
+      .with_recursion_limiter(RecursionLimiter::with_limitation(RECURSION_LIMIT)),
+  )
 }
