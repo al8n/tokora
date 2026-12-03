@@ -138,12 +138,32 @@ fn a_current_era_mark_compares_no_entries() {
   assert!(!ledger.is_stale(era, 0));
   assert!(!ledger.is_stale(era, u64::MAX));
   assert!(!ledger.is_stale(u64::MAX, 0));
-  // Removing the exit makes these three calls read 15 comparisons each.
+  // Without the exit, each of these calls reads about 15 comparisons.
   assert_eq!(super::comparisons::read(), 0);
 
   // The counter counts: an older mark pays the search.
   assert!(ledger.is_stale(era - 1, u64::MAX));
   assert!(super::comparisons::read() > 0);
+}
+
+/// The era is checked, not wrapped: the last valid truncation works, and the next one
+/// panics before it changes anything, so the exit never answers through a wrapped era.
+#[test]
+fn an_exhausted_era_panics_before_it_mutates() {
+  use std::panic::{AssertUnwindSafe, catch_unwind};
+
+  let mut ledger = TruncationLedger::new();
+  ledger.era = u64::MAX - 1;
+  ledger.assert_headroom();
+  ledger.record_truncation(5);
+  assert_eq!(ledger.era(), u64::MAX);
+  assert_eq!(ledger.entries, [(u64::MAX, 5)]);
+
+  let before = ledger.clone();
+  assert!(catch_unwind(AssertUnwindSafe(|| ledger.assert_headroom())).is_err());
+  assert!(catch_unwind(AssertUnwindSafe(|| ledger.record_truncation(1))).is_err());
+  assert_eq!(ledger.era, before.era);
+  assert_eq!(ledger.entries, before.entries);
 }
 
 /// The era source is monotone and bumps exactly once per recorded truncation.

@@ -376,12 +376,30 @@ impl TruncationLedger {
     self.era
   }
 
+  /// The era the next truncation takes. The era is checked in every profile: a wrap would
+  /// let [`is_stale`](Self::is_stale)'s exit accept a stale mark.
+  #[inline]
+  fn next_era(&self) -> u64 {
+    match self.era.checked_add(1) {
+      Some(era) => era,
+      None => panic!("truncation ledger era exhausted: 2^64 truncations were recorded"),
+    }
+  }
+
+  /// Panics if the next truncation could not be recorded. A caller that mutates state before
+  /// [`record_truncation`](Self::record_truncation) calls this first, so that an exhausted
+  /// era leaves no half-applied rollback.
+  #[inline]
+  pub(crate) fn assert_headroom(&self) {
+    let _ = self.next_era();
+  }
+
   /// Records a suffix-truncation of the buffer to length `low`: bumps the era and pushes
   /// the merged `(era, low)` entry. Entries whose low-water mark is `>= low` are subsumed
   /// (every index they invalidate for older marks, this entry invalidates too) and popped,
   /// keeping the stack strictly increasing in `low`.
   pub(crate) fn record_truncation(&mut self, low: u64) {
-    self.era += 1;
+    self.era = self.next_era();
     while matches!(self.entries.last(), Some((_, l)) if *l >= low) {
       self.entries.pop();
     }
