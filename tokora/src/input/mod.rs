@@ -380,7 +380,9 @@ pub(crate) struct WithheldHead<O> {
 ///
 /// The lexing site answers from this wherever a lex would start at `from`, whichever path asks and
 /// whether it starts there or reaches it partway through a run, so the run is not lexed or charged
-/// again. The memo holds only while all of its key still matches:
+/// again. It is read on the site's cold half, which every step takes once the input keeps one (see
+/// `TokenBudgetTally::close_hot_path`), so a parse that never meets such a run never reads it. The
+/// memo holds only while all of its key still matches:
 ///
 /// - `from`, the offset the run began at: the end of the newest token retained when it was lexed;
 /// - `regime`, the lexer regime that lexed it. With `from` it names the lexer state, as the regime
@@ -408,6 +410,45 @@ pub(crate) struct ErrorTail<O, Sp, St> {
   /// that asks it for the end of input settles. `None` where the fill met the ceiling at the end of
   /// the source and asked nothing, which leaves every later replay at the ceiling too.
   drained: Option<(Sp, St)>,
+}
+
+/// The run of lexer errors a peek fill has lexed behind the newest token it retained, counted as
+/// it goes: what an [`ErrorTail`] is made of if the fill then meets the end of input.
+///
+/// It lives in the input's cell rather than in the fill's frame so that the fill's loop carries
+/// nothing for it. The loop's token arm, which every token of every parse takes, does not touch
+/// it; only its lexer-error arm writes it, and only its end-of-input arm reads it. A fill that
+/// stops anywhere else leaves it behind, so a record is used only once the fill that reads it has
+/// shown the record is its own: `from` is where the fill's newest retained token ends, `regime` is
+/// the fill's, and `last` is the item the fill lexed last. A run that lexing starts again from
+/// `from` begins with an error that starts before the end of any error the run already holds, so
+/// the record starts over there rather than counting the run twice.
+pub(crate) struct ErrorRun<O, Sp, St> {
+  from: O,
+  regime: u64,
+  /// How many lexer errors the run holds so far.
+  charge: usize,
+  /// The newest of them, with the lexer state it left.
+  last: (Sp, St),
+}
+
+/// The input's end-of-input cell: the [memo](ErrorTail) the lexing site answers from, and the
+/// [run](ErrorRun) a peek fill is counting toward the next one. Two slots, so that counting a run
+/// never displaces a memo that still stands.
+pub(crate) struct ErrorTailCell<O, Sp, St> {
+  memo: Option<ErrorTail<O, Sp, St>>,
+  run: Option<ErrorRun<O, Sp, St>>,
+}
+
+impl<O, Sp, St> ErrorTailCell<O, Sp, St> {
+  /// An empty cell: no memo, and no run counted.
+  #[inline(always)]
+  pub(crate) const fn new() -> Self {
+    Self {
+      memo: None,
+      run: None,
+    }
+  }
 }
 
 pub(crate) use input_ref::Session;
@@ -1120,19 +1161,22 @@ where
   /// each through `InputRef::remember_withheld`, and a look-ahead's settle, which puts back exactly
   /// the memo the look-ahead found at entry, `None` included. Its one reader is the lexing site.
   withheld: Option<WithheldHead<L::Offset>>,
-  /// The **end-of-input memo**: the last run of lexer errors a peek fill lexed up to the end of the
-  /// source, under the key that decides it (see [`ErrorTail`]). `None` until a [`Complete`] fill
-  /// first meets one; a [`Partial`] input never writes or reads it.
+  /// The **end-of-input cell**: the memo of the last run of lexer errors a peek fill lexed up to
+  /// the end of the source, under the key that decides it (see [`ErrorTail`]), and the run a fill
+  /// is counting toward the next one (see [`ErrorRun`]). Empty until a [`Complete`] fill first
+  /// lexes a lexer error; a [`Partial`] input never writes or reads it.
   ///
-  /// Outside the rollback set for the reason [`withheld`](Self::withheld) is: it records what
+  /// Outside the rollback set for the reason [`withheld`](Self::withheld) is: the memo records what
   /// lexing from one offset under one regime does to this source, and the one lineage fact it
-  /// depends on, the dedup watermark, is part of its key. Never cleared: the next memo replaces it,
-  /// and a key that no longer matches leaves it unused.
+  /// depends on, the dedup watermark, is part of its key. The run is checked against the fill that
+  /// reads it before it is used. The next memo replaces the last, and a key that no longer matches
+  /// leaves it unused.
   ///
-  /// Its one writer is the peek fill, through `InputRef::remember_error_tail`. Its one reader is
-  /// the lexing site, through `InputRef::error_tail_here`, and a scan it answers settles through
-  /// `InputRef::settle_error_tail`.
-  error_tail: Option<ErrorTail<L::Offset, L::Span, L::State>>,
+  /// The memo's one writer is the peek fill, through `InputRef::remember_error_tail`, and the
+  /// run's is the peek fill too, through `InputRef::note_error_run`. The memo's one reader is the
+  /// lexing site's cold half, through `InputRef::error_tail_here`, and a scan it answers settles
+  /// through `InputRef::settle_error_tail`.
+  error_tail: ErrorTailCell<L::Offset, L::Span, L::State>,
   /// The **bound emitter** — the one emission log this input's parse writes, owned here for the
   /// input's whole life and paired with it at
   /// [`with_state_and_context`](Self::with_state_and_context).
@@ -1326,7 +1370,7 @@ where
       // Nothing withheld yet: only a scan of this input can withhold an item.
       withheld: None,
       // No error tail yet: only a fill of this input can meet one.
-      error_tail: None,
+      error_tail: ErrorTailCell::new(),
       emitter,
       lineage: Lineage::new(resident),
       #[cfg(feature = "trace")]
@@ -1492,7 +1536,7 @@ where
       // The withheld-head memo, borrowed so a verdict one handle's peek reached is the one the next
       // handle's consume is answered from.
       withheld: &mut self.withheld,
-      // The end-of-input memo, borrowed for the same reason.
+      // The end-of-input cell, borrowed for the same reason.
       error_tail: &mut self.error_tail,
       // The lineage memos, the emitter borrow, and the session-point stack, in one cell (see
       // `input_ref::session`): the stack starts empty and stays unallocated until the first

@@ -375,10 +375,12 @@ where
   /// settle, [`install_look_ahead`](Self::install_look_ahead), and read only by
   /// [`lex_within_boundary`](Self::lex_within_boundary).
   pub(super) withheld: &'closure mut Option<super::WithheldHead<L::Offset>>,
-  /// The **end-of-input memo**, borrowed from the owning [`Input`](super::Input) — see that field
-  /// for why a rollback leaves it alone. Written only by `remember_error_tail`, read only by
-  /// [`lex_within_boundary`](Self::lex_within_boundary), and settled from by `settle_error_tail`.
-  pub(super) error_tail: &'closure mut Option<super::ErrorTail<L::Offset, L::Span, L::State>>,
+  /// The **end-of-input cell**, borrowed from the owning [`Input`](super::Input) — see that field
+  /// for why a rollback leaves it alone. Its memo is written only by `remember_error_tail`, read
+  /// only by the lexing site's cold half, [`lex_gate`](Self::lex_gate), and settled from by
+  /// `settle_error_tail`. Its run is written by `note_error_run` and read by
+  /// `remember_error_tail`.
+  pub(super) error_tail: &'closure mut super::ErrorTailCell<L::Offset, L::Span, L::State>,
   /// The **session cell**: the input's lineage memos (the live-checkpoint stack, the pin set, and
   /// the cache-push/checkpoint-id/savepoint counters), the handle's **emitter borrow** (the
   /// ground-truth emission log, reached through [`emitter`](Self::emitter)), and the live
@@ -1529,8 +1531,15 @@ where
   /// changing anything here: the answer costs one `Lexer::lex` for the life of an `Input`, and what
   /// keeps it at one is a latch in the budget rather than in the boundary.
   ///
-  /// An **unlimited** budget — the default, and every parse that does not opt in — makes the gate
-  /// one comparison against `usize::MAX` on a `usize` already in the handle's cache line, which is
+  /// The one comparison is
+  /// [`TokenBudgetTally::past_hot_limit`](crate::input::TokenBudgetTally::past_hot_limit), and not
+  /// the gate itself. It compares `spent` with the tally's hot limit, which is the ceiling, or zero
+  /// once the input keeps an end-of-input memo (see below). A step it lets through is one the gate
+  /// authorizes, since the limit is never above the ceiling; a step it stops goes to
+  /// [`lex_gate`](Self::lex_gate), the cold half, which asks the gate itself.
+  ///
+  /// An **unlimited** budget — the default, and every parse that does not opt in — makes that
+  /// comparison one against `usize::MAX` on a `usize` already in the handle's cache line, which is
   /// never true, and the charge one saturating increment on the same cell.
   ///
   /// # A withheld head is lexed once, outside a look-ahead
@@ -1556,16 +1565,20 @@ where
   /// The twin of the section above, for a [`Complete`](crate::input::Complete) input. Where lexing
   /// would start at an offset a peek fill already lexed through a run of lexer errors to the end of
   /// input, the [end-of-input memo](super::ErrorTail) answers here: [`LexStep::Tail`], with no
-  /// item, no charge and no refusal. The check sits in the same place as the withheld one, below
-  /// the boundary probe and above the budget preflight. Every driver reaches the lexer through this
+  /// item, no charge and no refusal. It is asked below the boundary probe and above the gate, so
+  /// a lex it answers is neither charged nor refused. Every driver reaches the lexer through this
   /// site, so the memo is consulted wherever a lex begins, whether the driver starts at the run or
   /// reaches it partway through. Without it, every read after the peek lexed the run again, was
   /// charged for it again, and at a ceiling the peek had met, refused it.
   ///
-  /// It costs every lexing step on a complete input one test of the memo cell, which is empty
-  /// until a fill meets an error tail; the comparison against the run's start and the rest of the
-  /// key are behind it. On a [`Partial`](crate::input::Partial) input the check compiles to
-  /// nothing.
+  /// It is asked on the cold half, [`lex_gate`](Self::lex_gate), and nowhere on the hot path. The
+  /// fill that keeps a memo closes the hot path
+  /// ([`close_hot_path`](crate::input::TokenBudgetTally::close_hot_path)), so from then on every
+  /// step reaches the cold half and the memo is asked first there. Until then the memo is empty
+  /// and the hot path is what it was without one: the boundary probe, one comparison, and the
+  /// lexer. A parse whose peeks meet no lexer error pays nothing for the memo. A lexer error a peek
+  /// meets costs the fill a call to count it, and once a memo is kept every later step costs a
+  /// call.
   #[inline(always)]
   fn lex_within_boundary<Fr>(
     &mut self,
@@ -1584,22 +1597,26 @@ where
     if Cmpl::PARTIAL && self.withheld_here(lex_at) {
       return LexStep::Withheld;
     }
-    // ERROR_TAIL — the end-of-input memo, in the same place for the same reason: a lex it answers
-    // is neither charged nor refused. See the section above.
-    if !Cmpl::PARTIAL && self.error_tail_here(lex_at) {
-      return LexStep::Tail;
-    }
     // PREFLIGHT. Before `Lexer::lex`, not after: see the section above for why the other order
-    // bounds nothing. Everything a met ceiling then has to decide is out of line — see
-    // `settle_met_ceiling` — so the authorized path is this one comparison and nothing else.
+    // bounds nothing. Everything the gate and the end-of-input memo then have to decide is out of
+    // line — see `lex_gate` and `settle_met_ceiling` — so the authorized path is this one
+    // comparison and nothing else.
     //
-    // The cold half answers in a byte and the widening happens HERE, on the cold arm, rather than
-    // in its return type. That is a codegen requirement and it is measured: see [`MetCeiling`].
-    if self.token_budget.is_exhausted() {
-      return match self.settle_met_ceiling(lexer, lex_at, frontier) {
-        MetCeiling::Stop => LexStep::Stop,
-        MetCeiling::Exhausted => LexStep::Exhausted,
-      };
+    // The cold halves answer in a byte and the widening happens HERE, on the cold arm, rather than
+    // in their return types. That is a codegen requirement and it is measured: see [`MetCeiling`].
+    if self.token_budget.past_hot_limit() {
+      match self.lex_gate(lex_at) {
+        // Neither the memo nor the gate stops this step: lex, exactly as the hot path would.
+        LexGate::Lex => {}
+        // ERROR_TAIL — the end-of-input memo answered: see the section above.
+        LexGate::Tail => return LexStep::Tail,
+        LexGate::MetCeiling => {
+          return match self.settle_met_ceiling(lexer, lex_at, frontier) {
+            MetCeiling::Stop => LexStep::Stop,
+            MetCeiling::Exhausted => LexStep::Exhausted,
+          };
+        }
+      }
     }
     // The item is consumed INSIDE the arm that produces it, not bound out of a `let-else` and used
     // after the join. The two are semantically identical and they are not the same code: a binding
@@ -1639,8 +1656,9 @@ where
     }
   }
 
-  /// The cold half of [`lex_within_boundary`](Self::lex_within_boundary): the ceiling is met, and
-  /// this decides whether that is a **refusal** or an **end of input**.
+  /// The cold half of [`lex_within_boundary`](Self::lex_within_boundary) a met ceiling reaches,
+  /// through [`lex_gate`](Self::lex_gate): the ceiling is met, and this decides whether that is a
+  /// **refusal** or an **end of input**.
   ///
   /// The gate answers "would an item be refused?" and the caller needs "is there an item?". Those
   /// come apart at precisely the calibration a budget is most likely to be given — `N` for a
@@ -1741,7 +1759,8 @@ where
       // The witness. A `u64` increment, and nothing consumer-controlled precedes it in this
       // body or in `lex_within_boundary` above it (`reached_boundary` compares only when a
       // boundary is latched, and a latched boundary returns `Stop` from there without reaching
-      // this).
+      // this), nor in `lex_gate` between them, whose end-of-input memo test reads this same latch
+      // before it compares an offset.
       //
       // What DOES precede it, outside the site, is the driver's prologue — and no ordering here
       // can reach that, so the same question is asked a second time at the driver, by
@@ -1877,32 +1896,61 @@ where
     });
   }
 
+  /// The cold half of [`lex_within_boundary`](Self::lex_within_boundary)'s preflight: the step is
+  /// past the tally's hot limit, and this decides what stops it, if anything.
+  ///
+  /// Two things can, asked in this order:
+  ///
+  /// - **the [end-of-input memo](super::ErrorTail)**, on a [`Complete`](crate::input::Complete)
+  ///   input: lexing would start where a run of lexer errors a peek fill lexed to the end of input
+  ///   begins, so nothing is lexed, charged or refused. It comes first because a lex it answers is
+  ///   not one the gate has to authorize;
+  /// - **the gate**, [`is_exhausted`](crate::input::TokenBudgetTally::is_exhausted): the ceiling is
+  ///   met, and the site hands the step to [`settle_met_ceiling`](Self::settle_met_ceiling), as it
+  ///   did before the memo existed.
+  ///
+  /// With neither, the step lexes as the hot path would have. Once the input keeps a memo, that is
+  /// every step that does not stand where the memo's run begins, and the call here is all such a
+  /// step pays for the memo.
+  ///
+  /// It decides and changes nothing, so a step it lets through has nothing to undo, and the
+  /// met-ceiling settle that follows it starts exactly as it did when the site called it directly.
+  #[cold]
+  #[inline(never)]
+  fn lex_gate(&self, lex_at: &L::Offset) -> LexGate {
+    if !Cmpl::PARTIAL && self.error_tail_here(lex_at) {
+      return LexGate::Tail;
+    }
+    if self.token_budget.is_exhausted() {
+      return LexGate::MetCeiling;
+    }
+    LexGate::Lex
+  }
+
   /// ERROR_TAIL — whether the [end-of-input memo](super::ErrorTail) answers a lex that would start
   /// at `lex_at`: a peek fill lexed from here through lexer errors alone to the end of input, and
   /// every other part of the memo's key still holds. The shape of
-  /// [`withheld_here`](Self::withheld_here), and asked at the same site.
-  #[inline(always)]
-  fn error_tail_here(&self, lex_at: &L::Offset) -> bool {
-    match self.error_tail.as_ref() {
-      Some(tail) => tail.from == *lex_at && self.error_tail_stands(tail),
-      None => false,
-    }
-  }
-
-  /// The rest of [`error_tail_here`](Self::error_tail_here)'s key, out of line: it is reached only
-  /// where the run began at this very offset.
+  /// [`withheld_here`](Self::withheld_here), asked on the lexing site's cold half.
   ///
   /// A latched boundary and a refusal on record each stand it down, because lexing from here
   /// would then stop terminally, and the memo says only that the input ends. The per-driver gate
-  /// already stops every entry that has a refusal on record and no boundary latched, so the second
-  /// test holds the memo to that answer at the site itself, for a path the gate does not cover.
-  #[cold]
-  #[inline(never)]
-  fn error_tail_stands(&self, tail: &super::ErrorTail<L::Offset, L::Span, L::State>) -> bool {
-    super::same_regime(tail.regime, *self.regime)
-      && self.poison_boundary.is_none()
-      && !self.token_budget.limit_probe_spent()
-      && *self.emitted_error_end >= tail.diagnosed
+  /// already stops every entry that has a refusal on record and no boundary latched, so the
+  /// refusal test holds the memo to that answer at the site itself, for a path the gate does not
+  /// cover. Those two tests and the regime's are asked before the two that compare the caller's
+  /// offsets, so an input that is already stopped reaches `settle_met_ceiling` with no caller code
+  /// run on the way, which that function's first step relies on.
+  #[inline(always)]
+  fn error_tail_here(&self, lex_at: &L::Offset) -> bool {
+    match self.error_tail.memo.as_ref() {
+      Some(tail) => {
+        super::same_regime(tail.regime, *self.regime)
+          && self.poison_boundary.is_none()
+          && !self.token_budget.limit_probe_spent()
+          && tail.from == *lex_at
+          && *self.emitted_error_end >= tail.diagnosed
+      }
+      None => false,
+    }
   }
 
   /// ERROR_TAIL — the span and the state a scan that met the end of input through the memo settles
@@ -1926,6 +1974,7 @@ where
   {
     let tail = self
       .error_tail
+      .memo
       .as_ref()
       .expect("settled only right after the lexing site answered from the memo");
     let at_the_ceiling =
@@ -1953,48 +2002,102 @@ where
     self.commit_position(span.into(), state);
   }
 
-  /// ERROR_TAIL — records that a peek fill, lexing through `resume`, met the end of input behind a
-  /// run of `charge` lexer errors, the last of them `last`: the
-  /// [end-of-input memo](super::ErrorTail).
+  /// ERROR_TAIL — counts one lexer error into the [run](super::ErrorRun) a peek fill is lexing
+  /// behind the newest token it retained. `span` is the error's, and `lexer` holds the state the
+  /// error left.
   ///
-  /// The fill calls this on its way out, and only on a [`Complete`](crate::input::Complete) input,
-  /// when its loop stopped with no item left to lex — the lexer exhausted, or a met ceiling with
-  /// nothing past it — and at least one lexer error lies behind the newest token it produced, with
-  /// nothing staged. Every token the fill produced is then cached, so [`offset`](Self::offset) is
-  /// the end of the newest retained token, where the run began. A stop at a latched boundary keeps
-  /// nothing, since items may lie past it.
+  /// The fill calls this from its lexer-error arm, after the error's report, and only on a
+  /// [`Complete`](crate::input::Complete) input with nothing staged, since a run behind a staged
+  /// token is not one a memo can keep. The cell's record goes on counting while it began where the
+  /// newest retained token ends, under this regime, and its newest error ends at or before this one
+  /// starts. Anything else is a record another run left, and this error starts a new one: a token
+  /// the fill retains moves where the newest retained token ends, and a run lexed again from its
+  /// start begins with an error that starts before the record's newest one ends.
+  ///
+  /// Every operand is computed before the record is written, and what the write displaces is
+  /// dropped after it.
+  #[cold]
+  #[inline(never)]
+  fn note_error_run(&mut self, span: L::Span, lexer: &L)
+  where
+    L::State: Clone,
+  {
+    let state = lexer.state().clone();
+    let continues = match self.error_tail.run.as_ref() {
+      Some(run) => {
+        super::same_regime(run.regime, *self.regime)
+          && run.from == *self.offset()
+          && run.last.0.end_ref() <= span.start_ref()
+      }
+      None => false,
+    };
+    if continues {
+      if let Some(run) = self.error_tail.run.as_mut() {
+        run.charge = run.charge.saturating_add(1);
+        drop(core::mem::replace(&mut run.last, (span, state)));
+      }
+    } else {
+      let run = super::ErrorRun {
+        from: self.offset().clone(),
+        regime: *self.regime,
+        charge: 1,
+        last: (span, state),
+      };
+      drop(self.error_tail.run.replace(run));
+    }
+  }
+
+  /// ERROR_TAIL — keeps the [end-of-input memo](super::ErrorTail) of the run a peek fill has just
+  /// lexed to the end of input, and closes the lexing site's hot path, so that every later step
+  /// asks the memo.
+  ///
+  /// The fill calls this from its end-of-input arm, and only on a
+  /// [`Complete`](crate::input::Complete) input with nothing staged: its loop stopped with no item
+  /// left to lex, the lexer exhausted or a met ceiling with nothing past it. Every token the fill
+  /// produced is then cached, so [`offset`](Self::offset) is the end of the newest retained token.
+  /// The cell's [run](super::ErrorRun) is this fill's run behind that token when it began there,
+  /// under this regime, and its newest error is the item the fill lexed last, the one `lex_at` is
+  /// the end of. Then the memo is kept. A run that fails any of the three is one a fill left
+  /// behind elsewhere, and is dropped, as is the run of a fill that stopped at a latched boundary,
+  /// since items may lie past it.
   ///
   /// Whether the fill's lexer was asked for an item at the end of the run decides what it can say
   /// about the end of input. It was asked, by the authorized step or by the one-shot probe, unless
   /// the ceiling was met at the end of the source: the met-ceiling settle answers that from the
   /// source's length, and the lexer still holds the last error.
   ///
-  /// It replaces whatever the cell held. Every operand is caller code and is computed before the
-  /// cell is written, and the memo it displaces is dropped after the write.
+  /// The run is taken out of the cell first. Every operand of the memo is computed before the memo
+  /// slot is written, and the memo it displaces is dropped after the write.
   #[cold]
   #[inline(never)]
-  fn remember_error_tail(
-    &mut self,
-    resume: &Resume<L, L::Offset>,
-    charge: usize,
-    last: (L::Span, L::State),
-  ) where
+  fn remember_error_tail(&mut self, lexer: &L, lex_at: &L::Offset)
+  where
     L::State: Clone,
   {
-    if self.reached_boundary(resume.at()) {
+    let Some(run) = self.error_tail.run.take() else {
+      return;
+    };
+    if self.reached_boundary(lex_at)
+      || !super::same_regime(run.regime, *self.regime)
+      || run.from != *self.offset()
+      || run.last.0.end_ref() != lex_at
+    {
       return;
     }
-    let asked = !(self.token_budget.is_exhausted() && resume.at().ge(&self.input.len()));
-    let drained = asked.then(|| (resume.lexer().span(), resume.lexer().state().clone()));
+    let asked = !(self.token_budget.is_exhausted() && lex_at.ge(&self.input.len()));
+    let drained = asked.then(|| (lexer.span(), lexer.state().clone()));
     let tail = super::ErrorTail {
-      from: self.offset().clone(),
-      regime: *self.regime,
+      from: run.from,
+      regime: run.regime,
       diagnosed: self.emitted_error_end.clone(),
-      charge,
-      last,
+      charge: run.charge,
+      last: run.last,
       drained,
     };
-    drop(self.error_tail.replace(tail));
+    // Closed before the memo is written: a memo the hot path skips past is one no read consults,
+    // and a closed hot path with no memo behind it costs a call and nothing else.
+    self.token_budget.close_hot_path();
+    drop(self.error_tail.memo.replace(tail));
   }
 
   /// **The per-driver gate**: has this input *already* refused an item, so that this entry is owed
@@ -5461,6 +5564,18 @@ enum MetCeiling {
   /// time this is returned — see [`settle_met_ceiling`](InputRef::settle_met_ceiling). Widens to
   /// [`LexStep::Exhausted`].
   Exhausted,
+}
+
+/// What [`InputRef::lex_gate`] decided for a step past the tally's hot limit, in **one byte**, for
+/// the reason [`MetCeiling`] gives: the cold half of the lexing site never builds a [`LexStep`].
+enum LexGate {
+  /// Nothing stops the step, and it lexes as the hot path would have.
+  Lex,
+  /// The end-of-input memo answered. Widens to [`LexStep::Tail`].
+  Tail,
+  /// The ceiling is met, and [`settle_met_ceiling`](InputRef::settle_met_ceiling) decides whether
+  /// that is a refusal or an end of input.
+  MetCeiling,
 }
 
 /// What one step of the crate's single lexing site ([`InputRef::lex_within_boundary`]) did.

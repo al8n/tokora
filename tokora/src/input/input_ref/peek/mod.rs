@@ -420,13 +420,6 @@ where
     // Set when a limit trip latches the input mid-scan: the staged overflow
     // tokens then become unreachable and must be truncated away (see below).
     let mut tripped = false;
-    // ERROR_TAIL — the run behind the newest token this fill produced: how many lexer errors it
-    // holds, and the last one's span with the state it left the lexer in; and whether the loop
-    // stopped with no item left to lex. Together they decide, after the loop, whether this fill
-    // leaves an end-of-input memo. The token arm only zeroes the count.
-    let mut run = 0usize;
-    let mut last_error: Option<(L::Span, L::State)> = None;
-    let mut stopped = false;
 
     // Otherwise, lex additional tokens to fill the request. `lex_within_boundary`
     // stops the fill at the durable frontier during a replay, so an overflow peek
@@ -496,12 +489,14 @@ where
               break;
             }
             Verdict::Error(err) => {
-              // ERROR_TAIL — the error's span, read before the emit takes it. A partial input
-              // keeps no memo, so it takes nothing.
-              let span = if Cmpl::PARTIAL {
-                None
-              } else {
+              // ERROR_TAIL — the error's span, read before the emit takes it, for the run this
+              // fill counts behind its newest retained token. Only on a complete input and with
+              // nothing staged: a partial input keeps no memo, and a run behind a staged token is
+              // not one a memo can keep.
+              let span = if !Cmpl::PARTIAL && staged == 0 {
                 Some(err.span_ref().clone())
+              } else {
+                None
               };
               // Emit immediately regardless of cache fullness so an error in the
               // overflow region is never silently dropped. The dedup mark keeps a
@@ -512,13 +507,13 @@ where
                 buf.truncate(buf_len);
                 return Err(err);
               }
+              // Counted in the input's cell, out of line, so that this loop carries nothing for
+              // the run and the token arm below does not touch it.
               if let Some(span) = span {
-                run += 1;
-                last_error = Some((span, lexer.state().clone()));
+                self.note_error_run(span, lexer);
               }
             }
             Verdict::Token(tok) => {
-              run = 0;
               let cached = CachedToken::new(tok, lexer.state().clone());
 
               // Try to cache the token; if cache is full, stage it for the output buffer
@@ -537,8 +532,18 @@ where
           }
         }
         // Boundary already reached, or the lexer is exhausted: the fill simply stops short.
+        //
+        // ERROR_TAIL — if the last items this fill lexed were lexer errors behind its newest
+        // retained token, with nothing staged, that run ends at the end of input and no token is
+        // retained after it: every later read that reaches it would lex it again, charged again.
+        // `remember_error_tail` keeps the end-of-input memo of it, from the run `note_error_run`
+        // counted, and the lexing site answers from that. A fill that counted no run, which is
+        // every fill over valid input, tests one slot and makes no call. Const-gated: a `Partial`
+        // input never writes it.
         LexStep::Stop => {
-          stopped = true;
+          if !Cmpl::PARTIAL && staged == 0 && self.error_tail.run.is_some() {
+            self.remember_error_tail(lexer, &lex_at);
+          }
           break;
         }
         // The withheld-head memo answered for lexing from here: the fill stops short exactly as
@@ -559,21 +564,6 @@ where
       }
     }
     *at_slot = lex_at;
-
-    // ERROR_TAIL — a fill that stopped at the end of input behind lexer errors, with nothing
-    // staged, lexed a run no token is retained after: every later read that reaches it would lex it
-    // again, charged again. `remember_error_tail` keeps the end-of-input memo of it, and the
-    // lexing site answers from that. A staged token is not retained, so a run behind one is not a
-    // run the memo can skip. A trip is not a stop, so `tripped` and `stopped` never both hold.
-    // Const-gated: a `Partial` input never writes it.
-    if !Cmpl::PARTIAL
-      && stopped
-      && run > 0
-      && staged == 0
-      && let Some(last) = last_error
-    {
-      self.remember_error_tail(&resume, run, last);
-    }
 
     if tripped {
       // The fill was cut short by a fresh trip: report it terminal so a decision-window

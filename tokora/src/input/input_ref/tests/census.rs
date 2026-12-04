@@ -1945,30 +1945,63 @@ fn resume_census_one_pairing_site() {
      single lexing site, and both the (state, offset) pairing and the token budget's preflight \
      rest on there being no second one (grep RESUME_CENSUS)."
   );
-  // ERROR_TAIL — the end-of-input memo is read at that one site, and nowhere else, and ABOVE the
-  // budget preflight. Every driver lexes through the site, at its first step and at every step
-  // after it, so a lex that would start where a memoised run of lexer errors starts is answered
-  // there whichever path asks and wherever its run began; and above the preflight, a run the memo
-  // answers is neither charged nor refused. A reader moved into one driver's prologue answers that
-  // driver at its first step only, which is the defect three paths shipped with.
+  // ERROR_TAIL — the end-of-input memo is read at that one site, on its cold half, and nowhere
+  // else, and ABOVE the gate there. Every driver lexes through the site, at its first step and at
+  // every step after it, so a lex that would start where a memoised run of lexer errors starts is
+  // answered there whichever path asks and wherever its run began; and above the gate, a run the
+  // memo answers is neither charged nor refused. A reader moved into one driver's prologue answers
+  // that driver at its first step only, which is the defect three paths shipped with.
+  //
+  // The site reaches its cold half, `lex_gate`, through its one hot comparison, against the
+  // tally's hot limit, and asks the gate nowhere else. A memo is only ever read there, so the
+  // memo's writer has to close the hot path, and it closes it before it writes: a memo kept
+  // behind an open hot path is one no step asks, which is the defect again, silently.
   let site = code_only(&method_body(m, "lex_within_boundary"));
-  let memo = site
-    .find("self.error_tail_here(")
-    .expect("RESUME_CENSUS drift: the lexing site no longer reads the end-of-input memo");
-  let preflight = site
+  let hot = site
+    .find("self.token_budget.past_hot_limit()")
+    .expect("RESUME_CENSUS drift: the lexing site no longer compares the tally's hot limit");
+  let cold = site
+    .find("self.lex_gate(")
+    .expect("RESUME_CENSUS drift: the lexing site no longer asks its cold half");
+  assert!(
+    hot < cold
+      && count(m, "self.lex_gate(") == 1
+      && count(&site, "is_exhausted()") == 0
+      && count(&site, "error_tail") == 0,
+    "RESUME_CENSUS drift: the lexing site must ask its cold half exactly once, behind the \
+     tally's hot limit, and ask neither the gate nor the end-of-input memo on its hot path \
+     (grep RESUME_CENSUS)."
+  );
+  let gate = code_only(&method_body(m, "lex_gate"));
+  let memo = gate.find("self.error_tail_here(").expect(
+    "RESUME_CENSUS drift: the lexing site's cold half no longer reads the end-of-input memo",
+  );
+  let preflight = gate
     .find("self.token_budget.is_exhausted()")
-    .expect("RESUME_CENSUS drift: the lexing site no longer asks the budget's preflight");
+    .expect("RESUME_CENSUS drift: the lexing site's cold half no longer asks the gate");
   assert!(
     memo < preflight && count(m, "self.error_tail_here(") == 1,
-    "RESUME_CENSUS drift: the end-of-input memo must be read exactly once, at the lexing site, \
-     above the budget preflight (grep RESUME_CENSUS)."
+    "RESUME_CENSUS drift: the end-of-input memo must be read exactly once, on the lexing site's \
+     cold half, above the gate (grep RESUME_CENSUS)."
+  );
+  let keep = code_only(&method_body(m, "remember_error_tail"));
+  let close = keep
+    .find("self.token_budget.close_hot_path()")
+    .expect("RESUME_CENSUS drift: the end-of-input memo's writer no longer closes the hot path");
+  let write = keep
+    .find("self.error_tail.memo.replace(")
+    .expect("RESUME_CENSUS drift: the end-of-input memo's writer no longer writes it");
+  assert!(
+    close < write && count(m, "error_tail.memo.replace(") == 1,
+    "RESUME_CENSUS drift: the end-of-input memo has one writer that keeps a memo, and it closes \
+     the lexing site's hot path before it writes (grep RESUME_CENSUS)."
   );
   for (name, src) in SOURCES {
     if *name == "mod.rs" {
       continue;
     }
     assert!(
-      count(src, "error_tail_here(") == 0,
+      count(src, "error_tail_here(") == 0 && count(src, "lex_gate(") == 0,
       "RESUME_CENSUS drift: `{name}` reads the end-of-input memo outside the lexing site \
        (grep RESUME_CENSUS)."
     );
