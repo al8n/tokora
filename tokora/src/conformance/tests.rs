@@ -385,9 +385,10 @@ impl<'a, const SCRIPT: usize> Lexer<'a> for ScriptedLexer<'a, SCRIPT> {
   // The last item's span outlives exhaustion, which is what the contract asks of it: its end is
   // where the lexer finished.
   fn span(&self) -> SimpleSpan {
-    self.last().map_or(SimpleSpan::new(0, 0), |item| {
-      SimpleSpan::new(item.start, item.end)
-    })
+    match self.last() {
+      Some(item) => SimpleSpan::new(item.start, item.end),
+      None => SimpleSpan::new(0, 0),
+    }
   }
   fn slice(&self) -> &'a str {
     let span = self.span();
