@@ -4462,6 +4462,11 @@ impl Thing {
 /// A hand-rolled lexer that neither advances nor exhausts: every [`lex`](Lexer::lex) returns the
 /// same nonempty error over the same span. Not logos-backed, deliberately — the defect is in the
 /// kit's own loop, not in any adapter.
+///
+/// It breaks the `Lexer` contract's *No two items stand at one position* on purpose, since an
+/// endless lexer has to stand still, and the cache kit never checks positions. It serves
+/// `a_corpus_of_nothing_but_errors_is_refused_not_spun_on` and the three cells on the
+/// `lex_attempts_multiple` cap below it.
 struct EndlessErrCorpusLexer<'a> {
   src: &'a str,
   state: CState,
@@ -4597,15 +4602,11 @@ fn the_largest_usize_lex_attempts_multiple_is_refused_at_the_knob() {
 //
 // The guard above stops a lexer that never reaches the target. The ceiling it stops at was
 // justified by "monotone progress and nonempty spans bound a conforming lexer at one item per
-// source unit" — which is not what the contract enforced elsewhere says. Starts must be
-// NON-DECREASING, not strictly increasing, and spans must be INDIVIDUALLY nonempty, not disjoint,
-// so repeated and overlapping items are legal and a finite terminating lexer may emit many items
-// per unit. This kit does not even check that much: it drives the raw lexer and never runs the
-// lexer-contract tier.
-//
-// So the number was an assumption wearing a derivation's clothes, and a lexer that merely emits a
-// lot per unit was refused as nonterminating with no way to say otherwise. The two cells below are
-// the same lexer at the same density under the two ceilings.
+// source unit". The lexer contract now does bound a conforming lexer so, since every item must end
+// after the item before it, but this kit does not check that: it drives the raw lexer and never
+// runs the lexer-contract tier. So a lexer that breaks that clause and merely emits a lot per unit
+// was refused as nonterminating with no way to say otherwise. The two cells below are the same
+// lexer at the same density under the two ceilings.
 
 /// Lexer errors this fixture emits at each position before the token there.
 ///
@@ -4620,10 +4621,14 @@ const DENSE_SRC: &str = "abcdefgh";
 /// A **finite, deterministic, terminating** lexer that emits [`DENSE_ERRORS_PER_TOKEN`] errors at
 /// a position before the token there, and exhausts at the end of the source like any other.
 ///
-/// Every error reports the same nonempty span as the token that follows it — legal, since the
-/// contract asks for non-decreasing starts rather than strictly increasing ones — and the token
-/// carries its own slice, so the corpus stays pairwise distinct on all three axes and the kit's
-/// comparisons keep their discriminating power.
+/// Every error reports the same nonempty span as the token that follows it, and the token carries
+/// its own slice, so the corpus stays pairwise distinct on all three axes and the kit's comparisons
+/// keep their discriminating power.
+///
+/// Those repeated ends break the `Lexer` contract's *No two items stand at one position* on
+/// purpose: density is the subject, and a conforming lexer cannot have it. The cache kit never
+/// checks positions. It serves `the_default_ceiling_refuses_a_lexer_that_is_merely_dense` and
+/// `a_finite_dense_error_lexer_passes_once_the_ceiling_is_raised`.
 struct DenseErrCorpusLexer<'a> {
   src: &'a str,
   at: usize,
@@ -4721,11 +4726,11 @@ fn the_default_ceiling_refuses_a_lexer_that_is_merely_dense() {
   .run();
 }
 
-/// And the whole contract passes at that same density once the ceiling is raised: the guard bounds
-/// nontermination, not slowness.
+/// And the whole cache contract passes at that same density once the ceiling is raised: the guard
+/// bounds nontermination, not slowness.
 ///
-/// This is the half that matters. A guard that refuses a legitimate lexer with no override is a
-/// certification that cannot be run — a safe direction to fail in, and still a failure.
+/// This is the half that matters. A guard that refuses a lexer that terminates with no override is
+/// a certification that cannot be run — a safe direction to fail in, and still a failure.
 #[test]
 fn a_finite_dense_error_lexer_passes_once_the_ceiling_is_raised() {
   CacheHarness::<DenseErrCorpusLexer<'_>, DefaultCache<'_, DenseErrCorpusLexer<'_>>>::new(
