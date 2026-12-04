@@ -1269,6 +1269,168 @@ fn consume_all_cached_then_restore_replays_faithfully() {
   );
 }
 
+// ── Two tokens over one span: a restore after a peek over both ─────────────────
+//
+// The `Lexer` contract asks for non-decreasing span starts and individually nonempty spans, so two
+// successive tokens may share a span and be told apart only by the lexer state. The conformance
+// kit's own tests certify `RepeatErrLexer`, the same shape with errors. This fixture yields `A`
+// and then `B`, both over `[0, 1)`, and keeps the count in `State`, so a rebuilt lexer resumes
+// faithfully.
+
+/// `SameSpanLexer`'s whole state: how many of its two tokens are already out.
+#[derive(Debug, Clone, Copy, Default)]
+struct SameSpanState {
+  yielded: u8,
+}
+
+impl State for SameSpanState {
+  type Error = ();
+
+  fn check(&self) -> Result<(), ()> {
+    Ok(())
+  }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SameSpanTok {
+  A,
+  B,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct SameSpanKind;
+
+impl core::fmt::Display for SameSpanKind {
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    f.write_str("same-span")
+  }
+}
+
+impl Token<'_> for SameSpanTok {
+  type Kind = SameSpanKind;
+  type Error = ();
+
+  const SCAN_LOOKAHEAD: crate::ScanLookahead = crate::ScanLookahead::WithinSpan;
+
+  fn kind(&self) -> SameSpanKind {
+    SameSpanKind
+  }
+
+  fn is_trivia(&self) -> bool {
+    false
+  }
+}
+
+/// A lexer that yields `A` and then `B`, both over the source's first byte, then end of input.
+struct SameSpanLexer<'a> {
+  src: &'a str,
+  state: SameSpanState,
+}
+
+impl<'a> crate::Lexer<'a> for SameSpanLexer<'a> {
+  type State = SameSpanState;
+  type Source = str;
+  type Token = SameSpanTok;
+  type Span = crate::SimpleSpan;
+  type Offset = usize;
+
+  fn new(src: &'a str) -> Self {
+    Self::with_state(src, SameSpanState::default())
+  }
+
+  fn with_state(src: &'a str, state: SameSpanState) -> Self {
+    Self { src, state }
+  }
+
+  fn check(&self) -> Result<(), ()> {
+    Ok(())
+  }
+
+  fn state(&self) -> &SameSpanState {
+    &self.state
+  }
+
+  fn state_mut(&mut self) -> &mut SameSpanState {
+    &mut self.state
+  }
+
+  fn into_state(self) -> SameSpanState {
+    self.state
+  }
+
+  fn source(&self) -> &'a str {
+    self.src
+  }
+
+  fn span(&self) -> crate::SimpleSpan {
+    crate::SimpleSpan::new(0, 1)
+  }
+
+  fn slice(&self) -> &'a str {
+    &self.src[..1]
+  }
+
+  fn lex(&mut self) -> Option<Result<SameSpanTok, ()>> {
+    let tok = match self.state.yielded {
+      0 => SameSpanTok::A,
+      1 => SameSpanTok::B,
+      _ => return None,
+    };
+    self.state.yielded += 1;
+    Some(Ok(tok))
+  }
+
+  fn read_frontier(&self) -> crate::ReadFrontier<usize> {
+    crate::ReadFrontier::SpanEnd
+  }
+
+  // Which token comes next is the state's alone, as in `RepeatErrLexer`, so the position a rebuilt
+  // lexer is bumped to changes nothing.
+  fn bump(&mut self, _n: &usize) {}
+}
+
+type SameSpanCtx<'a> = (Silent<()>, DefaultCache<'a, SameSpanLexer<'a>>);
+
+#[test]
+fn restore_after_a_peek_over_two_same_span_tokens_gives_back_the_consumed_one() {
+  // Peek two, save, consume one, restore. The save's cursor is the front token's start, `0`, and
+  // the abandoned branch took `A` out of the cache, so the restore owes it back: a pre-save cached
+  // token the branch consumed is lexed again on demand. `B` is still resident and starts at `0`
+  // too, so a restore that keeps the window whenever the cursor equals the front's start would
+  // serve `B` in `A`'s place. The read after the restore must be `A`.
+  //   a      (`A` and `B` both span [0, 1))
+  use hybrid_arraydeque::typenum::U2;
+
+  let cache = DefaultCache::<'_, SameSpanLexer<'_>>::default();
+  let mut input = Input::<SameSpanLexer<'_>, SameSpanCtx<'_>, ()>::with_state_and_context(
+    "a",
+    SameSpanState::default(),
+    crate::input::InputContext::new(Silent::<()>::new(), cache),
+  );
+  let mut inp = input.as_ref();
+
+  assert_eq!(
+    inp.peek::<U2>().map(|w| w.len()),
+    Ok(2),
+    "the peek caches `A` and `B`"
+  );
+  let ckp = inp.save();
+  let consumed = inp.next().unwrap().expect("consume `A` from the cache");
+  assert_eq!(
+    *consumed.data(),
+    SameSpanTok::A,
+    "the consumed token is `A`"
+  );
+  inp.restore(ckp);
+
+  let replayed = inp.next().unwrap().expect("the read after the restore");
+  assert_eq!(
+    *replayed.data(),
+    SameSpanTok::A,
+    "the restore gives back the `A` the abandoned branch consumed"
+  );
+}
+
 #[test]
 #[cfg(debug_assertions)]
 #[should_panic(expected = "non-LIFO checkpoint restore")]
