@@ -472,6 +472,18 @@ method by name.
 
 ### Performance
 
+- **The lexing site compares a hot limit (#394).** Before every `Lexer::lex`, the crate's one
+  lexing site asked the budget gate inline: `TokenBudgetTally::is_exhausted`, which is
+  `spent >= max && max != usize::MAX`. It now compares `spent` with the tally's hot limit, the
+  ceiling copied in at construction and never written again, and only a step that comparison
+  stops asks the gate, in an out-of-line cold half. The answer is unchanged: every step the
+  comparison lets through is one the gate authorizes, and a met ceiling is settled as before. The
+  cold half lets a step through only under an unlimited budget whose spend has saturated at
+  `usize::MAX`, where the gate refuses nothing. `TokenBudgetTally`, which every `Input` holds, is
+  one `usize` larger, and its `Debug` shows the new field. On the instruction-count rows, x86-64
+  reads -0.515% to -1.755% on all 32 rows. AArch64 reads +0.143% to +0.423% on 31 of them, about
+  one instruction per lexing step, and -0.713% on `repeated_while`. That cost is accepted for the
+  x86-64 gain. Internal: no public item changes.
 - **A current-era mark is answered without searching the truncation ledger (#374).** The CST
   event buffer's `TruncationLedger::is_stale`, which every `cst_start_at` and `cst_demote` calls,
   ran one binary search over the whole ledger, and the ledger gains an entry for each rollback

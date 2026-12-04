@@ -1525,8 +1525,14 @@ where
   /// changing anything here: the answer costs one `Lexer::lex` for the life of an `Input`, and what
   /// keeps it at one is a latch in the budget rather than in the boundary.
   ///
-  /// An **unlimited** budget — the default, and every parse that does not opt in — makes the gate
-  /// one comparison against `usize::MAX` on a `usize` already in the handle's cache line, which is
+  /// The one comparison is
+  /// [`TokenBudgetTally::past_hot_limit`](crate::input::TokenBudgetTally::past_hot_limit), and not
+  /// the gate itself. It compares `spent` with the tally's hot limit, which is the ceiling. A step
+  /// it lets through is one the gate authorizes; a step it stops goes to
+  /// [`lex_gate`](Self::lex_gate), the cold half, which asks the gate itself.
+  ///
+  /// An **unlimited** budget — the default, and every parse that does not opt in — makes that
+  /// comparison one against `usize::MAX` on a `usize` already in the handle's cache line, which is
   /// never true, and the charge one saturating increment on the same cell.
   ///
   /// # A withheld head is lexed once, outside a look-ahead
@@ -1565,16 +1571,22 @@ where
       return LexStep::Withheld;
     }
     // PREFLIGHT. Before `Lexer::lex`, not after: see the section above for why the other order
-    // bounds nothing. Everything a met ceiling then has to decide is out of line — see
+    // bounds nothing. Everything the gate then has to decide is out of line — see `lex_gate` and
     // `settle_met_ceiling` — so the authorized path is this one comparison and nothing else.
     //
-    // The cold half answers in a byte and the widening happens HERE, on the cold arm, rather than
-    // in its return type. That is a codegen requirement and it is measured: see [`MetCeiling`].
-    if self.token_budget.is_exhausted() {
-      return match self.settle_met_ceiling(lexer, lex_at, frontier) {
-        MetCeiling::Stop => LexStep::Stop,
-        MetCeiling::Exhausted => LexStep::Exhausted,
-      };
+    // The cold halves answer in a byte and the widening happens HERE, on the cold arm, rather than
+    // in their return types. That is a codegen requirement and it is measured: see [`MetCeiling`].
+    if self.token_budget.past_hot_limit() {
+      match self.lex_gate() {
+        // The gate does not stop this step: lex, exactly as the hot path would.
+        LexGate::Lex => {}
+        LexGate::MetCeiling => {
+          return match self.settle_met_ceiling(lexer, lex_at, frontier) {
+            MetCeiling::Stop => LexStep::Stop,
+            MetCeiling::Exhausted => LexStep::Exhausted,
+          };
+        }
+      }
     }
     // The item is consumed INSIDE the arm that produces it, not bound out of a `let-else` and used
     // after the join. The two are semantically identical and they are not the same code: a binding
@@ -1716,7 +1728,7 @@ where
       // The witness. A `u64` increment, and nothing consumer-controlled precedes it in this
       // body or in `lex_within_boundary` above it (`reached_boundary` compares only when a
       // boundary is latched, and a latched boundary returns `Stop` from there without reaching
-      // this).
+      // this), nor in `lex_gate` between them, which reads only the crate-owned tally.
       //
       // What DOES precede it, outside the site, is the driver's prologue — and no ordering here
       // can reach that, so the same question is asked a second time at the driver, by
@@ -1799,6 +1811,26 @@ where
       Lexed::<L::Token>::from(produced),
     ));
     MetCeiling::Exhausted
+  }
+
+  /// The cold half of [`lex_within_boundary`](Self::lex_within_boundary)'s preflight: the step is
+  /// past the tally's hot limit, and this asks the gate,
+  /// [`is_exhausted`](crate::input::TokenBudgetTally::is_exhausted), whether it stops the step.
+  ///
+  /// The hot limit is the ceiling, so a step reaches here in two cases. At a met ceiling the gate
+  /// stops it, and the site hands it to [`settle_met_ceiling`](Self::settle_met_ceiling) as it did
+  /// when it asked the gate itself. Under an unlimited budget whose spend has saturated at
+  /// `usize::MAX`, the gate lets it through, and it lexes as the hot path would have.
+  ///
+  /// It decides and changes nothing, and it reads only the crate-owned tally, so the met-ceiling
+  /// settle that follows it starts exactly as it did when the site called it directly.
+  #[cold]
+  #[inline(never)]
+  fn lex_gate(&self) -> LexGate {
+    if self.token_budget.is_exhausted() {
+      return LexGate::MetCeiling;
+    }
+    LexGate::Lex
   }
 
   /// Whether the withheld-head memo answers a lex that would start at `lex_at`: the frontier rules
@@ -5304,6 +5336,16 @@ enum MetCeiling {
   /// time this is returned — see [`settle_met_ceiling`](InputRef::settle_met_ceiling). Widens to
   /// [`LexStep::Exhausted`].
   Exhausted,
+}
+
+/// What [`InputRef::lex_gate`] decided for a step past the tally's hot limit, in **one byte**, for
+/// the reason [`MetCeiling`] gives: the cold half of the lexing site never builds a [`LexStep`].
+enum LexGate {
+  /// Nothing stops the step, and it lexes as the hot path would have.
+  Lex,
+  /// The ceiling is met, and [`settle_met_ceiling`](InputRef::settle_met_ceiling) decides whether
+  /// that is a refusal or an end of input.
+  MetCeiling,
 }
 
 /// What one step of the crate's single lexing site ([`InputRef::lex_within_boundary`]) did.
