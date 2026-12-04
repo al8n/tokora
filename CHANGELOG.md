@@ -415,6 +415,19 @@ method by name.
   your own: see
   [above](#unreleased-source-breaking-additions-that-can-change-behaviour-with-no-diagnostic-at-the-call-site).
 
+### Fixed
+
+- **`input::TokenBudget`'s docs say when a read is charged again with no rollback (#380).** A read
+  lexes again what an earlier read lexed past the newest token the input holds: a token the cache
+  had no room for, or a run of lexer errors with no token after it. So a run of lexer errors at the
+  end of input is lexed and charged once for each read that reaches it, until a `skip_while` or a
+  `sync_to` settles past it. A document that lexes without error has no such run, and its end costs
+  it nothing. A document that has one is already invalid, and under a tight ceiling its parse ends
+  in a terminal refusal and not at the end of input. The 0.10.0 entry for `input::TokenBudget` named
+  only a rollback as a cause of a second charge, and held up `N` for a document of `N` items as the
+  calibration the end-of-input settle answers; the type's docs now qualify both. No behaviour
+  changes.
+
 ### Performance
 
 - **A current-era mark is answered without searching the truncation ledger (#374).** The CST
