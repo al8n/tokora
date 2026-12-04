@@ -4167,8 +4167,12 @@ fn a_kind_that_does_not_equal_itself_is_diagnosed_at_the_committed_stream_compar
 static FLIP_INSTANCE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
 /// The instance index the payload flips at, calibrated so that every trait-tier construction and
-/// the straight integration drive fall below it and `peek-heavy` is the first above.
-const FLIP_AT: usize = 6;
+/// the straight integration drive fall below it and `peek-heavy` is the first schedule above. The
+/// trait tier makes seven: two fresh runs, the sticky probe, the span-after-exhaustion probe, the
+/// resume from `0`, the chained rebuild's first link and the end-of-input resume. The straight
+/// drive is the eighth, and the integration tier's limit-trip probe, which reads no payload, the
+/// ninth.
+const FLIP_AT: usize = 8;
 
 /// The lexer's choice, carried in `L::State` so a `with_state` resume — which is every lexer the
 /// input layer builds — inherits the payload of the drive it belongs to rather than re-deciding.
@@ -4274,11 +4278,12 @@ fn a_token_payload_that_moves_between_two_integration_schedules_is_falsified() {
   assert_ne!(low, high, "the value is what moved");
 
   FLIP_INSTANCE.store(0, core::sync::atomic::Ordering::Relaxed);
-  // Every trait-tier check passes: two fresh runs, the resume at every position and the sticky
-  // and span-after-exhaustion probes all fall below the flip. The straight integration drive is
-  // the sixth construction and `peek-heavy` the seventh, so the two committed streams hold
-  // `VTok(0)` and `VTok(1)` at the same kind, the same span and the same length — and the tier
-  // reported them equal until it stopped comparing `(kind, span)`.
+  // Every trait-tier check passes: two fresh runs, the resume at every position, the chained
+  // rebuild, the end-of-input resume and the sticky and span-after-exhaustion probes all fall below
+  // the flip. The straight integration drive is the eighth construction and `peek-heavy` the
+  // tenth, so the two committed streams hold `VTok(0)` and `VTok(1)` at the same kind, the same
+  // span and the same length — and the tier reported them equal until it stopped comparing
+  // `(kind, span)`.
   Harness::<InstanceFlipLexer<'_>>::new("x").run();
 }
 
