@@ -905,7 +905,7 @@ fn a_token_a_refill_finishes_behind_its_resume_offset_is_caught() {
 /// [`CarryLexer`]'s state, which its `into_state` hands back differently from its `state`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct Carried {
-  /// Set by `into_state`, and never by `state`.
+  /// Set by `into_state` right after a token, and never by `state`.
   stale: bool,
   /// Set when a lexer error is lexed in a stale state.
   armed: bool,
@@ -920,11 +920,13 @@ impl crate::state::State for Carried {
 }
 
 /// Review of #395, round 4, finding 2: one item per byte over `a?b`, a token, a lexer error and a
-/// token. `into_state` marks the state stale, an error lexed in a stale state arms it, and a lexer
-/// built from an armed state emits its first token one byte early. The input layer commits a token
-/// with `into_state` and a rejected error with `state().clone()`, so under an emitter that rejects
-/// the error the rebuild after it emits `b` over `1..3`. A chain that clones after the token too
-/// never arms the state, and the same lexer, carrying on after an accepted error, never rebuilds.
+/// token. `into_state` right after a token marks the state stale, an error lexed in a stale state
+/// arms it, and a lexer built from an armed state emits its first token one byte early. The input
+/// layer commits a token with `into_state` and a rejected error with `state().clone()`, so under an
+/// emitter that rejects the error the rebuild after it emits `b` over `1..3`. A chain that clones
+/// after the token as well never arms the state, nor does the chain's first state, which
+/// `into_state` takes from a lexer that has lexed nothing. The same lexer, carrying on after an
+/// accepted error, never rebuilds.
 struct CarryLexer<'a> {
   src: &'a str,
   start: usize,
@@ -932,6 +934,8 @@ struct CarryLexer<'a> {
   carried: Carried,
   /// Read off the state at construction: the first token comes one byte early.
   early: bool,
+  /// Whether the last thing `lex` returned was a token.
+  after_token: bool,
 }
 
 impl<'a> Lexer<'a> for CarryLexer<'a> {
@@ -951,6 +955,7 @@ impl<'a> Lexer<'a> for CarryLexer<'a> {
       pos: 0,
       early: carried.armed,
       carried,
+      after_token: false,
     }
   }
   fn check(&self) -> Result<(), BadByte> {
@@ -964,7 +969,7 @@ impl<'a> Lexer<'a> for CarryLexer<'a> {
   }
   fn into_state(self) -> Carried {
     Carried {
-      stale: true,
+      stale: self.carried.stale || self.after_token,
       ..self.carried
     }
   }
@@ -979,6 +984,7 @@ impl<'a> Lexer<'a> for CarryLexer<'a> {
   }
   fn lex(&mut self) -> Option<Result<ETok, BadByte>> {
     let bytes = self.src.as_bytes();
+    self.after_token = false;
     if self.pos >= bytes.len() {
       self.start = self.pos;
       return None;
@@ -997,6 +1003,7 @@ impl<'a> Lexer<'a> for CarryLexer<'a> {
     } else {
       at
     };
+    self.after_token = true;
     Some(Ok(ETok))
   }
   fn read_frontier(&self) -> crate::ReadFrontier<usize> {
@@ -1101,6 +1108,430 @@ impl<'a> Lexer<'a> for FlakyEofLexer<'a> {
 #[should_panic(expected = "span-survives-exhaustion] resume-from k=")]
 fn a_rebuilt_lexer_whose_span_changes_on_a_second_read_is_caught() {
   Harness::<FlakyEofLexer<'_>>::new("a").run();
+}
+
+/// A span equal to any span of the same width, and ordered by width: an equality a caller may
+/// write, and one that compares less than both offsets.
+#[derive(Debug, Clone, Copy)]
+struct WidthSpan {
+  start: usize,
+  end: usize,
+}
+
+impl WidthSpan {
+  fn width(&self) -> usize {
+    self.end.abs_diff(self.start)
+  }
+}
+
+impl PartialEq for WidthSpan {
+  fn eq(&self, other: &Self) -> bool {
+    self.width() == other.width()
+  }
+}
+
+impl Eq for WidthSpan {}
+
+impl PartialOrd for WidthSpan {
+  fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+    Some(self.cmp(other))
+  }
+}
+
+impl Ord for WidthSpan {
+  fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+    self.width().cmp(&other.width())
+  }
+}
+
+impl core::hash::Hash for WidthSpan {
+  fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+    self.width().hash(state);
+  }
+}
+
+impl crate::Span for WidthSpan {
+  type Offset = usize;
+
+  fn new(start: usize, end: usize) -> Self {
+    Self { start, end }
+  }
+  fn into_range(self) -> core::ops::Range<usize> {
+    self.start..self.end
+  }
+  fn start_ref(&self) -> &usize {
+    &self.start
+  }
+  fn start_mut(&mut self) -> &mut usize {
+    &mut self.start
+  }
+  fn into_start(self) -> usize {
+    self.start
+  }
+  fn end_ref(&self) -> &usize {
+    &self.end
+  }
+  fn end_mut(&mut self) -> &mut usize {
+    &mut self.end
+  }
+  fn into_end(self) -> usize {
+    self.end
+  }
+  fn bump(&mut self, n: &usize) {
+    self.start += *n;
+    self.end += *n;
+  }
+}
+
+/// Review of #395, round 5, finding 1: one-byte lexer errors over `aaa`, under a [`WidthSpan`]. A
+/// lexer built with `with_state` and bumped past `0` reports every item at the offset it was bumped
+/// to, so rebuilt at `1` it reports `1..2` twice. Payloads, slices and widths all agree with the
+/// fresh run, so a resume compared through the span's own equality passed it, and the chained
+/// rebuild, which lexes one item per link, never reaches the second.
+struct StuckLexer<'a> {
+  src: &'a str,
+  start: usize,
+  end: usize,
+  pos: usize,
+  /// The offset a rebuilt lexer was bumped to, where it then reports every item.
+  stuck: Option<usize>,
+  rebuilt: bool,
+  state: (),
+}
+
+impl<'a> Lexer<'a> for StuckLexer<'a> {
+  type State = ();
+  type Source = str;
+  type Token = ETok;
+  type Span = WidthSpan;
+  type Offset = usize;
+
+  fn new(src: &'a str) -> Self {
+    Self {
+      rebuilt: false,
+      ..Self::with_state(src, ())
+    }
+  }
+  fn with_state(src: &'a str, state: ()) -> Self {
+    Self {
+      src,
+      start: 0,
+      end: 0,
+      pos: 0,
+      stuck: None,
+      rebuilt: true,
+      state,
+    }
+  }
+  fn check(&self) -> Result<(), BadByte> {
+    Ok(())
+  }
+  fn state(&self) -> &() {
+    &self.state
+  }
+  fn state_mut(&mut self) -> &mut () {
+    &mut self.state
+  }
+  fn into_state(self) {}
+  fn source(&self) -> &'a str {
+    self.src
+  }
+  fn span(&self) -> WidthSpan {
+    WidthSpan {
+      start: self.start,
+      end: self.end,
+    }
+  }
+  fn slice(&self) -> &'a str {
+    &self.src[self.start..self.end]
+  }
+  fn lex(&mut self) -> Option<Result<ETok, BadByte>> {
+    if self.pos >= self.src.len() {
+      self.start = self.pos;
+      self.end = self.pos;
+      return None;
+    }
+    self.start = self.stuck.unwrap_or(self.pos);
+    self.end = self.start + 1;
+    self.pos += 1;
+    Some(Err(BadByte { reason: "byte" }))
+  }
+  fn read_frontier(&self) -> crate::ReadFrontier<usize> {
+    crate::ReadFrontier::SpanEnd
+  }
+  fn bump(&mut self, n: &usize) {
+    self.pos += *n;
+    self.start = self.pos;
+    self.end = self.pos;
+    if self.rebuilt && *n > 0 {
+      self.stuck = Some(self.pos);
+    }
+  }
+}
+
+#[test]
+#[should_panic(expected = "token-position] resume-from k=1, position 1")]
+fn a_resume_that_repeats_an_item_under_a_width_equal_span_is_caught() {
+  Harness::<StuckLexer<'_>>::new("aaa").run();
+}
+
+/// Review of #395, round 5, finding 2: a per-character lexer whose first `None` leaves its span at
+/// the end of the source and whose every later `None` resets it to `0..0`. Every read after one
+/// `None` agrees, so only a check that polls past the first `None` sees it.
+struct ResettingEofLexer<'a> {
+  src: &'a str,
+  start: usize,
+  end: usize,
+  /// Set by the first `None`.
+  done: bool,
+  state: (),
+}
+
+impl<'a> Lexer<'a> for ResettingEofLexer<'a> {
+  type State = ();
+  type Source = str;
+  type Token = PTok;
+  type Span = SimpleSpan;
+  type Offset = usize;
+
+  fn new(src: &'a str) -> Self {
+    Self::with_state(src, ())
+  }
+  fn with_state(src: &'a str, state: ()) -> Self {
+    Self {
+      src,
+      start: 0,
+      end: 0,
+      done: false,
+      state,
+    }
+  }
+  fn check(&self) -> Result<(), Infallible> {
+    Ok(())
+  }
+  fn state(&self) -> &() {
+    &self.state
+  }
+  fn state_mut(&mut self) -> &mut () {
+    &mut self.state
+  }
+  fn into_state(self) {}
+  fn source(&self) -> &'a str {
+    self.src
+  }
+  fn span(&self) -> SimpleSpan {
+    SimpleSpan::new(self.start, self.end)
+  }
+  fn slice(&self) -> &'a str {
+    &self.src[self.start..self.end]
+  }
+  fn lex(&mut self) -> Option<Result<PTok, Infallible>> {
+    if self.done {
+      // The defect: every `None` after the first forgets where the lexer ended.
+      self.start = 0;
+      self.end = 0;
+      return None;
+    }
+    if self.end >= self.src.len() {
+      self.start = self.end;
+      self.done = true;
+      return None;
+    }
+    self.start = self.end;
+    self.end = boundary_after(self.src, self.start);
+    Some(Ok(PTok))
+  }
+  fn read_frontier(&self) -> crate::ReadFrontier<usize> {
+    crate::ReadFrontier::SpanEnd
+  }
+  fn bump(&mut self, n: &usize) {
+    self.end += *n;
+  }
+}
+
+#[test]
+#[should_panic(expected = "span-survives-exhaustion] sticky probe #0")]
+fn an_end_of_input_span_that_resets_on_a_later_none_is_caught() {
+  Harness::<ResettingEofLexer<'_>>::new("a").run();
+}
+
+/// Review of #395, round 5, finding 3: ASCII letters, one token each, every other character
+/// skipped, and a lexer error for a byte that does not start a character. From the fifth read of
+/// its span after a `None`, the span names the byte before the end the lexer reached, which over
+/// the refill buffer `aé` is inside the `é`. The kit reads that span four times and carries the end
+/// it checked; a leg that read it once more to carry would resume inside the character, and the
+/// lexer would report the byte there.
+///
+/// Its fifth read breaks the contract, which a kit reading four times does not see. What this pins
+/// is the other half: no path takes a position from a read the wrapper did not check.
+struct FifthReadLexer<'a> {
+  src: &'a str,
+  start: usize,
+  end: usize,
+  /// Whether `lex` last returned `None`.
+  ended: bool,
+  /// Reads of `span()` since `lex` last returned `None`.
+  reads: core::cell::Cell<u8>,
+  state: (),
+}
+
+impl<'a> Lexer<'a> for FifthReadLexer<'a> {
+  type State = ();
+  type Source = str;
+  type Token = ETok;
+  type Span = SimpleSpan;
+  type Offset = usize;
+
+  fn new(src: &'a str) -> Self {
+    Self::with_state(src, ())
+  }
+  fn with_state(src: &'a str, state: ()) -> Self {
+    Self {
+      src,
+      start: 0,
+      end: 0,
+      ended: false,
+      reads: core::cell::Cell::new(0),
+      state,
+    }
+  }
+  fn check(&self) -> Result<(), BadByte> {
+    Ok(())
+  }
+  fn state(&self) -> &() {
+    &self.state
+  }
+  fn state_mut(&mut self) -> &mut () {
+    &mut self.state
+  }
+  fn into_state(self) {}
+  fn source(&self) -> &'a str {
+    self.src
+  }
+  fn span(&self) -> SimpleSpan {
+    if self.ended {
+      let reads = self.reads.get().saturating_add(1);
+      self.reads.set(reads);
+      if reads > 4 {
+        let lie = self.end.saturating_sub(1);
+        return SimpleSpan::new(lie, lie);
+      }
+    }
+    SimpleSpan::new(self.start, self.end)
+  }
+  fn slice(&self) -> &'a str {
+    &self.src[self.start..self.end]
+  }
+  fn lex(&mut self) -> Option<Result<ETok, BadByte>> {
+    let bytes = self.src.as_bytes();
+    self.start = self.end;
+    while self.start < bytes.len()
+      && self.src.is_char_boundary(self.start)
+      && !bytes[self.start].is_ascii_lowercase()
+    {
+      self.start = boundary_after(self.src, self.start);
+    }
+    if self.start >= bytes.len() {
+      self.end = self.start;
+      self.ended = true;
+      self.reads.set(0);
+      return None;
+    }
+    self.ended = false;
+    self.end = self.start + 1;
+    if self.src.is_char_boundary(self.start) {
+      Some(Ok(ETok))
+    } else {
+      Some(Err(BadByte {
+        reason: "inside a character",
+      }))
+    }
+  }
+  fn read_frontier(&self) -> crate::ReadFrontier<usize> {
+    crate::ReadFrontier::SpanEnd
+  }
+  fn bump(&mut self, n: &usize) {
+    self.end += *n;
+  }
+}
+
+#[test]
+fn a_refill_leg_carries_the_end_it_checked() {
+  let _ = Harness::<FifthReadLexer<'_>>::new("aéb").run_refill(&OwnedChunks::over(["aéb"]));
+}
+
+/// Review of #395, round 5, finding 4: a per-character lexer whose `slice()` is empty whenever its
+/// buffer is one unit long. Over `ab` that is only the refill buffer `a`, whose one item reaches
+/// the buffer end and is withheld, so no comparison ever reads it: only a check made on every item,
+/// withheld ones included, sees the slice.
+struct ShortSliceLexer<'a> {
+  src: &'a str,
+  start: usize,
+  end: usize,
+  state: (),
+}
+
+impl<'a> Lexer<'a> for ShortSliceLexer<'a> {
+  type State = ();
+  type Source = str;
+  type Token = PTok;
+  type Span = SimpleSpan;
+  type Offset = usize;
+
+  fn new(src: &'a str) -> Self {
+    Self::with_state(src, ())
+  }
+  fn with_state(src: &'a str, state: ()) -> Self {
+    Self {
+      src,
+      start: 0,
+      end: 0,
+      state,
+    }
+  }
+  fn check(&self) -> Result<(), Infallible> {
+    Ok(())
+  }
+  fn state(&self) -> &() {
+    &self.state
+  }
+  fn state_mut(&mut self) -> &mut () {
+    &mut self.state
+  }
+  fn into_state(self) {}
+  fn source(&self) -> &'a str {
+    self.src
+  }
+  fn span(&self) -> SimpleSpan {
+    SimpleSpan::new(self.start, self.end)
+  }
+  fn slice(&self) -> &'a str {
+    if self.src.len() == 1 {
+      &self.src[self.start..self.start]
+    } else {
+      &self.src[self.start..self.end]
+    }
+  }
+  fn lex(&mut self) -> Option<Result<PTok, Infallible>> {
+    self.start = self.end;
+    if self.start >= self.src.len() {
+      return None;
+    }
+    self.end = boundary_after(self.src, self.start);
+    Some(Ok(PTok))
+  }
+  fn read_frontier(&self) -> crate::ReadFrontier<usize> {
+    crate::ReadFrontier::SpanEnd
+  }
+  fn bump(&mut self, n: &usize) {
+    self.end += *n;
+  }
+}
+
+#[test]
+#[should_panic(expected = "span/slice-coherence] refills")]
+fn a_withheld_item_whose_slice_disagrees_is_caught() {
+  let _ = Harness::<ShortSliceLexer<'_>>::new("ab").run_refill(&OwnedChunks::over(["ab"]));
 }
 
 /// [`BaseLexer`]'s state: the offset it was last bumped to.
@@ -1705,8 +2136,10 @@ impl<'a> Lexer<'a> for IgnoreBumpLexer<'a> {
   }
 }
 
+// The item check reports it before the comparison with the suffix does: the first token after the
+// bump to `1` is `a@0..1`, behind the position the lexer started from.
 #[test]
-#[should_panic(expected = "state-resume")]
+#[should_panic(expected = "token-position] resume-from k=1, position 0")]
 fn ignored_bump_breaks_resume() {
   Harness::<IgnoreBumpLexer<'_>>::new("abc").run();
 }
@@ -4270,8 +4703,17 @@ fn a_nan_payload_is_diagnosed_at_the_resume_comparison() {
   // the entry point. A guard that is unreachable through one order of checks is still a guard:
   // reachability is an argument about check ORDER, not a bound.
   let budget = 8 * "n".len() + 64;
-  let reference = super::lex_run::<NanPayloadLexer<'_>>(0, "n", budget, super::Positions::Checked);
-  super::check_resume::<NanPayloadLexer<'_>>(0, "n", &reference, budget);
+  let reference = super::lex_run::<NanPayloadLexer<'_>>(
+    0,
+    super::Subject::<NanPayloadLexer<'_>>::new("n", super::Positions::Checked).fresh(),
+    budget,
+  );
+  super::check_resume::<NanPayloadLexer<'_>>(
+    0,
+    &super::Subject::<NanPayloadLexer<'_>>::new("n", super::Positions::Checked),
+    &reference,
+    budget,
+  );
 }
 
 #[test]
@@ -4481,9 +4923,9 @@ static FLIP_INSTANCE: core::sync::atomic::AtomicUsize = core::sync::atomic::Atom
 
 /// The instance index the payload flips at, calibrated so that every trait-tier construction and
 /// the straight integration drive fall below it and `peek-heavy` is the first schedule above. The
-/// trait tier makes seven: two fresh runs, the sticky probe, the span-after-exhaustion probe, the
-/// resume from `0`, the chained rebuild's first link and the end-of-input resume. The straight
-/// drive is the eighth, and the integration tier's limit-trip probe, which reads no payload, the
+/// trait tier makes six: two fresh runs, the sticky probe, the resume from `0`, the chained
+/// rebuild's first link and the end-of-input resume. The straight drive is the seventh, the
+/// integration tier's limit-trip probe, which reads no payload, the eighth, and `peek-heavy` the
 /// ninth.
 const FLIP_AT: usize = 8;
 
@@ -4592,11 +5034,10 @@ fn a_token_payload_that_moves_between_two_integration_schedules_is_falsified() {
 
   FLIP_INSTANCE.store(0, core::sync::atomic::Ordering::Relaxed);
   // Every trait-tier check passes: two fresh runs, the resume at every position, the chained
-  // rebuild, the end-of-input resume and the sticky and span-after-exhaustion probes all fall below
-  // the flip. The straight integration drive is the eighth construction and `peek-heavy` the
-  // tenth, so the two committed streams hold `VTok(0)` and `VTok(1)` at the same kind, the same
-  // span and the same length — and the tier reported them equal until it stopped comparing
-  // `(kind, span)`.
+  // rebuild, the end-of-input resume and the sticky probe all fall below the flip. The straight
+  // integration drive is the seventh construction and `peek-heavy` the ninth, so the two committed
+  // streams hold `VTok(0)` and `VTok(1)` at the same kind, the same span and the same length — and
+  // the tier reported them equal until it stopped comparing `(kind, span)`.
   Harness::<InstanceFlipLexer<'_>>::new("x").run();
 }
 
@@ -5690,7 +6131,11 @@ fn a_slice_that_will_not_equal_itself_is_refused_and_not_blamed_on_the_lexer() {
   // total-equality exemption would skip.
   let src = LyingSliceSource("ab");
   let msg = panic_message(|| {
-    let _ = super::lex_run::<LyingSliceLexer<'_>>(0, &src, 8 * 2 + 64, super::Positions::Checked);
+    let _ = super::lex_run::<LyingSliceLexer<'_>>(
+      0,
+      super::Subject::<LyingSliceLexer<'_>>::new(&src, super::Positions::Checked).fresh(),
+      8 * 2 + 64,
+    );
   });
   assert!(
     msg
@@ -5909,7 +6354,11 @@ fn a_read_frontier_that_will_not_equal_itself_is_refused_and_not_blamed_on_the_l
   // two readings that are the same reading, rendered identically.
   let src = LyingOffsetSource("ab");
   let msg = panic_message(|| {
-    let _ = super::lex_run::<LyingOffsetLexer<'_>>(0, &src, 8 * 2 + 64, super::Positions::Checked);
+    let _ = super::lex_run::<LyingOffsetLexer<'_>>(
+      0,
+      super::Subject::<LyingOffsetLexer<'_>>::new(&src, super::Positions::Checked).fresh(),
+      8 * 2 + 64,
+    );
   });
   assert!(
     msg.contains(
@@ -5924,10 +6373,16 @@ fn a_read_frontier_that_will_not_equal_itself_is_refused_and_not_blamed_on_the_l
 fn a_span_that_will_not_equal_itself_is_refused_after_exhaustion_too() {
   // Defect: "[input #0 span-survives-exhaustion] span() changed after exhaustion:
   // first read 2..2, probe #0 read 2..2". The clause this enforces is read by a refill driver, so
-  // that red would send a caller looking for a lexer bug that is not there.
+  // that red would send a caller looking for a lexer bug that is not there. The lexer checks its
+  // span at its first `None`, and `check_sticky` is the probe that reaches one without the
+  // read-frontier check `lex_run` refuses this fixture at first.
   let src = LyingOffsetSource("ab");
   let msg = panic_message(|| {
-    super::check_span_after_exhaustion::<LyingOffsetLexer<'_>>(0, &src, 8 * 2 + 64);
+    super::check_sticky::<LyingOffsetLexer<'_>>(
+      0,
+      super::Subject::<LyingOffsetLexer<'_>>::new(&src, super::Positions::Checked).fresh(),
+      8 * 2 + 64,
+    );
   });
   assert!(
     msg.contains(
@@ -6475,6 +6930,43 @@ where
   super::resolve_buffers::<L, &'a OwnedChunks<str>>(0, src, &chunks).0
 }
 
+/// Review of #395, round 5, finding 6: a leg named itself by formatting the whole schedule, once
+/// per item and once at its end, whether or not anything failed. Every cut of a 10,000-unit input
+/// makes a schedule of 10,001 cuts, whose rendering is about 59 KB, so the all-cuts schedule alone
+/// formatted over a gigabyte to report nothing. A leg now names itself only when it reports, and
+/// this schedule costs what its lexing costs.
+#[test]
+#[cfg(feature = "std")]
+#[cfg_attr(miri, ignore)]
+fn an_all_cuts_schedule_over_ten_thousand_units_formats_nothing_on_the_way_to_a_pass() {
+  let text = "a".repeat(10_000);
+  let src: &str = &text;
+  let budget = 8 * src.len() + 64;
+  let reference = super::lex_run::<TileLexer<'_>>(
+    0,
+    super::Subject::<TileLexer<'_>>::new(src, super::Positions::Checked).fresh(),
+    budget,
+  );
+  let buffers = super::resolve_buffers::<TileLexer<'_>, SameAllocation>(0, src, &SameAllocation).0;
+  let schedule: Vec<usize> = (0..=src.len()).collect();
+  let began = std::time::Instant::now();
+  let end = super::refill_schedule::<TileLexer<'_>>(
+    0,
+    src,
+    &reference,
+    &buffers,
+    &schedule,
+    budget,
+    super::Positions::Checked,
+  );
+  let spent = began.elapsed();
+  assert_eq!(end, super::LegEnd::Refillable);
+  assert!(
+    spent < core::time::Duration::from_secs(5),
+    "10,001 legs of at most two one-unit items each took {spent:?}"
+  );
+}
+
 #[test]
 fn the_comment_lexer_that_keeps_the_fact_passes_every_tier() {
   Harness::<KeepsTheFact<'_>>::over(REFILL_CORPUS).run();
@@ -6502,7 +6994,11 @@ fn witness_one_a_guarded_arm_that_fails_on_a_stale_reader() {
   // `Err(MalformedNumber)` where lexing the whole source yields `Number`.
   let src = "x #c\n0b1";
   let budget = 8 * src.len() + 64;
-  let reference = super::lex_run::<LosesTheFact<'_>>(0, src, budget, super::Positions::Checked);
+  let reference = super::lex_run::<LosesTheFact<'_>>(
+    0,
+    super::Subject::<LosesTheFact<'_>>::new(src, super::Positions::Checked).fresh(),
+    budget,
+  );
   let chunks = OwnedChunks::over([src]);
   let buffers = refill_table::<LosesTheFact<'_>>(src, &chunks);
   super::refill_schedule::<LosesTheFact<'_>>(
@@ -6524,7 +7020,11 @@ fn witness_two_an_ident_lexed_out_of_comment_text() {
   // does not.
   let src = "x #cd";
   let budget = 8 * src.len() + 64;
-  let reference = super::lex_run::<LosesTheFact<'_>>(0, src, budget, super::Positions::Checked);
+  let reference = super::lex_run::<LosesTheFact<'_>>(
+    0,
+    super::Subject::<LosesTheFact<'_>>::new(src, super::Positions::Checked).fresh(),
+    budget,
+  );
   let chunks = OwnedChunks::over([src]);
   let buffers = refill_table::<LosesTheFact<'_>>(src, &chunks);
   super::refill_schedule::<LosesTheFact<'_>>(
@@ -6553,7 +7053,11 @@ fn a_refill_that_adds_nothing_is_not_a_verdict() {
   // by nothing, and the pair it carried has to survive being spent on it.
   let src = "x #c\n0b1";
   let budget = 8 * src.len() + 64;
-  let reference = super::lex_run::<KeepsTheFact<'_>>(0, src, budget, super::Positions::Checked);
+  let reference = super::lex_run::<KeepsTheFact<'_>>(
+    0,
+    super::Subject::<KeepsTheFact<'_>>::new(src, super::Positions::Checked).fresh(),
+    budget,
+  );
   let chunks = OwnedChunks::over([src]);
   let buffers = refill_table::<KeepsTheFact<'_>>(src, &chunks);
   super::refill_schedule::<KeepsTheFact<'_>>(
@@ -6746,7 +7250,11 @@ fn a_terminal_error_ends_the_schedule_where_a_plain_one_is_withheld_and_re_drive
   let budget = 8 * src.len() + 64;
   let chunks = OwnedChunks::over([src]);
 
-  let reference = super::lex_run::<TerminalTrip<'_>>(0, src, budget, super::Positions::Checked);
+  let reference = super::lex_run::<TerminalTrip<'_>>(
+    0,
+    super::Subject::<TerminalTrip<'_>>::new(src, super::Positions::Checked).fresh(),
+    budget,
+  );
   let buffers = refill_table::<TerminalTrip<'_>>(src, &chunks);
   assert_eq!(
     super::refill_schedule::<TerminalTrip<'_>>(
@@ -6762,7 +7270,11 @@ fn a_terminal_error_ends_the_schedule_where_a_plain_one_is_withheld_and_re_drive
     "a leg whose error fails `check` ends the document, so the schedule certifies nothing"
   );
 
-  let reference = super::lex_run::<RecoverableTrip<'_>>(0, src, budget, super::Positions::Checked);
+  let reference = super::lex_run::<RecoverableTrip<'_>>(
+    0,
+    super::Subject::<RecoverableTrip<'_>>::new(src, super::Positions::Checked).fresh(),
+    budget,
+  );
   let buffers = refill_table::<RecoverableTrip<'_>>(src, &chunks);
   assert_eq!(
     super::refill_schedule::<RecoverableTrip<'_>>(
@@ -7464,6 +7976,8 @@ struct ModalSource {
   overwrite: Option<&'static str>,
   /// How often the slice has been asked for.
   reads: core::cell::Cell<usize>,
+  /// The bytes the first `Source::slice` call rewrites this source to before it answers, if any.
+  slice_overwrite: core::cell::Cell<Option<&'static str>>,
 }
 
 impl ModalSource {
@@ -7473,7 +7987,17 @@ impl ModalSource {
       keywords,
       overwrite: None,
       reads: core::cell::Cell::new(0),
+      slice_overwrite: core::cell::Cell::new(None),
     }
+  }
+
+  /// The same source, except that the first `Source::slice` call rewrites it to `overwrite` and
+  /// then answers from what it holds now: a buffer that changes after the lexer has read it and
+  /// before the kit checks the item it lexed there.
+  fn rewriting_on_slice(text: &'static str, keywords: bool, overwrite: &'static str) -> Self {
+    let source = Self::new(text, keywords);
+    source.slice_overwrite.set(Some(overwrite));
+    source
   }
 
   /// The same source, except that the second read of its slice hands back what it was holding and
@@ -7527,6 +8051,9 @@ impl crate::Source<usize> for ModalSource {
   where
     R: core::ops::RangeBounds<usize>,
   {
+    if let Some(next) = self.slice_overwrite.take() {
+      self.text.set(next);
+    }
     self.text().get((
       range.start_bound().map(|s| *s),
       range.end_bound().map(|s| *s),
@@ -7807,6 +8334,31 @@ fn a_rewrite_that_diverges_nowhere_is_still_not_a_pass() {
   let driver = RewritesUnderValidation {
     bufs: rewriting_bufs("ab cd", 2, "xb"),
   };
+  let _ = Harness::<ModalLexer<'_>>::new(&src).run_refill(&driver);
+}
+
+#[test]
+#[should_panic(
+  expected = "[input #0 refill-buffer] the RefillDriver returned a buffer for cut \
+                           k=3 whose contents differ from the source"
+)]
+fn a_buffer_rewritten_under_the_lexer_wins_the_diagnosis_over_its_item() {
+  // Review of #395, round 5, finding 5. Cut 3's buffer is `"ab "` while the lexer reads it, and the
+  // kit's own check of the item it lexed there is the first `Source::slice` call, which rewrites
+  // it to `"aé"`: the `0..2` the lexer reported now ends inside the `é`. That is a check of the
+  // lexer's item failing on bytes the lexer never saw, so the buffers are asked first, and the
+  // rewritten one takes the verdict.
+  let src = ModalSource::new("ab cd", false);
+  let bufs = (0.."ab cd".len())
+    .map(|k| {
+      if k == 3 {
+        ModalSource::rewriting_on_slice(&"ab cd"[..k], false, "aé")
+      } else {
+        ModalSource::new(&"ab cd"[..k], false)
+      }
+    })
+    .collect();
+  let driver = RewritesUnderValidation { bufs };
   let _ = Harness::<ModalLexer<'_>>::new(&src).run_refill(&driver);
 }
 

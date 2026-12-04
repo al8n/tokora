@@ -347,10 +347,13 @@ method by name.
   a flag on the next real token. *The span survives exhaustion* now binds a rebuilt lexer as it
   binds a fresh one: its span after `None` ends at or past the offset it started from, and lies
   over a range the source can slice. The conformance kit checks all of it in `Harness::run` and
-  `Harness::run_refill`, tagged `token-position` and `span-survives-exhaustion`: over the whole
-  raw run, at every link of a chained rebuild that resumes from the state and offset the rebuild
-  before it left, as the input layer does under an emitter that rejects lexer errors, and once
-  more from where the run ended. So a lexer that passed there can fail now, a dense one among them:
+  `Harness::run_refill`, tagged `token-position` and `span-survives-exhaustion`, on every lexer
+  those entry points drive: the raw run, every resume, every link of a chained rebuild that resumes
+  from the state and offset the rebuild before it left, as the input layer does under an emitter
+  that rejects lexer errors, every refill leg, and once more from where the run ended. Every item
+  is checked before anything reads it, a withheld refill item included, and the span every later
+  `None` leaves is compared with the first. Spans are compared by their offsets, never by the span
+  type's own equality. So a lexer that passed there can fail now, a dense one among them:
   `run_partial` and the cache kit check no positions. The bundled logos adapter keeps the clause,
   since `logos` never starts an item before the end of the one before it.
 
