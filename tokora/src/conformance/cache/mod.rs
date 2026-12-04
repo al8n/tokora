@@ -485,11 +485,12 @@ where
   ///
   /// But the default was justified by an invariant this kit does **not** enforce. "Monotone
   /// progress and nonempty spans bound a conforming lexer at one item per source unit" is not what
-  /// the lexer contract says: starts must be *non-decreasing*, not strictly increasing, and spans
-  /// must be individually nonempty, not disjoint. Overlapping items and repeated starts are legal,
-  /// so a deterministic, finite, terminating lexer may emit many items per source unit — and one
-  /// that emits more than `8 * units + 64` of them before the tokens the kit asked for was refused
-  /// as nonterminating with no way to say otherwise.
+  /// the lexer contract says: item starts must be *non-decreasing*, not strictly increasing (only a
+  /// token's start must pass the previous token's), and spans must be individually nonempty, not
+  /// disjoint. Lexer errors may repeat a start and items may overlap, so a deterministic, finite,
+  /// terminating lexer may emit many items per source unit — and one that emits more than
+  /// `8 * units + 64` of them before the tokens the kit asked for was refused as nonterminating
+  /// with no way to say otherwise.
   ///
   /// That is a false *failure* rather than a false pass — the guard rejects a legitimate lexer, it
   /// never accepts a spinning one — but a certification that cannot be run is not a safe failure.

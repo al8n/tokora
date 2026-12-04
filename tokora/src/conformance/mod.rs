@@ -2,8 +2,8 @@
 //!
 //! Provides [`Harness`], a builder that drives a lexer against
 //! the [`Lexer`] contract — replay identity, state-resume faithfulness, monotone
-//! progress, sticky exhaustion, span/slice coherence, optional gap-free tiling — and,
-//! through the input machinery, a set of deterministic save/peek/drain/restore
+//! progress, token positions, sticky exhaustion, span/slice coherence, optional gap-free
+//! tiling — and, through the input machinery, a set of deterministic save/peek/drain/restore
 //! schedules. Requires the `conformance` feature, which implies `alloc` — **not** `std`: the kit
 //! allocates but needs no operating system, and it builds on a no-std target. Reading it as
 //! `std` is how `core`-only items get imported through the crate's `extern crate alloc as std`
@@ -56,6 +56,10 @@
 //!    on every call within an item's window, and asking does not move the lexer. The *value* it
 //!    reports is checked by the partial tier below, not here; this checks only that it is a read
 //!    rather than a scan.
+//! 8. **Token positions** — no two tokens stand at one position: each token starts after the
+//!    previous token's start and ends after its end. A lexer error is not bound by it, so an error
+//!    may repeat a span or share a token's. See the [`Lexer`] contract for why the input layer
+//!    needs it.
 //!
 //! **Integration tier** — driving an `Input` session through the machinery itself over
 //! a fixed set of named, deterministic save/peek/drain/restore schedules
@@ -874,7 +878,8 @@ where
       let budget = self.budget(src);
 
       // Trait tier: capture a reference run (this enforces monotone progress, nonempty
-      // spans, span/slice coherence, in-bounds spans, and the anti-hang budget inline).
+      // spans, token positions, span/slice coherence, in-bounds spans, and the anti-hang
+      // budget inline).
       let reference = lex_run::<L>(idx, src, budget);
 
       // 1. Replay identity: a second fresh run must match the reference exactly.
@@ -3643,8 +3648,8 @@ where
 }
 
 /// Runs `L::new(src)` to exhaustion, enforcing the always-on trait-tier invariants
-/// inline (monotone progress, nonempty + in-bounds spans, span/slice coherence, the
-/// anti-hang budget) and returning the captured items.
+/// inline (monotone progress, nonempty + in-bounds spans, token positions, span/slice
+/// coherence, the anti-hang budget) and returning the captured items.
 fn lex_run<'inp, L>(idx: usize, src: &'inp L::Source, budget: usize) -> Vec<Item<'inp, L>>
 where
   L: Lexer<'inp>,
@@ -3653,6 +3658,8 @@ where
   let mut lexer = L::new(src);
   let mut out: Vec<Item<'inp, L>> = Vec::new();
   let mut prev_start: Option<L::Offset> = None;
+  // The start and end of the newest token so far. A lexer error neither reads nor moves it.
+  let mut prev_token: Option<(L::Offset, L::Offset)> = None;
 
   loop {
     if out.len() > budget {
@@ -3684,6 +3691,20 @@ where
       );
     }
     prev_start = Some(start.clone());
+
+    // 8. No two tokens stand at one position: each token starts after the previous token's start
+    // and ends after its end. Asked after the monotone checks, so a zero-width or backward span is
+    // reported as what it is.
+    if res.is_ok() {
+      if let Some((ps, pe)) = &prev_token
+        && (start <= *ps || end <= *pe)
+      {
+        panic!(
+          "tokora conformance [input #{idx} token-position] position {pos}: token span {span:?} stands at the position of the token before it, which spans {ps:?}..{pe:?}; each token must start after the previous token's start and end after its end, because the input layer tells tokens apart by their start and by their end"
+        );
+      }
+      prev_token = Some((start.clone(), end.clone()));
+    }
 
     // 5. Spans within source bounds.
     if end > src_len {

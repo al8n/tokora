@@ -470,6 +470,42 @@ where
 /// (`lex_within_boundary`); release builds omit it. [`lex`](Lexer::lex) restates this
 /// clause on the method itself.
 ///
+/// ## No two tokens stand at one position
+///
+/// Over a run, each **token** starts after the start of the token before it and ends after that
+/// token's end. No two tokens share a start or an end, and so no two share a span.
+///
+/// The input layer identifies a token by where it stands, and it reads that place at both ends of
+/// the span. A [`restore`](crate::InputRef::restore) recognizes the token at the front of the
+/// cache by its **start**, which is the cursor the checkpoint saved. Apart from the end of input, a
+/// lexer is resumed at a token's **end**, the last one consumed or the newest one cached, with the
+/// state that token left. [`scanner_outcome`](crate::InputRef::scanner_outcome)'s stall verdict
+/// compares the committed end, and a partial input's withheld-verdict memo keys on the end a
+/// resumed lexer started from, so both take an unmoved end for an unmoved
+/// [`State`](Lexer::State). Two tokens at one position are one token to all of them: a restore can
+/// give back the wrong token, a retry loop can be told it stalled, and a partial input can report
+/// [`Incomplete`](crate::error::Incomplete) early.
+///
+/// The clause binds tokens only. A lexer [`Error`](Lexed::Error) may repeat a span, overlap a
+/// token, or share a token's span: errors are never cached, no resume starts from one, and the
+/// input layer reports each refused region once. Zero-width items are already excluded by
+/// *Monotone progress* above, and giving a token its neighbour's span to escape that rule breaks
+/// this one instead.
+///
+/// A language that needs zero-width tokens keeps the clause in one of two standard ways, and the
+/// lexer [`State`](Lexer::State) can hold what either needs, such as a pending count:
+///
+/// - **one item that carries a count**, instead of several items at one position: Python closing
+///   three blocks emits one `Dedent(3)` over the line break that decided it, and the parser closes
+///   that many;
+/// - **no virtual item at all**: flag the next real token instead, with "a line break came before
+///   this token" for automatic semicolon insertion, or with the column of a line's first token for
+///   Haskell-style layout, and let the parser decide.
+///
+/// Breaking the clause is a logic error, never undefined behaviour or memory-unsafe: see
+/// [*Violation posture*](#violation-posture). The `conformance` kit checks it, tagged
+/// `token-position`.
+///
 /// ## Exhaustion is sticky
 ///
 /// Once [`lex`](Lexer::lex) returns `None`, every subsequent [`lex`](Lexer::lex) on
@@ -687,7 +723,8 @@ pub trait Lexer<'inp>: 'inp {
   ///
   /// Returns `None` at end of input; once it returns `None` it must keep returning
   /// `None` (exhaustion is sticky). Every produced token and error must have a nonempty
-  /// span. See the [trait contract](Self#the-lexer-contract) for both clauses.
+  /// span, and each token must start after the previous token's start and end after its
+  /// end. See the [trait contract](Self#the-lexer-contract) for these clauses.
   fn lex(&mut self) -> Option<Result<Self::Token, <Self::Token as Token<'inp>>::Error>>;
 
   /// How far this lexer probed the input while deciding the item [`span`](Self::span) describes.

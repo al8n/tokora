@@ -296,6 +296,98 @@ fn zero_width_span_is_caught() {
   Harness::<ZeroWidthLexer<'_>>::new("abc").run();
 }
 
+/// Two items over the source's first unit, then end of input: the lexer of #391, which yields `A`
+/// and then `B` over one span and keeps the count in `State`, so a rebuilt lexer resumes
+/// faithfully.
+///
+/// With `ERROR_FIRST` false both items are tokens, which breaks the contract's *No two tokens stand
+/// at one position*. A restore tells the cache front by its start, so after a branch consumed the
+/// first token out of the cache it kept the second in its place, and the read after the restore
+/// served `B` where `A` was owed. With `ERROR_FIRST` true the first item is a lexer error, which
+/// the clause does not bind, and the lexer conforms.
+struct SameSpanLexer<'a, const ERROR_FIRST: bool> {
+  src: &'a str,
+  /// Items emitted so far, in the state for `RepeatErrLexer`'s reason.
+  emitted: Emitted,
+}
+
+impl<const ERROR_FIRST: bool> SameSpanLexer<'_, ERROR_FIRST> {
+  /// The one span both items report: the source's first unit, or the empty source's `0..0`.
+  fn only_span(&self) -> SimpleSpan {
+    SimpleSpan::new(0, boundary_after(self.src, 0))
+  }
+}
+
+impl<'a, const ERROR_FIRST: bool> Lexer<'a> for SameSpanLexer<'a, ERROR_FIRST> {
+  type State = Emitted;
+  type Source = str;
+  type Token = ETok;
+  type Span = SimpleSpan;
+  type Offset = usize;
+
+  fn new(src: &'a str) -> Self {
+    Self::with_state(src, Emitted(0))
+  }
+  fn with_state(src: &'a str, state: Emitted) -> Self {
+    Self {
+      src,
+      emitted: state,
+    }
+  }
+  fn check(&self) -> Result<(), BadByte> {
+    Ok(())
+  }
+  fn state(&self) -> &Emitted {
+    &self.emitted
+  }
+  fn state_mut(&mut self) -> &mut Emitted {
+    &mut self.emitted
+  }
+  fn into_state(self) -> Emitted {
+    self.emitted
+  }
+  fn source(&self) -> &'a str {
+    self.src
+  }
+  fn span(&self) -> SimpleSpan {
+    self.only_span()
+  }
+  fn slice(&self) -> &'a str {
+    &self.src[..self.only_span().end]
+  }
+  fn lex(&mut self) -> Option<Result<ETok, BadByte>> {
+    if self.src.is_empty() || self.emitted.0 >= 2 {
+      return None;
+    }
+    self.emitted.0 += 1;
+    if ERROR_FIRST && self.emitted.0 == 1 {
+      return Some(Err(BadByte { reason: "first" }));
+    }
+    Some(Ok(ETok))
+  }
+  fn read_frontier(&self) -> crate::ReadFrontier<usize> {
+    crate::ReadFrontier::SpanEnd
+  }
+  // Which item comes next is the state's alone, as in `RepeatErrLexer`, so the position a rebuilt
+  // lexer is bumped to changes nothing.
+  fn bump(&mut self, _n: &usize) {}
+}
+
+/// #391's two tokens over one span are refused by the trait tier, before any tier drives an input
+/// over them. What a restore then serves is unspecified, so this is the test the lexer gets.
+#[test]
+#[should_panic(expected = "token-position")]
+fn two_tokens_over_one_span_are_caught() {
+  Harness::<SameSpanLexer<'_, false>>::new("a").run();
+}
+
+/// A lexer error is not bound by the clause: an error and then a token over one span conform, on
+/// every tier `run` drives.
+#[test]
+fn an_error_and_a_token_over_one_span_conform() {
+  Harness::<SameSpanLexer<'_, true>>::new("a").run();
+}
+
 /// A per-character lexer whose `slice()` always disagrees with `span()`.
 struct BadSliceLexer<'a> {
   src: &'a str,

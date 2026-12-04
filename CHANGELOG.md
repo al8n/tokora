@@ -320,6 +320,22 @@ method by name.
   they are recorded because `cargo semver-checks` reports both changes, as `enum_variant_added` and
   `enum_no_repr_variant_discriminant_changed`.
 
+- **The `Lexer` contract gains a clause: no two tokens stand at one position (#392).** Over a run,
+  each token starts after the start of the token before it and ends after that token's end. The
+  input layer identifies a token by where it stands: a restore recognizes the cache front by its
+  start, and `InputRef::scanner_outcome`'s stall verdict and a partial input's withheld-verdict
+  memo take an unmoved end for an unmoved lexer state. A lexer that yielded two tokens over one
+  span, told apart only by its state, was conforming, and a restore after a peek over both gave
+  back the second token in place of the first, which the abandoned branch had consumed (#391).
+  Such a lexer is now outside the contract, under the usual violation posture: nothing is
+  undefined or memory-unsafe, but a restore may serve the wrong token, a retry loop may be told it
+  stalled, and a partial input may report `Incomplete` early. A lexer error is not bound by the
+  clause and may repeat a span or share a token's. The clause's docs give the two standard ways a
+  language that needs zero-width tokens keeps it: one item that carries a count, or a flag on the
+  next real token. The conformance kit checks it in `Harness::run` and `Harness::run_refill`,
+  tagged `token-position`, so a lexer that passed there can fail now. The bundled logos adapter
+  keeps the clause: `logos` never starts an item before the end of the one before it.
+
 <a id="unreleased-added"></a>
 
 ### Added
