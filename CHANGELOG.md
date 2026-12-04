@@ -339,15 +339,21 @@ method by name.
   a position could likewise hide a token from a replay, lose a diagnostic for good, give a retry
   loop a false stall, turn a met budget into a clean end of input, or make `span_since` panic. All
   of these are now outside the contract. The violation posture says what is left: nothing is
-  undefined or memory-unsafe, a span built between two positions the lexer put out of order is the
-  one panic, and termination needs a finite token budget when a lexer can keep yielding an item that
-  does not advance. Several diagnostics about one place are one error. The clause's docs give the
-  two standard ways a language that needs zero-width tokens keeps it: one item that carries a
-  count, or a flag on the next real token. The conformance kit checks it in `Harness::run` and
-  `Harness::run_refill`, tagged `token-position`, over the whole raw run and once more from where
-  the run ended, so a lexer that passed there can fail now, a dense one among them: `run_partial`
-  and the cache kit check no positions. The bundled logos adapter keeps the clause, since `logos`
-  never starts an item before the end of the one before it.
+  undefined or memory-unsafe; the panics are a span the lexer put out of order or outside what the
+  source can slice, and, in debug builds, the recursive Pratt driver's progress guards; and
+  termination needs a finite token budget when a lexer can keep yielding an item that does not
+  advance. Several diagnostics about one place are one error. The clause's docs give the two
+  standard ways a language that needs zero-width tokens keeps it: one item that carries a count, or
+  a flag on the next real token. *The span survives exhaustion* now binds a rebuilt lexer as it
+  binds a fresh one: its span after `None` ends at or past the offset it started from, and lies
+  over a range the source can slice. The conformance kit checks all of it in `Harness::run` and
+  `Harness::run_refill`, tagged `token-position` and `span-survives-exhaustion`: over the whole
+  raw run, at every link of a chained rebuild that resumes from the state and offset the rebuild
+  before it left, as the input layer does under an emitter that rejects lexer errors, and once
+  more from where the run ended. So a lexer that passed there can fail now, a dense one among them:
+  `run_partial` and the cache kit check no positions. The bundled logos adapter keeps the clause,
+  since `logos` never starts an item before the end of the one before it.
+
 <a id="unreleased-added"></a>
 
 ### Added

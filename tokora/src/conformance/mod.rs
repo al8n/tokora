@@ -36,17 +36,22 @@
 //!    [`State`](crate::state::State) there and resuming with
 //!    `L::with_state(src, saved)` + [`bump`](crate::Lexer::bump) to `k`'s offset
 //!    reproduces the original suffix from `k`. This is the prefix-replay assumption
-//!    verbatim (position is threaded via `bump`, not encoded in `State`).
+//!    verbatim (position is threaded via `bump`, not encoded in `State`). It is checked
+//!    **chained** too: a lexer rebuilt after every item, errors included, from the state and
+//!    offset the rebuild before it left, as the input layer rebuilds under an emitter that
+//!    rejects lexer errors, must reproduce the run one item per rebuild.
 //! 3. **Monotone progress** — span starts are non-decreasing, every item's span is
 //!    nonempty (`start < end`), and the run terminates within a generous multiple of
 //!    the source length (an anti-hang guard so the kit itself never spins).
 //! 4. **Sticky exhaustion** — after [`lex`](crate::Lexer::lex) returns `None`, further
 //!    calls keep returning `None`; and the **span survives that exhaustion** —
 //!    [`span`](crate::Lexer::span) keeps answering, well-formed, with the lexer's final
-//!    position (at least the last item's end, at most the source length) and answers the same
-//!    on every later call. The input layer reads that value at two sites, so an unspecified one
-//!    is not academic: a `to`-shaped scan commits there at end of input, and the partial-input
-//!    frontier reports `Incomplete(offset)` from it — the offset a refill driver resumes at.
+//!    position (at least the last item's end, or the offset a rebuilt lexer started from, and at
+//!    most the source length), over a range the source can slice, and answers the same on every
+//!    later call. That is checked for the fresh run and for every rebuilt lexer. The input layer
+//!    reads that value at two sites, so an unspecified one is not academic: a `to`-shaped scan
+//!    commits there at end of input, and the partial-input frontier reports `Incomplete(offset)`
+//!    from it — the offset a refill driver resumes at.
 //! 5. **Span / slice coherence** — every item's [`slice`](crate::Lexer::slice) equals
 //!    the source over its [`span`](crate::Lexer::span), and spans lie within bounds.
 //! 6. **Gap-free tiling** (optional, [`lossless`](crate::conformance::Harness::lossless)) — consecutive
@@ -59,10 +64,12 @@
 //! 8. **Item positions** — no two items stand at one position: every item, a lexer error
 //!    included, starts at or after the end of the item before it, or the position the lexer
 //!    started from, and ends after it. So token starts strictly increase, and an item that ends at
-//!    the end of the source is the last. Checked over the whole fresh run, and once more where it
-//!    ended: a lexer resumed with the state and offset the run ended at must produce nothing.
-//!    Tagged `token-position`. See the [`Lexer`] contract for the offsets the input layer takes
-//!    for places in the stream.
+//!    the end of the source is the last. Checked over the whole fresh run, at every link of the
+//!    chained rebuild, and once more where the run ended: a lexer resumed with the state and offset
+//!    the run ended at must produce nothing.
+//!    [`run_refill`](crate::conformance::Harness::run_refill) makes that last check too. Tagged
+//!    `token-position`. See the [`Lexer`] contract for the offsets the input layer takes for
+//!    places in the stream.
 //!
 //! **Integration tier** — driving an `Input` session through the machinery itself over
 //! a fixed set of named, deterministic save/peek/drain/restore schedules
@@ -912,6 +919,9 @@ where
       // 2. State-resume faithfulness (every position k).
       check_resume::<L>(idx, src, &reference, budget);
 
+      // 2 and 8, chained: every rebuild from the state and offset the rebuild before it left.
+      check_chained_resume::<L>(idx, src, &reference, self.positions);
+
       // 2 and 8. The one resume point the reference run does not pass through: where it met the
       // end of input.
       check_resume_at_exhaustion::<L>(idx, src, budget, self.positions);
@@ -1275,6 +1285,9 @@ where
       // point without having passed `run` still meets the always-on trait-tier invariants
       // `lex_run` enforces inline, instead of having its refill verdict decided by a broken span.
       let reference = lex_run::<L>(idx, src, budget, self.positions);
+      // The resume `run` checks at the end of input, which no refill schedule passes through:
+      // every leg is driven from the state a cut left, never from the one the run ended in.
+      check_resume_at_exhaustion::<L>(idx, src, budget, self.positions);
       coverage
         .per_input
         .push(check_refill::<L, D>(idx, src, &reference, budget, &driver));
@@ -3757,8 +3770,13 @@ where
         "tokora conformance [input #{idx} span/slice-coherence] position {pos}: span {span:?} ends past the source length {src_len:?}"
       );
     }
-    // Read only now, when the span lies inside the source, so a lexer's `slice` is never asked for
-    // bytes past it.
+    // 5. The source can slice the span. Asked before the lexer's own `slice` is, so a lexer is
+    // never asked for a range the source refuses.
+    let Some(from_source) = src.slice(start.clone()..end.clone()) else {
+      panic!(
+        "tokora conformance [input #{idx} span/slice-coherence] position {pos}: span {span:?} does not address a valid source slice"
+      );
+    };
     let slice = lexer.slice();
     let state = lexer.state().clone();
     // 5. slice() equals the source content at span().
@@ -3767,27 +3785,20 @@ where
     // `Slice` bound is `Eq`, but `Eq` is a marker and nothing checks its promise, so a caller
     // whose slice comparison answers `false` to everything — itself included — got a red naming
     // their lexer for a fact about their own `PartialEq`. Same population, same refusal.
-    match src.slice(start.clone()..end.clone()) {
-      Some(from_source) => {
-        if let Comparison::Differs(decided) = compare_by(Decided::SLICE, &from_source, &slice) {
-          let at = format!("position {pos}");
-          refuse_component(
-            idx,
-            "span/slice-coherence",
-            &at,
-            "reading",
-            &decided,
-            &format!("{from_source:?}"),
-            &format!("{slice:?}"),
-          );
-          panic!(
-            "tokora conformance [input #{idx} span/slice-coherence] position {pos}: slice() disagrees with the source at span {span:?}: source {from_source:?}, slice() {slice:?}"
-          );
-        }
-      }
-      None => panic!(
-        "tokora conformance [input #{idx} span/slice-coherence] position {pos}: span {span:?} does not address a valid source slice"
-      ),
+    if let Comparison::Differs(decided) = compare_by(Decided::SLICE, &from_source, &slice) {
+      let at = format!("position {pos}");
+      refuse_component(
+        idx,
+        "span/slice-coherence",
+        &at,
+        "reading",
+        &decided,
+        &format!("{from_source:?}"),
+        &format!("{slice:?}"),
+      );
+      panic!(
+        "tokora conformance [input #{idx} span/slice-coherence] position {pos}: slice() disagrees with the source at span {span:?}: source {from_source:?}, slice() {slice:?}"
+      );
     }
 
     // 7. The read frontier is a pure read of recorded fact: repeated calls agree, and asking does
@@ -3953,6 +3964,11 @@ where
       "tokora conformance [input #{idx} span-survives-exhaustion] after exhaustion span() ends at {end:?}, past the source length {src_len:?}. The final position is bounded by the source; an over-reporting span hands a refill driver an offset past its own buffer."
     );
   }
+  if src.slice(start.clone()..end.clone()).is_none() {
+    panic!(
+      "tokora conformance [input #{idx} span-survives-exhaustion] after exhaustion span() is {span:?}, a range the source cannot slice. A scan that meets the end of input commits it, and InputRef::slice() slices what was committed."
+    );
+  }
   for probe in 0..3 {
     let again = lexer.span();
     if let Comparison::Differs(decided) = compare_by(Decided::SPAN, &span, &again) {
@@ -4001,6 +4017,7 @@ fn check_resume_at_exhaustion<'inp, L>(
   let mut resumed = L::with_state(src, lexer.into_state());
   resumed.bump(&at);
   let Some(res) = resumed.lex() else {
+    check_terminal_span::<L>(idx, src, &resumed.span(), &at, "resume at the end of input");
     return;
   };
   let what = if res.is_ok() { "token" } else { "lexer error" };
@@ -4102,7 +4119,123 @@ fn check_resume<'inp, L>(
         suffix.len()
       ),
     }
+
+    // 4, for the rebuilt lexer: the span it reports once it returned `None`.
+    let c = observed.last().map_or(offset, |item| item.end.clone());
+    check_terminal_span::<L>(idx, src, &resumed.span(), &c, &format!("resume-from k={k}"));
   }
+}
+
+/// Check 4 for a rebuilt lexer: the span it reports once `lex` returned `None` is well-formed,
+/// ends at or past `c`, and lies over a range of the source the source can slice. `c` is the end of
+/// the last item the lexer produced, or, when it produced none, the offset it was bumped to.
+///
+/// A scan that meets the end of input commits that span, and the committed end is where the next
+/// read resumes. An end behind `c` hands back what was already consumed: a lexer rebuilt at the
+/// end of the source that reports its default `0..0` makes the next consume return the last token
+/// again.
+fn check_terminal_span<'inp, L>(
+  idx: usize,
+  src: &'inp L::Source,
+  span: &L::Span,
+  c: &L::Offset,
+  at: &str,
+) where
+  L: Lexer<'inp>,
+{
+  let start = span.start_ref();
+  let end = span.end_ref();
+  if end < start {
+    panic!(
+      "tokora conformance [input #{idx} span-survives-exhaustion] {at}: after exhaustion span() is malformed: {span:?} has start > end"
+    );
+  }
+  if end < c {
+    panic!(
+      "tokora conformance [input #{idx} span-survives-exhaustion] {at}: after exhaustion span() ends at {end:?}, before {c:?}, the end of the last item the lexer produced or the offset it resumed from. A scan that meets the end of input commits this end, and the next read resumes there."
+    );
+  }
+  let src_len = src.len();
+  if *end > src_len {
+    panic!(
+      "tokora conformance [input #{idx} span-survives-exhaustion] {at}: after exhaustion span() ends at {end:?}, past the source length {src_len:?}"
+    );
+  }
+  if src.slice(start.clone()..end.clone()).is_none() {
+    panic!(
+      "tokora conformance [input #{idx} span-survives-exhaustion] {at}: after exhaustion span() is {span:?}, a range the source cannot slice"
+    );
+  }
+}
+
+/// Check 2, chained, with check 8 at every link: the input layer rebuilds a lexer after every item
+/// it commits, and under an emitter that rejects lexer errors after every error too, each time from
+/// the state and offset the rebuild before it left. Check 2 resumes from states the fresh run
+/// captured, so a lexer that goes wrong only from a state a rebuild produced passes it.
+///
+/// Every link here is a fresh lexer, built from the state the previous link left and bumped to the
+/// end of its item, that lexes one item. Its span is checked against the offset it resumed from
+/// before anything compares it, and the chain is then compared with the fresh run. The last link
+/// lexes nothing, and its span after `None` is checked as check 4 checks the fresh run's. One
+/// link per item, plus that one: linear in the run.
+fn check_chained_resume<'inp, L>(
+  idx: usize,
+  src: &'inp L::Source,
+  reference: &[Item<'inp, L>],
+  positions: Positions,
+) where
+  L: Lexer<'inp>,
+  L::Token: PartialEq,
+  <L::Token as Token<'inp>>::Error: PartialEq,
+{
+  let src_len = src.len();
+  let mut state = L::new(src).into_state();
+  let mut at = L::Offset::default();
+  let mut chained: Vec<Item<'inp, L>> = Vec::new();
+  loop {
+    let link = chained.len();
+    let mut lexer = L::with_state(src, state);
+    lexer.bump(&at);
+    let Some(res) = lexer.lex() else {
+      check_terminal_span::<L>(
+        idx,
+        src,
+        &lexer.span(),
+        &at,
+        &format!("chained resume, link {link}"),
+      );
+      break;
+    };
+    let what = if res.is_ok() { "token" } else { "lexer error" };
+    let span = lexer.span();
+    let start = span.start_ref().clone();
+    let end = span.end_ref().clone();
+    if positions == Positions::Checked && (start < at || end <= at) {
+      panic!(
+        "tokora conformance [input #{idx} token-position] chained resume, link {link}: a lexer rebuilt at {at:?} from the state the link before it left produced a {what} over {span:?}, which does not lie past the offset it resumed from"
+      );
+    }
+    if end > src_len || src.slice(start..end.clone()).is_none() {
+      panic!(
+        "tokora conformance [input #{idx} span/slice-coherence] chained resume, link {link}: span {span:?} does not address a valid source slice"
+      );
+    }
+    let slice = lexer.slice();
+    state = lexer.state().clone();
+    chained.push(Item {
+      item: res,
+      span,
+      slice,
+      end: end.clone(),
+      state: state.clone(),
+    });
+    at = end;
+    // One link past the run is enough to report the difference in count.
+    if chained.len() > reference.len() {
+      break;
+    }
+  }
+  assert_run_eq::<L>(idx, "chained-resume", reference, &chained);
 }
 
 /// The refill tier for one source: resolve the driver's buffers, derive the cut schedules over the

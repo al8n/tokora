@@ -498,7 +498,8 @@ where
 /// - **a token's start**: a [`restore`](crate::InputRef::restore) recognizes the token at the
 ///   front of the cache by its start, which is the cursor the checkpoint saved, and a span from a
 ///   saved cursor to the cursor now, as [`span_since`](crate::InputRef::span_since) builds, needs
-///   the cursor never to move back;
+///   the cursor never to move back. Items keep the cursor moving forward; a failed scan that
+///   discards a cached front can still move it back, which is tokora#397;
 /// - **an item's end**, with the state the lexer left there. The committed position is one, and
 ///   [`scanner_outcome`](crate::InputRef::scanner_outcome)'s stall verdict compares it. Each
 ///   lexing step starts at the end of the item lexed before it, where a partial input's
@@ -548,9 +549,13 @@ where
 ///
 /// After [`lex`](Lexer::lex) first returns `None`, [`span`](Lexer::span) must keep returning a
 /// **well-formed** span (`start <= end`) whose `end` is the lexer's final position in the
-/// source: at least the end of the last yielded item, at most the source length. Bytes the
-/// lexer consumed and skipped after the last item — trailing trivia — are included, which is
-/// exactly what makes the value useful. Repeated calls must agree.
+/// source: at least the end of the last item it yielded, or, if it yielded none, the position it
+/// started from (the offset it was [`bump`](Lexer::bump)ed to), and at most the source length.
+/// The span is a range the source can slice. Bytes the lexer consumed and skipped after the last
+/// item — trailing trivia — are included, which is exactly what makes the value useful. Repeated
+/// calls must agree. This holds for a lexer rebuilt with [`with_state`](Lexer::with_state) as for
+/// one built with [`new`](Lexer::new): a lexer rebuilt at the end of the source that reports its
+/// default `0..0` hands a scan that commits there a position behind what was consumed.
 ///
 /// The input layer reads this at two sites, so an unspecified value is not academic: a
 /// `to`-shaped scan commits at `span().end` when it reaches end of input, and the partial-input
@@ -675,12 +680,19 @@ where
 /// these:
 ///
 /// - no leak;
-/// - no panic originating in this crate, except from a span it builds between two
-///   positions the lexer put out of order, on which `Span::new` panics. A span outside the
-///   source is one (*Span / slice coherence*). A cursor a broken *No two items stand at
-///   one position* moved back is another: [`span_since`](crate::InputRef::span_since) and
+/// - no panic originating in this crate, except from a span the lexer put out of order or
+///   outside what the source can slice. `Span::new` panics on an end before its start:
+///   [`span_since`](crate::InputRef::span_since) and
 ///   [`spanning`](crate::InputRef::spanning) build a span from the cursor they were handed
-///   to the cursor now;
+///   to the cursor now, which a broken *No two items stand at one position* can move back.
+///   [`InputRef::slice`](crate::InputRef::slice) expects the source to slice the committed
+///   span, which a broken *Span / slice coherence* or *The span survives exhaustion* can
+///   leave it unable to;
+/// - the recursive Pratt driver's progress guards read the committed end before and after
+///   each prefix report, infix or postfix report, adjacent operand and fold, and take an
+///   unmoved end for a step that consumed nothing. Under a lexer that breaks *No two items
+///   stand at one position*, consuming a token can leave the end where it was: debug builds
+///   then panic in the guard's assertion, and release builds return a terminal error;
 /// - termination, as far as a finite [`TokenBudget`](crate::input::TokenBudget) on the
 ///   input takes it. A lexer that keeps yielding an item that does not advance — the
 ///   same error over the same span, say — keeps a scan that accepts the item lexing for

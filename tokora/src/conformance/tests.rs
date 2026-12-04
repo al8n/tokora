@@ -421,8 +421,8 @@ fn two_tokens_over_one_span_are_caught() {
 }
 
 /// Review of #395, round 2, finding 1: `A@0..2` and then `B@1..3`. After `A` is consumed with
-/// nothing cached, `spanning` holds the cursor `2`; a peek of `B` inside its closure moves the cursor
-/// to `1`, and the span from `2` to `1` panics in `Span::new`.
+/// nothing cached, `spanning` holds the cursor `2`; a peek of `B` inside its closure moves the
+/// cursor to `1`, and the span from `2` to `1` panics in `Span::new`.
 #[test]
 #[should_panic(expected = "token-position")]
 fn a_token_overlapping_the_token_before_it_is_caught() {
@@ -601,6 +601,284 @@ impl<'a> Lexer<'a> for PendingLexer<'a> {
 #[should_panic(expected = "token-position")]
 fn an_item_behind_a_resume_after_a_mode_change_is_caught() {
   Harness::<PendingLexer<'_>>::new("a ").run();
+}
+
+/// Review of #395, round 3, finding 5, the one-byte duplicate: on `"a"` the end of input arms a
+/// second `A@0..1`, which only a lexer rebuilt from the state the run ended in yields. `run`
+/// catches it at the end-of-input resume.
+#[test]
+#[should_panic(expected = "token-position")]
+fn a_duplicate_armed_at_the_end_of_input_is_caught_by_run() {
+  Harness::<PendingLexer<'_>>::new("a").run();
+}
+
+/// The same lexer through `run_refill` alone. No refill leg is driven from the state the run ended
+/// in, so the tier checks that resume as `run` does.
+#[test]
+#[should_panic(expected = "token-position")]
+fn a_duplicate_armed_at_the_end_of_input_is_caught_by_run_refill() {
+  let _ = Harness::<PendingLexer<'_>>::new("a").run_refill(&OwnedChunks::over(["a"]));
+}
+
+/// Review of #395, round 3, finding 3: once exhausted, a lexer that reports the span it produced
+/// last, or its default `0..0` when it produced none. A fresh run on `"a"` ends at `1`, but a
+/// lexer rebuilt at `1` produces nothing and reports `0..0`. After `next()` consumes `a`, a
+/// committing `skip_while` or `sync_to` would install that `0`, and the next consume would hand
+/// `a` back.
+struct StaleEofLexer<'a> {
+  src: &'a str,
+  pos: usize,
+  last: Option<SimpleSpan>,
+  state: (),
+}
+
+impl<'a> Lexer<'a> for StaleEofLexer<'a> {
+  type State = ();
+  type Source = str;
+  type Token = PTok;
+  type Span = SimpleSpan;
+  type Offset = usize;
+
+  fn new(src: &'a str) -> Self {
+    Self::with_state(src, ())
+  }
+  fn with_state(src: &'a str, state: ()) -> Self {
+    Self {
+      src,
+      pos: 0,
+      last: None,
+      state,
+    }
+  }
+  fn check(&self) -> Result<(), Infallible> {
+    Ok(())
+  }
+  fn state(&self) -> &() {
+    &self.state
+  }
+  fn state_mut(&mut self) -> &mut () {
+    &mut self.state
+  }
+  fn into_state(self) {}
+  fn source(&self) -> &'a str {
+    self.src
+  }
+  fn span(&self) -> SimpleSpan {
+    self.last.unwrap_or_else(|| SimpleSpan::new(0, 0))
+  }
+  fn slice(&self) -> &'a str {
+    let span = self.span();
+    &self.src[span.start..span.end]
+  }
+  fn lex(&mut self) -> Option<Result<PTok, Infallible>> {
+    if self.pos >= self.src.len() {
+      return None;
+    }
+    let start = self.pos;
+    self.pos = boundary_after(self.src, start);
+    self.last = Some(SimpleSpan::new(start, self.pos));
+    Some(Ok(PTok))
+  }
+  fn read_frontier(&self) -> crate::ReadFrontier<usize> {
+    crate::ReadFrontier::SpanEnd
+  }
+  fn bump(&mut self, n: &usize) {
+    self.pos += *n;
+  }
+}
+
+#[test]
+#[should_panic(expected = "span-survives-exhaustion")]
+fn a_rebuilt_lexer_that_reports_a_stale_end_is_caught() {
+  Harness::<StaleEofLexer<'_>>::new("a").run();
+}
+
+/// Finding 3's schedule over a conforming lexer: consume the final token, then a committing scan
+/// meets the end of input and commits where the lexer finished, and the next consume finds
+/// nothing.
+#[test]
+fn a_committing_skip_right_after_the_final_token_keeps_the_end() {
+  use crate::{cache::DefaultCache, emitter::Silent, input::Input};
+
+  type TileCtx<'a> = (Silent<()>, DefaultCache<'a, TileLexer<'a>>);
+  let mut input = Input::<TileLexer<'_>, TileCtx<'_>, ()>::with_state_and_context(
+    "a",
+    (),
+    crate::input::InputContext::new(
+      Silent::<()>::new(),
+      DefaultCache::<'_, TileLexer<'_>>::default(),
+    ),
+  );
+  let mut inp = input.as_ref();
+  assert!(inp.next().unwrap().is_some(), "the one token");
+  inp.skip_while(|_| true).unwrap();
+  assert_eq!(
+    *inp.span().end_ref(),
+    1,
+    "the committed end stays at the end of the source"
+  );
+  assert!(inp.next().unwrap().is_none(), "nothing is consumed twice");
+}
+
+/// Review of #395, round 3, finding 6, the `"é"` case: a valid token over `0..2` and then an end of
+/// input reported over `1..2`, which splits the character. A scan that meets the end of input would
+/// commit it, and `InputRef::slice()` would panic slicing it.
+struct SplitEofLexer<'a> {
+  src: &'a str,
+  /// `0` before the token, `1` after it, `2` once `lex` has returned `None`.
+  stage: u8,
+  state: (),
+}
+
+impl<'a> Lexer<'a> for SplitEofLexer<'a> {
+  type State = ();
+  type Source = str;
+  type Token = PTok;
+  type Span = SimpleSpan;
+  type Offset = usize;
+
+  fn new(src: &'a str) -> Self {
+    Self::with_state(src, ())
+  }
+  fn with_state(src: &'a str, state: ()) -> Self {
+    Self {
+      src,
+      stage: 0,
+      state,
+    }
+  }
+  fn check(&self) -> Result<(), Infallible> {
+    Ok(())
+  }
+  fn state(&self) -> &() {
+    &self.state
+  }
+  fn state_mut(&mut self) -> &mut () {
+    &mut self.state
+  }
+  fn into_state(self) {}
+  fn source(&self) -> &'a str {
+    self.src
+  }
+  fn span(&self) -> SimpleSpan {
+    if self.stage == 2 {
+      SimpleSpan::new(self.src.len() - 1, self.src.len())
+    } else {
+      SimpleSpan::new(0, self.src.len())
+    }
+  }
+  fn slice(&self) -> &'a str {
+    self.src
+  }
+  fn lex(&mut self) -> Option<Result<PTok, Infallible>> {
+    if self.stage == 0 {
+      self.stage = 1;
+      return Some(Ok(PTok));
+    }
+    self.stage = 2;
+    None
+  }
+  fn read_frontier(&self) -> crate::ReadFrontier<usize> {
+    crate::ReadFrontier::SpanEnd
+  }
+  fn bump(&mut self, _n: &usize) {}
+}
+
+#[test]
+#[should_panic(expected = "span-survives-exhaustion")]
+fn an_end_of_input_span_that_splits_a_character_is_caught() {
+  Harness::<SplitEofLexer<'_>>::new("é").run();
+}
+
+/// [`BaseLexer`]'s state: the offset it was last bumped to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Base(usize);
+
+impl crate::state::State for Base {
+  type Error = ();
+
+  fn check(&self) -> Result<(), Self::Error> {
+    Ok(())
+  }
+}
+
+/// Review of #395, round 3, finding 2: a lexer of lexer errors, one per byte, that records in its
+/// state the offset it was last bumped to and mistakenly subtracts the one it was built with. From
+/// a state the fresh run captured that base is `0`, so every resume check 2 makes passes. From a
+/// state a rebuild left it is the rebuild's offset: on `aaa` the third link, built from the second
+/// link's state at `2`, reports `1..2` again.
+struct BaseLexer<'a> {
+  src: &'a str,
+  pos: usize,
+  start: usize,
+  carried: usize,
+  base: Base,
+}
+
+impl<'a> Lexer<'a> for BaseLexer<'a> {
+  type State = Base;
+  type Source = str;
+  type Token = ETok;
+  type Span = SimpleSpan;
+  type Offset = usize;
+
+  fn new(src: &'a str) -> Self {
+    Self::with_state(src, Base(0))
+  }
+  fn with_state(src: &'a str, base: Base) -> Self {
+    Self {
+      src,
+      pos: 0,
+      start: 0,
+      carried: base.0,
+      base,
+    }
+  }
+  fn check(&self) -> Result<(), BadByte> {
+    Ok(())
+  }
+  fn state(&self) -> &Base {
+    &self.base
+  }
+  fn state_mut(&mut self) -> &mut Base {
+    &mut self.base
+  }
+  fn into_state(self) -> Base {
+    self.base
+  }
+  fn source(&self) -> &'a str {
+    self.src
+  }
+  fn span(&self) -> SimpleSpan {
+    SimpleSpan::new(self.start, self.pos)
+  }
+  fn slice(&self) -> &'a str {
+    &self.src[self.start..self.pos]
+  }
+  fn lex(&mut self) -> Option<Result<ETok, BadByte>> {
+    let at = self.pos.saturating_sub(self.carried);
+    if at >= self.src.len() {
+      self.start = self.pos;
+      return None;
+    }
+    self.start = at;
+    self.pos = at + 1;
+    Some(Err(BadByte { reason: "byte" }))
+  }
+  fn read_frontier(&self) -> crate::ReadFrontier<usize> {
+    crate::ReadFrontier::SpanEnd
+  }
+  fn bump(&mut self, n: &usize) {
+    self.pos += *n;
+    self.start = self.pos;
+    self.base = Base(*n);
+  }
+}
+
+#[test]
+#[should_panic(expected = "token-position] chained resume")]
+fn a_rebuild_from_the_state_a_rebuild_left_is_checked() {
+  Harness::<BaseLexer<'_>>::new("aaa").run();
 }
 
 /// A bracket, the one token [`DepthLexer`] yields.
