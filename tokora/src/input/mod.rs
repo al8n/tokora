@@ -380,7 +380,7 @@ pub(crate) struct WithheldHead<O> {
 ///
 /// The lexing site answers from this wherever a lex would start at `from`, whichever path asks and
 /// whether it starts there or reaches it partway through a run, so the run is not lexed or charged
-/// again. It is read on the site's cold half, which every step takes once the input keeps one (see
+/// again. It is read on the site's cold arm, which every step takes once the input keeps one (see
 /// `TokenBudgetTally::close_hot_path`), so a parse that never meets such a run never reads it. The
 /// memo holds only while all of its key still matches:
 ///
@@ -1179,8 +1179,9 @@ where
   /// The memo's writers are the peek fill, through `InputRef::remember_error_tail`, and a
   /// look-ahead's settle, which puts back exactly the memo the look-ahead found at entry, `None`
   /// included. The run's one writer is the peek fill, through `InputRef::note_error_run`. The
-  /// memo's one reader is the lexing site's cold half, through `InputRef::error_tail_here`, and a
-  /// scan it answers settles through `InputRef::settle_error_tail`.
+  /// memo is read on the lexing site's cold arm, through `InputRef::error_tail_here`, and again,
+  /// through `InputRef::error_tail_answered`, by the two scans that settle where it answered, which
+  /// settle through `InputRef::settle_error_tail`.
   error_tail: ErrorTailCell<L::Offset, L::Span, L::State>,
   /// The **bound emitter** — the one emission log this input's parse writes, owned here for the
   /// input's whole life and paired with it at

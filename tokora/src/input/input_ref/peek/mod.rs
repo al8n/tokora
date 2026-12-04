@@ -489,15 +489,14 @@ where
               break;
             }
             Verdict::Error(err) => {
-              // ERROR_TAIL — the error's span, read before the emit takes it, for the run this
-              // fill counts behind its newest retained token. Only on a complete input and with
-              // nothing staged: a partial input keeps no memo, and a run behind a staged token is
-              // not one a memo can keep.
-              let span = if !Cmpl::PARTIAL && staged == 0 {
-                Some(err.span_ref().clone())
-              } else {
-                None
-              };
+              // ERROR_TAIL — the run this fill lexes behind its newest retained token, counted
+              // before the emit takes the error, in the input's cell and out of line, so that this
+              // loop carries nothing for it and the token arm below does not touch it. Only on a
+              // complete input and with nothing staged: a partial input keeps no memo, and a run
+              // behind a staged token is not one a memo can keep.
+              if !Cmpl::PARTIAL && staged == 0 {
+                self.note_error_run(err.span_ref(), lexer);
+              }
               // Emit immediately regardless of cache fullness so an error in the
               // overflow region is never silently dropped. The dedup mark keeps a
               // later consume that re-lexes this region from reporting it twice.
@@ -506,11 +505,6 @@ where
                 // pre-fill length here.
                 buf.truncate(buf_len);
                 return Err(err);
-              }
-              // Counted in the input's cell, out of line, so that this loop carries nothing for
-              // the run and the token arm below does not touch it.
-              if let Some(span) = span {
-                self.note_error_run(span, lexer);
               }
             }
             Verdict::Token(tok) => {
@@ -531,15 +525,18 @@ where
             }
           }
         }
-        // Boundary already reached, or the lexer is exhausted: the fill simply stops short.
+        // Boundary already reached, or the lexer is exhausted: the fill simply stops short. The
+        // end-of-input memo answers here too, for lexing that would start at a run of lexer errors
+        // already lexed to the end of input, so the fill stops short there as at an end of input.
         //
         // ERROR_TAIL — if the last items this fill lexed were lexer errors behind its newest
         // retained token, with nothing staged, that run ends at the end of input and no token is
         // retained after it: every later read that reaches it would lex it again, charged again.
         // `remember_error_tail` keeps the end-of-input memo of it, from the run `note_error_run`
         // counted, and the lexing site answers from that. A fill that counted no run, which is
-        // every fill over valid input, tests one slot and makes no call. Const-gated: a `Partial`
-        // input never writes it.
+        // every fill over valid input, tests one slot and makes no call. A fill the memo stopped
+        // leaves the memo as it stands: the last item it lexed, if any, was a token, so no run it
+        // counted ends where it stopped. Const-gated: a `Partial` input never writes it.
         LexStep::Stop => {
           if !Cmpl::PARTIAL && staged == 0 && self.error_tail.run.is_some() {
             self.remember_error_tail(lexer, &lex_at);
@@ -549,10 +546,6 @@ where
         // The withheld-head memo answered for lexing from here: the fill stops short exactly as
         // at the `Withheld` arm above, without lexing the item or charging for it.
         LexStep::Withheld => break,
-        // The end-of-input memo answered for lexing from here: the rest is lexer errors already
-        // reported, then the end of input, so the fill stops short as at an end of input — and
-        // leaves the memo as it stands, since this lexer lexed none of the run.
-        LexStep::Tail => break,
         // The token budget refused to authorize the step, so no lexer ran.
         // `lex_within_boundary` has already latched the boundary and counted the trip, so this is
         // the `Trip` arm minus the emit — there is no diagnostic, and the truncation below is the

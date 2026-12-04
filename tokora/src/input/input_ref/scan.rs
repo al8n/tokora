@@ -1218,22 +1218,19 @@ where
             return Ok(Scanned::Exhausted);
           }
           Ok(Scan::Eof) => {
-            let lexer = lexing
-              .take()
-              .expect("the lexer is built just above")
-              .into_lexer();
+            let resume = lexing.take().expect("the lexer is built just above");
+            // ERROR_TAIL — whether this end of input was met through the end-of-input memo at the
+            // scan's live frontier: the rest is lexer errors a peek already lexed and reported.
+            // Asked, like the lexer's extraction, before the scope is disarmed.
+            let answered = !Cmpl::PARTIAL && scope.ir.error_tail_answered(resume.at());
+            let lexer = resume.into_lexer();
             let snapshot = scope.disarm();
-            M::on_eof(scope.ir, lexer, snapshot);
-            scope.settled();
-            scope.keep_entry();
-            return Ok(Scanned::Exhausted);
-          }
-          // The same end of input, met through the end-of-input memo at the scan's live frontier:
-          // the rest is lexer errors a peek already lexed and reported. The exit the arm above
-          // takes, with the mode's settle read off the memo instead of a lexer that lexed nothing.
-          Ok(Scan::Tail) => {
-            let snapshot = scope.disarm();
-            M::on_tail(scope.ir, snapshot);
+            if answered {
+              // The mode settles off the memo instead of off a lexer that lexed nothing.
+              M::on_tail(scope.ir, snapshot);
+            } else {
+              M::on_eof(scope.ir, lexer, snapshot);
+            }
             scope.settled();
             scope.keep_entry();
             return Ok(Scanned::Exhausted);

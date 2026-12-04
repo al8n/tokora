@@ -468,7 +468,7 @@ method by name.
   `Partial` input is unchanged. `InputRef::offset`, `InputRef::lexer` and `InputRef::is_eoi` read
   as they did. A parse whose peeks meet no lexer error pays nothing for the memo: the lexing site's
   hot path is unchanged until the input first keeps one. A lexer error a peek meets costs a call
-  to count it, and once a memo is kept every lexing step takes a call more.
+  to count it, and once a memo is kept every lexing step takes a few tests more.
 
 ## 0.13.2 (2026-11-15)
 

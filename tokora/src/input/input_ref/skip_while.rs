@@ -564,10 +564,16 @@ where
         // already committed.
         Ok(Scan::Tripped) => return Ok(()),
         Ok(Scan::Eof) => {
-          let lexer = lexing
-            .take()
-            .expect("the lexer is built just above")
-            .into_lexer();
+          let resume = lexing.take().expect("the lexer is built just above");
+          // ERROR_TAIL — the end of input the end-of-input memo answered: the rest is lexer errors
+          // a peek already lexed and reported. This lexer lexed none of them, so its span says
+          // nothing about where they end, and the settle commits what the memo keeps for it
+          // instead: the pair a replay of the run would have committed below.
+          if !Cmpl::PARTIAL && self.error_tail_answered(resume.at()) {
+            self.settle_error_tail();
+            return Ok(());
+          }
+          let lexer = resume.into_lexer();
           // Everything from the cursor to the end of input matched and was skipped: keep that
           // progress, at the LEXER's end rather than the last token's, so trailing bytes the
           // lexer skips are accounted for. BOTH operands are caller code and both are evaluated
@@ -582,14 +588,6 @@ where
           let span = lexer.span();
           let state = lexer.into_state();
           self.commit_position(span.into(), state);
-          return Ok(());
-        }
-        // The same end of input, met through the end-of-input memo: the rest is lexer errors a
-        // peek already lexed and reported. This lexer lexed none of them, so its span says nothing
-        // about where they end, and the settle commits what the memo keeps for it instead — the
-        // pair a replay of the run would have committed on the arm above.
-        Ok(Scan::Tail) => {
-          self.settle_error_tail();
           return Ok(());
         }
         // A fatal rejection of a crossed lexer error's diagnostic: `settle_fatal` already

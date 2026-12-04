@@ -308,9 +308,9 @@ pub struct TokenBudgetTally {
   /// one writer is [`settle_look_ahead`](Self::settle_look_ahead).
   look_ahead_spent: usize,
   /// **The lexing site's hot limit**: the spend from which a lexing step leaves the site's
-  /// one-comparison hot path for its cold half. It is the ceiling until the input first keeps an
+  /// one-comparison hot path for its cold arm. It is the ceiling until the input first keeps an
   /// end-of-input memo (`crate::input::ErrorTail`), and zero from then on, so that every later step
-  /// reaches the cold half, which is where the memo is read; see
+  /// reaches the cold arm, which is where the memo is read; see
   /// [`close_hot_path`](Self::close_hot_path).
   ///
   /// It rides here for the hot path's sake. The site compares it with `spent`, two fields of one
@@ -415,7 +415,7 @@ impl TokenBudgetTally {
   /// and this crate charges a *re-lex* as a produce-event, so a long-lived `Input` over a
   /// speculating grammar covers it without a four-billion-token document.
   ///
-  /// The lexing site asks this on its cold half only. Its hot path asks `past_hot_limit`, the same
+  /// The lexing site asks this on its cold arm only. Its hot path asks `past_hot_limit`, the same
   /// first comparison against a limit that is never above the ceiling, so every step that
   /// comparison lets through is one this predicate authorizes. A step therefore pays **one
   /// comparison**, for bounded and unlimited budgets alike, and the sentinel test stays off the hot
@@ -435,23 +435,22 @@ impl TokenBudgetTally {
     self.spent.saturating_add(n) >= self.budget.max && self.budget.max != usize::MAX
   }
 
-  /// Whether a lexing step leaves the hot path for the lexing site's cold half: the one comparison
+  /// Whether a lexing step leaves the hot path for the lexing site's cold arm: the one comparison
   /// every step pays.
   ///
   /// `true` wherever [`is_exhausted`](Self::is_exhausted) is, since the limit is the ceiling or
-  /// zero, and on every step once the hot path is closed. The cold half asks `is_exhausted`
-  /// itself, so a closed hot path sends steps there and never lets through an item the ceiling
-  /// refuses.
+  /// zero, and on every step once the hot path is closed. The cold arm asks `is_exhausted` itself,
+  /// so a closed hot path sends steps there and never lets through an item the ceiling refuses.
   #[inline(always)]
   pub(crate) const fn past_hot_limit(&self) -> bool {
     self.spent >= self.hot_limit
   }
 
-  /// Closes the hot path: every later lexing step takes the cold half. Called when the input keeps
-  /// an end-of-input memo, which only the cold half reads.
+  /// Closes the hot path: every later lexing step takes the cold arm. Called when the input keeps
+  /// an end-of-input memo, which only the cold arm reads.
   ///
   /// It is never reopened, not even when a look-ahead's settle takes the memo back. A step the
-  /// cold half lets through then costs one call more than it would have, and nothing else.
+  /// cold arm lets through then costs its few tests more than it would have, and nothing else.
   #[inline(always)]
   pub(crate) const fn close_hot_path(&mut self) {
     self.hot_limit = 0;
