@@ -48,10 +48,11 @@
 //!    [`span`](crate::Lexer::span) keeps answering, well-formed, with the lexer's final
 //!    position (at least the last item's end, or the offset a rebuilt lexer started from, and at
 //!    most the source length), over a range the source can slice, and answers the same on every
-//!    later call. That is checked for the fresh run and for every rebuilt lexer. The input layer
-//!    reads that value at two sites, so an unspecified one is not academic: a `to`-shaped scan
-//!    commits there at end of input, and the partial-input frontier reports `Incomplete(offset)`
-//!    from it — the offset a refill driver resumes at.
+//!    later call. One validator checks it wherever a lexer the kit drives returns `None`: the fresh
+//!    run, every resume, the chained rebuild's last link, the end-of-input resume and every refill
+//!    leg that runs out of bytes. The input layer reads that value at two sites, so an unspecified
+//!    one is not academic: a `to`-shaped scan commits there at end of input, and the partial-input
+//!    frontier reports `Incomplete(offset)` from it — the offset a refill driver resumes at.
 //! 5. **Span / slice coherence** — every item's [`slice`](crate::Lexer::slice) equals
 //!    the source over its [`span`](crate::Lexer::span), and spans lie within bounds.
 //! 6. **Gap-free tiling** (optional, [`lossless`](crate::conformance::Harness::lossless)) — consecutive
@@ -64,10 +65,11 @@
 //! 8. **Item positions** — no two items stand at one position: every item, a lexer error
 //!    included, starts at or after the end of the item before it, or the position the lexer
 //!    started from, and ends after it. So token starts strictly increase, and an item that ends at
-//!    the end of the source is the last. Checked over the whole fresh run, at every link of the
-//!    chained rebuild, and once more where the run ended: a lexer resumed with the state and offset
-//!    the run ended at must produce nothing.
-//!    [`run_refill`](crate::conformance::Harness::run_refill) makes that last check too. Tagged
+//!    the end of the source is the last. One validator checks every item any path produces, with
+//!    checks 3 and 5, against the offset that lexer resumed from and the buffer it lexes: the
+//!    fresh run, each link of the chained rebuild and each refill leg. Once more where the run
+//!    ended, a lexer resumed with the state and offset the run ended at must produce nothing, and
+//!    [`run_refill`](crate::conformance::Harness::run_refill) makes that check too. Tagged
 //!    `token-position`. See the [`Lexer`] contract for the offsets the input layer takes for
 //!    places in the stream.
 //!
@@ -1288,9 +1290,14 @@ where
       // The resume `run` checks at the end of input, which no refill schedule passes through:
       // every leg is driven from the state a cut left, never from the one the run ended in.
       check_resume_at_exhaustion::<L>(idx, src, budget, self.positions);
-      coverage
-        .per_input
-        .push(check_refill::<L, D>(idx, src, &reference, budget, &driver));
+      coverage.per_input.push(check_refill::<L, D>(
+        idx,
+        src,
+        &reference,
+        budget,
+        &driver,
+        self.positions,
+      ));
     }
     coverage
   }
@@ -3707,7 +3714,6 @@ fn lex_run<'inp, L>(
 where
   L: Lexer<'inp>,
 {
-  let src_len = src.len();
   let mut lexer = L::new(src);
   let mut out: Vec<Item<'inp, L>> = Vec::new();
   let mut prev_start: Option<L::Offset> = None;
@@ -3724,59 +3730,24 @@ where
     }
     let Some(res) = lexer.lex() else { break };
     let pos = out.len();
-    let what = if res.is_ok() { "token" } else { "lexer error" };
-
-    // 8. (d) Nothing follows the end of the source. Asked before anything reads the item, since
-    // its span cannot lie inside the source.
-    if positions == Positions::Checked && c >= src_len {
-      panic!(
-        "tokora conformance [input #{idx} token-position] position {pos}: lex() produced a {what} with the lexer at {c:?}, the end of the source; once an item ends at the end of the source, lex() must return None"
-      );
-    }
-
-    let span = lexer.span();
+    // 3, 5 and 8, as every path that produces an item asks them.
+    let span = check_item::<L>(
+      idx,
+      &format!("position {pos}"),
+      src,
+      &lexer,
+      res.is_ok(),
+      &c,
+      prev_start.as_ref(),
+      positions,
+    );
     let start = span.start_ref().clone();
     let end = span.end_ref().clone();
-
-    // 3. Nonempty span.
-    if end <= start {
-      panic!(
-        "tokora conformance [input #{idx} monotone-progress] position {pos}: zero-width or reversed span {span:?}; every item must satisfy start < end"
-      );
-    }
-    // 3. Monotone (non-decreasing) span starts.
-    if let Some(ps) = &prev_start
-      && start < *ps
-    {
-      panic!(
-        "tokora conformance [input #{idx} monotone-progress] position {pos}: span start moved backward: previous start {ps:?}, this span {span:?}"
-      );
-    }
     prev_start = Some(start.clone());
-
-    // 8. (a) and (b): the item lies past `c`, a lexer error as much as a token. Asked after the
-    // monotone checks, so a zero-width or backward span is reported as what it is. Token starts
-    // then strictly increase, which is (c), with nothing further to ask.
-    if positions == Positions::Checked && (start < c || end <= c) {
-      panic!(
-        "tokora conformance [input #{idx} token-position] position {pos}: {what} span {span:?} does not lie past {c:?}, the end of the item before it or the position the lexer started from; every item must start at or after it and end after it, because the input layer names a place in the stream by the end of the item lexed there and lexes nothing twice"
-      );
-    }
     c = end.clone();
-
-    // 5. Spans within source bounds.
-    if end > src_len {
-      panic!(
-        "tokora conformance [input #{idx} span/slice-coherence] position {pos}: span {span:?} ends past the source length {src_len:?}"
-      );
-    }
-    // 5. The source can slice the span. Asked before the lexer's own `slice` is, so a lexer is
-    // never asked for a range the source refuses.
-    let Some(from_source) = src.slice(start.clone()..end.clone()) else {
-      panic!(
-        "tokora conformance [input #{idx} span/slice-coherence] position {pos}: span {span:?} does not address a valid source slice"
-      );
-    };
+    let from_source = src
+      .slice(start.clone()..end.clone())
+      .expect("check_item established that the source slices this span");
     let slice = lexer.slice();
     let state = lexer.state().clone();
     // 5. slice() equals the source content at span().
@@ -3929,7 +3900,6 @@ fn check_span_after_exhaustion<'inp, L>(idx: usize, src: &'inp L::Source, budget
 where
   L: Lexer<'inp>,
 {
-  let src_len = src.len();
   let mut lexer = L::new(src);
   let mut last_end: Option<L::Offset> = None;
   let mut n = 0usize;
@@ -3942,50 +3912,13 @@ where
     }
     last_end = Some(lexer.span().end());
   }
-
-  let span = lexer.span();
-  let start = span.start_ref().clone();
-  let end = span.end_ref().clone();
-
-  if end < start {
-    panic!(
-      "tokora conformance [input #{idx} span-survives-exhaustion] after exhaustion span() is malformed: {span:?} has start > end. It must stay well-formed — the partial-input frontier reports this offset to a refill driver."
-    );
-  }
-  if let Some(item_end) = &last_end
-    && end < *item_end
-  {
-    panic!(
-      "tokora conformance [input #{idx} span-survives-exhaustion] after exhaustion span() ends at {end:?}, before the last item's end {item_end:?}. The final position can only be at or past the last item the lexer yielded; a retracting span hands a refill driver an offset it has already consumed."
-    );
-  }
-  if end > src_len {
-    panic!(
-      "tokora conformance [input #{idx} span-survives-exhaustion] after exhaustion span() ends at {end:?}, past the source length {src_len:?}. The final position is bounded by the source; an over-reporting span hands a refill driver an offset past its own buffer."
-    );
-  }
-  if src.slice(start.clone()..end.clone()).is_none() {
-    panic!(
-      "tokora conformance [input #{idx} span-survives-exhaustion] after exhaustion span() is {span:?}, a range the source cannot slice. A scan that meets the end of input commits it, and InputRef::slice() slices what was committed."
-    );
-  }
-  for probe in 0..3 {
-    let again = lexer.span();
-    if let Comparison::Differs(decided) = compare_by(Decided::SPAN, &span, &again) {
-      refuse_component(
-        idx,
-        "span-survives-exhaustion",
-        "after exhaustion",
-        "reading",
-        &decided,
-        &format!("{span:?}"),
-        &format!("{again:?}"),
-      );
-      panic!(
-        "tokora conformance [input #{idx} span-survives-exhaustion] span() changed after exhaustion: first read {span:?}, probe #{probe} read {again:?}. Repeated reads must agree — the input layer reads it more than once."
-      );
-    }
-  }
+  check_exhausted::<L>(
+    idx,
+    "after exhaustion",
+    src,
+    &lexer,
+    &last_end.unwrap_or_default(),
+  );
 }
 
 /// Checks 2 and 8 at the resume point the reference run does not pass through: the end of input.
@@ -4004,6 +3937,7 @@ fn check_resume_at_exhaustion<'inp, L>(
   L: Lexer<'inp>,
 {
   let mut lexer = L::new(src);
+  let mut last_end: Option<L::Offset> = None;
   let mut n = 0usize;
   while lexer.lex().is_some() {
     n += 1;
@@ -4012,12 +3946,29 @@ fn check_resume_at_exhaustion<'inp, L>(
         "tokora conformance [input #{idx} state-resume] resume at the end of input: lex() produced more than the budget of {budget} items without exhausting"
       );
     }
+    last_end = Some(lexer.span().end());
   }
-  let at = lexer.span().end_ref().clone();
+  // The fresh run's span after `None`, checked here too, so that `run_refill`, which has no
+  // span-after-exhaustion probe of its own, holds it to check 4 before resuming from it.
+  let at = check_exhausted::<L>(
+    idx,
+    "after exhaustion",
+    src,
+    &lexer,
+    &last_end.unwrap_or_default(),
+  )
+  .end_ref()
+  .clone();
   let mut resumed = L::with_state(src, lexer.into_state());
   resumed.bump(&at);
   let Some(res) = resumed.lex() else {
-    check_terminal_span::<L>(idx, src, &resumed.span(), &at, "resume at the end of input");
+    check_exhausted::<L>(
+      idx,
+      "resume at the end of input, after exhaustion",
+      src,
+      &resumed,
+      &at,
+    );
     return;
   };
   let what = if res.is_ok() { "token" } else { "lexer error" };
@@ -4122,50 +4073,145 @@ fn check_resume<'inp, L>(
 
     // 4, for the rebuilt lexer: the span it reports once it returned `None`.
     let c = observed.last().map_or(offset, |item| item.end.clone());
-    check_terminal_span::<L>(idx, src, &resumed.span(), &c, &format!("resume-from k={k}"));
+    check_exhausted::<L>(
+      idx,
+      &format!("resume-from k={k}, after exhaustion"),
+      src,
+      &resumed,
+      &c,
+    );
   }
 }
 
-/// Check 4 for a rebuilt lexer: the span it reports once `lex` returned `None` is well-formed,
-/// ends at or past `c`, and lies over a range of the source the source can slice. `c` is the end of
-/// the last item the lexer produced, or, when it produced none, the offset it was bumped to.
+/// Checks 3, 5 and 8 for one produced item, asked the same way on every path that produces one:
+/// the fresh run, each link of the chained rebuild and each refill leg, in `run` and in
+/// `run_refill` alike. Tokens and lexer errors are held to it equally, and it is asked before
+/// anything branches on the item: a terminal error, a holdback, a comparison, a clamp or a bump.
 ///
-/// A scan that meets the end of input commits that span, and the committed end is where the next
-/// read resumes. An end behind `c` hands back what was already consumed: a lexer rebuilt at the
-/// end of the source that reports its default `0..0` makes the next consume return the last token
-/// again.
-fn check_terminal_span<'inp, L>(
+/// `c` is where the item had to lie past: the end of the item the lexer produced before it, or the
+/// offset the lexer was bumped to. `buf` is the source the lexer is lexing, a refill leg's buffer
+/// on a leg. `prev_start` is the start of the item before it from the same lexer, if any.
+///
+/// In order: nothing follows the end of the source (asked before the span is read, since such an
+/// item's span cannot lie inside it); a nonempty span; a start no earlier than the item before it;
+/// a span past `c`; a span inside the source; and one the source can slice. The span is handed
+/// back for the caller to use.
+#[allow(clippy::too_many_arguments)]
+fn check_item<'inp, L>(
   idx: usize,
-  src: &'inp L::Source,
-  span: &L::Span,
-  c: &L::Offset,
   at: &str,
-) where
+  buf: &'inp L::Source,
+  lexer: &L,
+  token: bool,
+  c: &L::Offset,
+  prev_start: Option<&L::Offset>,
+  positions: Positions,
+) -> L::Span
+where
   L: Lexer<'inp>,
 {
+  let what = if token { "token" } else { "lexer error" };
+  let len = buf.len();
+  if positions == Positions::Checked && *c >= len {
+    panic!(
+      "tokora conformance [input #{idx} token-position] {at}: lex() produced a {what} with the lexer at {c:?}, the end of the source; once an item ends at the end of the source, lex() must return None"
+    );
+  }
+  let span = lexer.span();
+  let start = span.start_ref();
+  let end = span.end_ref();
+  if end <= start {
+    panic!(
+      "tokora conformance [input #{idx} monotone-progress] {at}: zero-width or reversed span {span:?}; every item must satisfy start < end"
+    );
+  }
+  if let Some(ps) = prev_start
+    && start < ps
+  {
+    panic!(
+      "tokora conformance [input #{idx} monotone-progress] {at}: span start moved backward: previous start {ps:?}, this span {span:?}"
+    );
+  }
+  if positions == Positions::Checked && (start < c || end <= c) {
+    panic!(
+      "tokora conformance [input #{idx} token-position] {at}: {what} span {span:?} does not lie past {c:?}, the end of the item before it or the offset the lexer was bumped to; every item must start at or after it and end after it, because the input layer names a place in the stream by the end of the item lexed there and lexes nothing twice"
+    );
+  }
+  if *end > len {
+    panic!(
+      "tokora conformance [input #{idx} span/slice-coherence] {at}: span {span:?} ends past the source length {len:?}"
+    );
+  }
+  if buf.slice(start.clone()..end.clone()).is_none() {
+    panic!(
+      "tokora conformance [input #{idx} span/slice-coherence] {at}: span {span:?} does not address a valid source slice"
+    );
+  }
+  span
+}
+
+/// Check 4 for a lexer that has returned `None`, asked the same way on every path that exhausts
+/// one: the fresh run, every resume check 2 makes, the chained rebuild's last link, the
+/// end-of-input resume and each refill leg that runs out of bytes, in `run` and in `run_refill`
+/// alike. It is handed the exhausted lexer itself, because the input layer reads the span more
+/// than once, and it is asked before the span is clamped or a lexer is bumped to it.
+///
+/// The span is well-formed, ends at or past `c` — the end of the last item this lexer produced,
+/// or, when it produced none, the offset it was bumped to — and lies over a range of `buf` that
+/// `buf` can slice. Read again, it answers the same. A scan that meets the end of input commits
+/// this span, and the next read resumes at its end.
+fn check_exhausted<'inp, L>(
+  idx: usize,
+  at: &str,
+  buf: &'inp L::Source,
+  lexer: &L,
+  c: &L::Offset,
+) -> L::Span
+where
+  L: Lexer<'inp>,
+{
+  let span = lexer.span();
   let start = span.start_ref();
   let end = span.end_ref();
   if end < start {
     panic!(
-      "tokora conformance [input #{idx} span-survives-exhaustion] {at}: after exhaustion span() is malformed: {span:?} has start > end"
+      "tokora conformance [input #{idx} span-survives-exhaustion] {at}: span() is malformed: {span:?} has start > end. It must stay well-formed — the partial-input frontier reports this offset to a refill driver."
     );
   }
   if end < c {
     panic!(
-      "tokora conformance [input #{idx} span-survives-exhaustion] {at}: after exhaustion span() ends at {end:?}, before {c:?}, the end of the last item the lexer produced or the offset it resumed from. A scan that meets the end of input commits this end, and the next read resumes there."
+      "tokora conformance [input #{idx} span-survives-exhaustion] {at}: span() ends at {end:?}, before {c:?}, the end of the last item the lexer produced or the offset it was bumped to. The final position can only be at or past it: a scan that meets the end of input commits this end, and a retracting one hands back what was already consumed."
     );
   }
-  let src_len = src.len();
-  if *end > src_len {
+  let len = buf.len();
+  if *end > len {
     panic!(
-      "tokora conformance [input #{idx} span-survives-exhaustion] {at}: after exhaustion span() ends at {end:?}, past the source length {src_len:?}"
+      "tokora conformance [input #{idx} span-survives-exhaustion] {at}: span() ends at {end:?}, past the source length {len:?}. The final position is bounded by the source; an over-reporting span hands a refill driver an offset past its own buffer."
     );
   }
-  if src.slice(start.clone()..end.clone()).is_none() {
+  if buf.slice(start.clone()..end.clone()).is_none() {
     panic!(
-      "tokora conformance [input #{idx} span-survives-exhaustion] {at}: after exhaustion span() is {span:?}, a range the source cannot slice"
+      "tokora conformance [input #{idx} span-survives-exhaustion] {at}: span() is {span:?}, a range the source cannot slice. A scan that meets the end of input commits it, and InputRef::slice() slices what was committed."
     );
   }
+  for probe in 0..3 {
+    let again = lexer.span();
+    if let Comparison::Differs(decided) = compare_by(Decided::SPAN, &span, &again) {
+      refuse_component(
+        idx,
+        "span-survives-exhaustion",
+        at,
+        "reading",
+        &decided,
+        &format!("{span:?}"),
+        &format!("{again:?}"),
+      );
+      panic!(
+        "tokora conformance [input #{idx} span-survives-exhaustion] {at}: span() changed: first read {span:?}, probe #{probe} read {again:?}. Repeated reads must agree — the input layer reads it more than once."
+      );
+    }
+  }
+  span
 }
 
 /// Check 2, chained, with check 8 at every link: the input layer rebuilds a lexer after every item
@@ -4188,7 +4234,6 @@ fn check_chained_resume<'inp, L>(
   L::Token: PartialEq,
   <L::Token as Token<'inp>>::Error: PartialEq,
 {
-  let src_len = src.len();
   let mut state = L::new(src).into_state();
   let mut at = L::Offset::default();
   let mut chained: Vec<Item<'inp, L>> = Vec::new();
@@ -4197,31 +4242,35 @@ fn check_chained_resume<'inp, L>(
     let mut lexer = L::with_state(src, state);
     lexer.bump(&at);
     let Some(res) = lexer.lex() else {
-      check_terminal_span::<L>(
+      check_exhausted::<L>(
         idx,
+        &format!("chained resume, link {link}, after exhaustion"),
         src,
-        &lexer.span(),
+        &lexer,
         &at,
-        &format!("chained resume, link {link}"),
       );
       break;
     };
-    let what = if res.is_ok() { "token" } else { "lexer error" };
-    let span = lexer.span();
-    let start = span.start_ref().clone();
+    let span = check_item::<L>(
+      idx,
+      &format!("chained resume, link {link}"),
+      src,
+      &lexer,
+      res.is_ok(),
+      &at,
+      None,
+      positions,
+    );
     let end = span.end_ref().clone();
-    if positions == Positions::Checked && (start < at || end <= at) {
-      panic!(
-        "tokora conformance [input #{idx} token-position] chained resume, link {link}: a lexer rebuilt at {at:?} from the state the link before it left produced a {what} over {span:?}, which does not lie past the offset it resumed from"
-      );
-    }
-    if end > src_len || src.slice(start..end.clone()).is_none() {
-      panic!(
-        "tokora conformance [input #{idx} span/slice-coherence] chained resume, link {link}: span {span:?} does not address a valid source slice"
-      );
-    }
     let slice = lexer.slice();
-    state = lexer.state().clone();
+    // The state the input layer carries on, by the accessor it commits with: a consumed token's
+    // commit takes the lexer's `into_state`, and a rejected lexer error's takes `state().clone()`,
+    // leaving the lexer where it stands.
+    state = if res.is_ok() {
+      lexer.into_state()
+    } else {
+      lexer.state().clone()
+    };
     chained.push(Item {
       item: res,
       span,
@@ -4286,6 +4335,7 @@ fn check_refill<'inp, L, D>(
   reference: &[Item<'inp, L>],
   budget: usize,
   driver: &D,
+  positions: Positions,
 ) -> InputCoverage
 where
   L: Lexer<'inp, Offset = usize>,
@@ -4318,6 +4368,7 @@ where
         &buffers,
         &[k, len],
         budget,
+        positions,
       ));
     }
     record(refill_schedule::<L>(
@@ -4327,6 +4378,7 @@ where
       &buffers,
       &[k, k, len],
       budget,
+      positions,
     ));
     if let Some(&next) = cuts.get(i + 1)
       && next < len
@@ -4338,12 +4390,13 @@ where
         &buffers,
         &[k, next, len],
         budget,
+        positions,
       ));
     }
   }
 
   record(refill_schedule::<L>(
-    idx, src, reference, &buffers, &cuts, budget,
+    idx, src, reference, &buffers, &cuts, budget, positions,
   ));
 
   // The last validation of the table, and the one the *lexing* is behind. The settled pass closes
@@ -4649,6 +4702,7 @@ fn refill_schedule<'inp, L>(
   buffers: &[Option<&'inp L::Source>],
   schedule: &[usize],
   budget: usize,
+  positions: Positions,
 ) -> LegEnd
 where
   L: Lexer<'inp, Offset = usize>,
@@ -4676,6 +4730,7 @@ where
       refill_buffer::<L>(src, buffers, len, k),
       carried,
       budget,
+      positions,
     );
     if end == LegEnd::Terminal {
       return LegEnd::Terminal;
@@ -4757,6 +4812,7 @@ where
 ///
 /// A third answer, [`LegEnd::Terminal`], is not a pair at all: it is the leg reporting that the
 /// document ended inside it, and the pair it returns beside it is never resumed from.
+#[allow(clippy::too_many_arguments)]
 fn refill_leg<'inp, L>(
   idx: usize,
   src: &'inp L::Source,
@@ -4765,6 +4821,7 @@ fn refill_leg<'inp, L>(
   buf: &'inp L::Source,
   entry: (L::State, usize),
   budget: usize,
+  positions: Positions,
 ) -> (Vec<Item<'inp, L>>, (L::State, usize), LegEnd)
 where
   L: Lexer<'inp, Offset = usize>,
@@ -4784,6 +4841,7 @@ where
 
   let mut committed: Vec<Item<'inp, L>> = Vec::new();
   let mut carry = (entry_state, entry_at);
+  let mut prev_start: Option<usize> = None;
 
   loop {
     if committed.len() > budget {
@@ -4798,7 +4856,19 @@ where
       );
     }
     let Some(item) = lexer.lex() else { break };
-    let span = lexer.span();
+    // 3, 5 and 8 against this leg's buffer and the pair it resumed from, before the terminal probe
+    // and the holdback branch on the item.
+    let span = check_item::<L>(
+      idx,
+      &format!("refills {schedule:?}, leg {leg}, item {}", committed.len()),
+      buf,
+      &lexer,
+      item.is_ok(),
+      &carry.1,
+      prev_start.as_ref(),
+      positions,
+    );
+    prev_start = Some(*span.start_ref());
     let end = *span.end_ref();
     // TERMINAL FIRST — `InputRef::classify`'s ordering, on `classify`'s own arm. A failing
     // `Lexer::check` is a limit trip, the layer emits it and latches, and no refill follows. See
@@ -4825,9 +4895,17 @@ where
     });
   }
 
-  // Both reads happen before the lexer is consumed. `SyncTo::on_eof` is the site that proves why
-  // that ordering is not a style: reading the span after moving the state out paired a position
-  // with the wrong state.
+  // Check 4 against this leg's buffer, before the clamp below reads the span. Both reads happen
+  // before the lexer is consumed. `SyncTo::on_eof` is the site that proves why that ordering is
+  // not a style: reading the span after moving the state out paired a position with the wrong
+  // state.
+  check_exhausted::<L>(
+    idx,
+    &format!("refills {schedule:?}, leg {leg}, after exhaustion"),
+    buf,
+    &lexer,
+    &carry.1,
+  );
   let at = (*lexer.span().end_ref()).max(carry.1).min(len);
   let state = lexer.into_state();
   (committed, (state, at), LegEnd::Refillable)

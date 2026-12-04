@@ -790,6 +790,319 @@ fn an_end_of_input_span_that_splits_a_character_is_caught() {
   Harness::<SplitEofLexer<'_>>::new("é").run();
 }
 
+/// Review of #395, round 4, finding 3: the same split end-of-input span through `run_refill`
+/// alone, which checks the fresh run's span after `None` before it resumes from it.
+#[test]
+#[should_panic(expected = "span-survives-exhaustion")]
+fn an_end_of_input_span_that_splits_a_character_is_caught_by_run_refill() {
+  let _ = Harness::<SplitEofLexer<'_>>::new("é").run_refill(&OwnedChunks::over(["é"]));
+}
+
+/// [`PairLexer`]'s state: where a pair the buffer cut began, if one did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct HalfPair(Option<usize>);
+
+impl crate::state::State for HalfPair {
+  type Error = ();
+
+  fn check(&self) -> Result<(), Self::Error> {
+    Ok(())
+  }
+}
+
+/// Review of #395, round 4, finding 1: tokens of two bytes each. A buffer that ends one byte into a
+/// pair ends the run there, with the pair's start in the state, so on `ab` the prefix `a` emits
+/// nothing and ends at `1`. Resumed at `1` on the grown buffer, the lexer finishes the pair and
+/// emits it over `0..2`, behind the offset it resumed from. The value, span and slice match the
+/// complete run's, so only a check of the span against the leg's resume offset sees it.
+struct PairLexer<'a> {
+  src: &'a str,
+  start: usize,
+  pos: usize,
+  half: HalfPair,
+}
+
+impl<'a> Lexer<'a> for PairLexer<'a> {
+  type State = HalfPair;
+  type Source = str;
+  type Token = PTok;
+  type Span = SimpleSpan;
+  type Offset = usize;
+
+  fn new(src: &'a str) -> Self {
+    Self::with_state(src, HalfPair(None))
+  }
+  fn with_state(src: &'a str, half: HalfPair) -> Self {
+    Self {
+      src,
+      start: 0,
+      pos: 0,
+      half,
+    }
+  }
+  fn check(&self) -> Result<(), Infallible> {
+    Ok(())
+  }
+  fn state(&self) -> &HalfPair {
+    &self.half
+  }
+  fn state_mut(&mut self) -> &mut HalfPair {
+    &mut self.half
+  }
+  fn into_state(self) -> HalfPair {
+    self.half
+  }
+  fn source(&self) -> &'a str {
+    self.src
+  }
+  fn span(&self) -> SimpleSpan {
+    SimpleSpan::new(self.start, self.pos)
+  }
+  fn slice(&self) -> &'a str {
+    &self.src[self.start..self.pos]
+  }
+  fn lex(&mut self) -> Option<Result<PTok, Infallible>> {
+    let len = self.src.len();
+    if let Some(begun) = self.half.0 {
+      if self.pos >= len {
+        self.start = self.pos;
+        return None;
+      }
+      self.half = HalfPair(None);
+      self.start = begun;
+      self.pos += 1;
+      return Some(Ok(PTok));
+    }
+    if self.pos >= len {
+      self.start = self.pos;
+      return None;
+    }
+    if self.pos + 1 >= len {
+      self.half = HalfPair(Some(self.pos));
+      self.pos += 1;
+      self.start = self.pos;
+      return None;
+    }
+    self.start = self.pos;
+    self.pos += 2;
+    Some(Ok(PTok))
+  }
+  fn read_frontier(&self) -> crate::ReadFrontier<usize> {
+    crate::ReadFrontier::SpanEnd
+  }
+  fn bump(&mut self, n: &usize) {
+    self.pos += *n;
+    self.start = self.pos;
+  }
+}
+
+#[test]
+#[should_panic(expected = "token-position")]
+fn a_token_a_refill_finishes_behind_its_resume_offset_is_caught() {
+  let _ = Harness::<PairLexer<'_>>::new("ab").run_refill(&OwnedChunks::over(["ab"]));
+}
+
+/// [`CarryLexer`]'s state, which its `into_state` hands back differently from its `state`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Carried {
+  /// Set by `into_state`, and never by `state`.
+  stale: bool,
+  /// Set when a lexer error is lexed in a stale state.
+  armed: bool,
+}
+
+impl crate::state::State for Carried {
+  type Error = ();
+
+  fn check(&self) -> Result<(), Self::Error> {
+    Ok(())
+  }
+}
+
+/// Review of #395, round 4, finding 2: one item per byte over `a?b`, a token, a lexer error and a
+/// token. `into_state` marks the state stale, an error lexed in a stale state arms it, and a lexer
+/// built from an armed state emits its first token one byte early. The input layer commits a token
+/// with `into_state` and a rejected error with `state().clone()`, so under an emitter that rejects
+/// the error the rebuild after it emits `b` over `1..3`. A chain that clones after the token too
+/// never arms the state, and the same lexer, carrying on after an accepted error, never rebuilds.
+struct CarryLexer<'a> {
+  src: &'a str,
+  start: usize,
+  pos: usize,
+  carried: Carried,
+  /// Read off the state at construction: the first token comes one byte early.
+  early: bool,
+}
+
+impl<'a> Lexer<'a> for CarryLexer<'a> {
+  type State = Carried;
+  type Source = str;
+  type Token = ETok;
+  type Span = SimpleSpan;
+  type Offset = usize;
+
+  fn new(src: &'a str) -> Self {
+    Self::with_state(src, Carried::default())
+  }
+  fn with_state(src: &'a str, carried: Carried) -> Self {
+    Self {
+      src,
+      start: 0,
+      pos: 0,
+      early: carried.armed,
+      carried,
+    }
+  }
+  fn check(&self) -> Result<(), BadByte> {
+    Ok(())
+  }
+  fn state(&self) -> &Carried {
+    &self.carried
+  }
+  fn state_mut(&mut self) -> &mut Carried {
+    &mut self.carried
+  }
+  fn into_state(self) -> Carried {
+    Carried {
+      stale: true,
+      ..self.carried
+    }
+  }
+  fn source(&self) -> &'a str {
+    self.src
+  }
+  fn span(&self) -> SimpleSpan {
+    SimpleSpan::new(self.start, self.pos)
+  }
+  fn slice(&self) -> &'a str {
+    &self.src[self.start..self.pos]
+  }
+  fn lex(&mut self) -> Option<Result<ETok, BadByte>> {
+    let bytes = self.src.as_bytes();
+    if self.pos >= bytes.len() {
+      self.start = self.pos;
+      return None;
+    }
+    let at = self.pos;
+    self.pos += 1;
+    if bytes[at] == b'?' {
+      self.start = at;
+      if self.carried.stale {
+        self.carried.armed = true;
+      }
+      return Some(Err(BadByte { reason: "junk" }));
+    }
+    self.start = if core::mem::take(&mut self.early) {
+      at.saturating_sub(1)
+    } else {
+      at
+    };
+    Some(Ok(ETok))
+  }
+  fn read_frontier(&self) -> crate::ReadFrontier<usize> {
+    crate::ReadFrontier::SpanEnd
+  }
+  fn bump(&mut self, n: &usize) {
+    self.pos += *n;
+    self.start = self.pos;
+  }
+}
+
+#[test]
+#[should_panic(expected = "token-position] chained resume")]
+fn the_chain_carries_a_token_on_by_into_state_and_an_error_by_state() {
+  Harness::<CarryLexer<'_>>::new("a?b").run();
+}
+
+/// Review of #395, round 4, finding 4: once exhausted, a lexer built with `with_state` reports its
+/// position on the first read of its span and `0..0` on every read after, while one built with
+/// `new` answers the same every time. Only a check that reads a rebuilt lexer's span more than once
+/// sees it.
+struct FlakyEofLexer<'a> {
+  src: &'a str,
+  start: usize,
+  pos: usize,
+  rebuilt: bool,
+  done: bool,
+  reads: core::cell::Cell<u8>,
+  state: (),
+}
+
+impl<'a> Lexer<'a> for FlakyEofLexer<'a> {
+  type State = ();
+  type Source = str;
+  type Token = PTok;
+  type Span = SimpleSpan;
+  type Offset = usize;
+
+  fn new(src: &'a str) -> Self {
+    Self {
+      rebuilt: false,
+      ..Self::with_state(src, ())
+    }
+  }
+  fn with_state(src: &'a str, state: ()) -> Self {
+    Self {
+      src,
+      start: 0,
+      pos: 0,
+      rebuilt: true,
+      done: false,
+      reads: core::cell::Cell::new(0),
+      state,
+    }
+  }
+  fn check(&self) -> Result<(), Infallible> {
+    Ok(())
+  }
+  fn state(&self) -> &() {
+    &self.state
+  }
+  fn state_mut(&mut self) -> &mut () {
+    &mut self.state
+  }
+  fn into_state(self) {}
+  fn source(&self) -> &'a str {
+    self.src
+  }
+  fn span(&self) -> SimpleSpan {
+    if self.done && self.rebuilt {
+      let reads = self.reads.get();
+      self.reads.set(reads.saturating_add(1));
+      if reads > 0 {
+        return SimpleSpan::new(0, 0);
+      }
+    }
+    SimpleSpan::new(self.start, self.pos)
+  }
+  fn slice(&self) -> &'a str {
+    &self.src[self.start..self.pos]
+  }
+  fn lex(&mut self) -> Option<Result<PTok, Infallible>> {
+    if self.pos >= self.src.len() {
+      self.start = self.pos;
+      self.done = true;
+      return None;
+    }
+    self.start = self.pos;
+    self.pos = boundary_after(self.src, self.pos);
+    Some(Ok(PTok))
+  }
+  fn read_frontier(&self) -> crate::ReadFrontier<usize> {
+    crate::ReadFrontier::SpanEnd
+  }
+  fn bump(&mut self, n: &usize) {
+    self.pos += *n;
+    self.start = self.pos;
+  }
+}
+
+#[test]
+#[should_panic(expected = "span-survives-exhaustion] resume-from k=")]
+fn a_rebuilt_lexer_whose_span_changes_on_a_second_read_is_caught() {
+  Harness::<FlakyEofLexer<'_>>::new("a").run();
+}
+
 /// [`BaseLexer`]'s state: the offset it was last bumped to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct Base(usize);
@@ -6192,7 +6505,15 @@ fn witness_one_a_guarded_arm_that_fails_on_a_stale_reader() {
   let reference = super::lex_run::<LosesTheFact<'_>>(0, src, budget, super::Positions::Checked);
   let chunks = OwnedChunks::over([src]);
   let buffers = refill_table::<LosesTheFact<'_>>(src, &chunks);
-  super::refill_schedule::<LosesTheFact<'_>>(0, src, &reference, &buffers, &[4, src.len()], budget);
+  super::refill_schedule::<LosesTheFact<'_>>(
+    0,
+    src,
+    &reference,
+    &buffers,
+    &[4, src.len()],
+    budget,
+    super::Positions::Checked,
+  );
 }
 
 #[test]
@@ -6206,7 +6527,15 @@ fn witness_two_an_ident_lexed_out_of_comment_text() {
   let reference = super::lex_run::<LosesTheFact<'_>>(0, src, budget, super::Positions::Checked);
   let chunks = OwnedChunks::over([src]);
   let buffers = refill_table::<LosesTheFact<'_>>(src, &chunks);
-  super::refill_schedule::<LosesTheFact<'_>>(0, src, &reference, &buffers, &[4, src.len()], budget);
+  super::refill_schedule::<LosesTheFact<'_>>(
+    0,
+    src,
+    &reference,
+    &buffers,
+    &[4, src.len()],
+    budget,
+    super::Positions::Checked,
+  );
 }
 
 #[test]
@@ -6234,6 +6563,7 @@ fn a_refill_that_adds_nothing_is_not_a_verdict() {
     &buffers,
     &[4, 4, 4, src.len()],
     budget,
+    super::Positions::Checked,
   );
 }
 
@@ -6419,7 +6749,15 @@ fn a_terminal_error_ends_the_schedule_where_a_plain_one_is_withheld_and_re_drive
   let reference = super::lex_run::<TerminalTrip<'_>>(0, src, budget, super::Positions::Checked);
   let buffers = refill_table::<TerminalTrip<'_>>(src, &chunks);
   assert_eq!(
-    super::refill_schedule::<TerminalTrip<'_>>(0, src, &reference, &buffers, &[1, 2], budget),
+    super::refill_schedule::<TerminalTrip<'_>>(
+      0,
+      src,
+      &reference,
+      &buffers,
+      &[1, 2],
+      budget,
+      super::Positions::Checked
+    ),
     super::LegEnd::Terminal,
     "a leg whose error fails `check` ends the document, so the schedule certifies nothing"
   );
@@ -6427,7 +6765,15 @@ fn a_terminal_error_ends_the_schedule_where_a_plain_one_is_withheld_and_re_drive
   let reference = super::lex_run::<RecoverableTrip<'_>>(0, src, budget, super::Positions::Checked);
   let buffers = refill_table::<RecoverableTrip<'_>>(src, &chunks);
   assert_eq!(
-    super::refill_schedule::<RecoverableTrip<'_>>(0, src, &reference, &buffers, &[1, 2], budget),
+    super::refill_schedule::<RecoverableTrip<'_>>(
+      0,
+      src,
+      &reference,
+      &buffers,
+      &[1, 2],
+      budget,
+      super::Positions::Checked
+    ),
     super::LegEnd::Refillable,
     "the same error with an Ok check is withheld and re-driven, exactly as before"
   );
