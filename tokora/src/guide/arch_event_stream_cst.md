@@ -227,7 +227,7 @@ instinct, and the inversion is the point:
   mark the record existed to kill.
 
 A mark is stale iff **some truncation younger than the mark's era reached the mark's index or below**.
-The staleness query is one binary search: the stack is kept strictly increasing in both era and
+The staleness query answers a mark of the current era from the era alone, and an older mark by one binary search: the stack is kept strictly increasing in both era and
 low-water mark (a new truncation subsumes every recorded truncation at an equal-or-higher low-water
 mark — anything an older, shallower entry would invalidate, the newer, deeper one also invalidates —
 so subsumed entries are merged away on push). The entries younger than a mark's era are therefore a

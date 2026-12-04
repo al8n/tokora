@@ -54,6 +54,118 @@ fn ledger_merges_subsumed_truncations() {
   );
 }
 
+/// The definition `is_stale` answers: some entry younger than the mark reaches the index.
+fn stale_by_definition(ledger: &TruncationLedger, mark_era: u64, index: u64) -> bool {
+  ledger
+    .entries
+    .iter()
+    .any(|(era, low)| *era > mark_era && *low <= index)
+}
+
+/// Every mark era in `0..=era + 1` and `u64::MAX`, at every index from 0 to the last low
+/// plus 2 and at `u64::MAX`, answers as the definition does. That includes the exit's
+/// boundary: `era - 1`, `era` and `era + 1`.
+fn assert_matches_definition(ledger: &TruncationLedger) {
+  let last_low = ledger.entries.last().map_or(0, |(_, low)| *low);
+  let eras = (0..=ledger.era() + 1).chain([u64::MAX]);
+  for mark_era in eras {
+    let indexes = (0..=last_low + 2).chain([u64::MAX]);
+    for index in indexes {
+      assert_eq!(
+        ledger.is_stale(mark_era, index),
+        stale_by_definition(ledger, mark_era, index),
+        "mark_era {mark_era}, index {index}, ledger {ledger:?}"
+      );
+    }
+  }
+}
+
+/// Rising runs of every length 0 through 64, built by `record_truncation` with the lows
+/// spaced by 2 so that indexes fall between lows.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn is_stale_matches_the_definition_on_rising_runs() {
+  for len in 0..=64u64 {
+    let mut ledger = TruncationLedger::new();
+    for i in 0..len {
+      ledger.record_truncation(2 * i);
+    }
+    assert_eq!(
+      ledger.entries.len() as u64,
+      len,
+      "a rising run merges nothing"
+    );
+    assert_matches_definition(&ledger);
+  }
+}
+
+/// Rising runs with deeper truncations inside them, so the entries' eras have gaps.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn is_stale_matches_the_definition_on_merged_ledgers() {
+  for len in 0..=24u64 {
+    for stride in 1..=4u64 {
+      let mut ledger = TruncationLedger::new();
+      for i in 0..len {
+        ledger.record_truncation(2 * i + 4);
+        if i % stride == stride - 1 {
+          // A deeper truncation: it subsumes the entries at or above its low.
+          ledger.record_truncation((2 * i + 4) / 2);
+        }
+      }
+      assert!(
+        ledger
+          .entries
+          .windows(2)
+          .all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1),
+        "merged entries stay strictly increasing"
+      );
+      assert_matches_definition(&ledger);
+    }
+  }
+}
+
+/// The cost: a mark of the current era reads no entry, however long the ledger is.
+#[test]
+fn a_current_era_mark_compares_no_entries() {
+  let mut ledger = TruncationLedger::new();
+  for i in 0..16_000u64 {
+    ledger.record_truncation(2 * i);
+  }
+  let era = ledger.era();
+
+  super::comparisons::reset();
+  assert!(!ledger.is_stale(era, 0));
+  assert!(!ledger.is_stale(era, u64::MAX));
+  assert!(!ledger.is_stale(u64::MAX, 0));
+  // Without the exit, each of these calls reads about 15 comparisons.
+  assert_eq!(super::comparisons::read(), 0);
+
+  // The counter counts: an older mark pays the search.
+  assert!(ledger.is_stale(era - 1, u64::MAX));
+  assert!(super::comparisons::read() > 0);
+}
+
+/// The era is checked, not wrapped: the last valid truncation works, and the next one
+/// panics before it changes anything, so the exit never answers through a wrapped era.
+#[test]
+fn an_exhausted_era_panics_before_it_mutates() {
+  use std::panic::{AssertUnwindSafe, catch_unwind};
+
+  let mut ledger = TruncationLedger::new();
+  ledger.era = u64::MAX - 1;
+  ledger.assert_headroom();
+  ledger.record_truncation(5);
+  assert_eq!(ledger.era(), u64::MAX);
+  assert_eq!(ledger.entries, [(u64::MAX, 5)]);
+
+  let before = ledger.clone();
+  assert!(catch_unwind(AssertUnwindSafe(|| ledger.assert_headroom())).is_err());
+  assert!(catch_unwind(AssertUnwindSafe(|| ledger.record_truncation(1))).is_err());
+  assert_eq!(ledger.era, before.era);
+  assert_eq!(ledger.entries, before.entries);
+}
+
 /// The era source is monotone and bumps exactly once per recorded truncation.
 #[test]
 fn era_source_is_monotone_per_truncation() {

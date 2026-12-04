@@ -16,11 +16,15 @@
 //! | `pratt_flat_control_left`, `pratt_flat_control_right`, `pratt_flat_control_shallow` | the first design's loop, written by hand below, with the same handler | what `bare()` is read against; it has no scanner-trip check |
 //! | `pratt_token_left`, `pratt_token_right` | `InputRef::pratt` | the token-level driver's instrument (#366) |
 //! | `pratt_token_shallow` | `InputRef::pratt`, over many expressions of one operator each | its per-expression costs |
+//! | `pratt_token_mixed` | `InputRef::pratt`, over many expressions of seven operands over three precedence levels, `^` right-associative among left-associative `* /` and `+ -` | what a driver costs where it changes level, which real grammars do and the three rows above do not |
 //!
 //! ## One table, one source
 //!
-//! Every row reads `PTok`'s `PrattToken` implementation, and a source is one of three: a
-//! left-associative chain, a right-associative chain, and many expressions of one operator each.
+//! Every row but `pratt_token_mixed` reads `PTok`'s `PrattToken` implementation, and a source is one of four: a
+//! left-associative chain, a right-associative chain, many expressions of one operator each, and
+//! many expressions of `o0 ^ o1 + o2 * o3 - o4 / o5 + o6` over three precedence levels (`mixed`, which
+//! `pratt_token_mixed` alone reads, under `PMixTok`: `PTok`'s table has two operators and is
+//! `pratt_typed.rs`'s, so it stays).
 //! `pratt_fixture.rs` has them, with the accumulators a driver must produce over each. A row
 //! compares its driver's result with the accumulator on every iteration, before it folds the
 //! result into the run's checksum, so a driver that skips a fold, or an operator, fails the run
@@ -62,28 +66,36 @@
 //! ## Recorded figures
 //!
 //! Instructions an iteration, from `ci/icount/measure.py`'s head-side reading in the `instruction
-//! counts` job (`icount-readings`, `head.json`, `ir_per_iter`), rounded to a whole instruction. They
-//! are from this branch's `perf` run 45744931146, on a GitHub-hosted `ubuntu-latest` runner (image
-//! `ubuntu-26.04`, version 20261116.202.1); the readings do not record the CPU. A source holds 256
-//! operands: 4 chains of 63 operators, or 128 expressions of one.
+//! counts` job (`icount-readings-<image>`, `head.json`, `ir_per_iter`), rounded to a whole
+//! instruction. They are from `perf` run 45940988465 on PR #383's merge ref, which is this branch's
+//! head (`cb23c861`) merged with main (`6c050193`), whose commits since the merge-base leave
+//! `tokora/src` untouched, so its library is the branch's. The x86_64 column is a GitHub-hosted
+//! `ubuntu-latest` runner (image `ubuntu-26.04`, version 20261116.202.1); the aarch64 column is the
+//! `ubuntu-26.04-arm` runner (version 20261116.190.1). The readings do not record the CPU. A source
+//! holds 256 operands: 4 chains of 63 operators, or 128 expressions of one. `mixed` holds 252: 36
+//! expressions of seven operands, which do not divide 256.
 //!
-//! | row | Ir/iteration | against |
-//! |---|---:|---|
-//! | `pratt_typed_left` | 347,119 | |
-//! | `pratt_typed_right` | 352,951 | |
-//! | `pratt_flat_fold_left` | 281,508 | 0.811 of `pratt_typed_left` |
-//! | `pratt_flat_fold_right` | 264,452 | 0.749 of `pratt_typed_right` |
-//! | `pratt_flat_collect_left` | 213,702 | |
-//! | `pratt_flat_collect_right` | 201,376 | |
-//! | `pratt_flat_bare_left` | 166,396 | +50 over `pratt_flat_control_left` |
-//! | `pratt_flat_bare_right` | 166,396 | +50 over `pratt_flat_control_right` |
-//! | `pratt_flat_bare_shallow` | 196,404 | +1,538 over `pratt_flat_control_shallow` |
-//! | `pratt_flat_control_left` | 166,346 | |
-//! | `pratt_flat_control_right` | 166,346 | |
-//! | `pratt_flat_control_shallow` | 194,866 | |
-//! | `pratt_token_left` | 203,059 | PR 3's before |
-//! | `pratt_token_right` | 187,187 | PR 3's before |
-//! | `pratt_token_shallow` | 210,871 | PR 3's before |
+//! | row | x86_64 Ir/iteration | against | aarch64 Ir/iteration | against |
+//! |---|---:|---|---:|---|
+//! | `pratt_typed_left` | 347,119 | | 293,569 | |
+//! | `pratt_typed_right` | 352,951 | | 299,158 | |
+//! | `pratt_flat_fold_left` | 238,998 | 0.689 of `pratt_typed_left` | 202,943 | 0.691 of `pratt_typed_left` |
+//! | `pratt_flat_fold_right` | 220,291 | 0.624 of `pratt_typed_right` | 191,210 | 0.639 of `pratt_typed_right` |
+//! | `pratt_flat_collect_left` | 197,353 | | 169,809 | |
+//! | `pratt_flat_collect_right` | 183,253 | | 156,038 | |
+//! | `pratt_flat_bare_left` | 166,396 | +50 over `pratt_flat_control_left` | 137,523 | -217 under `pratt_flat_control_left` |
+//! | `pratt_flat_bare_right` | 166,396 | +50 over `pratt_flat_control_right` | 138,028 | -217 under `pratt_flat_control_right` |
+//! | `pratt_flat_bare_shallow` | 196,404 | +1,538 over `pratt_flat_control_shallow` | 162,944 | +1,023 over `pratt_flat_control_shallow` |
+//! | `pratt_flat_control_left` | 166,346 | | 137,741 | |
+//! | `pratt_flat_control_right` | 166,346 | | 138,244 | |
+//! | `pratt_flat_control_shallow` | 194,866 | | 161,921 | |
+//! | `pratt_token_left` | 203,059 | PR 3's before | 169,482 | PR 3's before |
+//! | `pratt_token_right` | 187,187 | PR 3's before | 157,583 | PR 3's before |
+//! | `pratt_token_shallow` | 210,871 | PR 3's before | 177,295 | PR 3's before |
+//! | `pratt_token_mixed` | first CI read | | first CI read | |
+//!
+//! The +50 and +1,538 that the account of the control's omission above covers are the x86_64
+//! differences. The aarch64 differences are as read, and that account does not cover them.
 //!
 //! `Checked` less `Bare` is the unit machine's price: the collect rows less the bare rows, which
 //! over the 252 operators of a chain source is its price for each operator, with the four
@@ -106,8 +118,8 @@ use tokora::{
 };
 
 use crate::pratt_fixture::{
-  PErr, PExpr, PLex, PTok, Sum, TABLE, fold_infix, fold_postfix, fold_prefix, left_chain,
-  pratt_parser, right_chain, shallow, try_operand,
+  PErr, PExpr, PLex, PMixLex, PMixTok, PTok, Sum, TABLE, fold_infix, fold_postfix, fold_prefix,
+  left_chain, mixed, pratt_mix_parser, pratt_parser, right_chain, shallow, try_operand,
 };
 
 /// Runs `$step` once for each `;`-terminated expression to the end of input, and requires the
@@ -116,6 +128,9 @@ use crate::pratt_fixture::{
 /// read one expression of.
 macro_rules! drain_loop {
   ($inp:ident, $step:block) => {
+    drain_loop!($inp, PTok, $step)
+  };
+  ($inp:ident, $tok:ident, $step:block) => {
     loop {
       // Scope the peek borrow: an empty input ends the drain before an expression is attempted
       // that is not there.
@@ -128,7 +143,7 @@ macro_rules! drain_loop {
       }
       $step
       if $inp
-        .try_expect(|t| matches!(t.data(), PTok::Semi))?
+        .try_expect(|t| matches!(t.data(), $tok::Semi))?
         .is_none()
       {
         return Err(PErr);
@@ -393,6 +408,69 @@ where
   Ok(acc)
 }
 
+// ── The token-level driver, over the mixed row's token ──────────────────────────────────────
+
+// The same folds and the same drain as above, over `PMixTok` and `PMixLex`. They are written
+// again, not made generic, so that the three rows above keep the instantiations they had.
+
+fn mix_int_of(tok: &Spanned<PMixTok, SimpleSpan>) -> i64 {
+  match tok.data() {
+    PMixTok::Int(n) => *n,
+    _ => 0,
+  }
+}
+
+fn mix_prefix<'inp, E>(
+  op: Spanned<PMixTok, SimpleSpan>,
+  operand: Spanned<PMixTok, SimpleSpan>,
+  _: EmitterView<'_, 'inp, PMixLex<'inp>, E>,
+) -> Result<Spanned<PMixTok, SimpleSpan>, PErr> {
+  Ok(Spanned::new(
+    op.span(),
+    PMixTok::Int(mix_int_of(&operand).wrapping_neg()),
+  ))
+}
+
+fn mix_infix<'inp, E>(
+  left: Spanned<PMixTok, SimpleSpan>,
+  right: Spanned<PMixTok, SimpleSpan>,
+  _infix: Spanned<PrattInfix<PMixTok, PMixTok, PMixTok>, SimpleSpan>,
+  _: EmitterView<'_, 'inp, PMixLex<'inp>, E>,
+) -> Result<Spanned<PMixTok, SimpleSpan>, PErr> {
+  let span = left.span();
+  let value = mix_int_of(&left)
+    .wrapping_mul(31)
+    .wrapping_add(mix_int_of(&right));
+  Ok(Spanned::new(span, PMixTok::Int(value)))
+}
+
+fn mix_postfix<'inp, E>(
+  operand: Spanned<PMixTok, SimpleSpan>,
+  _close: Spanned<PMixTok, SimpleSpan>,
+  _: EmitterView<'_, 'inp, PMixLex<'inp>, E>,
+) -> Result<Spanned<PMixTok, SimpleSpan>, PErr> {
+  Ok(operand)
+}
+
+fn mix_drain<'inp, Ctx>(inp: &mut InputRef<'inp, '_, PMixLex<'inp>, Ctx>) -> Result<i64, PErr>
+where
+  Ctx: ParseContext<'inp, PMixLex<'inp>>,
+  Ctx::Emitter: Emitter<'inp, PMixLex<'inp>, Error = PErr> + PrattEmitter<'inp, PMixLex<'inp>>,
+{
+  let mut acc = 0i64;
+  drain_loop!(inp, PMixTok, {
+    match inp.pratt::<_, _, _, PExpr, i64>(
+      mix_prefix::<Ctx::Emitter>,
+      mix_infix::<Ctx::Emitter>,
+      mix_postfix::<Ctx::Emitter>,
+    )? {
+      Some(tok) => acc = acc.wrapping_add(mix_int_of(&tok)),
+      None => return Err(PErr),
+    }
+  });
+  Ok(acc)
+}
+
 // ── The registry ────────────────────────────────────────────────────────────────────────────
 
 /// The checksum one iteration adds to the run's: the accumulator reduced to something small and
@@ -416,13 +494,24 @@ fn mismatch(row: &str, expected: i64, got: i64) -> ! {
   )
 }
 
+/// The parser a row runs under: `pratt_parser`, or the one a row names after `@`.
+macro_rules! parser_of {
+  () => {
+    pratt_parser()
+  };
+  ($parser:ident) => {
+    $parser()
+  };
+}
+
 /// The one place a Pratt row's name is written, as `workloads!` is the one place a repetition
 /// row's is: it generates `NAMES` and the `match` that runs one.
 ///
 /// A row names its driver, its source, and which of the source's two accumulators the driver
-/// owes: `fold` for the AST drivers, `collect` for what `parse_into` tells a `Sum`.
+/// owes: `fold` for the AST drivers, `collect` for what `parse_into` tells a `Sum`. A row that
+/// reads `PMixTok` names its parser after `@`; the rest run `pratt_parser`.
 macro_rules! pratt_workloads {
-  ($($name:literal => $driver:ident($src:expr, $expect:ident)),* $(,)?) => {
+  ($($name:literal => $driver:ident($src:expr, $expect:ident) $(@ $parser:ident)?),* $(,)?) => {
     /// Every Pratt row, in the order the table above has them.
     pub const NAMES: &[&str] = &[$($name),*];
 
@@ -436,7 +525,7 @@ macro_rules! pratt_workloads {
             let text: &str = src.text.as_str();
             let mut acc = 0usize;
             for _ in 0..iters {
-              let got = pratt_parser()
+              let got = parser_of!($($parser)?)
                 .apply($driver)
                 .parse_str(black_box(text))
                 .expect(concat!($name, ": the fixture no longer parses"));
@@ -470,4 +559,5 @@ pratt_workloads! {
   "pratt_token_left" => token_drain(left_chain(), fold),
   "pratt_token_right" => token_drain(right_chain(), fold),
   "pratt_token_shallow" => token_drain(shallow(), fold),
+  "pratt_token_mixed" => mix_drain(mixed(), fold) @ pratt_mix_parser,
 }

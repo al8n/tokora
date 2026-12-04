@@ -1015,3 +1015,369 @@ mod over_a_prefilled_cache {
     }
   }
 }
+
+#[cfg(feature = "std")]
+mod a_refused_operator_that_unwinds {
+  use core::cell::Cell;
+  use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
+    thread_local,
+  };
+
+  use hybrid_arraydeque::typenum::U1;
+
+  use super::*;
+
+  thread_local! {
+    /// Whether the next `~` or `#` dropped on this thread unwinds. The drop that unwinds clears it.
+    static ARMED: Cell<bool> = const { Cell::new(false) };
+  }
+
+  /// A token of one byte whose destructor unwinds, once, for a `~` or a `#` while `ARMED` is set.
+  #[derive(Debug, Clone, PartialEq, Eq)]
+  struct Live(u8);
+
+  impl Drop for Live {
+    fn drop(&mut self) {
+      if matches!(self.0, b'~' | b'#') && ARMED.with(|armed| armed.replace(false)) {
+        panic!("a token's destructor unwinds, as asked");
+      }
+    }
+  }
+
+  impl Token<'_> for Live {
+    type Kind = u8;
+    type Error = LexErr;
+
+    const SCAN_LOOKAHEAD: ScanLookahead = ScanLookahead::Unbounded;
+
+    fn kind(&self) -> u8 {
+      self.0
+    }
+
+    fn is_trivia(&self) -> bool {
+      false
+    }
+  }
+
+  /// One `Live` token for each byte.
+  struct LiveLexer<'inp> {
+    src: &'inp str,
+    tok_start: usize,
+    pos: usize,
+    state: (),
+  }
+
+  impl<'inp> Lexer<'inp> for LiveLexer<'inp> {
+    type State = ();
+    type Source = str;
+    type Token = Live;
+    type Span = SimpleSpan;
+    type Offset = usize;
+
+    fn new(src: &'inp str) -> Self {
+      Self::with_state(src, ())
+    }
+
+    fn with_state(src: &'inp str, state: ()) -> Self {
+      Self {
+        src,
+        tok_start: 0,
+        pos: 0,
+        state,
+      }
+    }
+
+    fn check(&self) -> Result<(), LexErr> {
+      Ok(())
+    }
+
+    fn state(&self) -> &Self::State {
+      &self.state
+    }
+
+    fn state_mut(&mut self) -> &mut Self::State {
+      &mut self.state
+    }
+
+    fn into_state(self) -> Self::State {
+      self.state
+    }
+
+    fn source(&self) -> &'inp str {
+      self.src
+    }
+
+    fn span(&self) -> SimpleSpan {
+      SimpleSpan::new(self.tok_start, self.pos)
+    }
+
+    fn slice(&self) -> &'inp str {
+      &self.src[self.tok_start..self.pos]
+    }
+
+    fn lex(&mut self) -> Option<Result<Live, LexErr>> {
+      let byte = *self.src.as_bytes().get(self.pos)?;
+      self.tok_start = self.pos;
+      self.pos += 1;
+      Some(Ok(Live(byte)))
+    }
+
+    fn read_frontier(&self) -> ReadFrontier<usize> {
+      ReadFrontier::SpanEnd
+    }
+
+    fn bump(&mut self, n: &usize) {
+      self.pos += *n;
+      self.tok_start = self.pos;
+    }
+  }
+
+  /// The table's marker.
+  struct LiveExpr;
+
+  const LIVE: PrattTable<LiveExpr, u8> = PrattTable::new();
+
+  /// | byte | left-hand side | right-hand side |
+  /// |---|---|---|
+  /// | `0` to `9` | operand | |
+  /// | `-`, `~` | prefix, 40 | |
+  /// | `+` | | infix, left, 10 |
+  /// | `#` | | infix, left, 20 |
+  impl PrattToken<'_, LiveExpr, u8> for Live {
+    fn try_pratt_lhs(&self) -> Option<PrattLHS<(), (), u8>> {
+      match self.0 {
+        b'0'..=b'9' => Some(PrattLHS::Operand(())),
+        b'-' | b'~' => Some(PrattLHS::Prefix(Precedenced::new((), 40))),
+        _ => None,
+      }
+    }
+
+    fn try_pratt_rhs(&self) -> Option<PrattRHS<(), (), (), (), u8>> {
+      match self.0 {
+        b'+' => infix(PrattInfix::Left(()), 10),
+        b'#' => infix(PrattInfix::Left(()), 20),
+        _ => None,
+      }
+    }
+  }
+
+  type LiveCtx<'inp> = (Fatal<Fail>, DefaultCache<'inp, LiveLexer<'inp>>);
+  type LiveIr<'inp, 'c> = InputRef<'inp, 'c, LiveLexer<'inp>, LiveCtx<'inp>>;
+  type LiveOp = Spanned<Live, SimpleSpan>;
+  type LiveFrame = PrattFrame<u32, LiveOp, LiveOp, LiveOp, LiveOp, u8>;
+
+  /// A digit, as its value.
+  fn live_digit(input: &mut LiveIr<'_, '_>) -> Result<ParseAttempt<u32>, Fail> {
+    Ok(
+      match input.try_expect(|tok| tok.data().0.is_ascii_digit())? {
+        Some(tok) => ParseAttempt::Accept(u32::from(tok.data().0 - b'0')),
+        None => ParseAttempt::Decline,
+      },
+    )
+  }
+
+  fn live_keep(
+    _: &mut LiveIr<'_, '_>,
+    operand: u32,
+    _: Precedenced<LiveOp, u8>,
+  ) -> Result<u32, Fail> {
+    Ok(operand)
+  }
+
+  fn live_keep_left(
+    _: &mut LiveIr<'_, '_>,
+    left: u32,
+    _: u32,
+    _: Precedenced<PrattInfix<LiveOp, LiveOp, LiveOp>, u8>,
+  ) -> Result<u32, Fail> {
+    Ok(left)
+  }
+
+  /// Folds `src` over a storage of one frame, which refuses the second pending operator, with the
+  /// destructor of that operator's token armed to unwind: whether the parse counted the trip of a
+  /// full storage before it unwound.
+  fn counts_the_trip_through_the_unwind(src: &str) -> bool {
+    let mut input = Input::<LiveLexer<'_>, LiveCtx<'_>, ()>::with_state_and_context(
+      src,
+      (),
+      InputContext::new(
+        Fatal::<Fail>::new(),
+        DefaultCache::<'_, LiveLexer<'_>>::default(),
+      ),
+    );
+    let mut inp = input.as_ref();
+    let mut driver = flat(LIVE, live_digit)
+      .folding(live_keep, live_keep_left, live_keep)
+      .with_stack(ArrayDeque::<LiveFrame, U1>::new());
+    let baseline = inp.trip_snapshot();
+    ARMED.with(|armed| armed.set(true));
+    let unwound = catch_unwind(AssertUnwindSafe(|| driver.parse_input(&mut inp))).is_err();
+    let still_armed = ARMED.with(|armed| armed.replace(false));
+    assert!(
+      unwound && !still_armed,
+      "{src}: the refused operator's destructor unwinds"
+    );
+    inp.tripped_during_attempt(baseline)
+  }
+
+  /// A full storage that refuses a pending operator counts its trip before it drops the operator,
+  /// so a token's destructor that unwinds cannot leave the refusal uncounted: for a prefix
+  /// operator, the `~` after a `-`, and for an infix one, the `#` after `1+`.
+  #[test]
+  fn a_refused_operator_whose_destructor_unwinds_leaves_its_trip_counted() {
+    for src in ["-~1;", "1+2#3;"] {
+      assert!(
+        counts_the_trip_through_the_unwind(src),
+        "{src}: the trip of the full storage is counted"
+      );
+    }
+  }
+}
+
+/// A head parked under the capacity-0 cache, read around folds that peek it, or consume it and
+/// park the token behind it, through a look-ahead. The driver keeps the head's classification by
+/// its park id, so the look-ahead must give the copy it re-parks the id the head wore.
+#[cfg(feature = "std")]
+mod a_parked_head_across_look_aheads {
+  use core::cell::Cell;
+  use std::{format, thread_local};
+
+  use super::*;
+
+  thread_local! {
+    /// The right-hand sides the counting table has classified on this thread.
+    static CLASSIFIED: Cell<usize> = const { Cell::new(0) };
+  }
+
+  /// The suites' table, under a marker whose right-hand classifier counts its calls.
+  struct Counted;
+
+  const COUNTED: PrattTable<Counted, u8> = PrattTable::new();
+
+  impl PrattToken<'_, Counted, u8> for Tok {
+    fn try_pratt_lhs(&self) -> Option<PrattLHS<(), (), u8>> {
+      <Self as PrattToken<'_, Expr, u8>>::try_pratt_lhs(self)
+    }
+
+    fn try_pratt_rhs(&self) -> Option<PrattRHS<(), (), (), (), u8>> {
+      CLASSIFIED.with(|classified| classified.set(classified.get() + 1));
+      <Self as PrattToken<'_, Expr, u8>>::try_pratt_rhs(self)
+    }
+  }
+
+  type ParkedIr<'inp, 'c> = InputRef<'inp, 'c, ByteLexer<'inp, true>, (Fatal<Fail>, ())>;
+
+  /// A digit, as its value.
+  fn digit(input: &mut ParkedIr<'_, '_>) -> Result<ParseAttempt<u32>, Fail> {
+    Ok(
+      match input.try_expect(|tok| tok.data().0.is_ascii_digit())? {
+        Some(tok) => ParseAttempt::Accept(u32::from(tok.into_data().0 - b'0')),
+        None => ParseAttempt::Decline,
+      },
+    )
+  }
+
+  /// A prefix fold that peeks the head through a look-ahead before it keeps its operand.
+  fn peek_then_keep(
+    input: &mut ParkedIr<'_, '_>,
+    operand: u32,
+    _: Precedenced<Op, u8>,
+  ) -> Result<u32, Fail> {
+    let _ = input.look_ahead(|input| input.peek_one().map(|head| head.is_some()));
+    Ok(operand)
+  }
+
+  /// A prefix fold whose look-ahead consumes the head and declines the token behind it, which
+  /// parks that token in the slot the head left, under the next park id.
+  fn consume_then_decline(
+    input: &mut ParkedIr<'_, '_>,
+    operand: u32,
+    _: Precedenced<Op, u8>,
+  ) -> Result<u32, Fail> {
+    let _ = input.look_ahead(|input| -> Result<bool, Fail> {
+      let _ = input.next()?;
+      Ok(input.try_expect(|_| false)?.is_none())
+    });
+    Ok(operand)
+  }
+
+  fn keep(_: &mut ParkedIr<'_, '_>, operand: u32, _: Precedenced<Op, u8>) -> Result<u32, Fail> {
+    Ok(operand)
+  }
+
+  fn keep_left(
+    _: &mut ParkedIr<'_, '_>,
+    left: u32,
+    _: u32,
+    _: Precedenced<PrattInfix<Op, Op, Op>, u8>,
+  ) -> Result<u32, Fail> {
+    Ok(left)
+  }
+
+  /// `folding` over N prefix operators, `1` and `x` under the capacity-0 cache, with prefix folds
+  /// that each peek the head through a look-ahead: its value, and the right-hand sides it
+  /// classified.
+  fn over_parked(n: usize) -> (Result<u32, Fail>, usize) {
+    let src = format!("{}1x", "-".repeat(n));
+    let mut input = Input::<ByteLexer<'_, true>, (Fatal<Fail>, ()), ()>::with_state_and_context(
+      src.as_str(),
+      (),
+      InputContext::new(Fatal::<Fail>::new(), ()),
+    );
+    CLASSIFIED.with(|classified| classified.set(0));
+    let result = flat(COUNTED, digit)
+      .folding(peek_then_keep, keep_left, keep)
+      .parse_input(&mut input.as_ref());
+    (result, CLASSIFIED.with(Cell::get))
+  }
+
+  /// `folding` over N prefix operators, `1`, `x` and `y` under the capacity-0 cache, with prefix
+  /// folds whose look-aheads each consume the parked `x` and park `y`: its value, and the
+  /// right-hand sides it classified.
+  fn over_parked_behind(n: usize) -> (Result<u32, Fail>, usize) {
+    let src = format!("{}1xy", "-".repeat(n));
+    let mut input = Input::<ByteLexer<'_, true>, (Fatal<Fail>, ()), ()>::with_state_and_context(
+      src.as_str(),
+      (),
+      InputContext::new(Fatal::<Fail>::new(), ()),
+    );
+    CLASSIFIED.with(|classified| classified.set(0));
+    let result = flat(COUNTED, digit)
+      .folding(consume_then_decline, keep_left, keep)
+      .parse_input(&mut input.as_ref());
+    (result, CLASSIFIED.with(Cell::get))
+  }
+
+  /// The head `x` is parked, and it is classified once, however many folds peek it. A look-ahead
+  /// that gave its copy a new park id on every return had the driver classify the unchanged head
+  /// after every fold, N + 1 times.
+  #[test]
+  fn a_parked_head_is_classified_once_across_folds_that_peek_it_through_a_look_ahead() {
+    for n in [16, 64] {
+      let (result, calls) = over_parked(n);
+      assert_eq!(result, Ok(1), "{n}");
+      assert!(
+        calls <= 2,
+        "{n} prefix operators, each fold peeking the parked head: {calls} classifications"
+      );
+    }
+  }
+
+  /// The head `x` is parked, and it is classified once, however many folds consume it and park
+  /// `y` in its place inside a look-ahead. `y` takes a new park id in every fold. A settle that
+  /// read that as the head's identity moving gave the copy of `x` one more, and the driver
+  /// classified the unchanged head after every fold, N + 1 times.
+  #[test]
+  fn a_parked_head_is_classified_once_across_folds_that_park_the_token_behind_it() {
+    for n in [16, 64] {
+      let (result, calls) = over_parked_behind(n);
+      assert_eq!(result, Ok(1), "{n}");
+      assert!(
+        calls <= 2,
+        "{n} prefix operators, each fold parking the token behind the head: {calls} \
+         classifications"
+      );
+    }
+  }
+}
