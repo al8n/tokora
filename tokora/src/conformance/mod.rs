@@ -57,18 +57,21 @@
 //!    reports is checked by the partial tier below, not here; this checks only that it is a read
 //!    rather than a scan.
 //! 8. **Item positions** — no two items stand at one position: every item, a lexer error
-//!    included, ends after the end of the item before it, and every token starts after the start
-//!    of the token before it, so an item that ends at the end of the source is the last. Tagged
-//!    `token-position`. See the [`Lexer`] contract for the offsets the input layer takes for
-//!    places in the stream.
+//!    included, starts at or after the end of the item before it, or the position the lexer
+//!    started from, and ends after it. So token starts strictly increase, and an item that ends at
+//!    the end of the source is the last. Checked over the whole fresh run, and once more where it
+//!    ended: a lexer resumed with the state and offset the run ended at must produce nothing.
+//!    Tagged `token-position`. See the [`Lexer`] contract for the offsets the input layer takes
+//!    for places in the stream.
 //!
 //! **Integration tier** — driving an `Input` session through the machinery itself over
 //! a fixed set of named, deterministic save/peek/drain/restore schedules
 //! (`peek-heavy`, `save-early-restore-late`, `drain-then-restore-across-cache`,
 //! `nested-savepoints`) and requiring every schedule to observe the layer the way the straight
 //! drain did: the same **committed tokens** and the same **raised lexer errors**, both by value.
-//! The straight drain's tokens are additionally required to equal the raw-lex tokens. No
-//! randomness — the schedules are enumerated.
+//! The straight drain's tokens are additionally required to equal the raw-lex tokens up to the
+//! first limit trip, where the layer stops and a raw lexer may go on. No randomness — the
+//! schedules are enumerated.
 //!
 //! The two arms are compared as two sequences rather than as one interleaved stream, and the
 //! error arm is not cross-checked against the raw lexer. Both are facts about the input layer,
@@ -908,6 +911,10 @@ where
 
       // 2. State-resume faithfulness (every position k).
       check_resume::<L>(idx, src, &reference, budget);
+
+      // 2 and 8. The one resume point the reference run does not pass through: where it met the
+      // end of input.
+      check_resume_at_exhaustion::<L>(idx, src, budget, self.positions);
 
       // 6. Gap-free tiling (opt-in).
       if self.lossless {
@@ -3691,10 +3698,9 @@ where
   let mut lexer = L::new(src);
   let mut out: Vec<Item<'inp, L>> = Vec::new();
   let mut prev_start: Option<L::Offset> = None;
-  // The end of the newest item, and the start of the newest token: the positions the next item
-  // has to pass.
-  let mut prev_end: Option<L::Offset> = None;
-  let mut prev_token_start: Option<L::Offset> = None;
+  // `c` of the contract's *No two items stand at one position*: the position the lexer started
+  // from, `0` after `L::new`, and then the end of the item it produced last.
+  let mut c = L::Offset::default();
 
   loop {
     if out.len() > budget {
@@ -3704,12 +3710,20 @@ where
       );
     }
     let Some(res) = lexer.lex() else { break };
+    let pos = out.len();
+    let what = if res.is_ok() { "token" } else { "lexer error" };
+
+    // 8. (d) Nothing follows the end of the source. Asked before anything reads the item, since
+    // its span cannot lie inside the source.
+    if positions == Positions::Checked && c >= src_len {
+      panic!(
+        "tokora conformance [input #{idx} token-position] position {pos}: lex() produced a {what} with the lexer at {c:?}, the end of the source; once an item ends at the end of the source, lex() must return None"
+      );
+    }
+
     let span = lexer.span();
-    let slice = lexer.slice();
-    let state = lexer.state().clone();
     let start = span.start_ref().clone();
     let end = span.end_ref().clone();
-    let pos = out.len();
 
     // 3. Nonempty span.
     if end <= start {
@@ -3727,42 +3741,15 @@ where
     }
     prev_start = Some(start.clone());
 
-    // 8. No two items stand at one position: every item, a lexer error included, ends after the
-    // end of the item before it, and every token starts after the start of the token before it,
-    // so an item that ended at the end of the source was the last. Asked after the monotone
-    // checks, so a zero-width or backward span is reported as what it is, and before the bounds
-    // check, so an item after one that ended at the end of the source is reported here whatever
-    // its own end.
-    if positions == Positions::Checked {
-      if let Some(pe) = &prev_end
-        && *pe >= src_len
-      {
-        let what = if res.is_ok() { "token" } else { "lexer error" };
-        panic!(
-          "tokora conformance [input #{idx} token-position] position {pos}: {what} span {span:?} follows an item that ended at the end of the source, {pe:?}; after such an item lex() must return None, because a met token budget takes that offset for the end of input"
-        );
-      }
-      if let Some(pe) = &prev_end
-        && end <= *pe
-      {
-        let what = if res.is_ok() { "token" } else { "lexer error" };
-        panic!(
-          "tokora conformance [input #{idx} token-position] position {pos}: {what} span {span:?} ends at or before the end of the item before it, {pe:?}; every item, a lexer error included, must end after the item before it, because the input layer names a place in the stream by the end of the item lexed there"
-        );
-      }
-      if res.is_ok()
-        && let Some(ps) = &prev_token_start
-        && start <= *ps
-      {
-        panic!(
-          "tokora conformance [input #{idx} token-position] position {pos}: token span {span:?} starts at or before the start of the token before it, {ps:?}; every token must start after the token before it, because a restore recognizes the token at the front of the cache by its start"
-        );
-      }
+    // 8. (a) and (b): the item lies past `c`, a lexer error as much as a token. Asked after the
+    // monotone checks, so a zero-width or backward span is reported as what it is. Token starts
+    // then strictly increase, which is (c), with nothing further to ask.
+    if positions == Positions::Checked && (start < c || end <= c) {
+      panic!(
+        "tokora conformance [input #{idx} token-position] position {pos}: {what} span {span:?} does not lie past {c:?}, the end of the item before it or the position the lexer started from; every item must start at or after it and end after it, because the input layer names a place in the stream by the end of the item lexed there and lexes nothing twice"
+      );
     }
-    prev_end = Some(end.clone());
-    if res.is_ok() {
-      prev_token_start = Some(start.clone());
-    }
+    c = end.clone();
 
     // 5. Spans within source bounds.
     if end > src_len {
@@ -3770,6 +3757,10 @@ where
         "tokora conformance [input #{idx} span/slice-coherence] position {pos}: span {span:?} ends past the source length {src_len:?}"
       );
     }
+    // Read only now, when the span lies inside the source, so a lexer's `slice` is never asked for
+    // bytes past it.
+    let slice = lexer.slice();
+    let state = lexer.state().clone();
     // 5. slice() equals the source content at span().
     //
     // Through `compare_by` for the reason every other verdict-drawing equality here is: the
@@ -3979,6 +3970,49 @@ where
       );
     }
   }
+}
+
+/// Checks 2 and 8 at the resume point the reference run does not pass through: the end of input.
+///
+/// A scan that meets the end of input commits the lexer's span there and its state after `None`,
+/// and the next read resumes a lexer from that pair. Resumed there, a lexer must reproduce the rest
+/// of its run, which is nothing. This is also where a lexer whose state changes at the end of input
+/// can show an item it never yields from `0`: one that does not lie past the offset it resumed
+/// from is reported as `token-position`, and any other as `state-resume`.
+fn check_resume_at_exhaustion<'inp, L>(
+  idx: usize,
+  src: &'inp L::Source,
+  budget: usize,
+  positions: Positions,
+) where
+  L: Lexer<'inp>,
+{
+  let mut lexer = L::new(src);
+  let mut n = 0usize;
+  while lexer.lex().is_some() {
+    n += 1;
+    if n > budget {
+      panic!(
+        "tokora conformance [input #{idx} state-resume] resume at the end of input: lex() produced more than the budget of {budget} items without exhausting"
+      );
+    }
+  }
+  let at = lexer.span().end_ref().clone();
+  let mut resumed = L::with_state(src, lexer.into_state());
+  resumed.bump(&at);
+  let Some(res) = resumed.lex() else {
+    return;
+  };
+  let what = if res.is_ok() { "token" } else { "lexer error" };
+  let span = resumed.span();
+  if positions == Positions::Checked && (*span.start_ref() < at || *span.end_ref() <= at) {
+    panic!(
+      "tokora conformance [input #{idx} token-position] resume at the end of input: a lexer resumed at {at:?} with the state the run ended in produced a {what} over {span:?}, which does not lie past the offset it resumed from"
+    );
+  }
+  panic!(
+    "tokora conformance [input #{idx} state-resume] resume at the end of input: a lexer resumed at {at:?} with the state the run ended in produced a {what} over {span:?}; that pair must reproduce the rest of the run, which is nothing"
+  );
 }
 
 /// Check 2: for every position `k`, resuming from the captured (state, offset) pair via
@@ -4975,6 +5009,26 @@ where
 /// reach — see [`RecordingCtx`].
 const NEVER_ERRS: &str = "the conformance kit's recording emitter never returns Err";
 
+/// The index of the first raw item the input layer takes for a limit trip: a lexer error after
+/// which `Lexer::check` fails, read the way `InputRef::classify` reads it. `None` when the run
+/// has none.
+///
+/// A fresh lexer replays the reference, which replay identity has already pinned, and lexes no
+/// further than its `len` items.
+fn first_trip<'inp, L>(src: &'inp L::Source, len: usize) -> Option<usize>
+where
+  L: Lexer<'inp>,
+{
+  let mut lexer = L::new(src);
+  for at in 0..len {
+    let item = lexer.lex()?;
+    if item.is_err() && lexer.check().is_err() {
+      return Some(at);
+    }
+  }
+  None
+}
+
 /// Integration tier: the committed stream from each named schedule must equal the
 /// straight-lex stream, and the straight stream must equal the raw-lex items.
 ///
@@ -5044,7 +5098,14 @@ fn check_integration<'inp, L>(
   // position check so that this tier's guards are reached, and asking for equality would red it.
   // What the dedup does NOT vary with is the schedule, which is where the error arm is compared
   // below.
-  let raw_tokens: Vec<StreamItem<'inp, Bud<'inp, L>>> = reference
+  //
+  // And only up to the first limit trip. The layer takes a lexer error after which `Lexer::check`
+  // fails for a trip, latches its poison boundary and lexes nothing past it, while a raw lexer may
+  // go on: the bundled logos adapter stops, and nothing obliges a hand-written one to. A lexer
+  // whose depth limit trips on an opener and recovers on the closer yields the closer raw, and the
+  // layer never does. The trait tier still checked the whole raw run.
+  let raw_end = first_trip::<L>(src, reference.len()).unwrap_or(reference.len());
+  let raw_tokens: Vec<StreamItem<'inp, Bud<'inp, L>>> = reference[..raw_end]
     .iter()
     .filter_map(|it| {
       it.item

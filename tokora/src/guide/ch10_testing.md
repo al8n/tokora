@@ -36,8 +36,8 @@ over a corpus with [`new`](crate::conformance::Harness::new) or
    lexer that emits trivia as tokens rather than skipping it. Calc's skips whitespace, so Calc
    does *not* ask for this one;
 7. **item positions** — no two items stand at one position: every item, a lexer error included,
-   ends after the end of the item before it, and every token starts after the start of the token
-   before it.
+   starts at or after the end of the item before it and ends after it, and a lexer resumed where
+   the run ended produces nothing.
 
 On top of the trait tier it drives a real `Input` session through fixed, named
 save/peek/drain/restore schedules and requires the committed token stream to equal the

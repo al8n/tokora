@@ -326,15 +326,16 @@ const fn err(start: usize, end: usize) -> Scripted {
 
 /// The scripts a [`ScriptedLexer`] plays, by index. All but the last break the contract's *No two
 /// items stand at one position*, and each test that plays one says where it came from.
-const SCRIPTS: [&[Scripted]; 8] = [
+const SCRIPTS: [&[Scripted]; 9] = [
   &[tok(0, 1), tok(0, 1)],
-  &[tok(0, 1), tok(0, 2)],
+  &[tok(0, 2), tok(1, 3)],
   &[err(0, 1), tok(0, 1), tok(1, 2)],
   &[tok(0, 3), err(1, 2), tok(3, 4)],
   &[tok(0, 1), err(0, 1), err(1, 2)],
   &[err(0, 1), tok(0, 1)],
   &[tok(0, 1), err(1, 2), err(1, 2)],
   &[err(0, 1), tok(0, 2), err(1, 3)],
+  &[tok(0, 1), err(2, 3), tok(3, 4)],
 ];
 
 /// A lexer that plays one of [`SCRIPTS`] whatever its source holds: item after item, then end of
@@ -419,12 +420,13 @@ fn two_tokens_over_one_span_are_caught() {
   Harness::<ScriptedLexer<'_, 0>>::new("a").run();
 }
 
-/// A token that starts where the token before it started is caught by the start rule alone: its
-/// end passes the end before it.
+/// Review of #395, round 2, finding 1: `A@0..2` and then `B@1..3`. After `A` is consumed with
+/// nothing cached, `spanning` holds the cursor `2`; a peek of `B` inside its closure moves the cursor
+/// to `1`, and the span from `2` to `1` panics in `Span::new`.
 #[test]
-#[should_panic(expected = "starts at or before the start of the token before it")]
-fn a_token_starting_where_the_token_before_it_started_is_caught() {
-  Harness::<ScriptedLexer<'_, 1>>::new("ab").run();
+#[should_panic(expected = "token-position")]
+fn a_token_overlapping_the_token_before_it_is_caught() {
+  Harness::<ScriptedLexer<'_, 1>>::new("abc").run();
 }
 
 /// Review of #395, round 1, finding 1: on a non-final `ab`, save at `0`, consume `A`, peek the
@@ -470,12 +472,256 @@ fn two_errors_at_the_final_byte_are_caught() {
   Harness::<ScriptedLexer<'_, 6>>::new("ab").run();
 }
 
-/// What the clause leaves free: a lexer error may start where the next token starts, or inside the
-/// item before it, as long as every item ends past the one before it. Every tier `run` drives
-/// passes it.
+/// Review of #395, round 2, finding 1, the other case: a token that starts inside the lexer error
+/// before it. An emitter that rejects `err@0..1` commits its end, `1`, and a span over a peek of
+/// `tok@0..2` runs from `1` back to `0`. Round 2's clause held this lexer conforming; the clause
+/// now forbids the overlap.
 #[test]
-fn an_error_may_share_a_start_with_a_token_or_start_inside_one() {
+#[should_panic(expected = "token-position")]
+fn a_token_starting_inside_the_error_before_it_is_caught() {
   Harness::<ScriptedLexer<'_, 7>>::new("abc").run();
+}
+
+/// What the clause leaves free: an item may start where the one before it ended, or past it over
+/// bytes the lexer skipped, and a lexer error stands in that order like a token. Every tier `run`
+/// drives passes it.
+#[test]
+fn items_that_meet_or_leave_a_gap_conform() {
+  Harness::<ScriptedLexer<'_, 8>>::new("abcd").run();
+}
+
+/// [`PendingLexer`]'s mode: what it does at its next `lex`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Pending {
+  /// One token per byte, spaces skipped.
+  #[default]
+  Normal,
+  /// The mode the end of input leaves behind: one token over the source's last byte.
+  Final,
+}
+
+impl crate::state::State for Pending {
+  type Error = ();
+
+  fn check(&self) -> Result<(), Self::Error> {
+    Ok(())
+  }
+}
+
+/// Review of #395, round 2, finding 2, as a lexer of its own. On `"a "` it yields `A@0..1`, skips
+/// the space, and changes its mode at the end of input, which a scan that met the end commits with
+/// the offset `2`. Resumed there, the new mode's first item is `Final@1..2`, behind the offset it
+/// resumed from, so a met token budget takes `2` for the end of input and never sees it.
+struct PendingLexer<'a> {
+  src: &'a str,
+  start: usize,
+  end: usize,
+  mode: Pending,
+  /// Set by this instance's first `None`, which keeps it exhausted.
+  done: bool,
+}
+
+impl<'a> Lexer<'a> for PendingLexer<'a> {
+  type State = Pending;
+  type Source = str;
+  type Token = ETok;
+  type Span = SimpleSpan;
+  type Offset = usize;
+
+  fn new(src: &'a str) -> Self {
+    Self::with_state(src, Pending::Normal)
+  }
+  fn with_state(src: &'a str, mode: Pending) -> Self {
+    Self {
+      src,
+      start: 0,
+      end: 0,
+      mode,
+      done: false,
+    }
+  }
+  fn check(&self) -> Result<(), BadByte> {
+    Ok(())
+  }
+  fn state(&self) -> &Pending {
+    &self.mode
+  }
+  fn state_mut(&mut self) -> &mut Pending {
+    &mut self.mode
+  }
+  fn into_state(self) -> Pending {
+    self.mode
+  }
+  fn source(&self) -> &'a str {
+    self.src
+  }
+  fn span(&self) -> SimpleSpan {
+    SimpleSpan::new(self.start, self.end)
+  }
+  fn slice(&self) -> &'a str {
+    &self.src[self.start..self.end]
+  }
+  fn lex(&mut self) -> Option<Result<ETok, BadByte>> {
+    if self.done {
+      return None;
+    }
+    let len = self.src.len();
+    if self.mode == Pending::Final && len > 0 {
+      self.done = true;
+      self.start = len - 1;
+      self.end = len;
+      return Some(Ok(ETok));
+    }
+    let bytes = self.src.as_bytes();
+    self.start = self.end;
+    while self.start < len && bytes[self.start] == b' ' {
+      self.start += 1;
+    }
+    if self.start >= len {
+      self.end = self.start;
+      self.mode = Pending::Final;
+      self.done = true;
+      return None;
+    }
+    self.end = self.start + 1;
+    Some(Ok(ETok))
+  }
+  fn read_frontier(&self) -> crate::ReadFrontier<usize> {
+    crate::ReadFrontier::SpanEnd
+  }
+  fn bump(&mut self, n: &usize) {
+    self.end += *n;
+  }
+}
+
+/// A lexer whose state changes at the end of input is resumed from that state where the run
+/// ended, and an item it yields there behind its resume offset is caught. A fresh run from `0` and
+/// every resume at an item's end pass, so only that resume can show it.
+#[test]
+#[should_panic(expected = "token-position")]
+fn an_item_behind_a_resume_after_a_mode_change_is_caught() {
+  Harness::<PendingLexer<'_>>::new("a ").run();
+}
+
+/// A bracket, the one token [`DepthLexer`] yields.
+#[derive(Clone, Debug, PartialEq)]
+enum Bracket {
+  Open,
+  Close,
+}
+
+impl Token<'_> for Bracket {
+  type Kind = PKind;
+  type Error = BadByte;
+
+  const SCAN_LOOKAHEAD: crate::ScanLookahead = crate::ScanLookahead::Unbounded;
+
+  fn kind(&self) -> PKind {
+    PKind
+  }
+
+  fn is_trivia(&self) -> bool {
+    false
+  }
+}
+
+/// [`DepthLexer`]'s nesting depth, over a limit of one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Depth(usize);
+
+impl crate::state::State for Depth {
+  type Error = ();
+
+  fn check(&self) -> Result<(), Self::Error> {
+    if self.0 > 1 { Err(()) } else { Ok(()) }
+  }
+}
+
+/// Brackets under a nesting limit of one, shaped like smear's GraphQL lexer. An opener past the
+/// limit is a lexer error after which `check` fails, which the input layer takes for a trip, and
+/// the raw lexer goes on: the closer after it brings the depth back and is a token again.
+struct DepthLexer<'a> {
+  src: &'a str,
+  start: usize,
+  end: usize,
+  depth: Depth,
+}
+
+impl<'a> Lexer<'a> for DepthLexer<'a> {
+  type State = Depth;
+  type Source = str;
+  type Token = Bracket;
+  type Span = SimpleSpan;
+  type Offset = usize;
+
+  fn new(src: &'a str) -> Self {
+    Self::with_state(src, Depth(0))
+  }
+  fn with_state(src: &'a str, depth: Depth) -> Self {
+    Self {
+      src,
+      start: 0,
+      end: 0,
+      depth,
+    }
+  }
+  fn check(&self) -> Result<(), BadByte> {
+    crate::state::State::check(&self.depth).map_err(|()| BadByte { reason: "too deep" })
+  }
+  fn state(&self) -> &Depth {
+    &self.depth
+  }
+  fn state_mut(&mut self) -> &mut Depth {
+    &mut self.depth
+  }
+  fn into_state(self) -> Depth {
+    self.depth
+  }
+  fn source(&self) -> &'a str {
+    self.src
+  }
+  fn span(&self) -> SimpleSpan {
+    SimpleSpan::new(self.start, self.end)
+  }
+  fn slice(&self) -> &'a str {
+    &self.src[self.start..self.end]
+  }
+  fn lex(&mut self) -> Option<Result<Bracket, BadByte>> {
+    self.start = self.end;
+    let byte = *self.src.as_bytes().get(self.start)?;
+    self.end = self.start + 1;
+    Some(match byte {
+      b'(' => {
+        self.depth.0 += 1;
+        if self.depth.0 > 1 {
+          Err(BadByte { reason: "too deep" })
+        } else {
+          Ok(Bracket::Open)
+        }
+      }
+      b')' => {
+        self.depth.0 = self.depth.0.saturating_sub(1);
+        Ok(Bracket::Close)
+      }
+      _ => Err(BadByte {
+        reason: "not a bracket",
+      }),
+    })
+  }
+  fn read_frontier(&self) -> crate::ReadFrontier<usize> {
+    crate::ReadFrontier::SpanEnd
+  }
+  fn bump(&mut self, n: &usize) {
+    self.end += *n;
+  }
+}
+
+/// The raw lexer goes on past a limit trip and the input layer does not: over `(()` the raw run is
+/// `Open`, the error and `Close`, and the layer's drain is `Open` alone. Review of #395, round 2,
+/// finding 4: the integration tier compared the drain with every raw token and refused this lexer.
+#[test]
+fn a_lexer_that_goes_on_after_a_limit_trip_conforms() {
+  Harness::<DepthLexer<'_>>::over(["(()", "()", ""]).run();
 }
 
 /// A per-character lexer whose `slice()` always disagrees with `span()`.
