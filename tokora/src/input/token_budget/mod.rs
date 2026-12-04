@@ -73,16 +73,32 @@
 ///   cache serves it and the lexing site is never reached. The budget prices *lexing*, not
 ///   consumption.
 ///
+/// **A read lexes again what an earlier read lexed and the input did not keep, rollback or not.**
+/// A read that has to lex starts after the newest token the input holds, or at the committed
+/// position when it holds none. What an earlier read lexed past that point is a token the cache
+/// had no room for, or a run of lexer errors with no token after it, and the next read that
+/// reaches it lexes it, and is charged for it, again. A run with a token after it stops being
+/// lexed again once that token is held or consumed. At the end of input nothing follows the run,
+/// so **a run of lexer errors at the end of input is lexed and charged once for each read that
+/// reaches it**, until a [`skip_while`](crate::InputRef::skip_while) or a
+/// [`sync_to`](crate::InputRef::sync_to) settles past it. A document that lexes without error has
+/// no such run, so its end costs it nothing: its reads there get no item from the lexer, and no
+/// item is no charge. A document that has one is already invalid, and under a tight ceiling the
+/// extra charges end its parse in a terminal refusal (see *A met ceiling is not an end of input*).
+/// On a non-final partial input, a head the frontier rules withhold is kept as a verdict instead,
+/// so the next read does not lex it again.
+///
 /// # What it does not bound, stated plainly
 ///
 /// It bounds **items produced by one `Input`**, and no more than that:
 ///
-/// - **not distinct document tokens.** A region the cache could not retain across a rollback is
-///   re-lexed, and re-lexing charges again. So a heavily-speculating parse over a perfectly valid
-///   document can reach a ceiling calibrated as "tokens in the document". That is the direction
-///   this crate's own module docs already warn about — a cumulative counter "counts replay as
-///   input and trips on valid documents" ([`input`](crate::input)) — and it is the price of a
-///   count no rollback can rewind. Calibrate against produce-events, not against a token census;
+/// - **not distinct document tokens.** A region the cache could not retain is re-lexed, across a
+///   rollback or, as *What it charges* says, without one, and re-lexing charges again. So a
+///   heavily-speculating parse over a perfectly valid document can reach a ceiling calibrated as
+///   "tokens in the document". That is the direction this crate's own module docs already warn
+///   about — a cumulative counter "counts replay as input and trips on valid documents"
+///   ([`input`](crate::input)) — and it is the price of a count no rollback can rewind. Calibrate
+///   against produce-events, not against a token census;
 /// - **not the cost of an item.** A lexer that scans a kilobyte to decide one token spends one
 ///   charge for it. A bound denominated in attempt cost is a different budget with a different
 ///   charging site, and this crate does not have one;
@@ -127,6 +143,14 @@
 /// which is what that question costs on an input with no budget configured at all. The budget prices
 /// items produced; a probe that produces none is priced at what the crate already charges for an end
 /// of input.
+///
+/// **The calibration assumes each item is charged once.** An item is charged again after a rollback
+/// gives its region back, after a peek wider than the cache, and, with neither, when it belongs to
+/// a run of lexer errors that ends the input: that run is charged once for each read that reaches
+/// it (see *What it charges*). So under a ceiling within the run's extra charges of what the parse
+/// needs, a parse that reaches the run more than once ends in a terminal refusal and not at the end
+/// of input. The document it refuses is already invalid, and no item follows the run to be lost. A
+/// document that lexes without error is never refused this way.
 ///
 /// # Exhaustion is terminal
 ///
