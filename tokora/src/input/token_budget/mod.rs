@@ -450,11 +450,18 @@ impl TokenBudgetTally {
   /// Closes the hot path: every later lexing step takes the cold half. Called when the input keeps
   /// an end-of-input memo, which only the cold half reads.
   ///
-  /// It is never reopened: a memo is only ever replaced, and a step the cold half lets through
-  /// costs one call more than it would have, and nothing else.
+  /// It is never reopened, not even when a look-ahead's settle takes the memo back. A step the
+  /// cold half lets through then costs one call more than it would have, and nothing else.
   #[inline(always)]
   pub(crate) const fn close_hot_path(&mut self) {
     self.hot_limit = 0;
+  }
+
+  /// Whether the hot path is closed, or the ceiling is zero. Until then the input has never kept an
+  /// end-of-input memo, so a look-ahead has none to copy.
+  #[inline(always)]
+  pub(crate) const fn hot_path_closed(&self) -> bool {
+    self.hot_limit == 0
   }
 
   /// Charges the one item [`is_exhausted`](Self::is_exhausted) authorized.

@@ -9760,6 +9760,107 @@ fn a_recovery_scan_at_a_memoised_error_tail_ends_the_input_and_refuses_nothing()
   }
 }
 
+/// **The lexing site's hot path closes only when an end-of-input memo is kept.** The memo is read
+/// on the site's cold half alone, so a parse that keeps none must reach the lexer through the one
+/// comparison it always had. `1 2` meets no lexer error; `1 ? 2` peeks over one that a token
+/// follows, which the fill counts and keeps no memo of; `1??` peeks over a run to the end of
+/// input, keeps its memo, and closes the hot path so that every later step asks it.
+#[test]
+fn the_hot_path_closes_only_when_an_end_of_input_memo_is_kept() {
+  use hybrid_arraydeque::typenum::U2;
+
+  for (src, closes) in [("1 2", false), ("1 ? 2", false), ("1??", true)] {
+    let mut input = tail_input(src, usize::MAX);
+    let mut inp = input.as_ref();
+    assert!(inp.next().unwrap().is_some(), "{src:?}: `1`");
+    let _ = inp.peek::<U2>().unwrap().len();
+    assert_eq!(inp.token_budget().hot_path_closed(), closes, "{src:?}");
+  }
+}
+
+/// **A memo a look-ahead kept does not outlive it.** `1??`: `1` is consumed, and a `next` lexes
+/// and reports both `?` and meets the end of input, keeping no memo, since only the peek fill keeps
+/// one. A look-ahead then peeks over the run: its fill lexes both `?` again and keeps a memo, and
+/// their reports already stand, so that memo would still answer after the look-ahead's rollback
+/// put the dedup watermark back. The committed `next` after it must lex the run as it does with no
+/// look-ahead in front of it, so that `spent() - look_ahead_spent()` ends where it ends without the
+/// look-ahead.
+///
+/// Falsifying output with the settle leaving the memo in place: the look-ahead row's last `next`
+/// charges nothing, and its difference ends 2 lower, at 3.
+#[test]
+fn a_memo_a_look_ahead_kept_does_not_outlive_it() {
+  use hybrid_arraydeque::typenum::U2;
+
+  // `(what the last `next` charged, spent() - look_ahead_spent() after it)`.
+  fn run(look: bool) -> (usize, usize) {
+    let mut input = tail_input("1??", usize::MAX);
+    let mut inp = input.as_ref();
+    assert!(inp.next().unwrap().is_some(), "`1`");
+    assert!(
+      inp.next().unwrap().is_none(),
+      "both `?` reported, then the end of input"
+    );
+    if look {
+      let window = inp.look_ahead(|ahead| ahead.peek::<U2>().unwrap().len());
+      assert_eq!(window, 0, "the look-ahead's peek finds no token");
+    }
+    let before = inp.token_budget().spent();
+    assert!(inp.next().unwrap().is_none(), "the end of input");
+    let budget = inp.token_budget();
+    (
+      budget.spent() - before,
+      budget.spent() - budget.look_ahead_spent(),
+    )
+  }
+
+  assert_eq!(
+    run(false),
+    (2, 5),
+    "the control: the last `next` lexes both `?` again"
+  );
+  assert_eq!(
+    run(true),
+    (2, 5),
+    "after the look-ahead: the same read, and the same spend outside it"
+  );
+}
+
+/// **A memo a look-ahead displaced comes back after it.** `1??`: `1` is consumed, and a two-token
+/// peek keeps the end-of-input memo of both `?`. A look-ahead then switches the lexer state and
+/// peeks over the run again. The memo does not answer under the new regime, so the fill lexes the
+/// run and keeps a memo of its own, in the one slot. The look-ahead's rollback puts the regime
+/// back, and its settle the memo it found, so the committed `next` after it is answered by the
+/// first memo and lexes nothing.
+///
+/// Falsifying output with the settle leaving the look-ahead's memo in place: the `next` lexes both
+/// `?` again, a charge of 2, since that memo stands under a regime the rollback retired.
+#[test]
+fn a_memo_a_look_ahead_displaced_comes_back_after_it() {
+  use hybrid_arraydeque::typenum::U2;
+
+  let mut input = tail_input("1??", usize::MAX);
+  let mut inp = input.as_ref();
+  assert!(inp.next().unwrap().is_some(), "`1`");
+  assert_eq!(
+    inp.peek::<U2>().unwrap().len(),
+    0,
+    "both `?` reported, and no token"
+  );
+  let window = inp.look_ahead(|ahead| {
+    let _ = ahead.state_mut();
+    ahead.peek::<U2>().unwrap().len()
+  });
+  assert_eq!(window, 0, "the look-ahead's peek finds no token either");
+  let before = inp.token_budget().spent();
+  assert!(inp.next().unwrap().is_none(), "the end of input");
+  assert_eq!(
+    inp.token_budget().spent() - before,
+    0,
+    "answered by the memo the committed peek kept"
+  );
+}
+
 /// A consume whose committed-token **observer** panics, on a warm cache. `driver` picks which
 /// consume surface. Returns the tokens the input can still reach afterwards.
 fn observer_panic_then_drain(driver: u8) -> (std::vec::Vec<(usize, usize)>, (usize, usize)) {

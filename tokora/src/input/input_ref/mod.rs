@@ -376,8 +376,9 @@ where
   /// [`lex_within_boundary`](Self::lex_within_boundary).
   pub(super) withheld: &'closure mut Option<super::WithheldHead<L::Offset>>,
   /// The **end-of-input cell**, borrowed from the owning [`Input`](super::Input) — see that field
-  /// for why a rollback leaves it alone. Its memo is written only by `remember_error_tail`, read
-  /// only by the lexing site's cold half, [`lex_gate`](Self::lex_gate), and settled from by
+  /// for why a rollback leaves it alone. Its memo is written by `remember_error_tail` and by a
+  /// look-ahead's settle, [`install_look_ahead`](Self::install_look_ahead), read only by the
+  /// lexing site's cold half, [`lex_gate`](Self::lex_gate), and settled from by
   /// `settle_error_tail`. Its run is written by `note_error_run` and read by
   /// `remember_error_tail`.
   pub(super) error_tail: &'closure mut super::ErrorTailCell<L::Offset, L::Span, L::State>,
@@ -1560,7 +1561,7 @@ where
   /// a ceiling that charge counts, as the ceiling row of `look_ahead`'s table says. Once the
   /// committed path holds its own verdict, a later look-ahead at that head is answered from it.
   ///
-  /// # An error tail is lexed once
+  /// # An error tail is lexed once, outside a look-ahead
   ///
   /// The twin of the section above, for a [`Complete`](crate::input::Complete) input. Where lexing
   /// would start at an offset a peek fill already lexed through a run of lexer errors to the end of
@@ -1579,6 +1580,9 @@ where
   /// lexer. A parse whose peeks meet no lexer error pays nothing for the memo. A lexer error a peek
   /// meets costs the fill a call to count it, and once a memo is kept every later step costs a
   /// call.
+  ///
+  /// A [look-ahead](Self::look_ahead) puts this memo back as it found it, as it does the withheld
+  /// one, so a memo its closure kept does not survive it: the committed path keeps its own.
   #[inline(always)]
   fn lex_within_boundary<Fr>(
     &mut self,
@@ -3050,9 +3054,11 @@ where
   /// | The cache window and the cache-push count | Restored: the rollback puts the count back, and the settle installs the copy taken at entry | None, for a cache whose `Clone` keeps its law |
   /// | The parked front token and its id | Restored, by the settle, which re-parks the copy taken at entry under the id it wore | None: an identity read before the look-ahead names the token after it. The ids `f` issued stay issued, so no later park is given one |
   /// | The withheld-head memo | Restored exactly, by the settle, `None` included: a verdict `f` reached does not survive it | None: the committed path records its own verdicts. Unless `f` was refused an item: then the stop the ceiling row names answers before the memo is asked |
+  /// | The end-of-input memo, of a run of lexer errors a peek lexed to the end of input | Restored exactly, by the settle, `None` included: a memo `f` kept does not survive it, and one it displaced comes back | None: the committed path keeps its own. Unless `f` was refused an item: then the stop the ceiling row names answers before the memo is asked |
+  /// | The lexing site's hot limit | Kept: it closes when an end-of-input memo is first kept, and never reopens | None: a step past it is answered as on the hot path, at the cost of a call |
   /// | The dedup and front-report watermarks, and the poison boundary | Restored, by the rollback | None |
   /// | The emissions | Restored: the rollback rewinds the emitter to its mark | None, within the emitter's rewind contract |
-  /// | `spent`, and the at-limit probe latch that [`refused_an_item`](crate::input::TokenBudgetTally::refused_an_item) reads | Kept: `f`'s items stay charged, and a refusal `f` met stays on record | Under a ceiling, the reads after the look-ahead meet it as many items sooner as `f` charged, so the difference can end that many items lower than without the look-ahead. A refusal is not charged, and what its record does is not bounded by what `f` charged. Once `f` has been refused an item, every later read that leaves the restored window, which is still served, is a terminal stop: at the end of input too, and where the withheld-head memo would have answered. `refused_an_item` and [`at_scanner_stop`](Self::at_scanner_stop) read true from the settle on. With no ceiling, none |
+  /// | `spent`, and the at-limit probe latch that [`refused_an_item`](crate::input::TokenBudgetTally::refused_an_item) reads | Kept: `f`'s items stay charged, and a refusal `f` met stays on record | Under a ceiling, the reads after the look-ahead meet it as many items sooner as `f` charged, so the difference can end that many items lower than without the look-ahead. A refusal is not charged, and what its record does is not bounded by what `f` charged. Once `f` has been refused an item, every later read that leaves the restored window, which is still served, is a terminal stop: at the end of input too, and where either memo would have answered. `refused_an_item` and [`at_scanner_stop`](Self::at_scanner_stop) read true from the settle on. With no ceiling, none |
   /// | `spent() - look_ahead_spent()` | Restored, by the settle, which raises `look_ahead_spent` by what `f` charged | None, apart from the ceiling row above and the row below |
   /// | `spent` at `usize::MAX` | Kept: it saturates, which only an unlimited budget reaches | It stops counting, and the difference stops with it |
   /// | The scanner and resource trip counters | Kept: they only climb | A reader that compares one against a baseline taken before the look-ahead sees `f`'s trips, as it sees a declined attempt's. None on the difference |
@@ -3140,6 +3146,14 @@ where
     } else {
       None
     };
+    // The end-of-input memo is one slot too, on a complete input, and goes back the same way: a
+    // memo `f` keeps is taken out, and one it displaced is put back. An input whose lexing site's
+    // hot path is still open has never kept one, so there is nothing to copy.
+    let tail = if !Cmpl::PARTIAL && self.token_budget.hot_path_closed() {
+      self.error_tail.memo.clone()
+    } else {
+      None
+    };
     debug_assert!(
       cache.len() == self.cache().len() && cache.front_span() == self.cache().front_span(),
       "a `Cache` whose `Clone` did not copy the queue: the copy holds {} entries from {:?}, the \
@@ -3157,6 +3171,7 @@ where
     let mut settle = LookAheadSettle {
       input: self,
       window: Some((cache, parked, memo)),
+      tail,
       kept,
       armed: false,
     };
@@ -3176,13 +3191,13 @@ where
     value
   }
 
-  /// SETTLE_CENSUS / FRONT_CENSUS — a look-ahead's settle: the window and the withheld-head memo
-  /// it was entered with go back in, and what it lexed is excluded.
+  /// SETTLE_CENSUS / FRONT_CENSUS — a look-ahead's settle: the window and the two memos it was
+  /// entered with go back in, and what it lexed is excluded.
   ///
   /// Reached only once the look-ahead's rollback has returned, so every other fact is back at its
   /// entry value, `cache_pushes` included, and the window installed here is the one those facts
   /// describe. Installing it pushes nothing and lexes nothing. The fact writes, the cache, the
-  /// parked slot and its id, the memo and the exclusion, have no caller code between them, and
+  /// parked slot and its id, the memos and the exclusion, have no caller code between them, and
   /// what they displace dies at the one drop site below, with the settle whole.
   ///
   /// A copied parked token re-enters the slot as the token the slot held when the look-ahead
@@ -3200,12 +3215,21 @@ where
   /// that crossed a lexer error to reach that offset was answered there, recorded no verdict of
   /// its own, and so charged the error again on every retry. Taken out, the committed path
   /// records its own verdicts, as it does without the look-ahead.
+  ///
+  /// The end-of-input memo goes back as it was at entry too, `None` included, and for the same
+  /// reason the read after the look-ahead lexes what it would have lexed without it: a memo `f`
+  /// kept answered for a run the committed path has not lexed, and it went on answering after the
+  /// look-ahead wherever the run's reports predated it, so the committed path lexed less than it
+  /// would have. A memo `f` displaced, kept under a regime `f` switched to, was lost, and the
+  /// committed path lexed its run again. `tail` is the copy taken at entry; while the lexing site's
+  /// hot path is open, no memo was ever kept, by `f` or before it, and nothing is written.
   #[inline(always)]
   fn install_look_ahead(
     &mut self,
     cache: Ctx::Cache,
     parked: Option<ParkedCopy<'inp, L>>,
     memo: Option<super::WithheldHead<L::Offset>>,
+    tail: &mut Option<super::ErrorTail<L::Offset, L::Span, L::State>>,
     kept: usize,
   ) {
     let displaced_cache = core::mem::replace(self.cache, cache);
@@ -3227,10 +3251,23 @@ where
     } else {
       memo
     };
+    // The end-of-input memo exactly as it was at entry, `None` included, wherever one may have
+    // been kept since the input began: the hot path closes when one is. A `Partial` input never
+    // keeps one, so there the write is compiled out.
+    let displaced_tail = if !Cmpl::PARTIAL && self.token_budget.hot_path_closed() {
+      Some(core::mem::replace(&mut self.error_tail.memo, tail.take()))
+    } else {
+      None
+    };
     self.token_budget.settle_look_ahead(kept);
     // The one drop site, with the settle whole: the displaced cache's `Drop`, and its entries',
-    // are caller code, and so are a displaced memo's offsets.
-    drop((displaced_cache, displaced_park, displaced_memo));
+    // are caller code, and so are a displaced memo's offsets, spans and states.
+    drop((
+      displaced_cache,
+      displaced_park,
+      displaced_memo,
+      displaced_tail,
+    ));
   }
 
   /// Closure-scoped span capture — the imperative twin of
@@ -5419,6 +5456,10 @@ where
     Option<ParkedCopy<'inp, L>>,
     Option<super::WithheldHead<L::Offset>>,
   )>,
+  /// The end-of-input memo as the look-ahead found it, copied only where the input had ever kept
+  /// one. Apart from the window so that a settle with nothing to put back moves nothing for it: the
+  /// settle takes it by reference, and only where it writes the memo.
+  tail: Option<super::ErrorTail<L::Offset, L::Span, L::State>>,
   /// `spent() - look_ahead_spent()` when the look-ahead began, the value the settle restores.
   kept: usize,
   /// Whether the input stands where the window belongs, or will once the attempt guard's
@@ -5435,7 +5476,7 @@ where
   Ctx: ParseContext<'inp, L, Lang>,
   Cmpl: Completeness,
 {
-  /// Installs the window, the memo and the exclusion when the guard is armed, and does nothing
+  /// Installs the window, the memos and the exclusion when the guard is armed, and does nothing
   /// otherwise.
   ///
   /// Outlined for `Transaction`'s reason: a destructor is emitted at every unwind edge of its
@@ -5448,7 +5489,7 @@ where
     if let Some((cache, parked, memo)) = self.window.take() {
       self
         .input
-        .install_look_ahead(cache, parked, memo, self.kept);
+        .install_look_ahead(cache, parked, memo, &mut self.tail, self.kept);
     }
   }
 }

@@ -435,19 +435,20 @@ fn settle_census_nothing_fallible_once_a_restore_has_begun() {
     // state and then ran an `L::Offset::clone`, and the rail read clean.
     "core::mem::replace(self.state",
     // A look-ahead's settle, its writes as `install_look_ahead` spells them: the window back
-    // into the cache, the copied token back into the parked slot, the withheld-head memo back to
-    // its entry value, `None` included, and the exclusion. A caller destructor between two of them
-    // would leave a host holding half a settle — the window without its exclusion, or the
-    // reverse — so they are fact writes like the rest of this list. The parked slot is written in
-    // its `Option`-native spelling, for the reason `self.poison_boundary.replace(` above gives:
-    // clippy's `mem_replace_option_with_some` requires it. The memo's new value is an `Option`,
-    // not a `Some(..)`, so that lint does not reach its `mem::replace`. The parked slot's identity
-    // is written beside its token, and is listed too: a token back in the slot under an id it does
-    // not wear is half a settle as well.
+    // into the cache, the copied token back into the parked slot, the withheld-head memo and the
+    // end-of-input memo back to their entry values, `None` included, and the exclusion. A caller
+    // destructor between two of them would leave a host holding half a settle — the window
+    // without its exclusion, or the reverse — so they are fact writes like the rest of this list.
+    // The parked slot is written in its `Option`-native spelling, for the reason
+    // `self.poison_boundary.replace(` above gives: clippy's `mem_replace_option_with_some`
+    // requires it. Each memo's new value is an `Option`, not a `Some(..)`, so that lint does not
+    // reach their `mem::replace`s. The parked slot's identity is written beside its token, and is
+    // listed too: a token back in the slot under an id it does not wear is half a settle as well.
     "core::mem::replace(self.cache",
     "lineage.record_repark(",
     "self.pending.replace(",
     "core::mem::replace(self.withheld",
+    "core::mem::replace(&mut self.error_tail.memo",
     "token_budget.settle_look_ahead(",
   ];
 
@@ -619,9 +620,9 @@ fn settle_census_nothing_fallible_once_a_restore_has_begun() {
     // already-spent refusal publishes it before it has derived anything.
     "mod.rs::count_scanner_trip",
     // A look-ahead's settle. Its region runs from the cache swap through the exclusion, and
-    // between them are the parked slot's `Option::replace`, the memo slot's `mem::replace` and,
-    // with the `pratt` feature, `Lineage::record_repark`, one `u64` store; what the writes displace
-    // is dropped after the last of them.
+    // between them are the parked slot's `Option::replace`, the two memo slots' `mem::replace`s
+    // and, with the `pratt` feature, `Lineage::record_repark`, one `u64` store; what the writes
+    // displace is dropped after the last of them.
     "mod.rs::install_look_ahead",
     // `commit_token` is deliberately ABSENT: the body is a clamp followed by a call to
     // `settle_committed_token`, and neither is a fact write, so it holds no window of its own. The

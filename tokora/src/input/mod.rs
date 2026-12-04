@@ -396,7 +396,11 @@ pub(crate) struct WithheldHead<O> {
 /// span and state, so that it commits what lexing the run again would have committed: see
 /// `InputRef::error_tail_settlement`.
 ///
+/// `Clone` for [`InputRef::look_ahead`], which copies the memo when it begins and puts the copy
+/// back after its rollback, `None` included, exactly as it does the withheld-head memo.
+///
 /// Written and read only on a [`Complete`] input; a [`Partial`] one never touches it.
+#[derive(Clone)]
 pub(crate) struct ErrorTail<O, Sp, St> {
   from: O,
   regime: u64,
@@ -1172,10 +1176,11 @@ where
   /// reads it before it is used. The next memo replaces the last, and a key that no longer matches
   /// leaves it unused.
   ///
-  /// The memo's one writer is the peek fill, through `InputRef::remember_error_tail`, and the
-  /// run's is the peek fill too, through `InputRef::note_error_run`. The memo's one reader is the
-  /// lexing site's cold half, through `InputRef::error_tail_here`, and a scan it answers settles
-  /// through `InputRef::settle_error_tail`.
+  /// The memo's writers are the peek fill, through `InputRef::remember_error_tail`, and a
+  /// look-ahead's settle, which puts back exactly the memo the look-ahead found at entry, `None`
+  /// included. The run's one writer is the peek fill, through `InputRef::note_error_run`. The
+  /// memo's one reader is the lexing site's cold half, through `InputRef::error_tail_here`, and a
+  /// scan it answers settles through `InputRef::settle_error_tail`.
   error_tail: ErrorTailCell<L::Offset, L::Span, L::State>,
   /// The **bound emitter** — the one emission log this input's parse writes, owned here for the
   /// input's whole life and paired with it at
