@@ -470,27 +470,38 @@ where
 /// (`lex_within_boundary`); release builds omit it. [`lex`](Lexer::lex) restates this
 /// clause on the method itself.
 ///
-/// ## No two tokens stand at one position
+/// ## No two items stand at one position
 ///
-/// Over a run, each **token** starts after the start of the token before it and ends after that
-/// token's end. No two tokens share a start or an end, and so no two share a span.
+/// Over a run, every **item** ends after the end of the item before it, and every **token** starts
+/// after the start of the token before it. An item is a token or an [`Error`](Lexed::Error),
+/// including an error whose diagnostic the emitter rejects. So no two items end at one offset, no
+/// two tokens start at one, and an item that ends at the end of the source is the last: the next
+/// [`lex`](Lexer::lex) returns `None`.
 ///
-/// The input layer identifies a token by where it stands, and it reads that place at both ends of
-/// the span. A [`restore`](crate::InputRef::restore) recognizes the token at the front of the
-/// cache by its **start**, which is the cursor the checkpoint saved. Apart from the end of input, a
-/// lexer is resumed at a token's **end**, the last one consumed or the newest one cached, with the
-/// state that token left. [`scanner_outcome`](crate::InputRef::scanner_outcome)'s stall verdict
-/// compares the committed end, and a partial input's withheld-verdict memo keys on the end a
-/// resumed lexer started from, so both take an unmoved end for an unmoved
-/// [`State`](Lexer::State). Two tokens at one position are one token to all of them: a restore can
-/// give back the wrong token, a retry loop can be told it stalled, and a partial input can report
-/// [`Incomplete`](crate::error::Incomplete) early.
+/// The input layer names places in the stream by offsets, and takes an equal offset for the same
+/// place. These are the offsets it reads that way:
 ///
-/// The clause binds tokens only. A lexer [`Error`](Lexed::Error) may repeat a span, overlap a
-/// token, or share a token's span: errors are never cached, no resume starts from one, and the
-/// input layer reports each refused region once. Zero-width items are already excluded by
-/// *Monotone progress* above, and giving a token its neighbour's span to escape that rule breaks
-/// this one instead.
+/// - **a token's start**: a [`restore`](crate::InputRef::restore) recognizes the token at the
+///   front of the cache by its start, which is the cursor the checkpoint saved;
+/// - **an item's end**, with the state the lexer left there. The committed position is the end of
+///   the last token consumed, or of a lexer error whose diagnostic the emitter rejected, and
+///   [`scanner_outcome`](crate::InputRef::scanner_outcome)'s stall verdict compares it. A lexer
+///   resumes there, or at the end of the newest token cached. Each lexing step starts at the end
+///   of the item lexed before it, where a partial input's withheld-verdict memo answers for the
+///   item ahead, and an error counts as reported once the dedup watermark stands at or past its
+///   end;
+/// - **the end of the source**: a met token budget takes a step that starts there for the end of
+///   input, and asks the lexer nothing more.
+///
+/// Two items at one position are one place to all of them. A restore can give back the wrong token,
+/// a replay can answer [`Incomplete`](crate::error::Incomplete) before a token it owes or lose a
+/// diagnostic for good, a retry loop can be told it stalled, and a met budget can report a clean
+/// end of input with an item unread.
+///
+/// A lexer error is bound by the end rule alone: it may start inside the item before it, or where
+/// the next token starts. Several diagnostics about one place are one error, whose payload carries
+/// them all. Zero-width items are already excluded by *Monotone progress* above, and giving a token
+/// its neighbour's span to escape that rule breaks this one instead.
 ///
 /// A language that needs zero-width tokens keeps the clause in one of two standard ways, and the
 /// lexer [`State`](Lexer::State) can hold what either needs, such as a pending count:
@@ -723,8 +734,9 @@ pub trait Lexer<'inp>: 'inp {
   ///
   /// Returns `None` at end of input; once it returns `None` it must keep returning
   /// `None` (exhaustion is sticky). Every produced token and error must have a nonempty
-  /// span, and each token must start after the previous token's start and end after its
-  /// end. See the [trait contract](Self#the-lexer-contract) for these clauses.
+  /// span that ends after the end of the item before it, and each token must start after
+  /// the start of the token before it. See the [trait contract](Self#the-lexer-contract)
+  /// for these clauses.
   fn lex(&mut self) -> Option<Result<Self::Token, <Self::Token as Token<'inp>>::Error>>;
 
   /// How far this lexer probed the input while deciding the item [`span`](Self::span) describes.

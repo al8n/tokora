@@ -35,8 +35,9 @@ over a corpus with [`new`](crate::conformance::Harness::new) or
 6. **gap-free tiling** — opt-in via [`lossless`](crate::conformance::Harness::lossless), for a
    lexer that emits trivia as tokens rather than skipping it. Calc's skips whitespace, so Calc
    does *not* ask for this one;
-7. **token positions** — no two tokens stand at one position: each token starts after the
-   previous token's start and ends after its end. A lexer error may still repeat a span.
+7. **item positions** — no two items stand at one position: every item, a lexer error included,
+   ends after the end of the item before it, and every token starts after the start of the token
+   before it.
 
 On top of the trait tier it drives a real `Input` session through fixed, named
 save/peek/drain/restore schedules and requires the committed token stream to equal the

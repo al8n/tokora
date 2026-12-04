@@ -432,9 +432,10 @@ What makes it *correct* is the [lexer contract](crate::Lexer#the-lexer-contract)
 layer rebuilds a fresh lexer and re-lexes on demand for lookahead and backtracking. In brief:
 scanning is a **pure function** of source, offset, and [`State`](crate::Lexer::State) (so replay
 after a rewind is identical); [`lex`](crate::Lexer::lex) exhaustion is **sticky** (`None` stays
-`None`); spans are **monotone and nonempty**; **no two tokens stand at one position** (each starts
-after the previous token's start and ends after its end); [`span`](crate::Lexer::span) and
-[`slice`](crate::Lexer::slice) agree; and a **composite token owns its contents** — a string
+`None`); spans are **monotone and nonempty**; **no two items stand at one position** (every item,
+a lexer error included, ends after the item before it, and every token starts after the token
+before it); [`span`](crate::Lexer::span) and [`slice`](crate::Lexer::slice) agree; and a
+**composite token owns its contents** — a string
 literal or block comment is one token whose span swallows every delimiter inside it, so a `{` buried
 in a string never perturbs balanced recovery. `LogosLexer` upholds every clause for you; a
 hand-written lexer must uphold them itself, and the `conformance` kit (chapter 10) checks a lexer

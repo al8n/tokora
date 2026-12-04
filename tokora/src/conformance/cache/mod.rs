@@ -483,18 +483,16 @@ where
   /// reaches neither the target nor exhaustion. Something has to stop that, and only an attempt
   /// count can.
   ///
-  /// But the default was justified by an invariant this kit does **not** enforce. "Monotone
-  /// progress and nonempty spans bound a conforming lexer at one item per source unit" is not what
-  /// the lexer contract says: item starts must be *non-decreasing*, not strictly increasing (only a
-  /// token's start must pass the previous token's), and spans must be individually nonempty, not
-  /// disjoint. Lexer errors may repeat a start and items may overlap, so a deterministic, finite,
-  /// terminating lexer may emit many items per source unit — and one that emits more than
-  /// `8 * units + 64` of them before the tokens the kit asked for was refused as nonterminating
-  /// with no way to say otherwise.
+  /// The default rests on an invariant this kit does **not** enforce. The lexer contract does
+  /// bound a conforming lexer at one item per source unit, since every item must end after the end
+  /// of the item before it, but this kit drives the raw lexer and never runs the lexer-contract
+  /// tier. A finite, terminating lexer that breaks that clause can emit many items per source unit,
+  /// and one that emitted more than `8 * units + 64` of them before the tokens the kit asked for
+  /// was refused as nonterminating with no way to say otherwise.
   ///
-  /// That is a false *failure* rather than a false pass — the guard rejects a legitimate lexer, it
-  /// never accepts a spinning one — but a certification that cannot be run is not a safe failure.
-  /// This is the way to say otherwise.
+  /// That is a false *failure* rather than a false pass — the guard rejects a lexer that
+  /// terminates, it never accepts a spinning one — but a certification that cannot be run is not a
+  /// safe failure. This is the way to say otherwise.
   ///
   /// `0` is treated as `1` and anything above `65536` **panics**, matching
   /// [`Harness::budget_multiple`](super::Harness::budget_multiple) in both directions.
@@ -510,8 +508,8 @@ where
   /// # Why above the cap is a refusal and not a clamp
   ///
   /// The clamp was silent, and it *lowered* the ceiling the caller asked for. Everything the
-  /// paragraphs above say about the default — that a finite, terminating lexer may legitimately
-  /// need more attempts than a per-unit multiple predicts, and that refusing it is a false failure
+  /// paragraphs above say about the default — that a finite, terminating lexer may need more
+  /// attempts than a per-unit multiple predicts, and that refusing it is a false failure
   /// with no way to say otherwise — applies again one level up, to the caller who says so and is
   /// quietly given a smaller number. They then read the kit's `lex-budget` refusal as a verdict on
   /// their lexer. Above 65536 attempts per source unit this kit cannot tell a dense lexer from one
@@ -536,9 +534,9 @@ where
       multiple <= cap,
       "tokora cache conformance: CacheHarness::lex_attempts_multiple is capped at {cap} attempts \
        per source unit and was given {multiple}. The request is refused rather than lowered to \
-       {cap}: a silent clamp configures a ceiling you did not ask for, and a lexer that \
-       legitimately needs more attempts than the clamped ceiling allows is then refused as if it \
-       never terminated — a failure that reads as the lexer's and is the kit's. Above {cap} per \
+       {cap}: a silent clamp configures a ceiling you did not ask for, and a lexer that needs \
+       more attempts than the clamped ceiling allows is then refused as if it never \
+       terminated — a failure that reads as the lexer's and is the kit's. Above {cap} per \
        unit this kit cannot tell a dense lexer from one that never reaches the target."
     );
     self.lex_multiple = multiple.max(1);
@@ -681,13 +679,11 @@ where
   ///
   /// `lex_multiple * units + BUDGET_FLOOR`, and the multiple is the caller's
   /// ([`lex_attempts_multiple`](Self::lex_attempts_multiple)) precisely because the number cannot
-  /// be derived. It cannot be justified as "monotone progress and nonempty spans bound a
-  /// conforming lexer at one item per source unit": the contract enforced elsewhere says
-  /// *non-decreasing* starts and *individually* nonempty spans, which permits overlapping and
-  /// repeated-start items, so a finite terminating lexer may legitimately emit many items per unit.
-  /// Nothing in this kit checks even that much — it drives the raw lexer and never runs the
-  /// lexer-contract tier. The default is a nontermination guard with a generous constant, not a
-  /// consequence of anything, and it is overridable for the lexer that legitimately exceeds it.
+  /// be derived here. The lexer contract does bound a conforming lexer at one item per source unit,
+  /// since every item must end after the end of the item before it, but nothing in this kit checks
+  /// that — it drives the raw lexer and never runs the lexer-contract tier. The default is a
+  /// nontermination guard with a generous constant, not a consequence of anything this kit
+  /// established, and it is overridable for a lexer outside the contract that exceeds it.
   ///
   /// # The ceiling has to be a number `attempts` can pass
   ///
@@ -749,7 +745,8 @@ where
            token(s). Every attempt is counted, the errors included — an error does not grow the \
            corpus, so a lexer that keeps returning one never reaches the target and never \
            exhausts. If this lexer does terminate and simply emits many items per source unit, \
-           which the contract permits, raise the ceiling with \
+           which the Lexer contract does not admit, since every item must end after the item \
+           before it, raise the ceiling with \
            CacheHarness::lex_attempts_multiple; that multiple is capped at {cap} per source \
            unit, above which the kit cannot tell a dense lexer from a nonterminating one."
         );

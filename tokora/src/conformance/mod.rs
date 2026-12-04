@@ -2,7 +2,7 @@
 //!
 //! Provides [`Harness`], a builder that drives a lexer against
 //! the [`Lexer`] contract — replay identity, state-resume faithfulness, monotone
-//! progress, token positions, sticky exhaustion, span/slice coherence, optional gap-free
+//! progress, item positions, sticky exhaustion, span/slice coherence, optional gap-free
 //! tiling — and, through the input machinery, a set of deterministic save/peek/drain/restore
 //! schedules. Requires the `conformance` feature, which implies `alloc` — **not** `std`: the kit
 //! allocates but needs no operating system, and it builds on a no-std target. Reading it as
@@ -56,10 +56,11 @@
 //!    on every call within an item's window, and asking does not move the lexer. The *value* it
 //!    reports is checked by the partial tier below, not here; this checks only that it is a read
 //!    rather than a scan.
-//! 8. **Token positions** — no two tokens stand at one position: each token starts after the
-//!    previous token's start and ends after its end. A lexer error is not bound by it, so an error
-//!    may repeat a span or share a token's. See the [`Lexer`] contract for why the input layer
-//!    needs it.
+//! 8. **Item positions** — no two items stand at one position: every item, a lexer error
+//!    included, ends after the end of the item before it, and every token starts after the start
+//!    of the token before it, so an item that ends at the end of the source is the last. Tagged
+//!    `token-position`. See the [`Lexer`] contract for the offsets the input layer takes for
+//!    places in the stream.
 //!
 //! **Integration tier** — driving an `Input` session through the machinery itself over
 //! a fixed set of named, deterministic save/peek/drain/restore schedules
@@ -73,8 +74,8 @@
 //! error arm is not cross-checked against the raw lexer. Both are facts about the input layer,
 //! not weaker claims: a `peek` reports a refusal the moment it lexes the region, so where an
 //! error sits *between* two committed tokens varies by schedule on a conforming lexer; and the
-//! layer reports each refused region once, so a lexer that errors repeatedly over one span is
-//! conforming while the layer raises one error. See `check_integration`.
+//! layer reports each refused region once, keyed on its end, so what it raises is its own
+//! sequence and not a copy of the lexer's. See `check_integration`.
 //!
 //! **Partial-input tier** (`run_partial`, a separate entry point for
 //! `usize`-offset `str` / `[u8]` sources) — driving the input in
@@ -570,15 +571,16 @@ const ATTEMPTS_PER_DRAIN_MULTIPLE: usize = 4;
 ///
 /// So the multiples are bounded here, and every ceiling derived from one is computed with checked
 /// arithmetic (see [`Harness::budget`] and `CacheHarness::corpus`) so that the *product* cannot
-/// silently saturate either. What the cap costs is the ability to certify a lexer that legitimately
-/// emits more than 65536 items per source unit — which is not a lexer this kit can tell apart from
-/// a nonterminating one, and saying so is the honest limit.
+/// silently saturate either. What the cap costs is the ability to drive a lexer that emits more
+/// than 65536 items per source unit — which is not a lexer this kit can tell apart from a
+/// nonterminating one, and saying so is the honest limit. No conforming lexer pays it: every item
+/// ends after the one before it, so a conforming run has at most one item per source unit.
 ///
 /// # A cap is enforced by refusing, not by clamping
 ///
 /// A clamp to this value *is* a silent lowering of the caller's budget: the kit would then refuse
 /// the dense-but-finite lexer that fits the requested budget and not the clamped one, reporting it
-/// as nonterminating — a conforming lexer rejected, from a setting accepted without a word. So
+/// as nonterminating — a finite lexer rejected, from a setting accepted without a word. So
 /// both knobs panic above this cap and name themselves and this number, and a caller who needs
 /// more is told the kit cannot certify it instead of being handed a verdict about their lexer.
 /// Below `1` they still adjust silently: that direction only widens the
@@ -673,6 +675,8 @@ where
   inputs: Vec<&'inp L::Source>,
   lossless: bool,
   budget_multiple: usize,
+  /// What the trait tier holds this lexer to. See [`Positions`].
+  positions: Positions,
 }
 
 impl<'inp, L> Harness<'inp, L>
@@ -686,6 +690,7 @@ where
       inputs: vec![input],
       lossless: false,
       budget_multiple: DEFAULT_BUDGET_MULTIPLE,
+      positions: Positions::Checked,
     }
   }
 
@@ -699,7 +704,17 @@ where
       inputs: inputs.into_iter().collect(),
       lossless: false,
       budget_multiple: DEFAULT_BUDGET_MULTIPLE,
+      positions: Positions::Checked,
     }
+  }
+
+  /// Exempts this lexer from the trait tier's `token-position` check, for one of the kit's own
+  /// tests whose lexer breaks *No two items stand at one position* on purpose.
+  #[cfg(test)]
+  #[must_use]
+  pub(crate) fn unsupported_positions(mut self) -> Self {
+    self.positions = Positions::Unsupported;
+    self
   }
 
   /// Adds another source input to the corpus (builder style).
@@ -749,14 +764,15 @@ where
   /// different problem again: it is about what a clamp does to a caller the kit accepts.
   ///
   /// But *clamping* to the cap is the wrong way to enforce it, because a clamp is silent and it
-  /// hands back a **smaller budget than the caller asked for**. The lexer contract permits finite
-  /// density above the cap, so the clamp had a reachable victim: on a one-unit source
-  /// `budget_multiple(65_601)` should allow 65,665 items, the clamp allowed 65,600, and a legal
-  /// lexer that emits 65,601 errors and then `None` was refused on its exhaustion probe by
-  /// [`run_partial`](Self::run_partial) while [`run`](Self::run) reported it as possibly
-  /// nonterminating. Both are the same outcome — a conforming lexer rejected — reached from a
-  /// setting the builder accepted without a word, which is the failure a test kit can least
-  /// afford: the caller reads it as a verdict on their lexer.
+  /// hands back a **smaller budget than the caller asked for**. The clamp had a reachable victim:
+  /// on a one-unit source `budget_multiple(65_601)` should allow 65,665 items, the clamp allowed
+  /// 65,600, and a lexer that emits 65,601 errors and then `None` was refused on its exhaustion
+  /// probe by [`run_partial`](Self::run_partial) while [`run`](Self::run) reported it as possibly
+  /// nonterminating. Both are the same outcome — a finite lexer rejected — reached from a setting
+  /// the builder accepted without a word, which is the failure a test kit can least afford: the
+  /// caller reads it as a verdict on their lexer. The `Lexer` contract no longer admits that lexer,
+  /// since every item must end after the one before it, and `run` now refuses it as
+  /// `token-position`; `run_partial` checks no positions, and still drives it.
   ///
   /// Above the cap this kit genuinely cannot tell a dense lexer from a nonterminating one. The
   /// honest answer to a caller who needs more is to say that, at the call site, rather than to
@@ -774,8 +790,8 @@ where
       multiple <= cap,
       "tokora conformance: Harness::budget_multiple is capped at {cap} items per source unit and \
        was given {multiple}. The request is refused rather than lowered to {cap}: a silent clamp \
-       certifies a budget you did not ask for, and a lexer that legitimately emits more than the \
-       clamped budget allows is then reported as nonterminating — a failure that reads as the \
+       certifies a budget you did not ask for, and a lexer that emits more than the clamped \
+       budget allows is then reported as nonterminating — a failure that reads as the \
        lexer's and is the kit's. Above {cap} per unit this kit cannot tell a dense lexer from an \
        endless one."
     );
@@ -878,12 +894,12 @@ where
       let budget = self.budget(src);
 
       // Trait tier: capture a reference run (this enforces monotone progress, nonempty
-      // spans, token positions, span/slice coherence, in-bounds spans, and the anti-hang
+      // spans, item positions, span/slice coherence, in-bounds spans, and the anti-hang
       // budget inline).
-      let reference = lex_run::<L>(idx, src, budget);
+      let reference = lex_run::<L>(idx, src, budget, self.positions);
 
       // 1. Replay identity: a second fresh run must match the reference exactly.
-      let replay = lex_run::<L>(idx, src, budget);
+      let replay = lex_run::<L>(idx, src, budget, self.positions);
       assert_run_eq::<L>(idx, "replay-identity", &reference, &replay);
 
       // 4. Sticky exhaustion, and the span that must survive it.
@@ -1251,7 +1267,7 @@ where
       // The oracle, and the same reference `run` captures — so a lexer that reaches this entry
       // point without having passed `run` still meets the always-on trait-tier invariants
       // `lex_run` enforces inline, instead of having its refill verdict decided by a broken span.
-      let reference = lex_run::<L>(idx, src, budget);
+      let reference = lex_run::<L>(idx, src, budget, self.positions);
       coverage
         .per_input
         .push(check_refill::<L, D>(idx, src, &reference, budget, &driver));
@@ -3647,10 +3663,27 @@ where
   }
 }
 
+/// Whether [`lex_run`] holds a lexer to the contract's *No two items stand at one position*.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Positions {
+  /// Every item ends after the end of the item before it, and every token starts after the start
+  /// of the token before it. Always, outside the kit's own tests.
+  Checked,
+  /// The kit's own tests drive a few lexers that break the clause on purpose, to reach a guard
+  /// behind it. Each names the test it serves.
+  #[cfg(test)]
+  Unsupported,
+}
+
 /// Runs `L::new(src)` to exhaustion, enforcing the always-on trait-tier invariants
-/// inline (monotone progress, nonempty + in-bounds spans, token positions, span/slice
+/// inline (monotone progress, nonempty + in-bounds spans, item positions, span/slice
 /// coherence, the anti-hang budget) and returning the captured items.
-fn lex_run<'inp, L>(idx: usize, src: &'inp L::Source, budget: usize) -> Vec<Item<'inp, L>>
+fn lex_run<'inp, L>(
+  idx: usize,
+  src: &'inp L::Source,
+  budget: usize,
+  positions: Positions,
+) -> Vec<Item<'inp, L>>
 where
   L: Lexer<'inp>,
 {
@@ -3658,8 +3691,10 @@ where
   let mut lexer = L::new(src);
   let mut out: Vec<Item<'inp, L>> = Vec::new();
   let mut prev_start: Option<L::Offset> = None;
-  // The start and end of the newest token so far. A lexer error neither reads nor moves it.
-  let mut prev_token: Option<(L::Offset, L::Offset)> = None;
+  // The end of the newest item, and the start of the newest token: the positions the next item
+  // has to pass.
+  let mut prev_end: Option<L::Offset> = None;
+  let mut prev_token_start: Option<L::Offset> = None;
 
   loop {
     if out.len() > budget {
@@ -3692,18 +3727,41 @@ where
     }
     prev_start = Some(start.clone());
 
-    // 8. No two tokens stand at one position: each token starts after the previous token's start
-    // and ends after its end. Asked after the monotone checks, so a zero-width or backward span is
-    // reported as what it is.
-    if res.is_ok() {
-      if let Some((ps, pe)) = &prev_token
-        && (start <= *ps || end <= *pe)
+    // 8. No two items stand at one position: every item, a lexer error included, ends after the
+    // end of the item before it, and every token starts after the start of the token before it,
+    // so an item that ended at the end of the source was the last. Asked after the monotone
+    // checks, so a zero-width or backward span is reported as what it is, and before the bounds
+    // check, so an item after one that ended at the end of the source is reported here whatever
+    // its own end.
+    if positions == Positions::Checked {
+      if let Some(pe) = &prev_end
+        && *pe >= src_len
       {
+        let what = if res.is_ok() { "token" } else { "lexer error" };
         panic!(
-          "tokora conformance [input #{idx} token-position] position {pos}: token span {span:?} stands at the position of the token before it, which spans {ps:?}..{pe:?}; each token must start after the previous token's start and end after its end, because the input layer tells tokens apart by their start and by their end"
+          "tokora conformance [input #{idx} token-position] position {pos}: {what} span {span:?} follows an item that ended at the end of the source, {pe:?}; after such an item lex() must return None, because a met token budget takes that offset for the end of input"
         );
       }
-      prev_token = Some((start.clone(), end.clone()));
+      if let Some(pe) = &prev_end
+        && end <= *pe
+      {
+        let what = if res.is_ok() { "token" } else { "lexer error" };
+        panic!(
+          "tokora conformance [input #{idx} token-position] position {pos}: {what} span {span:?} ends at or before the end of the item before it, {pe:?}; every item, a lexer error included, must end after the item before it, because the input layer names a place in the stream by the end of the item lexed there"
+        );
+      }
+      if res.is_ok()
+        && let Some(ps) = &prev_token_start
+        && start <= *ps
+      {
+        panic!(
+          "tokora conformance [input #{idx} token-position] position {pos}: token span {span:?} starts at or before the start of the token before it, {ps:?}; every token must start after the token before it, because a restore recognizes the token at the front of the cache by its start"
+        );
+      }
+    }
+    prev_end = Some(end.clone());
+    if res.is_ok() {
+      prev_token_start = Some(start.clone());
     }
 
     // 5. Spans within source bounds.
@@ -4981,8 +5039,9 @@ fn check_integration<'inp, L>(
   // `lex()` errors and the refusals the layer raises are not the same sequence and are not
   // supposed to be: the layer reports each refused *region* exactly once, keyed on the error
   // span's end against a high-water mark (`emit_lexer_error_deduped`), so a lexer that errors
-  // eighty times over one span is conforming and the layer raises one. Asking for equality here
-  // would red it — the in-tree `RepeatErrLexer` is exactly that lexer, and it is a positive cell.
+  // eighty times over one span raises one. The `Lexer` contract no longer admits that lexer, but
+  // the kit's own tests still drive one here, the in-tree `RepeatErrLexer`, exempt from the
+  // position check so that this tier's guards are reached, and asking for equality would red it.
   // What the dedup does NOT vary with is the schedule, which is where the error arm is compared
   // below.
   let raw_tokens: Vec<StreamItem<'inp, Bud<'inp, L>>> = reference

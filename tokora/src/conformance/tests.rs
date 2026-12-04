@@ -296,29 +296,65 @@ fn zero_width_span_is_caught() {
   Harness::<ZeroWidthLexer<'_>>::new("abc").run();
 }
 
-/// Two items over the source's first unit, then end of input: the lexer of #391, which yields `A`
-/// and then `B` over one span and keeps the count in `State`, so a rebuilt lexer resumes
-/// faithfully.
-///
-/// With `ERROR_FIRST` false both items are tokens, which breaks the contract's *No two tokens stand
-/// at one position*. A restore tells the cache front by its start, so after a branch consumed the
-/// first token out of the cache it kept the second in its place, and the read after the restore
-/// served `B` where `A` was owed. With `ERROR_FIRST` true the first item is a lexer error, which
-/// the clause does not bind, and the lexer conforms.
-struct SameSpanLexer<'a, const ERROR_FIRST: bool> {
-  src: &'a str,
-  /// Items emitted so far, in the state for `RepeatErrLexer`'s reason.
-  emitted: Emitted,
+// ── No two items stand at one position ──────────────────────────────────────────────────
+
+/// One item of a [`ScriptedLexer`] script: a token or a lexer error, over `start..end`.
+#[derive(Clone, Copy)]
+struct Scripted {
+  token: bool,
+  start: usize,
+  end: usize,
 }
 
-impl<const ERROR_FIRST: bool> SameSpanLexer<'_, ERROR_FIRST> {
-  /// The one span both items report: the source's first unit, or the empty source's `0..0`.
-  fn only_span(&self) -> SimpleSpan {
-    SimpleSpan::new(0, boundary_after(self.src, 0))
+/// A token over `start..end`.
+const fn tok(start: usize, end: usize) -> Scripted {
+  Scripted {
+    token: true,
+    start,
+    end,
   }
 }
 
-impl<'a, const ERROR_FIRST: bool> Lexer<'a> for SameSpanLexer<'a, ERROR_FIRST> {
+/// A lexer error over `start..end`.
+const fn err(start: usize, end: usize) -> Scripted {
+  Scripted {
+    token: false,
+    start,
+    end,
+  }
+}
+
+/// The scripts a [`ScriptedLexer`] plays, by index. All but the last break the contract's *No two
+/// items stand at one position*, and each test that plays one says where it came from.
+const SCRIPTS: [&[Scripted]; 8] = [
+  &[tok(0, 1), tok(0, 1)],
+  &[tok(0, 1), tok(0, 2)],
+  &[err(0, 1), tok(0, 1), tok(1, 2)],
+  &[tok(0, 3), err(1, 2), tok(3, 4)],
+  &[tok(0, 1), err(0, 1), err(1, 2)],
+  &[err(0, 1), tok(0, 1)],
+  &[tok(0, 1), err(1, 2), err(1, 2)],
+  &[err(0, 1), tok(0, 2), err(1, 3)],
+];
+
+/// A lexer that plays one of [`SCRIPTS`] whatever its source holds: item after item, then end of
+/// input. Which item comes next is the state's alone, so the position a rebuilt lexer is bumped to
+/// changes nothing and every script resumes faithfully.
+struct ScriptedLexer<'a, const SCRIPT: usize> {
+  src: &'a str,
+  /// Items played so far, in the state for `RepeatErrLexer`'s reason.
+  played: Emitted,
+}
+
+impl<const SCRIPT: usize> ScriptedLexer<'_, SCRIPT> {
+  /// The item played last, if any.
+  fn last(&self) -> Option<Scripted> {
+    let played = self.played.0.checked_sub(1)?;
+    SCRIPTS[SCRIPT].get(played).copied()
+  }
+}
+
+impl<'a, const SCRIPT: usize> Lexer<'a> for ScriptedLexer<'a, SCRIPT> {
   type State = Emitted;
   type Source = str;
   type Token = ETok;
@@ -329,63 +365,116 @@ impl<'a, const ERROR_FIRST: bool> Lexer<'a> for SameSpanLexer<'a, ERROR_FIRST> {
     Self::with_state(src, Emitted(0))
   }
   fn with_state(src: &'a str, state: Emitted) -> Self {
-    Self {
-      src,
-      emitted: state,
-    }
+    Self { src, played: state }
   }
   fn check(&self) -> Result<(), BadByte> {
     Ok(())
   }
   fn state(&self) -> &Emitted {
-    &self.emitted
+    &self.played
   }
   fn state_mut(&mut self) -> &mut Emitted {
-    &mut self.emitted
+    &mut self.played
   }
   fn into_state(self) -> Emitted {
-    self.emitted
+    self.played
   }
   fn source(&self) -> &'a str {
     self.src
   }
+  // The last item's span outlives exhaustion, which is what the contract asks of it: its end is
+  // where the lexer finished.
   fn span(&self) -> SimpleSpan {
-    self.only_span()
+    self.last().map_or(SimpleSpan::new(0, 0), |item| {
+      SimpleSpan::new(item.start, item.end)
+    })
   }
   fn slice(&self) -> &'a str {
-    &self.src[..self.only_span().end]
+    let span = self.span();
+    &self.src[span.start..span.end]
   }
   fn lex(&mut self) -> Option<Result<ETok, BadByte>> {
-    if self.src.is_empty() || self.emitted.0 >= 2 {
-      return None;
-    }
-    self.emitted.0 += 1;
-    if ERROR_FIRST && self.emitted.0 == 1 {
-      return Some(Err(BadByte { reason: "first" }));
-    }
-    Some(Ok(ETok))
+    let item = *SCRIPTS[SCRIPT].get(self.played.0)?;
+    self.played.0 += 1;
+    Some(if item.token {
+      Ok(ETok)
+    } else {
+      Err(BadByte { reason: "scripted" })
+    })
   }
   fn read_frontier(&self) -> crate::ReadFrontier<usize> {
     crate::ReadFrontier::SpanEnd
   }
-  // Which item comes next is the state's alone, as in `RepeatErrLexer`, so the position a rebuilt
-  // lexer is bumped to changes nothing.
   fn bump(&mut self, _n: &usize) {}
 }
 
-/// #391's two tokens over one span are refused by the trait tier, before any tier drives an input
-/// over them. What a restore then serves is unspecified, so this is the test the lexer gets.
+/// #391: `A` and then `B` over one span. A restore tells the cache front by its start, so after a
+/// branch consumed `A` out of the cache it kept `B` in its place, and the read after the restore
+/// served `B` where `A` was owed. What a restore serves for this lexer is unspecified now, so the
+/// kit's refusal is the test it gets.
 #[test]
 #[should_panic(expected = "token-position")]
 fn two_tokens_over_one_span_are_caught() {
-  Harness::<SameSpanLexer<'_, false>>::new("a").run();
+  Harness::<ScriptedLexer<'_, 0>>::new("a").run();
 }
 
-/// A lexer error is not bound by the clause: an error and then a token over one span conform, on
-/// every tier `run` drives.
+/// A token that starts where the token before it started is caught by the start rule alone: its
+/// end passes the end before it.
 #[test]
-fn an_error_and_a_token_over_one_span_conform() {
-  Harness::<SameSpanLexer<'_, true>>::new("a").run();
+#[should_panic(expected = "starts at or before the start of the token before it")]
+fn a_token_starting_where_the_token_before_it_started_is_caught() {
+  Harness::<ScriptedLexer<'_, 1>>::new("ab").run();
+}
+
+/// Review of #395, round 1, finding 1: on a non-final `ab`, save at `0`, consume `A`, peek the
+/// withheld `B`, restore. The replay crosses the error and starts its next step at `1`, where the
+/// memo `B` left answers `Incomplete` before `A` is delivered.
+#[test]
+#[should_panic(expected = "token-position")]
+fn an_error_and_the_token_after_it_ending_at_one_offset_are_caught() {
+  Harness::<ScriptedLexer<'_, 2>>::new("ab").run();
+}
+
+/// Review of #395, round 1, finding 2: consume `A`, save, peek across the error to the withheld
+/// `B`, restore. The error ends behind `A`, so the memo keyed at `A`'s end records no dependency on
+/// its report, and the restore loses the report for good.
+#[test]
+#[should_panic(expected = "token-position")]
+fn an_error_ending_behind_the_token_before_it_is_caught() {
+  Harness::<ScriptedLexer<'_, 3>>::new("abcd").run();
+}
+
+/// Review of #395, round 1, finding 3: an emitter that rejects the error commits its end, which is
+/// `A`'s, with the state after the error, so a capture there and a restore to `A` read as one
+/// position and `scanner_outcome` reports a stall the retry does not repeat.
+#[test]
+#[should_panic(expected = "token-position")]
+fn an_error_ending_where_the_token_before_it_ended_is_caught() {
+  Harness::<ScriptedLexer<'_, 4>>::new("ab").run();
+}
+
+/// Review of #395, round 1, finding 4: an error and then a token over the source's last byte. A
+/// budget the error spends meets the end of the source as the next step's start and reports a
+/// clean end of input with the token unread.
+#[test]
+#[should_panic(expected = "token-position")]
+fn an_error_and_a_token_over_the_last_byte_are_caught() {
+  Harness::<ScriptedLexer<'_, 5>>::new("a").run();
+}
+
+/// Two errors at the final byte: the second ends where the first did, at the end of the source.
+#[test]
+#[should_panic(expected = "token-position")]
+fn two_errors_at_the_final_byte_are_caught() {
+  Harness::<ScriptedLexer<'_, 6>>::new("ab").run();
+}
+
+/// What the clause leaves free: a lexer error may start where the next token starts, or inside the
+/// item before it, as long as every item ends past the one before it. Every tier `run` drives
+/// passes it.
+#[test]
+fn an_error_may_share_a_start_with_a_token_or_start_inside_one() {
+  Harness::<ScriptedLexer<'_, 7>>::new("abc").run();
 }
 
 /// A per-character lexer whose `slice()` always disagrees with `span()`.
@@ -1584,6 +1673,10 @@ fn a_nondeterministic_debug_does_not_red_a_conforming_lexer() {
 /// refuse, reduced to its two load-bearing properties: the span is nonempty (so the input layer's
 /// zero-width contract check does not fire first) and it never changes (so the dedup watermark
 /// suppresses every report after the first).
+///
+/// So it breaks the contract's *No two items stand at one position* too, on purpose. It serves
+/// `an_endless_same_span_error_lexer_is_refused_not_hung` and the three cells on the
+/// `budget_multiple` cap after it, and none of them drives it through a tier that checks positions.
 struct EndlessErrLexer<'a> {
   src: &'a str,
   state: (),
@@ -1755,10 +1848,14 @@ const STALL_SRC: &str = "abcdefghijklmnopqrstuvwxyz012345";
 
 /// A lexer that spends **just under** the per-lexer-instance ceiling before every token it yields.
 ///
-/// Every attempt but the last reports the same nonempty span at the current position — which the
-/// contract permits, since starts must be non-decreasing rather than strictly increasing, and which
-/// the dedup hides — and the last advances and hands back a token, so `next()` always returns and
-/// every drain terminates. Nothing here hangs: the defect is the *total*.
+/// Every attempt but the last reports the same nonempty span at the current position, which the
+/// dedup hides, and the last advances and hands back a token, so `next()` always returns and every
+/// drain terminates. Nothing here hangs: the defect is the *total*.
+///
+/// Those repeated ends break the contract's *No two items stand at one position* on purpose: a
+/// conforming lexer could not stall, and the guard it is for has to hold against one that does. It
+/// serves `a_lexer_that_stalls_just_under_the_per_call_ceiling_is_refused`, through `run_partial`,
+/// which checks no positions.
 struct StallLexer<'a> {
   src: &'a str,
   /// The resume cursor. Moved by a token and by `bump`, never by an error.
@@ -1876,17 +1973,26 @@ fn a_lexer_that_stalls_just_under_the_per_call_ceiling_is_refused() {
 // `DEFAULT_BUDGET_MULTIPLE * units + BUDGET_FLOOR`, computed from whatever source the instance is
 // handed, would be wrong twice: it never sees `Harness::budget_multiple`, so a lexer certified
 // under a raised budget meets the default anyway; and in the partial tier the "source" is a
-// prefix, so the ceiling shrinks with the cut. Both produce a CONFORMING LEXER REJECTED — the one
-// outcome a narrower guard may not cause, because the sharper message it exists for is worthless
-// if it is a lie. The ceiling is therefore derived from the tier's configured budget and carried
-// on the tally: the same for every instance, and one the item budget already permits.
+// prefix, so the ceiling shrinks with the cut. Both produce a LEXER REFUSED UNDER A BUDGET THAT
+// FITS IT — the one outcome a narrower guard may not cause, because the sharper message it exists
+// for is worthless if it is a lie. The ceiling is therefore derived from the tier's configured
+// budget and carried on the tally: the same for every instance, and one the item budget already
+// permits. A conforming lexer ends every item after the one before it, so it never comes near
+// these ceilings, and the cells below drive a lexer that is dense on purpose.
 
-/// A lexer that emits `N` errors over the source's first unit and then exhausts — legally.
+/// A lexer that emits `N` errors over the source's first unit and then exhausts.
 ///
-/// Every error reports the same nonempty span, which the contract permits (starts must be
-/// *non-decreasing*, not strictly increasing), and the count lives in `State` so the lexer is
+/// Every error reports the same nonempty span, and the count lives in `State` so the lexer is
 /// resume-faithful: `with_state` restores how many are left and `bump` does not disturb it. Nothing
-/// here is malformed and nothing here spins. Its whole content is *density*.
+/// here spins. Its whole content is *density*.
+///
+/// That breaks the contract's *No two items stand at one position* on purpose: every error ends
+/// where the one before it ended, and a conforming lexer has at most one item per source unit, so
+/// it never reaches the budget guards these cells are about. They exempt it with
+/// `unsupported_positions` wherever a tier checks positions: in
+/// `a_dense_lexer_is_certified_under_the_budget_multiple_it_was_given`,
+/// `a_run_that_spends_its_whole_item_budget_still_reaches_exhaustion` and
+/// `a_prefix_drive_holds_the_same_ceiling_as_the_whole_input`.
 struct RepeatErrLexer<'a, const N: usize> {
   src: &'a str,
   /// Errors emitted so far — in the state, because that is the only channel a rebuilt lexer has,
@@ -1977,6 +2083,7 @@ impl<'a, const N: usize> Lexer<'a> for RepeatErrLexer<'a, N> {
 fn a_dense_lexer_is_certified_under_the_budget_multiple_it_was_given() {
   Harness::<RepeatErrLexer<'_, 80>>::new("a")
     .budget_multiple(128)
+    .unsupported_positions()
     .run();
   Harness::<RepeatErrLexer<'_, 80>>::new("a")
     .budget_multiple(128)
@@ -1994,8 +2101,15 @@ fn a_dense_lexer_is_certified_under_the_budget_multiple_it_was_given() {
 /// and this cell sits on it exactly: one item more and the *item* budget refuses first.
 #[test]
 fn a_run_that_spends_its_whole_item_budget_still_reaches_exhaustion() {
-  Harness::<RepeatErrLexer<'_, 72>>::new("a").run();
+  Harness::<RepeatErrLexer<'_, 72>>::new("a")
+    .unsupported_positions()
+    .run();
   Harness::<RepeatErrLexer<'_, 72>>::new("a").run_partial();
+  Harness::<RepeatErrLexer<'_, 72>>::new("a")
+    .unsupported_positions()
+    .run_refill(&OwnedChunks::over(["a"]))
+    .require_every_admissible_cut()
+    .require_every_cut_relocated();
 }
 
 /// The other half of the same error, and the one no budget knob could work around: a ceiling
@@ -2005,12 +2119,19 @@ fn a_run_that_spends_its_whole_item_budget_still_reaches_exhaustion() {
 /// 100 errors over 8 units is inside the default budget (`8 * 8 + 64 = 128`), so the complete drive
 /// and the final one accept it — and the sweep then reaches the two-unit prefix, whose ceiling
 /// would be `8 * 2 + 64 = 80`, and would refuse the same lexer for the same behaviour. Where the
-/// cut falls is not supposed to change what conforms: the run's budget is over the whole input, and
+/// cut falls is not supposed to change what passes: the run's budget is over the whole input, and
 /// so is every ceiling derived from it.
 #[test]
 fn a_prefix_drive_holds_the_same_ceiling_as_the_whole_input() {
-  Harness::<RepeatErrLexer<'_, 100>>::new("abcdefgh").run();
+  Harness::<RepeatErrLexer<'_, 100>>::new("abcdefgh")
+    .unsupported_positions()
+    .run();
   Harness::<RepeatErrLexer<'_, 100>>::new("abcdefgh").run_partial();
+  Harness::<RepeatErrLexer<'_, 100>>::new("abcdefgh")
+    .unsupported_positions()
+    .run_refill(&OwnedChunks::over(["abcdefgh"]))
+    .require_every_admissible_cut()
+    .require_every_cut_relocated();
 }
 
 /// The `non-` in non-rewindable, measured rather than argued.
@@ -3311,7 +3432,7 @@ fn a_nan_payload_is_diagnosed_at_the_resume_comparison() {
   // the entry point. A guard that is unreachable through one order of checks is still a guard:
   // reachability is an argument about check ORDER, not a bound.
   let budget = 8 * "n".len() + 64;
-  let reference = super::lex_run::<NanPayloadLexer<'_>>(0, "n", budget);
+  let reference = super::lex_run::<NanPayloadLexer<'_>>(0, "n", budget, super::Positions::Checked);
   super::check_resume::<NanPayloadLexer<'_>>(0, "n", &reference, budget);
 }
 
@@ -4726,7 +4847,7 @@ fn a_slice_that_will_not_equal_itself_is_refused_and_not_blamed_on_the_lexer() {
   // total-equality exemption would skip.
   let src = LyingSliceSource("ab");
   let msg = panic_message(|| {
-    let _ = super::lex_run::<LyingSliceLexer<'_>>(0, &src, 8 * 2 + 64);
+    let _ = super::lex_run::<LyingSliceLexer<'_>>(0, &src, 8 * 2 + 64, super::Positions::Checked);
   });
   assert!(
     msg
@@ -4945,7 +5066,7 @@ fn a_read_frontier_that_will_not_equal_itself_is_refused_and_not_blamed_on_the_l
   // two readings that are the same reading, rendered identically.
   let src = LyingOffsetSource("ab");
   let msg = panic_message(|| {
-    let _ = super::lex_run::<LyingOffsetLexer<'_>>(0, &src, 8 * 2 + 64);
+    let _ = super::lex_run::<LyingOffsetLexer<'_>>(0, &src, 8 * 2 + 64, super::Positions::Checked);
   });
   assert!(
     msg.contains(
@@ -5538,7 +5659,7 @@ fn witness_one_a_guarded_arm_that_fails_on_a_stale_reader() {
   // `Err(MalformedNumber)` where lexing the whole source yields `Number`.
   let src = "x #c\n0b1";
   let budget = 8 * src.len() + 64;
-  let reference = super::lex_run::<LosesTheFact<'_>>(0, src, budget);
+  let reference = super::lex_run::<LosesTheFact<'_>>(0, src, budget, super::Positions::Checked);
   let chunks = OwnedChunks::over([src]);
   let buffers = refill_table::<LosesTheFact<'_>>(src, &chunks);
   super::refill_schedule::<LosesTheFact<'_>>(0, src, &reference, &buffers, &[4, src.len()], budget);
@@ -5552,7 +5673,7 @@ fn witness_two_an_ident_lexed_out_of_comment_text() {
   // does not.
   let src = "x #cd";
   let budget = 8 * src.len() + 64;
-  let reference = super::lex_run::<LosesTheFact<'_>>(0, src, budget);
+  let reference = super::lex_run::<LosesTheFact<'_>>(0, src, budget, super::Positions::Checked);
   let chunks = OwnedChunks::over([src]);
   let buffers = refill_table::<LosesTheFact<'_>>(src, &chunks);
   super::refill_schedule::<LosesTheFact<'_>>(0, src, &reference, &buffers, &[4, src.len()], budget);
@@ -5573,7 +5694,7 @@ fn a_refill_that_adds_nothing_is_not_a_verdict() {
   // by nothing, and the pair it carried has to survive being spent on it.
   let src = "x #c\n0b1";
   let budget = 8 * src.len() + 64;
-  let reference = super::lex_run::<KeepsTheFact<'_>>(0, src, budget);
+  let reference = super::lex_run::<KeepsTheFact<'_>>(0, src, budget, super::Positions::Checked);
   let chunks = OwnedChunks::over([src]);
   let buffers = refill_table::<KeepsTheFact<'_>>(src, &chunks);
   super::refill_schedule::<KeepsTheFact<'_>>(
@@ -5614,14 +5735,6 @@ fn every_conforming_hand_rolled_fixture_passes_the_refill_tier() {
   let ticking = ["a?b", "??", "?", ""];
   Harness::<TickingErrLexer<'_>>::over(ticking)
     .run_refill(&OwnedChunks::over(ticking))
-    .require_every_admissible_cut()
-    .require_every_cut_relocated();
-  Harness::<RepeatErrLexer<'_, 72>>::new("a")
-    .run_refill(&OwnedChunks::over(["a"]))
-    .require_every_admissible_cut()
-    .require_every_cut_relocated();
-  Harness::<RepeatErrLexer<'_, 100>>::new("abcdefgh")
-    .run_refill(&OwnedChunks::over(["abcdefgh"]))
     .require_every_admissible_cut()
     .require_every_cut_relocated();
   let nan = ["ab", "a", ""];
@@ -5773,7 +5886,7 @@ fn a_terminal_error_ends_the_schedule_where_a_plain_one_is_withheld_and_re_drive
   let budget = 8 * src.len() + 64;
   let chunks = OwnedChunks::over([src]);
 
-  let reference = super::lex_run::<TerminalTrip<'_>>(0, src, budget);
+  let reference = super::lex_run::<TerminalTrip<'_>>(0, src, budget, super::Positions::Checked);
   let buffers = refill_table::<TerminalTrip<'_>>(src, &chunks);
   assert_eq!(
     super::refill_schedule::<TerminalTrip<'_>>(0, src, &reference, &buffers, &[1, 2], budget),
@@ -5781,7 +5894,7 @@ fn a_terminal_error_ends_the_schedule_where_a_plain_one_is_withheld_and_re_drive
     "a leg whose error fails `check` ends the document, so the schedule certifies nothing"
   );
 
-  let reference = super::lex_run::<RecoverableTrip<'_>>(0, src, budget);
+  let reference = super::lex_run::<RecoverableTrip<'_>>(0, src, budget, super::Positions::Checked);
   let buffers = refill_table::<RecoverableTrip<'_>>(src, &chunks);
   assert_eq!(
     super::refill_schedule::<RecoverableTrip<'_>>(0, src, &reference, &buffers, &[1, 2], budget),
