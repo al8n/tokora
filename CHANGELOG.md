@@ -463,8 +463,12 @@ method by name.
   the consumes, `skip_while`, and the `sync` family's scans alike. A `skip_while` or a `sync_to`
   that ends there settles where lexing the run again would have, and the rewinding syncs rewind as
   before. A state switch, or a rollback that takes those reports back, makes the next read lex the
-  run again, and an input a limit has stopped stays stopped. A `Partial` input is unchanged.
-  `InputRef::offset`, `InputRef::lexer` and `InputRef::is_eoi` read as they did.
+  run again, and an input a limit has stopped stays stopped. A `look_ahead` puts the memo back as
+  it found it, as it does the withheld-head memo, so a memo its closure kept does not outlive it. A
+  `Partial` input is unchanged. `InputRef::offset`, `InputRef::lexer` and `InputRef::is_eoi` read
+  as they did. A parse whose peeks meet no lexer error pays nothing for the memo: the lexing site's
+  hot path is unchanged until the input first keeps one. A lexer error a peek meets costs a call
+  to count it, and once a memo is kept every lexing step takes a call more.
 
 ## 0.13.2 (2026-11-15)
 
