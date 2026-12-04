@@ -305,6 +305,10 @@ impl TokenBudget {
 /// The look-ahead count is durable for the spend's sake: it witnesses part of `spent`, and a
 /// witness shares the rollback semantics of the fact it witnesses. Restored by a rollback that
 /// keeps the charge, it would drop the exclusion while the spend it excluded stayed.
+///
+/// The cell also carries the lexing site's hot limit, which is no part of the budget: it only
+/// decides which half of the site a step takes, and it rides here so that deciding stays one
+/// comparison.
 #[derive(Debug)]
 pub struct TokenBudgetTally {
   /// The configured ceiling, copied in at construction. Immutable for the life of the input:
@@ -327,6 +331,15 @@ pub struct TokenBudgetTally {
   /// attempt would put it back while `spent` kept the charge, and the exclusion would vanish. Its
   /// one writer is [`settle_look_ahead`](Self::settle_look_ahead).
   look_ahead_spent: usize,
+  /// **The lexing site's hot limit**: the spend from which a lexing step leaves the site's
+  /// one-comparison hot path for its cold half. It is the ceiling, copied in at construction and
+  /// never written again, so a step the hot path lets through is one
+  /// [`is_exhausted`](Self::is_exhausted) authorizes.
+  ///
+  /// It rides here for the hot path's sake. The site compares it with `spent`, two fields of one
+  /// cell, and the sentinel test `is_exhausted` makes for an unlimited budget is left to the cold
+  /// half.
+  hot_limit: usize,
 }
 
 impl TokenBudgetTally {
@@ -338,6 +351,7 @@ impl TokenBudgetTally {
   #[inline(always)]
   pub(crate) const fn new(budget: TokenBudget) -> Self {
     Self {
+      hot_limit: budget.max,
       budget,
       spent: 0,
       probed_at_limit: false,
@@ -423,12 +437,25 @@ impl TokenBudgetTally {
   /// and this crate charges a *re-lex* as a produce-event, so a long-lived `Input` over a
   /// speculating grammar covers it without a four-billion-token document.
   ///
-  /// The comparison order is load-bearing for cost, not only for meaning: `spent >= max` is false
-  /// on every entry that is not at a ceiling, so the sentinel test is never reached on the hot
-  /// path and this stays **one comparison per item** for bounded and unlimited budgets alike.
+  /// The lexing site asks this on its cold half only. Its hot path asks `past_hot_limit`, the same
+  /// first comparison against a limit equal to the ceiling, so every step that comparison lets
+  /// through is one this predicate authorizes. A step therefore pays **one comparison**, for
+  /// bounded and unlimited budgets alike, and the sentinel test stays off the hot path.
   #[inline(always)]
   pub const fn is_exhausted(&self) -> bool {
     self.spent >= self.budget.max && self.budget.max != usize::MAX
+  }
+
+  /// Whether a lexing step leaves the hot path for the lexing site's cold half: the one comparison
+  /// every step pays.
+  ///
+  /// `true` wherever [`is_exhausted`](Self::is_exhausted) is, since the limit is the ceiling. It is
+  /// also `true` for an unlimited budget whose spend has saturated at `usize::MAX`, which the gate
+  /// does not refuse: the cold half asks `is_exhausted` itself, and lexes that step as the hot path
+  /// would have.
+  #[inline(always)]
+  pub(crate) const fn past_hot_limit(&self) -> bool {
+    self.spent >= self.hot_limit
   }
 
   /// Charges the one item [`is_exhausted`](Self::is_exhausted) authorized.
