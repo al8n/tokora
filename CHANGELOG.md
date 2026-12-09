@@ -440,13 +440,15 @@ method by name.
   `OPT_LEVEL` and any `-C opt-level` or `-O` among the rustflags, the read is now a call, whose
   frame is gone before the operand parser runs. Every optimised build compiles the attributes it
   compiled before. Internal: no public item changes.
-- **The flat driver's loop frame holds no token.** `Flat::parse_into` asks its operand parser from
-  its loop, and in an unoptimised build that frame also held what the loop's two reads returned,
-  their `?` and the operators it told the handler: all token-sized, and none of them in use while
-  the operand parser runs. The read at a term and the reads after an operand are now functions of
-  their own, forced inline where the build optimises and calls where it does not, so the loop's
-  frame keeps the two trip baselines and the operand parser's result. Internal: no public item
-  changes.
+- **In an unoptimised build, the flat driver's loop frame holds no token.** `Flat::parse_into` asks
+  its operand parser from its loop, and in an unoptimised build that frame also held what the
+  loop's two reads returned, their `?` and the operators it told the handler: all token-sized, and
+  none of them in use while the operand parser runs. There, the read at a term and the reads after
+  an operand are now functions of their own, which return before the operand parser is asked
+  again, so the loop's frame keeps the two trip baselines and the operand parser's result. An
+  optimised build compiles the loop it compiled before: each half is one macro text, which that
+  build's loop writes out where it stands, and the unoptimised build's functions wrap. Internal:
+  no public item changes.
 - **The lexing site compares a hot limit (#394).** Before every `Lexer::lex`, the crate's one
   lexing site asked the budget gate inline: `TokenBudgetTally::is_exhausted`, which is
   `spent >= max && max != usize::MAX`. It now compares `spent` with the tally's hot limit, the

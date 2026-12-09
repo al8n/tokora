@@ -114,15 +114,16 @@ fn sanitizers() {
 /// # What reads it
 ///
 /// `InputRef::try_expect_map_or_stop`, the read every Pratt driver's loop makes for each head, is
-/// forced inline where the build optimises and is a call under this cfg, and so are the two
-/// halves of the flat driver's loop that hold a token, `term_head` and `after_operand`. At
-/// opt-level 0 LLVM's always-inliner still runs, but rustc emits no lifetime markers and nothing
-/// colours the stack, so no two slots of a frame share storage: a forced inline adds every slot
-/// of the callee's inline tree to the caller's frame, for as long as the caller runs. The flat
-/// driver's loop frame is live while its operand parser runs, and an operand parser that
-/// re-enters an expression runs the next level's whole parse inside it, so each level of a nested
-/// expression paid for both reads forced into that loop, and for the tokens they returned. As
-/// calls, their frames are gone before the operand parser is asked.
+/// forced inline where the build optimises and is a call under this cfg. Under it, too, the flat
+/// driver's loop reads its heads through two functions of its own, `term_head` and
+/// `after_operand`, where an optimised build reads them inline. At opt-level 0 LLVM's
+/// always-inliner still runs, but rustc emits no lifetime markers and nothing colours the stack,
+/// so no two slots of a frame share storage: a forced inline adds every slot of the callee's
+/// inline tree to the caller's frame, for as long as the caller runs. The flat driver's loop
+/// frame is live while its operand parser runs, and an operand parser that re-enters an
+/// expression runs the next level's whole parse inside it, so each level of a nested expression
+/// paid for both reads forced into that loop, and for the tokens they returned. As calls, their
+/// frames are gone before the operand parser is asked.
 ///
 /// # Where the level comes from
 ///
