@@ -430,6 +430,16 @@ method by name.
 
 ### Performance
 
+- **In an unoptimised build, the Pratt drivers' token reads are calls.** Every Pratt driver's loop
+  reads each head with `InputRef::try_expect_map_or_stop`, which was forced inline in every build.
+  At opt-level 0 LLVM's always-inliner still runs while no two stack slots share storage, so the
+  loop's frame held every slot of both reads' inline trees. The flat driver's loop frame stays
+  live while an operand parser that re-enters an expression parses the next level: in smear's
+  lossless layer, built for its tests on x86-64, that frame was 18,768 bytes, paid at every level
+  of a nested expression. Where `build.rs` finds the crate compiled at opt-level 0, from
+  `OPT_LEVEL` and any `-C opt-level` or `-O` among the rustflags, the read is now a call, whose
+  frame is gone before the operand parser runs. Every optimised build compiles the attributes it
+  compiled before. Internal: no public item changes.
 - **The lexing site compares a hot limit (#394).** Before every `Lexer::lex`, the crate's one
   lexing site asked the budget gate inline: `TokenBudgetTally::is_exhausted`, which is
   `spent >= max && max != usize::MAX`. It now compares `spent` with the tally's hot limit, the

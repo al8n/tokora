@@ -6,6 +6,7 @@ fn main() {
   println!("cargo:rerun-if-changed=build.rs");
 
   sanitizers();
+  unoptimized();
 
   // Check for `--features=tarpaulin`.
   let tarpaulin = var("CARGO_FEATURE_TARPAULIN").is_ok();
@@ -66,9 +67,10 @@ fn use_feature(feature: &str) {
 /// The compiler is only asked when there are rustflags at all, so an ordinary downstream build
 /// pays nothing for this.
 fn sanitizers() {
-  // Without these the recorded answer outlives the flags it describes: nothing else in this
-  // script depends on the environment, so `rerun-if-changed=build.rs` alone would keep a
-  // sanitizer build's answer for the next uninstrumented one, and the reverse.
+  // Without these the recorded answers outlive the flags they describe:
+  // `rerun-if-changed=build.rs` alone would keep a sanitizer build's answer for the next
+  // uninstrumented one, and the reverse, and would keep what `unoptimized` read of an opt-level
+  // among the flags after the flags changed.
   println!("cargo:rerun-if-env-changed=CARGO_ENCODED_RUSTFLAGS");
   println!("cargo:rerun-if-env-changed=RUSTFLAGS");
 
@@ -104,5 +106,53 @@ fn sanitizers() {
       }
     }
     _ => println!("cargo:rustc-env=TOKORA_BUILD_FLAGS_OPAQUE=1"),
+  }
+}
+
+/// Sets `cfg(tokora_unoptimized)` when rustc compiles this crate at opt-level 0.
+///
+/// # What reads it
+///
+/// `InputRef::try_expect_map_or_stop`, the read every Pratt driver's loop makes for each head, is
+/// forced inline where the build optimises and is a call under this cfg. At opt-level 0 LLVM's
+/// always-inliner still runs, but rustc emits no lifetime markers and nothing colours the stack,
+/// so no two slots of a frame share storage: a forced inline adds every slot of the callee's
+/// inline tree to the caller's frame, for as long as the caller runs. The flat driver's loop frame
+/// is live while its operand parser runs, and an operand parser that re-enters an expression runs
+/// the next level's whole parse inside it, so each level of a nested expression paid for both
+/// reads forced into that loop. As calls, their frames are gone before the operand parser is
+/// asked.
+///
+/// # Where the level comes from
+///
+/// `OPT_LEVEL` is the level of the profile that compiles this package, a per-package override
+/// included. A `-C opt-level` or a `-O` among the rustflags reaches rustc after the profile's
+/// level and wins, so the last of them decides.
+fn unoptimized() {
+  println!("cargo:rustc-check-cfg=cfg(tokora_unoptimized)");
+
+  let mut level_zero = var("OPT_LEVEL").is_ok_and(|level| level == "0");
+  let encoded = var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
+  let mut flags = encoded.split('\u{1f}');
+  while let Some(flag) = flags.next() {
+    // The codegen option this flag carries, in any of rustc's spellings: `-C opt-level=N`,
+    // `-Copt-level=N`, `--codegen opt-level=N` and `--codegen=opt-level=N`.
+    let codegen = match flag {
+      "-O" => {
+        level_zero = false;
+        continue;
+      }
+      "-C" | "--codegen" => flags.next(),
+      _ => flag
+        .strip_prefix("-C")
+        .or_else(|| flag.strip_prefix("--codegen=")),
+    };
+    if let Some(level) = codegen.and_then(|option| option.strip_prefix("opt-level=")) {
+      level_zero = level == "0";
+    }
+  }
+
+  if level_zero {
+    println!("cargo:rustc-cfg=tokora_unoptimized");
   }
 }
