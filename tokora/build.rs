@@ -450,7 +450,8 @@ where
         pending_z = false;
         continue;
       }
-      let resolved = if Path::new(path).is_absolute() {
+      let is_explicit_abs = Path::new(path).is_absolute();
+      let resolved = if is_explicit_abs {
         PathBuf::from(path)
       } else {
         cached_base_dir.get_or_insert_with(&mut base_dir).join(path)
@@ -458,13 +459,16 @@ where
       let resolved_str = match trackable_rerun_path(&resolved) {
         Ok(resolved_str) => resolved_str,
         Err(err) => {
-          if !errors.iter().any(|seen| seen == &err) {
-            errors.push(err);
-          }
+          push_scan_error(&mut errors, err);
           pending_z = false;
           continue;
         }
       };
+      if let Err(err) = reject_symlink_components(&resolved, is_explicit_abs) {
+        push_scan_error(&mut errors, err);
+        pending_z = false;
+        continue;
+      }
       if !response_files.iter().any(|seen| seen == &resolved_str) {
         response_files.push(resolved_str);
       }
@@ -475,6 +479,13 @@ where
               push_expanded_arg(word, &mut expanded, &mut shell_argfiles, &mut pending_z);
             }
           } else {
+            push_scan_error(
+              &mut errors,
+              format!(
+                "failed to parse shell response file {resolved:?}: unclosed quote or trailing \
+                 escape; fix the file or set {EFFECTIVE_OPT_LEVEL_ENV}"
+              ),
+            );
             pending_z = false;
           }
         }
@@ -488,7 +499,16 @@ where
             );
           }
         }
-        Err(_) => {
+        Err(err) => {
+          if is_explicit_abs || err.kind() != std::io::ErrorKind::NotFound {
+            push_scan_error(
+              &mut errors,
+              format!(
+                "failed to read response file {resolved:?}: {err}; fix the file or set \
+                 {EFFECTIVE_OPT_LEVEL_ENV}"
+              ),
+            );
+          }
           pending_z = false;
         }
       }
@@ -533,16 +553,79 @@ fn trackable_rerun_path(resolved: &Path) -> Result<String, String> {
   Ok(String::from(resolved_str))
 }
 
+fn push_scan_error(errors: &mut Vec<String>, message: String) {
+  let single_line = message.replace(['\r', '\n'], " ");
+  if !errors.iter().any(|seen| seen == &single_line) {
+    errors.push(single_line);
+  }
+}
+
+/// Rejects response-file paths traversing replaceable symlinks, because Cargo's `rerun-if-changed`
+/// checks `fs::metadata` (target mtime) rather than `fs::symlink_metadata` (link mtime) and can
+/// miss a symlink retargeted to an older existing file (`cargo_util::paths::mtime`).
+fn reject_symlink_components(resolved: &Path, is_explicit_abs: bool) -> Result<(), String> {
+  for ancestor in resolved.ancestors() {
+    if is_immutable_system_root_symlink(ancestor) {
+      continue;
+    }
+    match std::fs::symlink_metadata(ancestor) {
+      Ok(meta) if meta.file_type().is_symlink() => {
+        return Err(format!(
+          "response file {resolved:?} traverses symlink {ancestor:?}, which Cargo's mtime \
+           tracking does not watch for retargeting; pass a physical path or set \
+           {EFFECTIVE_OPT_LEVEL_ENV}"
+        ));
+      }
+      Ok(_) => {}
+      Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+      Err(err) if is_explicit_abs => {
+        return Err(format!(
+          "failed to inspect response file path {ancestor:?} for {resolved:?}: {err}; pass a \
+           readable physical path or set {EFFECTIVE_OPT_LEVEL_ENV}"
+        ));
+      }
+      Err(_) => {}
+    }
+  }
+  Ok(())
+}
+
+fn is_immutable_system_root_symlink(path: &Path) -> bool {
+  #[cfg(target_os = "macos")]
+  {
+    let expected = if path == Path::new("/var") {
+      Some(Path::new("private/var"))
+    } else if path == Path::new("/tmp") {
+      Some(Path::new("private/tmp"))
+    } else if path == Path::new("/etc") {
+      Some(Path::new("private/etc"))
+    } else {
+      None
+    };
+    if let Some(target) = expected {
+      return std::fs::read_link(path).is_ok_and(|actual| actual == target);
+    }
+  }
+  let _ = path;
+  false
+}
+
 fn push_expanded_arg(
   item: String,
   expanded: &mut Vec<String>,
   shell_argfiles: &mut bool,
   pending_z: &mut bool,
 ) {
-  if item == "-Zshell-argfiles" || (*pending_z && item == "shell-argfiles") {
+  if *pending_z {
+    if item == "shell-argfiles" {
+      *shell_argfiles = true;
+    }
+    *pending_z = false;
+  } else if item == "-Z" {
+    *pending_z = true;
+  } else if item == "-Zshell-argfiles" {
     *shell_argfiles = true;
   }
-  *pending_z = item == "-Z";
   expanded.push(item);
 }
 
@@ -915,8 +998,22 @@ mod tests {
     let arg = format!("@{missing_str}");
 
     let scan = scan_unoptimized_flags(true, [arg.as_str()]);
+    assert!(scan.unoptimized);
+    assert_eq!(scan.response_files, vec![String::from(missing_str)]);
+    assert_eq!(scan.errors.len(), 1);
+    assert!(!scan.errors[0].contains(['\n', '\r']));
+
+    let after_o = scan_unoptimized_flags(true, ["-gO", arg.as_str()]);
+    assert!(!after_o.unoptimized);
+    assert_eq!(after_o.response_files, vec![String::from(missing_str)]);
+    assert_eq!(after_o.errors.len(), 1);
+    assert!(!after_o.errors[0].contains(['\n', '\r']));
+
+    // Relative missing response files preserve the owner's ruling on ambiguous relative paths.
+    let rel_missing =
+      scan_unoptimized_flags_in(true, || dir.path().to_path_buf(), ["@missing.rsp"]);
     assert_eq!(
-      scan,
+      rel_missing,
       FlagScan {
         unoptimized: true,
         response_files: vec![String::from(missing_str)],
@@ -924,15 +1021,23 @@ mod tests {
       }
     );
 
-    let after_o = scan_unoptimized_flags(true, ["-gO", arg.as_str()]);
-    assert_eq!(
-      after_o,
-      FlagScan {
-        unoptimized: false,
-        response_files: vec![String::from(missing_str)],
-        errors: Vec::new(),
-      }
-    );
+    // Unreadable / non-UTF-8 explicit response files and malformed `@shell:` files report errors.
+    let non_utf8_contents = dir.path().join("binary.rsp");
+    fs::write(&non_utf8_contents, b"\xff\n").expect("write binary.rsp");
+    let binary_arg = format!("@{}", non_utf8_contents.to_str().expect("utf-8 path"));
+    let binary_scan = scan_unoptimized_flags(false, [binary_arg.as_str()]);
+    assert!(!binary_scan.unoptimized);
+    assert_eq!(binary_scan.errors.len(), 1);
+    assert!(!binary_scan.errors[0].contains(['\n', '\r']));
+
+    let bad_shell = dir.path().join("unclosed.rsp");
+    fs::write(&bad_shell, "-C \"opt-level=0\n").expect("write unclosed.rsp");
+    let bad_shell_arg = format!("@shell:{}", bad_shell.to_str().expect("utf-8 path"));
+    let bad_shell_scan =
+      scan_unoptimized_flags(false, ["-Zshell-argfiles", bad_shell_arg.as_str()]);
+    assert!(!bad_shell_scan.unoptimized);
+    assert_eq!(bad_shell_scan.errors.len(), 1);
+    assert!(!bad_shell_scan.errors[0].contains(['\n', '\r']));
 
     // Bare `@` is ignored without watching the base directory.
     assert_eq!(
@@ -1000,6 +1105,49 @@ mod tests {
       )
       .expect_err("non-utf8 env must fail");
       assert!(!env_err.contains(['\n', '\r']));
+
+      // Leaf and directory symlinks in response-file paths are rejected so retargeting a link to
+      // an older target file cannot leave a cached layout stale.
+      let target_rsp = dir.path().join("target.rsp");
+      fs::write(&target_rsp, "-Copt-level=0\n").expect("write target.rsp");
+      let link_rsp = dir.path().join("active.rsp");
+      std::os::unix::fs::symlink(&target_rsp, &link_rsp).expect("create file symlink");
+      let link_arg = format!("@{}", link_rsp.to_str().expect("utf-8 path"));
+      let link_scan = scan_unoptimized_flags(false, [link_arg.as_str()]);
+      assert!(!link_scan.unoptimized);
+      assert!(link_scan.response_files.is_empty());
+      assert_eq!(link_scan.errors.len(), 1);
+      assert!(!link_scan.errors[0].contains(['\n', '\r']));
+
+      let real_dir = dir.path().join("real_cfg");
+      fs::create_dir(&real_dir).expect("create real_cfg");
+      fs::write(real_dir.join("flags.rsp"), "-Copt-level=0\n").expect("write real_cfg/flags.rsp");
+      let link_dir = dir.path().join("active_cfg");
+      std::os::unix::fs::symlink(&real_dir, &link_dir).expect("create dir symlink");
+      let dir_link_arg = format!("@{}", link_dir.join("flags.rsp").to_str().expect("utf-8"));
+      let dir_link_scan = scan_unoptimized_flags(false, [dir_link_arg.as_str()]);
+      assert!(!dir_link_scan.unoptimized);
+      assert!(dir_link_scan.response_files.is_empty());
+      assert_eq!(dir_link_scan.errors.len(), 1);
+      assert!(!dir_link_scan.errors[0].contains(['\n', '\r']));
+
+      // When `-Z` is already pending (`-L -Z -Zshell-argfiles`), rustc consumes `-Zshell-argfiles`
+      // as the value of `-Z` and opens the literal filename `shell:pending.rsp` rather than
+      // enabling `@shell:` expansion on `pending.rsp`.
+      fs::write(dir.path().join("pending.rsp"), "-C \"opt-level=0\"\n").expect("write pending.rsp");
+      let literal_shell = dir.path().join("shell:pending.rsp");
+      fs::write(&literal_shell, "-O\n").expect("write shell:pending.rsp");
+      let pending_scan = scan_unoptimized_flags_in(
+        true,
+        || dir.path().to_path_buf(),
+        ["-L", "-Z", "-Zshell-argfiles", "@shell:pending.rsp"],
+      );
+      assert!(!pending_scan.unoptimized);
+      assert_eq!(
+        pending_scan.response_files,
+        vec![String::from(literal_shell.to_str().expect("utf-8"))]
+      );
+      assert!(pending_scan.errors.is_empty());
     }
   }
 
