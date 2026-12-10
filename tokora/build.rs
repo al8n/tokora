@@ -173,17 +173,60 @@ fn unoptimized() {
     }
   }
 
-  let profile_level_zero = var("OPT_LEVEL").is_ok_and(|level| level == "0");
-  let encoded = var("CARGO_ENCODED_RUSTFLAGS").ok();
-  let raw = var("RUSTFLAGS").ok();
+  let profile_level_zero = match read_utf8_env("OPT_LEVEL") {
+    Ok(level) => level.is_some_and(|level| level == "0"),
+    Err(err) => {
+      println!("cargo::error={err}");
+      return;
+    }
+  };
+  let encoded = match read_utf8_env("CARGO_ENCODED_RUSTFLAGS") {
+    Ok(val) => val,
+    Err(err) => {
+      println!("cargo::error={err}");
+      return;
+    }
+  };
+  let raw = match encoded {
+    Some(_) => None,
+    None => match read_utf8_env("RUSTFLAGS") {
+      Ok(val) => val,
+      Err(err) => {
+        println!("cargo::error={err}");
+        return;
+      }
+    },
+  };
   let flags = decode_rustflags(encoded.as_deref(), raw.as_deref());
   let scan = scan_unoptimized_flags(profile_level_zero, &flags);
 
   for path in &scan.response_files {
     println!("cargo:rerun-if-changed={path}");
   }
+  if !scan.errors.is_empty() {
+    for err in &scan.errors {
+      println!("cargo::error={err}");
+    }
+    return;
+  }
   if scan.unoptimized {
     println!("cargo:rustc-cfg=tokora_unoptimized");
+  }
+}
+
+fn read_utf8_env(name: &str) -> Result<Option<String>, String> {
+  decode_utf8_env(name, env::var_os(name))
+}
+
+fn decode_utf8_env(name: &str, raw: Option<OsString>) -> Result<Option<String>, String> {
+  let Some(raw) = raw else {
+    return Ok(None);
+  };
+  match raw.into_string() {
+    Ok(text) => Ok(Some(text)),
+    Err(raw) => Err(format!(
+      "{name}={raw:?} is not valid UTF-8; set {EFFECTIVE_OPT_LEVEL_ENV} to override"
+    )),
   }
 }
 
@@ -229,6 +272,7 @@ fn decode_rustflags(encoded: Option<&str>, raw: Option<&str>) -> Vec<String> {
 struct FlagScan {
   unoptimized: bool,
   response_files: Vec<String>,
+  errors: Vec<String>,
 }
 
 /// Scans rustc flags starting from `profile_level_zero`, resolving relative `@response-file`
@@ -253,7 +297,7 @@ where
   S: AsRef<str>,
   F: FnMut() -> PathBuf,
 {
-  let (expanded, response_files) = expand_response_files(raw_flags, base_dir);
+  let (expanded, response_files, errors) = expand_response_files(raw_flags, base_dir);
   let mut opt_pos = 0usize;
   let mut last_o_pos = None;
   let mut last_hyphen_opt_level_pos = None;
@@ -352,6 +396,7 @@ where
   FlagScan {
     unoptimized,
     response_files,
+    errors,
   }
 }
 
@@ -375,8 +420,12 @@ fn record_codegen_option<'a>(
 /// `-Z shell-argfiles` / `-Zshell-argfiles` has appeared earlier in the argument stream.
 ///
 /// Relative paths are resolved against `base_dir` (the working directory Cargo uses for `rustc`),
-/// and the same resolved path is used both for reading and for `cargo:rerun-if-changed`.
-fn expand_response_files<I, S, F>(raw_flags: I, mut base_dir: F) -> (Vec<String>, Vec<String>)
+/// and a response file is read only when its resolved path can round-trip verbatim through a
+/// single-line `cargo:rerun-if-changed=` directive.
+fn expand_response_files<I, S, F>(
+  raw_flags: I,
+  mut base_dir: F,
+) -> (Vec<String>, Vec<String>, Vec<String>)
 where
   I: IntoIterator<Item = S>,
   S: AsRef<str>,
@@ -384,6 +433,7 @@ where
 {
   let mut expanded = Vec::new();
   let mut response_files = Vec::new();
+  let mut errors = Vec::new();
   let mut cached_base_dir = None;
   let mut shell_argfiles = false;
   let mut pending_z = false;
@@ -405,11 +455,18 @@ where
       } else {
         cached_base_dir.get_or_insert_with(&mut base_dir).join(path)
       };
-      if let Some(resolved_str) = resolved.to_str()
-        && !resolved_str.contains(['\n', '\r'])
-        && !response_files.iter().any(|seen| seen == resolved_str)
-      {
-        response_files.push(String::from(resolved_str));
+      let resolved_str = match trackable_rerun_path(&resolved) {
+        Ok(resolved_str) => resolved_str,
+        Err(err) => {
+          if !errors.iter().any(|seen| seen == &err) {
+            errors.push(err);
+          }
+          pending_z = false;
+          continue;
+        }
+      };
+      if !response_files.iter().any(|seen| seen == &resolved_str) {
+        response_files.push(resolved_str);
       }
       match std::fs::read_to_string(&resolved) {
         Ok(contents) if is_shell => {
@@ -445,7 +502,35 @@ where
     }
   }
 
-  (expanded, response_files)
+  (expanded, response_files, errors)
+}
+
+/// Validates that `resolved` is an absolute UTF-8 path that round-trips verbatim through Cargo's
+/// `cargo:rerun-if-changed=` line parser (`cargo::core::compiler::custom_build`).
+fn trackable_rerun_path(resolved: &Path) -> Result<String, String> {
+  if !resolved.is_absolute() {
+    return Err(format!(
+      "response file {resolved:?} did not resolve to an absolute path for \
+       cargo:rerun-if-changed; pass an absolute @/path/to/file or set {EFFECTIVE_OPT_LEVEL_ENV}"
+    ));
+  }
+  let Some(resolved_str) = resolved.to_str() else {
+    return Err(format!(
+      "response file {resolved:?} is not valid UTF-8 and cannot be tracked via \
+       cargo:rerun-if-changed; rename the file or set {EFFECTIVE_OPT_LEVEL_ENV}"
+    ));
+  };
+  if resolved_str.contains(['\n', '\r', '\0'])
+    || resolved_str.starts_with(char::is_whitespace)
+    || resolved_str.ends_with(char::is_whitespace)
+  {
+    return Err(format!(
+      "response file {resolved:?} cannot be tracked via cargo:rerun-if-changed because its path \
+       contains control characters or leading/trailing whitespace; rename the file or set \
+       {EFFECTIVE_OPT_LEVEL_ENV}"
+    ));
+  }
+  Ok(String::from(resolved_str))
 }
 
 fn push_expanded_arg(
@@ -636,11 +721,16 @@ fn shlex_split(input: &str) -> Option<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-  use std::{ffi::OsStr, fs};
+  use std::{
+    ffi::{OsStr, OsString},
+    fs,
+    path::PathBuf,
+  };
 
   use super::{
-    FlagScan, decode_rustflags, parse_opt_level_override, resolve_rustc_working_dir,
-    rustc_working_dir, scan_unoptimized_flags, scan_unoptimized_flags_in,
+    FlagScan, decode_rustflags, decode_utf8_env, parse_opt_level_override,
+    resolve_rustc_working_dir, rustc_working_dir, scan_unoptimized_flags,
+    scan_unoptimized_flags_in,
   };
 
   #[test]
@@ -693,6 +783,7 @@ mod tests {
       FlagScan {
         unoptimized: true,
         response_files: Vec::new(),
+        errors: Vec::new(),
       }
     );
     assert_eq!(
@@ -700,6 +791,7 @@ mod tests {
       FlagScan {
         unoptimized: false,
         response_files: Vec::new(),
+        errors: Vec::new(),
       }
     );
   }
@@ -828,6 +920,7 @@ mod tests {
       FlagScan {
         unoptimized: true,
         response_files: vec![String::from(missing_str)],
+        errors: Vec::new(),
       }
     );
 
@@ -837,6 +930,7 @@ mod tests {
       FlagScan {
         unoptimized: false,
         response_files: vec![String::from(missing_str)],
+        errors: Vec::new(),
       }
     );
 
@@ -846,8 +940,67 @@ mod tests {
       FlagScan {
         unoptimized: true,
         response_files: Vec::new(),
+        errors: Vec::new(),
       }
     );
+  }
+
+  #[test]
+  fn untrackable_response_file_paths_report_single_line_errors_without_reading() {
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    for bad_name in [
+      "bad\nname.rsp",
+      "bad\rname.rsp",
+      "trailing-space.rsp ",
+      "trailing-tab.rsp\t",
+      "trailing-nbsp.rsp\u{00a0}",
+    ] {
+      let path = dir.path().join(bad_name);
+      let _ = fs::write(&path, "-Copt-level=0\n");
+      let path_str = path.to_str().expect("utf-8 temp path");
+      let arg = format!("@{path_str}");
+      let scan = scan_unoptimized_flags(false, [arg.as_str()]);
+      assert!(
+        !scan.unoptimized,
+        "untrackable response file {bad_name:?} must not be read"
+      );
+      assert!(scan.response_files.is_empty());
+      assert_eq!(scan.errors.len(), 1);
+      assert!(!scan.errors[0].contains(['\n', '\r']));
+    }
+
+    let rel_base =
+      scan_unoptimized_flags_in(false, || PathBuf::from("relative_ws"), ["@flags.rsp"]);
+    assert!(!rel_base.unoptimized);
+    assert!(rel_base.response_files.is_empty());
+    assert_eq!(rel_base.errors.len(), 1);
+    assert!(!rel_base.errors[0].contains(['\n', '\r']));
+
+    assert_eq!(
+      decode_utf8_env("RUSTFLAGS", Some(OsString::from("-O"))),
+      Ok(Some(String::from("-O")))
+    );
+    #[cfg(unix)]
+    {
+      use std::os::unix::ffi::{OsStrExt, OsStringExt};
+      let non_utf8_base = scan_unoptimized_flags_in(
+        false,
+        || PathBuf::from(OsStr::from_bytes(b"/tmp/tokora-\xff")),
+        ["@flags.rsp"],
+      );
+      assert!(!non_utf8_base.unoptimized);
+      assert!(non_utf8_base.response_files.is_empty());
+      assert_eq!(non_utf8_base.errors.len(), 1);
+      assert!(!non_utf8_base.errors[0].contains(['\n', '\r']));
+
+      let env_err = decode_utf8_env(
+        "CARGO_ENCODED_RUSTFLAGS",
+        Some(OsString::from_vec(b"-Copt-level=0\n\xff".to_vec())),
+      )
+      .expect_err("non-utf8 env must fail");
+      assert!(!env_err.contains(['\n', '\r']));
+    }
   }
 
   #[test]
@@ -937,6 +1090,7 @@ mod tests {
       FlagScan {
         unoptimized: true,
         response_files: vec![String::from(root_rsp_str)],
+        errors: Vec::new(),
       }
     );
 
@@ -968,6 +1122,7 @@ mod tests {
       FlagScan {
         unoptimized: true,
         response_files: vec![String::from(first_str), String::from(second_str)],
+        errors: Vec::new(),
       }
     );
 
@@ -977,6 +1132,7 @@ mod tests {
       FlagScan {
         unoptimized: false,
         response_files: vec![String::from(second_str)],
+        errors: Vec::new(),
       }
     );
 
@@ -1013,6 +1169,7 @@ mod tests {
       FlagScan {
         unoptimized: true,
         response_files: vec![String::from(shell_str), String::from(split_str)],
+        errors: Vec::new(),
       }
     );
   }
