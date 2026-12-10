@@ -13,6 +13,26 @@
 //! in `token`, [`PrattEmitter`](crate::emitter::PrattEmitter) and
 //! [`FromPrattError`](crate::emitter::FromPrattError) in `emitter`, and the Pratt errors in
 //! `error`. The guide's chapter 5 and its Pratt reference walk through both drivers.
+//!
+//! # Optimisation level
+//!
+//! When `tokora` itself is compiled at `opt-level` 0, its build script switches the Pratt drivers'
+//! head reads ([`InputRef::try_expect_map_or_stop`](crate::InputRef::try_expect_map_or_stop)) from
+//! forced inline to calls and splits [`Flat::parse_into`]'s loop across helper functions so no
+//! token slot stays live in the loop frame while a recursive operand parser runs. That build-time
+//! choice reflects `tokora`'s own optimisation level, whereas the Pratt parsers ([`flat()`],
+//! [`pratt()`], and [`InputRef::pratt`](crate::InputRef::pratt)) are generic and monomorphized in
+//! the crate that instantiates them. Instantiating them at a different optimisation level therefore
+//! selects the other layout:
+//!
+//! - a debug application (`opt-level` 0) with `tokora` alone optimised keeps the forced-inline
+//!   reads and inline loop, and therefore keeps the large debug stack frame;
+//! - an optimised application with `tokora` compiled at `opt-level` 0 gets the split loop and
+//!   non-forced-inline head reads.
+//!
+//! Build `tokora` and the crate that instantiates its parsers at the same optimisation level, and
+//! avoid a per-package `opt-level` override (such as `` `[profile.dev.package.tokora]` ``) on
+//! `tokora` alone.
 
 use crate::{
   Emitter, InputRef, Lexer, ParseContext, ParseInput,

@@ -47,6 +47,20 @@ mod tests;
 /// the native stack once for each four pending operators, so the depth of that recursion is at most
 /// a quarter of the bound. A grammar that re-enters an expression, through its operand parser or
 /// its handler, bounds that recursion itself.
+///
+/// # Optimisation level
+///
+/// When `tokora` is compiled at `opt-level` 0, [`Flat::parse_into`] splits its head reads into
+/// helper calls and [`InputRef::try_expect_map_or_stop`](crate::InputRef::try_expect_map_or_stop)
+/// is not forced inline, keeping token slots out of the loop frame across recursive operand calls.
+/// Because that switch reflects `tokora`'s own optimisation level while [`Flat`] is generic and
+/// monomorphized in the crate that instantiates it, a mixed configuration gets the other layout:
+///
+/// - a debug application with `tokora` alone optimised keeps the inline loop and large debug frame;
+/// - an optimised application with `tokora` at `opt-level` 0 gets the split loop.
+///
+/// Build `tokora` and the crate that instantiates its parsers at the same optimisation level, and
+/// avoid a per-package `opt-level` override on `tokora` alone.
 #[inline]
 pub fn flat<'inp, Expr, Power, Operand, L, O, Ctx, Lang>(
   table: PrattTable<Expr, Power>,

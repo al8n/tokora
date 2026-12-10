@@ -114,6 +114,18 @@ where
   /// - [`NonAssociativeChain`] — a second same-power [`PrattInfix::Neither`] operator appeared in
   ///   one chain. The operator is left on the input, unconsumed. Not terminal: recovery may
   ///   spend it.
+  ///
+  /// # Optimisation level
+  ///
+  /// When `tokora` is compiled at `opt-level` 0, the head read this loop calls
+  /// ([`try_expect_map_or_stop`](Self::try_expect_map_or_stop)) is a call rather than forced
+  /// inline so its stack slots do not accumulate in the driver's debug frame. That switch reflects
+  /// `tokora`'s own optimisation level while this generic method is monomorphized in the caller:
+  /// a debug application with `tokora` alone optimised keeps the large debug frame, and an
+  /// optimised application with `tokora` at `opt-level` 0 gets the non-forced-inline read (and, on
+  /// [`pratt::Flat`](crate::pratt::Flat), the split loop). Build `tokora` and the crate that
+  /// instantiates its parsers at the same optimisation level, and avoid a per-package `opt-level`
+  /// override on `tokora` alone.
   pub fn pratt<FoldPrefix, FoldInfix, FoldPostfix, Expr, Power>(
     &mut self,
     fold_prefix: FoldPrefix,
