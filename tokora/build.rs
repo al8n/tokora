@@ -254,15 +254,6 @@ where
   let mut shell_argfiles = false;
   let mut pending_z = false;
 
-  let mut push_arg =
-    |item: String, expanded: &mut Vec<String>, shell_argfiles: &mut bool, pending_z: &mut bool| {
-      if item == "-Zshell-argfiles" || (*pending_z && item == "shell-argfiles") {
-        *shell_argfiles = true;
-      }
-      *pending_z = item == "-Z";
-      expanded.push(item);
-    };
-
   for raw in raw_flags {
     let flag = raw.as_ref();
     if let Some(spec) = flag.strip_prefix('@') {
@@ -281,7 +272,7 @@ where
         Ok(contents) if is_shell => {
           if let Some(words) = shlex_split(&contents) {
             for word in words {
-              push_arg(word, &mut expanded, &mut shell_argfiles, &mut pending_z);
+              push_expanded_arg(word, &mut expanded, &mut shell_argfiles, &mut pending_z);
             }
           } else {
             pending_z = false;
@@ -289,7 +280,7 @@ where
         }
         Ok(contents) => {
           for line in contents.lines() {
-            push_arg(
+            push_expanded_arg(
               String::from(line),
               &mut expanded,
               &mut shell_argfiles,
@@ -302,7 +293,7 @@ where
         }
       }
     } else {
-      push_arg(
+      push_expanded_arg(
         String::from(flag),
         &mut expanded,
         &mut shell_argfiles,
@@ -312,6 +303,19 @@ where
   }
 
   (expanded, response_files)
+}
+
+fn push_expanded_arg(
+  item: String,
+  expanded: &mut Vec<String>,
+  shell_argfiles: &mut bool,
+  pending_z: &mut bool,
+) {
+  if item == "-Zshell-argfiles" || (*pending_z && item == "shell-argfiles") {
+    *shell_argfiles = true;
+  }
+  *pending_z = item == "-Z";
+  expanded.push(item);
 }
 
 /// Extracts `<level>` from `opt-level=<level>` or its underscore alias `opt_level=<level>`.
