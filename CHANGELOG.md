@@ -441,8 +441,10 @@ method by name.
   scripts such as nightly `profile-rustflags`), or otherwise from `OPT_LEVEL` and any
   `-C`/`--codegen` `opt-level` or `opt_level`, `-O` (alone or in a combined short flag such as
   `-gO`), or `@response-file` arguments in `CARGO_ENCODED_RUSTFLAGS` (falling back to
-  `RUSTFLAGS`) — the read is now a call, whose frame is gone before the operand parser runs. Every
-  optimised build compiles the attributes it compiled before. Because the cfg reflects
+  `RUSTFLAGS`; prefer absolute `@/path/to/file` paths or `TOKORA_OPT_LEVEL` across nested or
+  cross-workspace invocations) — the read is now a call, whose frame is gone before the operand
+  parser runs. Every optimised build compiles the attributes it compiled before. Because the cfg
+  reflects
   `tokora`'s own optimisation level while Pratt parsers are generic, a crate that instantiates them
   at a different level gets the other layout (see the next entry); build `tokora` and the crate
   that instantiates its parsers at the same optimisation level, and avoid a per-package `opt-level`

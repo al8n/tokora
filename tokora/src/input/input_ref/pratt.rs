@@ -128,7 +128,8 @@ where
   /// override on `tokora` alone; when flags reach `rustc` through a route Cargo withholds from
   /// build scripts (such as nightly Cargo's `profile-rustflags`), set `TOKORA_OPT_LEVEL` (`0`,
   /// `1`, `2`, `3`, `s`, or `z`) to `tokora`'s effective level or set `opt-level` directly in the
-  /// Cargo profile.
+  /// Cargo profile, and prefer absolute `@/path/to/file` paths when passing `@response-file`
+  /// arguments in `RUSTFLAGS`.
   pub fn pratt<FoldPrefix, FoldInfix, FoldPostfix, Expr, Power>(
     &mut self,
     fold_prefix: FoldPrefix,

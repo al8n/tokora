@@ -148,7 +148,9 @@ const EFFECTIVE_OPT_LEVEL_ENV: &str = "TOKORA_OPT_LEVEL";
 /// after the profile's level across `-C`/`--C`/`--codegen` `opt-level=N` and `opt_level=N`,
 /// `-O`/`--O` (and combined short-flag clusters such as `-gO`), and `@response-file` arguments
 /// expanded in place relative to rustc's working directory, resolved with rustc's own
-/// `parse_opt_level` precedence.
+/// `parse_opt_level` precedence. Prefer absolute `@/path/to/file` response-file paths (or
+/// `TOKORA_OPT_LEVEL`), because Cargo does not expose `--manifest-path` or `SourceId` to build
+/// scripts when resolving relative `@file` arguments across nested or cross-workspace invocations.
 ///
 /// Because the Pratt drivers are generic and monomorphized in the crate that instantiates them,
 /// this cfg reflects `tokora`'s own optimisation level rather than a downstream caller's; build

@@ -63,7 +63,8 @@ mod tests;
 /// avoid a per-package `opt-level` override on `tokora` alone. When flags reach `rustc` through a
 /// route Cargo withholds from build scripts (such as nightly Cargo's `profile-rustflags`), set
 /// `TOKORA_OPT_LEVEL` (`0`, `1`, `2`, `3`, `s`, or `z`) to `tokora`'s effective level, or set
-/// `opt-level` directly in the Cargo profile.
+/// `opt-level` directly in the Cargo profile; likewise prefer absolute `@/path/to/file` paths (or
+/// `TOKORA_OPT_LEVEL`) when passing `@response-file` arguments in `RUSTFLAGS`.
 #[inline]
 pub fn flat<'inp, Expr, Power, Operand, L, O, Ctx, Lang>(
   table: PrattTable<Expr, Power>,
