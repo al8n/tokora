@@ -60,7 +60,10 @@ mod tests;
 /// - an optimised application with `tokora` at `opt-level` 0 gets the split loop.
 ///
 /// Build `tokora` and the crate that instantiates its parsers at the same optimisation level, and
-/// avoid a per-package `opt-level` override on `tokora` alone.
+/// avoid a per-package `opt-level` override on `tokora` alone. When flags reach `rustc` through a
+/// route Cargo withholds from build scripts (such as nightly Cargo's `profile-rustflags`), set
+/// `TOKORA_OPT_LEVEL` (`0`, `1`, `2`, `3`, `s`, or `z`) to `tokora`'s effective level, or set
+/// `opt-level` directly in the Cargo profile.
 #[inline]
 pub fn flat<'inp, Expr, Power, Operand, L, O, Ctx, Lang>(
   table: PrattTable<Expr, Power>,

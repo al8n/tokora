@@ -125,7 +125,10 @@ where
   /// optimised application with `tokora` at `opt-level` 0 gets the non-forced-inline read (and, on
   /// [`pratt::Flat`](crate::pratt::Flat), the split loop). Build `tokora` and the crate that
   /// instantiates its parsers at the same optimisation level, and avoid a per-package `opt-level`
-  /// override on `tokora` alone.
+  /// override on `tokora` alone; when flags reach `rustc` through a route Cargo withholds from
+  /// build scripts (such as nightly Cargo's `profile-rustflags`), set `TOKORA_OPT_LEVEL` (`0`,
+  /// `1`, `2`, `3`, `s`, or `z`) to `tokora`'s effective level or set `opt-level` directly in the
+  /// Cargo profile.
   pub fn pratt<FoldPrefix, FoldInfix, FoldPostfix, Expr, Power>(
     &mut self,
     fold_prefix: FoldPrefix,

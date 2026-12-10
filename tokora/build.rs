@@ -1,6 +1,6 @@
 use std::{
   env::{self, var},
-  ffi::OsString,
+  ffi::{OsStr, OsString},
   path::{Path, PathBuf},
 };
 
@@ -113,6 +113,15 @@ fn sanitizers() {
   }
 }
 
+/// Environment variable overriding `tokora`'s detected optimisation level when flags reach
+/// `rustc` through a route Cargo withholds from build scripts (such as nightly Cargo's
+/// `profile-rustflags`).
+///
+/// Accepted non-empty values match `rustc`'s `-C opt-level`: `"0"`, `"1"`, `"2"`, `"3"`, `"s"`,
+/// and `"z"`. An unset or whitespace-only value leaves detection to `OPT_LEVEL` and
+/// `CARGO_ENCODED_RUSTFLAGS` / `RUSTFLAGS`; any other value fails the build with `cargo::error=`.
+const EFFECTIVE_OPT_LEVEL_ENV: &str = "TOKORA_OPT_LEVEL";
+
 /// Sets `cfg(tokora_unoptimized)` when rustc compiles this crate at opt-level 0.
 ///
 /// # What reads it
@@ -131,11 +140,14 @@ fn sanitizers() {
 ///
 /// # Where the level comes from
 ///
-/// `OPT_LEVEL` is the level of the profile that compiles this package, a per-package override
-/// included. Flags in `CARGO_ENCODED_RUSTFLAGS` (or `RUSTFLAGS` when `CARGO_ENCODED_RUSTFLAGS` is
-/// unset) reach rustc after the profile's level across `-C`/`--C`/`--codegen` `opt-level=N` and
-/// `opt_level=N`, `-O`/`--O` (and combined short-flag clusters such as `-gO`), and `@response-file`
-/// arguments expanded in place relative to rustc's working directory, resolved with rustc's own
+/// When [`EFFECTIVE_OPT_LEVEL_ENV`] (`TOKORA_OPT_LEVEL`) is set to a non-empty value (`0`, `1`,
+/// `2`, `3`, `s`, or `z`), it overrides automatic detection for compiler flags Cargo withholds from
+/// build scripts (such as nightly Cargo's `profile-rustflags`). Otherwise `OPT_LEVEL` supplies the
+/// level of the profile that compiles this package, a per-package override included, and flags in
+/// `CARGO_ENCODED_RUSTFLAGS` (or `RUSTFLAGS` when `CARGO_ENCODED_RUSTFLAGS` is unset) reach rustc
+/// after the profile's level across `-C`/`--C`/`--codegen` `opt-level=N` and `opt_level=N`,
+/// `-O`/`--O` (and combined short-flag clusters such as `-gO`), and `@response-file` arguments
+/// expanded in place relative to rustc's working directory, resolved with rustc's own
 /// `parse_opt_level` precedence.
 ///
 /// Because the Pratt drivers are generic and monomorphized in the crate that instantiates them,
@@ -143,6 +155,21 @@ fn sanitizers() {
 /// `tokora` and the crate instantiating its parsers at the same optimisation level.
 fn unoptimized() {
   println!("cargo:rustc-check-cfg=cfg(tokora_unoptimized)");
+  println!("cargo:rerun-if-env-changed={EFFECTIVE_OPT_LEVEL_ENV}");
+
+  match parse_opt_level_override(env::var_os(EFFECTIVE_OPT_LEVEL_ENV).as_deref()) {
+    Ok(Some(unoptimized)) => {
+      if unoptimized {
+        println!("cargo:rustc-cfg=tokora_unoptimized");
+      }
+      return;
+    }
+    Ok(None) => {}
+    Err(err) => {
+      println!("cargo::error={err}");
+      return;
+    }
+  }
 
   let profile_level_zero = var("OPT_LEVEL").is_ok_and(|level| level == "0");
   let encoded = var("CARGO_ENCODED_RUSTFLAGS").ok();
@@ -155,6 +182,25 @@ fn unoptimized() {
   }
   if scan.unoptimized {
     println!("cargo:rustc-cfg=tokora_unoptimized");
+  }
+}
+
+fn parse_opt_level_override(raw: Option<&OsStr>) -> Result<Option<bool>, String> {
+  let Some(raw) = raw else {
+    return Ok(None);
+  };
+  let Some(text) = raw.to_str() else {
+    return Err(format!(
+      "{EFFECTIVE_OPT_LEVEL_ENV}={raw:?}: expected one of 0, 1, 2, 3, s, or z"
+    ));
+  };
+  match text.trim() {
+    "" => Ok(None),
+    "0" => Ok(Some(true)),
+    "1" | "2" | "3" | "s" | "z" => Ok(Some(false)),
+    _ => Err(format!(
+      "{EFFECTIVE_OPT_LEVEL_ENV}={text:?}: expected one of 0, 1, 2, 3, s, or z"
+    )),
   }
 }
 
@@ -413,41 +459,48 @@ fn push_expanded_arg(
   expanded.push(item);
 }
 
-/// Returns the working directory Cargo uses when invoking `rustc` for this crate: the workspace
-/// root when this crate is a local path package inside that workspace, and `CARGO_MANIFEST_DIR`
-/// otherwise (`cargo::util::workspace::path_args`).
+/// Returns the working directory Cargo uses when invoking `rustc` for this crate: the active
+/// workspace root when this crate is a local path package inside that workspace, and
+/// `CARGO_MANIFEST_DIR` otherwise (`cargo::util::workspace::path_args`).
 fn rustc_working_dir() -> PathBuf {
-  let manifest_dir = env::var_os("CARGO_MANIFEST_DIR")
+  let manifest_dir = match env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from) {
+    Some(dir) if dir.is_relative() => env::current_dir().map(|cwd| cwd.join(&dir)).unwrap_or(dir),
+    Some(dir) => dir,
+    None => env::current_dir().unwrap_or_default(),
+  };
+  let pwd = env::var_os("PWD")
     .map(PathBuf::from)
-    .or_else(|| env::current_dir().ok())
-    .unwrap_or_default();
-  let canon_manifest =
-    std::fs::canonicalize(&manifest_dir).unwrap_or_else(|_| manifest_dir.clone());
+    .filter(|path| path.is_absolute());
+  resolve_rustc_working_dir(&manifest_dir, pwd.as_deref())
+}
 
-  if let Some(ws_root) = locate_workspace_root(&manifest_dir) {
+fn resolve_rustc_working_dir(manifest_dir: &Path, pwd: Option<&Path>) -> PathBuf {
+  let canon_manifest =
+    std::fs::canonicalize(manifest_dir).unwrap_or_else(|_| manifest_dir.to_path_buf());
+  if canon_manifest.join(".cargo-ok").exists()
+    || canon_manifest.join(".cargo-checksum.json").exists()
+  {
+    return manifest_dir.to_path_buf();
+  }
+
+  if let Some(ws_root) = locate_workspace_root(manifest_dir) {
     let canon_ws = std::fs::canonicalize(&ws_root).unwrap_or_else(|_| ws_root.clone());
     if !canon_ws.join(".cargo-ok").exists() && canon_manifest.starts_with(&canon_ws) {
-      if let Some(pwd) = env::var_os("PWD").map(PathBuf::from)
-        && let Some(pwd_ws) = locate_workspace_root(&pwd)
+      if let Some(pwd) = pwd
+        && let Some(pwd_ws) = locate_workspace_root(pwd)
       {
-        let canon_pwd_ws = std::fs::canonicalize(&pwd_ws).unwrap_or(pwd_ws);
-        if canon_pwd_ws != canon_ws
-          && !canon_manifest.starts_with(&canon_pwd_ws)
-          && env::var_os("OUT_DIR").is_some_and(|out| {
-            let out_path = Path::new(&out);
-            let canon_out =
-              std::fs::canonicalize(out_path).unwrap_or_else(|_| out_path.to_path_buf());
-            canon_out.starts_with(&canon_pwd_ws)
-          })
-        {
-          return manifest_dir;
-        }
+        let canon_pwd_ws = std::fs::canonicalize(&pwd_ws).unwrap_or_else(|_| pwd_ws.clone());
+        return if canon_manifest.starts_with(&canon_pwd_ws) {
+          pwd_ws
+        } else {
+          manifest_dir.to_path_buf()
+        };
       }
       return ws_root;
     }
   }
 
-  manifest_dir
+  manifest_dir.to_path_buf()
 }
 
 fn locate_workspace_root(dir: &Path) -> Option<PathBuf> {
@@ -494,6 +547,7 @@ fn double_dash_option_takes_value(name: &str) -> bool {
       | "diagnostic-width"
       | "edition"
       | "emit"
+      | "env-set"
       | "error-format"
       | "explain"
       | "extern"
@@ -580,12 +634,54 @@ fn shlex_split(input: &str) -> Option<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-  use std::fs;
+  use std::{ffi::OsStr, fs};
 
   use super::{
-    FlagScan, decode_rustflags, rustc_working_dir, scan_unoptimized_flags,
-    scan_unoptimized_flags_in,
+    FlagScan, decode_rustflags, parse_opt_level_override, resolve_rustc_working_dir,
+    rustc_working_dir, scan_unoptimized_flags, scan_unoptimized_flags_in,
   };
+
+  #[test]
+  fn opt_level_override_accepts_rustc_levels_and_rejects_typos() {
+    assert_eq!(parse_opt_level_override(None), Ok(None));
+    assert_eq!(parse_opt_level_override(Some(OsStr::new(""))), Ok(None));
+    assert_eq!(
+      parse_opt_level_override(Some(OsStr::new("  \t\n "))),
+      Ok(None)
+    );
+
+    assert_eq!(
+      parse_opt_level_override(Some(OsStr::new("0"))),
+      Ok(Some(true))
+    );
+    assert_eq!(
+      parse_opt_level_override(Some(OsStr::new(" 0 "))),
+      Ok(Some(true))
+    );
+    for level in ["1", "2", "3", "s", "z", " s "] {
+      assert_eq!(
+        parse_opt_level_override(Some(OsStr::new(level))),
+        Ok(Some(false)),
+        "level {level:?} should disable tokora_unoptimized"
+      );
+    }
+
+    for invalid in ["true", "false", "4", "O", "-O", "0\ncargo:rustc-cfg=x"] {
+      let err =
+        parse_opt_level_override(Some(OsStr::new(invalid))).expect_err("invalid override value");
+      assert!(err.contains("TOKORA_OPT_LEVEL="));
+      assert!(!err.contains(['\n', '\r']));
+    }
+
+    #[cfg(unix)]
+    {
+      use std::os::unix::ffi::OsStrExt;
+      let err = parse_opt_level_override(Some(OsStr::from_bytes(b"\xff\n")))
+        .expect_err("non-utf8 override value");
+      assert!(err.contains("TOKORA_OPT_LEVEL="));
+      assert!(!err.contains(['\n', '\r']));
+    }
+  }
 
   #[test]
   fn empty_flag_set_preserves_profile_level() {
@@ -679,11 +775,16 @@ mod tests {
           "--L",
           "-O",
           "--jobs-frontend",
+          "-O",
+          "--env-set",
+          "-Copt-level=3",
+          "--env-set",
           "-O"
         ]
       )
       .unoptimized
     );
+    assert!(!scan_unoptimized_flags(true, ["--env-set=-Copt-level=0", "--O"]).unoptimized);
     assert!(!scan_unoptimized_flags(true, ["--L=-O", "--O"]).unoptimized);
     assert!(scan_unoptimized_flags(true, ["--", "-O"]).unoptimized);
   }
@@ -748,18 +849,76 @@ mod tests {
   }
 
   #[test]
-  fn response_files_resolve_workspace_relative_and_shell_rules() {
-    // Verify `rustc_working_dir` locates an existing manifest root containing `CARGO_MANIFEST_DIR`.
+  fn resolve_rustc_working_dir_handles_workspace_and_external_path_deps() {
     let ws_dir = rustc_working_dir();
-    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     assert!(ws_dir.join("Cargo.toml").is_file());
-    if manifest_dir
-      .parent()
-      .is_some_and(|parent| parent.join("Cargo.toml").is_file())
-    {
-      assert_ne!(ws_dir, manifest_dir);
-    }
 
+    let dir = tempfile::tempdir().expect("tempdir");
+    let lib_ws = dir.path().join("lib_ws");
+    let lib_pkg = lib_ws.join("tokora");
+    let app_ws = dir.path().join("app_ws");
+    fs::create_dir_all(lib_pkg.join("src")).expect("create lib_pkg");
+    fs::create_dir_all(app_ws.join("src")).expect("create app_ws");
+
+    fs::write(
+      lib_ws.join("Cargo.toml"),
+      "[workspace]\nmembers = [\"tokora\"]\nresolver = \"2\"\n",
+    )
+    .expect("write lib_ws Cargo.toml");
+    fs::write(
+      lib_pkg.join("Cargo.toml"),
+      "[package]\nname = \"tokora\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+    )
+    .expect("write lib_pkg Cargo.toml");
+    fs::write(lib_pkg.join("src/lib.rs"), "").expect("write lib_pkg lib.rs");
+
+    fs::write(
+      app_ws.join("Cargo.toml"),
+      "[package]\nname = \"app\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+    )
+    .expect("write app_ws Cargo.toml");
+    fs::write(app_ws.join("src/lib.rs"), "").expect("write app_ws lib.rs");
+
+    // Building inside `lib_ws` (or its member directory) resolves relative to `lib_ws`.
+    let in_ws = resolve_rustc_working_dir(&lib_pkg, Some(&lib_ws));
+    assert_eq!(
+      fs::canonicalize(&in_ws).expect("canon in_ws"),
+      fs::canonicalize(&lib_ws).expect("canon lib_ws")
+    );
+    let in_member = resolve_rustc_working_dir(&lib_pkg, Some(&lib_pkg));
+    assert_eq!(
+      fs::canonicalize(&in_member).expect("canon in_member"),
+      fs::canonicalize(&lib_ws).expect("canon lib_ws")
+    );
+
+    // Building `app_ws` with `tokora` as an external path dependency resolves against `lib_pkg`,
+    // regardless of where `CARGO_TARGET_DIR` / `OUT_DIR` lives.
+    let external = resolve_rustc_working_dir(&lib_pkg, Some(&app_ws));
+    assert_eq!(
+      fs::canonicalize(&external).expect("canon external"),
+      fs::canonicalize(&lib_pkg).expect("canon lib_pkg")
+    );
+
+    // Vendored or registry packages (`.cargo-checksum.json` / `.cargo-ok`) always resolve against
+    // their own package directory even if placed beneath another workspace.
+    let vendored = app_ws.join("vendor").join("tokora");
+    fs::create_dir_all(vendored.join("src")).expect("create vendored");
+    fs::write(
+      vendored.join("Cargo.toml"),
+      "[package]\nname = \"tokora\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+    )
+    .expect("write vendored Cargo.toml");
+    fs::write(vendored.join("src/lib.rs"), "").expect("write vendored lib.rs");
+    fs::write(vendored.join(".cargo-checksum.json"), "{}").expect("write checksum");
+    let vendored_dir = resolve_rustc_working_dir(&vendored, Some(&app_ws));
+    assert_eq!(
+      fs::canonicalize(&vendored_dir).expect("canon vendored_dir"),
+      fs::canonicalize(&vendored).expect("canon vendored")
+    );
+  }
+
+  #[test]
+  fn response_files_resolve_workspace_relative_and_shell_rules() {
     let dir = tempfile::tempdir().expect("tempdir");
     let ws_root = dir.path().join("ws");
     let crate_dir = ws_root.join("member");
