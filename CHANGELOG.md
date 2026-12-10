@@ -346,16 +346,21 @@ method by name.
   standard ways a language that needs zero-width tokens keeps it: one item that carries a count, or
   a flag on the next real token. *The span survives exhaustion* now binds a rebuilt lexer as it
   binds a fresh one: its span after `None` ends at or past the offset it started from, and lies
-  over a range the source can slice. The conformance kit checks all of it in `Harness::run` and
-  `Harness::run_refill`, tagged `token-position` and `span-survives-exhaustion`, on every lexer
-  those entry points drive: the raw run, every resume, every link of a chained rebuild that resumes
-  from the state and offset the rebuild before it left, as the input layer does under an emitter
-  that rejects lexer errors, every refill leg, and once more from where the run ended. Every item
-  is checked before anything reads it, a withheld refill item included, and the span every later
-  `None` leaves is compared with the first. Spans are compared by their offsets, never by the span
-  type's own equality. So a lexer that passed there can fail now, a dense one among them:
-  `run_partial` and the cache kit check no positions. The bundled logos adapter keeps the clause,
-  since `logos` never starts an item before the end of the one before it.
+  over a range the source can slice. The conformance kit checks all of it across `Harness::run`,
+  `Harness::run_from`, `Harness::run_partial` and `Harness::run_refill`, tagged `token-position`
+  and `span-survives-exhaustion`, on every lexer those entry points drive: the raw run, every
+  resume, every link of a chained rebuild that resumes from the state and offset the rebuild before
+  it left (including one final rebuild from the checked end-of-input offset and `into_state()` the
+  last link ended in), every refill leg, every budgeted `Input` session of the partial and
+  integration tiers, and once more from where the run ended (stopping before the refill tier's
+  end-of-input replay probe when an error item fails `Lexer::check()`, so terminal schedules are
+  classified by the refill sweep). `run_partial` also checks that each non-final `Incomplete`
+  offset is a valid resume boundary of the prefix and source. Every item is checked before anything
+  reads it, a withheld refill or partial item included, and the span every later `None` leaves is
+  compared with the first. Spans are compared by their start offset, their end offset, and the
+  whole span value together. So a lexer that passed any `Harness` entry point can fail now, a dense
+  one among them; only the cache kit checks no positions. The bundled logos adapter keeps the
+  clause, since `logos` never starts an item before the end of the one before it.
 
 <a id="unreleased-added"></a>
 
@@ -451,6 +456,10 @@ method by name.
   `RecursionLimitExceeded` to report. It is `const`, and it can take the call of a `with_depth` of
   your own: see
   [above](#unreleased-source-breaking-additions-that-can-change-behaviour-with-no-diagnostic-at-the-call-site).
+- **`conformance::Harness::run_from`**, behind `conformance`: runs the trait-tier contract suite
+  from a caller-supplied committed `(offset, state)` pair, so a lexer mode a parser selects via
+  `InputRef::set_state` rather than reaching by scanning from `0` is held to the same item,
+  position, replay, state-resume, chained-rebuild and post-exhaustion checks against that offset.
 
 ### Fixed
 

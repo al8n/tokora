@@ -67,14 +67,21 @@
 //!    the end of the source is the last. Every item a lexer the kit drives produces is held to it,
 //!    with checks 3 and 5, against the position that lexer started from and the buffer it lexes.
 //!    Once more where the run ended, a lexer resumed with the state and offset the run ended at
-//!    must produce nothing, and [`run_refill`](crate::conformance::Harness::run_refill) makes that
-//!    check too. Tagged `token-position`. See the [`Lexer`] contract for the offsets the input
-//!    layer takes for places in the stream.
+//!    must produce nothing — both after a fresh run and after the final link of the chained
+//!    rebuild — and [`run_refill`](crate::conformance::Harness::run_refill) probes that replay
+//!    after ordinary exhaustion too. For a lexer mode the parser enters explicitly via
+//!    [`InputRef::set_state`](crate::InputRef::set_state) rather than by scanning,
+//!    [`run_from`](crate::conformance::Harness::run_from) drives the same trait-tier suite from a
+//!    caller-supplied `(offset, state)` pair. Tagged `token-position`. See the [`Lexer`] contract
+//!    for the offsets the input layer takes for places in the stream.
 //!
-//! The kit drives every lexer of the trait tier, the refill tier and the integration tier's raw
-//! side through one private observing type, and nothing else touches the lexer: every item is
-//! checked before anything reads it, and every span a `None` leaves before anything bumps to it.
-//! Spans are compared by their offsets, never by their own equality.
+//! The kit drives every lexer of the trait tier, [`run_from`](crate::conformance::Harness::run_from),
+//! the refill tier, and the `Input` sessions of the partial and integration tiers through one
+//! private observing type, and nothing outside that module touches the raw lexer: every item is
+//! checked before anything reads it, and every span a `None` leaves before anything bumps to or
+//! reports it. Spans are compared by their start offset, their end offset, and the whole span
+//! value together, so neither width-only span equality nor endpoint-only comparison can hide a
+//! difference.
 //!
 //! **Integration tier** — driving an `Input` session through the machinery itself over
 //! a fixed set of named, deterministic save/peek/drain/restore schedules
@@ -786,8 +793,8 @@ where
   /// nonterminating. Both are the same outcome — a finite lexer rejected — reached from a setting
   /// the builder accepted without a word, which is the failure a test kit can least afford: the
   /// caller reads it as a verdict on their lexer. The `Lexer` contract no longer admits that lexer,
-  /// since every item must end after the one before it, and `run` now refuses it as
-  /// `token-position`; `run_partial` checks no positions, and still drives it.
+  /// since every item must end after the one before it, so every `Harness` entry point now refuses
+  /// it as `token-position`.
   ///
   /// Above the cap this kit genuinely cannot tell a dense lexer from a nonterminating one. The
   /// honest answer to a caller who needs more is to say that, at the call site, rather than to
@@ -930,7 +937,7 @@ where
 
       // 2 and 8. The one resume point the reference run does not pass through: where it met the
       // end of input.
-      check_resume_at_exhaustion::<L>(idx, &subject, budget);
+      check_resume_at_exhaustion::<L>(idx, &subject, subject.fresh(), budget, ExhaustionProbe::Raw);
 
       // 6. Gap-free tiling (opt-in).
       if self.lossless {
@@ -939,6 +946,152 @@ where
 
       // Integration tier: the input machinery over deterministic schedules.
       check_integration::<L>(idx, src, &subject, &reference, budget);
+    }
+  }
+
+  /// Runs the trait-tier contract checks from a caller-supplied committed offset `at` and lexer
+  /// `state`, modeling a parser-selected mode change via [`InputRef::set_state`].
+  ///
+  /// [`run`](Self::run) reaches only the initial state and the states the lexer enters on its own
+  /// while scanning from `0`. When a grammar switches modes explicitly at a committed cursor —
+  /// entering a string-interpolation body, a template literal, or a raw-text block via
+  /// [`InputRef::set_state`] — the next read rebuilds the lexer with
+  /// [`Lexer::with_state`] and [`Lexer::bump`]s it to `at`. A defect confined to that mode (for
+  /// example, returning the preceding byte at `at - 1..at` or retracting the post-exhaustion span
+  /// behind `at`) is unreachable from `0` and therefore invisible to [`run`](Self::run).
+  ///
+  /// For every input in the harness, this entry point validates that `at` is a valid boundary of
+  /// the source in `0..=src.len()`, builds the resumed lexer at `(state, at)` through the kit's
+  /// single checking wrapper, and runs the full trait-tier suite over the suffix from `at`:
+  ///
+  /// - inline item and end-of-input checks (monotone progress, nonempty spans, item positions at
+  ///   or past `at`, span/slice coherence, read-frontier purity, post-exhaustion span at or past
+  ///   `at`, and the anti-hang budget);
+  /// - replay identity across two independent `(state, at)` resumes;
+  /// - sticky exhaustion from `(state, at)`;
+  /// - state-resume faithfulness from `(state, at)` and every suffix item reached after it;
+  /// - chained one-item-per-rebuild resume starting at `(state, at)`, including a final rebuild
+  ///   from the checked end-of-input offset and state;
+  /// - end-of-input replay after exhausting from `(state, at)`;
+  /// - optional gap-free tiling over `at..src.len()` when [`lossless`](Self::lossless) is set.
+  ///
+  /// # Example
+  ///
+  /// ```
+  /// use core::convert::Infallible;
+  /// use tokora::{Lexer, SimpleSpan, Token, state::State};
+  /// use tokora::conformance::Harness;
+  ///
+  /// #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+  /// enum Mode {
+  ///   #[default]
+  ///   Normal,
+  ///   // Selected by the parser via `InputRef::set_state` at a committed offset.
+  ///   RawTail,
+  /// }
+  ///
+  /// impl State for Mode {
+  ///   type Error = Infallible;
+  ///   fn check(&self) -> Result<(), Infallible> { Ok(()) }
+  /// }
+  ///
+  /// #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+  /// struct MKind;
+  /// impl core::fmt::Display for MKind {
+  ///   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { f.write_str("m") }
+  /// }
+  ///
+  /// #[derive(Clone, Debug, PartialEq)]
+  /// struct MTok;
+  /// impl Token<'_> for MTok {
+  ///   type Kind = MKind;
+  ///   type Error = Infallible;
+  ///   const SCAN_LOOKAHEAD: tokora::ScanLookahead = tokora::ScanLookahead::WithinSpan;
+  ///   fn kind(&self) -> MKind { MKind }
+  ///   fn is_trivia(&self) -> bool { false }
+  /// }
+  ///
+  /// struct ModalLexer<'a> { src: &'a str, start: usize, end: usize, mode: Mode }
+  /// impl<'a> Lexer<'a> for ModalLexer<'a> {
+  ///   type State = Mode;
+  ///   type Source = str;
+  ///   type Token = MTok;
+  ///   type Span = SimpleSpan;
+  ///   type Offset = usize;
+  ///   fn new(src: &'a str) -> Self { Self::with_state(src, Mode::Normal) }
+  ///   fn with_state(src: &'a str, mode: Mode) -> Self { Self { src, start: 0, end: 0, mode } }
+  ///   fn check(&self) -> Result<(), Infallible> { Ok(()) }
+  ///   fn state(&self) -> &Mode { &self.mode }
+  ///   fn state_mut(&mut self) -> &mut Mode { &mut self.mode }
+  ///   fn into_state(self) -> Mode { self.mode }
+  ///   fn source(&self) -> &'a str { self.src }
+  ///   fn span(&self) -> SimpleSpan { SimpleSpan::new(self.start, self.end) }
+  ///   fn slice(&self) -> &'a str { &self.src[self.start..self.end] }
+  ///   fn lex(&mut self) -> Option<Result<MTok, Infallible>> {
+  ///     self.start = self.end;
+  ///     if self.start >= self.src.len() { return None; }
+  ///     self.end = match self.mode {
+  ///       Mode::Normal => {
+  ///         let mut e = self.start + 1;
+  ///         while e < self.src.len() && !self.src.is_char_boundary(e) { e += 1; }
+  ///         e
+  ///       }
+  ///       Mode::RawTail => self.src.len(),
+  ///     };
+  ///     Some(Ok(MTok))
+  ///   }
+  ///   fn read_frontier(&self) -> tokora::ReadFrontier<usize> { tokora::ReadFrontier::SpanEnd }
+  ///   fn bump(&mut self, n: &usize) {
+  ///     self.start += *n;
+  ///     self.end += *n;
+  ///   }
+  /// }
+  ///
+  /// Harness::<ModalLexer<'_>>::new("hdr:payload").run_from(4, Mode::RawTail);
+  /// ```
+  ///
+  /// # Panics
+  ///
+  /// Panics if the harness has no inputs, if `at` is not a valid boundary of an input in
+  /// `0..=src.len()`, or on the first contract violation reached from `(state, at)`.
+  pub fn run_from(&self, at: L::Offset, state: L::State) {
+    assert!(
+      !self.inputs.is_empty(),
+      "tokora conformance: Harness has no inputs; construct it with `new`/`over` over at least one source"
+    );
+    for (idx, &src) in self.inputs.iter().enumerate() {
+      let len = src.len();
+      assert!(
+        at.cmp(&len) != core::cmp::Ordering::Greater
+          && src.is_boundary(at.clone())
+          && src.slice(at.clone()..at.clone()).is_some(),
+        "tokora conformance [input #{idx}]: Harness::run_from offset {at:?} is not a valid boundary of a source of length {len:?}; `InputRef::set_state` only ever resumes at a committed source boundary in `0..=src.len()`"
+      );
+      let budget = self.budget(src);
+      let subject = Subject::<L>::new(src, self.positions);
+
+      let reference = lex_run::<L>(idx, subject.resume(state.clone(), at.clone()), budget);
+
+      let replay = lex_run::<L>(idx, subject.resume(state.clone(), at.clone()), budget);
+      assert_run_eq::<L>(idx, "replay-identity", &reference, &replay);
+
+      check_sticky::<L>(idx, subject.resume(state.clone(), at.clone()), budget);
+
+      check_resume_from::<L>(idx, &subject, state.clone(), at.clone(), &reference, budget);
+
+      check_chained_resume_from::<L>(idx, &subject, state.clone(), at.clone(), &reference);
+
+      check_resume_at_exhaustion::<L>(
+        idx,
+        &subject,
+        subject.resume(state.clone(), at.clone()),
+        budget,
+        ExhaustionProbe::Raw,
+      );
+
+      if self.lossless {
+        check_lossless_from::<L>(idx, src, &at, &reference);
+      }
     }
   }
 }
@@ -1036,7 +1189,10 @@ where
   /// # Panics
   ///
   /// Panics — tagged `partial-equivalence`, with the input index, split point, and expected-vs-got
-  /// — on the first divergence. Returns normally on full conformance.
+  /// — on the first stream or resume-boundary divergence, or with the owning trait-tier check tag
+  /// (`token-position`, `span-survives-exhaustion`, `monotone-progress`, `span/slice-coherence`,
+  /// `sticky-exhaustion`) if any prefix or complete drain violates a lexer invariant. Returns
+  /// normally on full conformance.
   pub fn run_partial(&self) {
     assert!(
       !self.inputs.is_empty(),
@@ -1044,7 +1200,7 @@ where
     );
     for (idx, &src) in self.inputs.iter().enumerate() {
       let budget = self.budget(src);
-      check_partial::<L>(idx, src, budget);
+      check_partial::<L>(idx, src, budget, self.positions);
     }
   }
 }
@@ -1293,8 +1449,17 @@ where
       let subject = Subject::<L>::new(src, self.positions);
       let reference = lex_run::<L>(idx, subject.fresh(), budget);
       // The resume `run` checks at the end of input, which no refill schedule passes through:
-      // every leg is driven from the state a cut left, never from the one the run ended in.
-      check_resume_at_exhaustion::<L>(idx, &subject, budget);
+      // every leg is driven from the state a cut left, never from the one the run ended in. When
+      // an error item fails `Lexer::check()`, the run ended on a terminal limit trip rather than
+      // ordinary exhaustion, so the probe stops there and leaves terminal classification to
+      // `check_refill`.
+      check_resume_at_exhaustion::<L>(
+        idx,
+        &subject,
+        subject.fresh(),
+        budget,
+        ExhaustionProbe::Refill,
+      );
       coverage.per_input.push(check_refill::<L, D>(
         idx,
         src,
@@ -1943,10 +2108,38 @@ impl RefillCoverage {
 /// Nor is there a constructor reachable from a lexer: [`Lexer::new`] is handed only a source, so
 /// [`Budgeted::new`] cannot obtain a tally — it builds an already-spent one, so a drive the kit did
 /// not seed refuses on its first attempt instead of running unbounded.
+/// Which `Input` session a [`Watched`] inside [`Budgeted`] is currently serving, rendered only on
+/// a contract violation so passing runs format nothing.
+#[derive(Clone, Copy)]
+enum SessionCtx {
+  /// A standalone or test-driven session named by its tier label.
+  Named(&'static str),
+  /// `check_partial`'s complete-mode oracle drain.
+  PartialComplete,
+  /// `check_partial`'s sealed final partial drain.
+  PartialFinal,
+  /// `check_partial`'s non-final prefix drain at split `k`.
+  PartialSplit(usize),
+  /// One of `check_integration`'s named schedules.
+  Integration(&'static str),
+}
+
+impl core::fmt::Display for SessionCtx {
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    match *self {
+      Self::Named(tier) => f.write_str(tier),
+      Self::PartialComplete => f.write_str("partial-equivalence, complete drain"),
+      Self::PartialFinal => f.write_str("partial-equivalence, final partial drain"),
+      Self::PartialSplit(k) => write!(f, "partial-equivalence, split k={k}"),
+      Self::Integration(schedule) => write!(f, "integration/{schedule}"),
+    }
+  }
+}
+
 mod tally {
   use core::cell::Cell;
 
-  use super::{AttemptCeiling, Rc};
+  use super::{AttemptCeiling, Positions, Rc, SessionCtx};
 
   /// See the module-level block above this `mod` for the invariant this type carries.
   pub(super) struct LexTally {
@@ -1976,16 +2169,32 @@ mod tally {
     idx: usize,
     /// Which tier's work this tally covers.
     tier: &'static str,
+    /// Whether [`Watched`](super::Watched) holds sessions under this tally to the position clause.
+    positions: Positions,
+    /// Which drain or schedule is running right now, for [`Violation::report`](super::Violation::report).
+    session: Cell<SessionCtx>,
   }
 
   impl LexTally {
-    /// A tally for one tier's work on one input.
+    /// A tally for one tier's work on one input, enforcing [`Positions::Checked`].
     pub(super) fn new(
       idx: usize,
       tier: &'static str,
       units: usize,
       ceiling: AttemptCeiling,
       per_instance: usize,
+    ) -> Rc<Self> {
+      Self::with_positions(idx, tier, units, ceiling, per_instance, Positions::Checked)
+    }
+
+    /// A tally for one tier's work on one input under `positions`.
+    pub(super) fn with_positions(
+      idx: usize,
+      tier: &'static str,
+      units: usize,
+      ceiling: AttemptCeiling,
+      per_instance: usize,
+      positions: Positions,
     ) -> Rc<Self> {
       Rc::new(Self {
         spent: Cell::new(0),
@@ -1995,6 +2204,8 @@ mod tally {
         units,
         idx,
         tier,
+        positions,
+        session: Cell::new(SessionCtx::Named(tier)),
       })
     }
 
@@ -2026,6 +2237,8 @@ mod tally {
         units,
         idx,
         tier,
+        positions: Positions::Checked,
+        session: Cell::new(SessionCtx::Named(tier)),
       })
     }
 
@@ -2042,6 +2255,26 @@ mod tally {
     /// The single-instance early-refusal ceiling this tally was built with.
     pub(super) fn per_instance(&self) -> usize {
       self.per_instance
+    }
+
+    /// The input index this tally reports against.
+    pub(super) fn idx(&self) -> usize {
+      self.idx
+    }
+
+    /// Whether lexers built under this tally are held to the position clause.
+    pub(super) fn positions(&self) -> Positions {
+      self.positions
+    }
+
+    /// The current drain or schedule context.
+    pub(super) fn session(&self) -> SessionCtx {
+      self.session.get()
+    }
+
+    /// Updates the current drain or schedule context before an `Input` session runs.
+    pub(super) fn set_session(&self, session: SessionCtx) {
+      self.session.set(session);
     }
 
     /// Charges one [`Lexer::lex`](crate::Lexer::lex) attempt. The only mutator, and it only
@@ -2200,13 +2433,17 @@ where
   }
 }
 
-/// `L` under the kit's attempt tally — the lexer every [`Input`] in this module actually runs.
-type Bud<'inp, L> = Budgeted<L, <L as Lexer<'inp>>::State>;
+/// `L` under [`Watched`] and the kit's attempt tally — the lexer every [`Input`] in this module
+/// actually runs.
+type Bud<'inp, L> = Budgeted<'inp, L>;
 
-/// A [`Lexer`] wrapper that charges every [`lex`](Lexer::lex) attempt to a shared [`LexTally`].
+/// A [`Lexer`] wrapper around [`Watched`] that charges every [`lex`](Lexer::lex) attempt to a
+/// shared [`LexTally`].
 ///
-/// Every observable delegates, `read_frontier` included, so the wrapped lexer is the lexer under
-/// test: the wrapper adds a counter and nothing else.
+/// Wrapping [`Watched`] rather than raw `L` enforces by type that every `Input` session — partial
+/// prefix drains, complete drains, and integration schedules alike — checks every item and every
+/// post-exhaustion span against the actual buffer and resume offset before the input layer reads
+/// them. Every other observable delegates, `read_frontier` included.
 ///
 /// # The instance ceiling is an optimisation, not the bound
 ///
@@ -2258,10 +2495,13 @@ type Bud<'inp, L> = Budgeted<L, <L as Lexer<'inp>>::State>;
 /// Nothing in the kit or the input layer writes through a lexer's `state_mut` today —
 /// `InputRef::state_mut` re-keys the *input's* stored state and never reaches the lexer's — so the
 /// flag stays false and the two copies stay equal because only one of them is ever written.
-struct Budgeted<L, S> {
-  inner: L,
+struct Budgeted<'inp, L>
+where
+  L: Lexer<'inp>,
+{
+  inner: Watched<'inp, L>,
   /// The authoritative state: the tally handle, plus a mirror of the inner lexer's own state.
-  state: Tallied<S>,
+  state: Tallied<L::State>,
   /// Attempts *this instance* has made. The ceiling it fast-fails at is the tally's — see the
   /// type docs for why it may not be computed here. Not the bound.
   spent_here: usize,
@@ -2269,7 +2509,10 @@ struct Budgeted<L, S> {
   written: bool,
 }
 
-impl<L, S> Budgeted<L, S> {
+impl<'inp, L> Budgeted<'inp, L>
+where
+  L: Lexer<'inp>,
+{
   /// Charges one attempt to the shared tally, then to this instance's fast-fail ceiling.
   ///
   /// Both charges check *before* they increment, and this one for the same reason
@@ -2293,11 +2536,7 @@ impl<L, S> Budgeted<L, S> {
 
   /// Carries a mutation made through [`Lexer::state_mut`] into the inner lexer, and **only** then:
   /// see the type docs for why an unconditional write-back is not allowed.
-  fn write_back<'inp>(&mut self)
-  where
-    L: Lexer<'inp, State = S>,
-    S: Clone,
-  {
+  fn write_back(&mut self) {
     if core::mem::take(&mut self.written) {
       *self.inner.state_mut() = self.state.inner.clone();
     }
@@ -2305,7 +2544,7 @@ impl<L, S> Budgeted<L, S> {
 
   /// Wraps `inner` around the state that carries the tally — which is also where the instance
   /// ceiling comes from, so nothing about this instance's own source enters it.
-  fn wrap(inner: L, state: Tallied<S>) -> Self {
+  fn wrap(inner: Watched<'inp, L>, state: Tallied<L::State>) -> Self {
     Self {
       inner,
       state,
@@ -2315,7 +2554,7 @@ impl<L, S> Budgeted<L, S> {
   }
 }
 
-impl<'inp, L> Lexer<'inp> for Budgeted<L, L::State>
+impl<'inp, L> Lexer<'inp> for Budgeted<'inp, L>
 where
   L: Lexer<'inp>,
 {
@@ -2334,7 +2573,7 @@ where
   /// type exists to make impossible.
   fn new(src: &'inp Self::Source) -> Self {
     let units = src.slice(..).map(|s| s.len()).unwrap_or(0);
-    let inner = L::new(src);
+    let inner = Subject::<L>::new(src, Positions::Checked).fresh();
     let state = Tallied {
       inner: inner.state().clone(),
       tally: LexTally::new(usize::MAX, "unseeded", units, AttemptCeiling::Derived(0), 0),
@@ -2343,7 +2582,7 @@ where
   }
 
   fn with_state(src: &'inp Self::Source, state: Self::State) -> Self {
-    let inner = L::with_state(src, state.inner.clone());
+    let inner = Subject::<L>::new(src, state.tally.positions()).with_state(state.inner.clone());
     Self::wrap(inner, state)
   }
 
@@ -2395,7 +2634,14 @@ where
   fn lex(&mut self) -> Option<Result<Self::Token, <Self::Token as Token<'inp>>::Error>> {
     self.spend();
     self.write_back();
-    let out = self.inner.lex();
+    let out = match self.inner.lex() {
+      Ok(Some(item)) => Some(item.item),
+      Ok(None) => None,
+      Err(violation) => violation.report(
+        self.state.tally.idx(),
+        format_args!("{}", self.state.tally.session()),
+      ),
+    };
     self.state.inner = self.inner.state().clone();
     out
   }
@@ -2544,21 +2790,20 @@ fn lex_attempt_ceiling(drains: usize, budget: usize) -> AttemptCeiling {
 
 /// The emitter error the partial check surfaces: the input layer builds it from the frontier
 /// [`Incomplete`] (via [`SurfaceIncomplete`](crate::input::SurfaceIncomplete)), and it is the only
-/// thing that reaches the `Err` channel — [`ItemRecorder`] never rejects a diagnostic. The
-/// check never inspects the payload, only that `next` returned `Err` at the frontier.
+/// thing that reaches the `Err` channel — [`ItemRecorder`] never rejects a diagnostic. Retains the
+/// reported resume offset so [`check_partial`] can verify it is a valid boundary of the prefix and
+/// source.
 #[derive(Debug)]
-enum PartialProbe {
-  Incomplete,
-}
+struct PartialProbe<O>(O);
 
-impl<O> From<Incomplete<O>> for PartialProbe {
+impl<O> From<Incomplete<O>> for PartialProbe<O> {
   #[inline(always)]
-  fn from(_: Incomplete<O>) -> Self {
-    PartialProbe::Incomplete
+  fn from(incomplete: Incomplete<O>) -> Self {
+    Self(incomplete.into_offset())
   }
 }
 
-impl MaybeIncomplete for PartialProbe {
+impl<O> MaybeIncomplete for PartialProbe<O> {
   #[inline(always)]
   fn is_incomplete(&self) -> bool {
     true
@@ -2678,11 +2923,11 @@ where
     match (self, other) {
       (Self::Token(a, sa), Self::Token(b, sb)) => Comparison::ranked(&[
         &|| compare_by(Decided::KIND, &a.kind(), &b.kind()),
-        &|| compare_by(Decided::SPAN, sa, sb),
+        &|| compare_span(sa, sb),
         &|| compare_by(Decided::TOKEN_PAYLOAD, a, b),
       ]),
       (Self::LexerError(sa, a), Self::LexerError(sb, b)) => {
-        Comparison::ranked(&[&|| compare_by(Decided::SPAN, sa, sb), &|| {
+        Comparison::ranked(&[&|| compare_span(sa, sb), &|| {
           compare_by(Decided::ERROR_PAYLOAD, a, b)
         }])
       }
@@ -2766,7 +3011,7 @@ impl<'inp, L> Emitter<'inp, L> for ItemRecorder<'inp, L>
 where
   L: Lexer<'inp>,
 {
-  type Error = PartialProbe;
+  type Error = PartialProbe<L::Offset>;
 
   fn emit_lexer_error(
     &mut self,
@@ -2823,21 +3068,21 @@ where
   L: Lexer<'inp>,
 {
   Tallied {
-    inner: L::new(src).into_state(),
+    inner: Subject::<L>::new(src, tally.positions()).initial_state(),
     tally: Rc::clone(tally),
   }
 }
 
 /// Drives a partial input over `src` at `is_final`, returning the committed **item** stream —
-/// tokens and lexer errors interleaved in production order — and whether the drain terminated
-/// incomplete (rather than at genuine end of input).
+/// tokens and lexer errors interleaved in production order — and the reported [`Incomplete`]
+/// resume offset when the drain terminated incomplete (`None` at genuine end of input).
 fn partial_stream<'inp, L>(
   src: &'inp L::Source,
   tally: &Rc<LexTally>,
   is_final: bool,
   budget: usize,
   idx: usize,
-) -> (Vec<StreamItem<'inp, Bud<'inp, L>>>, bool)
+) -> (Vec<StreamItem<'inp, Bud<'inp, L>>>, Option<L::Offset>)
 where
   L: Lexer<'inp>,
   L::State: Clone,
@@ -2873,8 +3118,8 @@ where
         let (span, tok) = spanned.into_components();
         log.borrow_mut().push(StreamItem::Token(tok, span));
       }
-      Ok(None) => break false,
-      Err(_) => break true,
+      Ok(None) => break None,
+      Err(PartialProbe(at)) => break Some(at),
     }
   };
   let out = core::mem::take(&mut *log.borrow_mut());
@@ -2930,7 +3175,7 @@ where
 }
 
 /// The partial-equivalence check for one source: exhaustive over every split point.
-fn check_partial<'inp, L>(idx: usize, src: &'inp L::Source, budget: usize)
+fn check_partial<'inp, L>(idx: usize, src: &'inp L::Source, budget: usize, positions: Positions)
 where
   L: Lexer<'inp, Offset = usize>,
   L::State: Clone,
@@ -2947,21 +3192,24 @@ where
   // The drain count it is sized for: one complete drain, one final partial drain, and one per
   // split point of the source, which is at most `len + 1`.
   let units = src.slice(..).map(|s| s.len()).unwrap_or(0);
-  let tally = LexTally::new(
+  let tally = LexTally::with_positions(
     idx,
     "partial-equivalence",
     units,
     lex_attempt_ceiling(units.saturating_add(3), budget),
     instance_ceiling(budget),
+    positions,
   );
 
+  tally.set_session(SessionCtx::PartialComplete);
   let complete = complete_stream::<L>(src, &tally, budget, idx);
 
   // The "complete over the full input" leg: a final partial drain reproduces the complete parse.
+  tally.set_session(SessionCtx::PartialFinal);
   let (final_items, final_incomplete) = partial_stream::<L>(src, &tally, true, budget, idx);
-  if final_incomplete {
+  if let Some(at) = final_incomplete {
     panic!(
-      "tokora conformance [input #{idx} partial-equivalence] a FINAL partial drain surfaced Incomplete; a final input must reach genuine end of input like a complete parse"
+      "tokora conformance [input #{idx} partial-equivalence] a FINAL partial drain surfaced Incomplete({at}); a final input must reach genuine end of input like a complete parse"
     );
   }
   assert_partial_stream_eq::<Bud<'inp, L>>(idx, usize::MAX, &complete, &final_items);
@@ -2972,6 +3220,7 @@ where
       continue;
     }
     let prefix: &L::Source = &src[..k];
+    tally.set_session(SessionCtx::PartialSplit(k));
     let (prefix_items, incomplete) = partial_stream::<L>(prefix, &tally, false, budget, idx);
 
     // A non-final prefix yields a PREFIX of the complete ITEMS strictly before the cut. Equality
@@ -2996,9 +3245,21 @@ where
       .collect();
     assert_partial_prefix_of::<Bud<'inp, L>>(idx, k, &expected, &prefix_items);
 
-    if !incomplete {
+    let Some(resume_at) = incomplete else {
       panic!(
         "tokora conformance [input #{idx} partial-equivalence] split k={k}: a non-final prefix drain reached genuine end of input; it must surface Incomplete (more input may arrive)"
+      );
+    };
+    let floor = prefix_items.last().map_or(0, |item| *item.end());
+    if resume_at > k
+      || (positions == Positions::Checked && resume_at < floor)
+      || !prefix.is_boundary(resume_at)
+      || prefix.slice(resume_at..resume_at).is_none()
+      || !src.is_boundary(resume_at)
+      || src.slice(resume_at..resume_at).is_none()
+    {
+      panic!(
+        "tokora conformance [input #{idx} partial-equivalence] split k={k}: non-final prefix drain reported Incomplete({resume_at}), which is not a valid resume boundary of the prefix in {floor}..={k}"
       );
     }
   }
@@ -3194,6 +3455,28 @@ where
   } else {
     Comparison::Differs(decided_by(name, expected, got))
   }
+}
+
+/// Compares two spans by their start offset, their end offset, and the whole span value.
+///
+/// Neither half stands in for the other:
+/// - the span's own [`PartialEq`] is caller code and may project away position (for example,
+///   comparing width alone), which would call two items at different places the same span;
+/// - endpoint equality alone ignores everything beyond the two offsets (for example, a source or
+///   file identifier carried on the span), which would accept an item replayed with a different
+///   attribution at the same offsets.
+///
+/// Ranking all three through [`Comparison::ranked`] catches both directions and still lets a
+/// conclusive difference on one outrank a non-reflexive comparison on another.
+fn compare_span<S>(expected: &S, got: &S) -> Comparison
+where
+  S: Span + PartialEq,
+{
+  Comparison::ranked(&[
+    &|| compare_by(Decided::OFFSET, expected.start_ref(), got.start_ref()),
+    &|| compare_by(Decided::OFFSET, expected.end_ref(), got.end_ref()),
+    &|| compare_by(Decided::SPAN, expected, got),
+  ])
 }
 
 /// The ranked search for the difference a verdict is drawn from: **a conclusive difference
@@ -3660,30 +3943,22 @@ where
     }
   }
 
-  /// The span's two offsets and the slice — the components both arms of
-  /// [`compare`](Self::compare) share, consulted in its order and answering in its terms.
+  /// The span (both endpoints and the whole span value) and the slice — the components both arms
+  /// of [`compare`](Self::compare) share, consulted in its order and answering in its terms.
   ///
-  /// The span is compared by its start and its end, never by its own equality: that is the
-  /// caller's, and one that compares less than both offsets — a width, say — called two items at
-  /// different places the same item.
+  /// [`compare_span`] checks start offset, end offset, and whole-span equality together so neither
+  /// a width-only span equality nor an endpoint-only check that ignores span metadata (such as a
+  /// file identifier) can let two distinct spans pass as identical.
   ///
-  /// All three are bounded to a *total* equality (the offset is `Ord`, the slice is `Eq`), which is
-  /// why they are asked before either payload: a divergence one of them can settle is never
-  /// attributed to a `PartialEq` that promises no reflexivity. "Can settle" is
-  /// [`Ranking`]'s test and not the bound — an offset whose own `Ord` will not equal itself settles
-  /// nothing, and the payload behind it is then what speaks.
+  /// All four checks are bounded to a *total* equality (`Ord` on the offsets and span, `Eq` on the
+  /// slice), which is why they are asked before either payload: a divergence one of them can
+  /// settle is never attributed to a `PartialEq` that promises no reflexivity. "Can settle" is
+  /// [`Ranking`]'s test and not the bound — an offset or span whose own `Ord` will not equal
+  /// itself settles nothing, and the payload behind it is then what speaks.
   fn compare_shared(&self, other: &Self) -> Comparison {
-    Comparison::ranked(&[
-      &|| {
-        compare_by(
-          Decided::OFFSET,
-          self.span.start_ref(),
-          other.span.start_ref(),
-        )
-      },
-      &|| compare_by(Decided::OFFSET, self.span.end_ref(), other.span.end_ref()),
-      &|| compare_by(Decided::SLICE, &self.slice, &other.slice),
-    ])
+    Comparison::ranked(&[&|| compare_span(&self.span, &other.span), &|| {
+      compare_by(Decided::SLICE, &self.slice, &other.slice)
+    }])
   }
 
   /// A human-readable one-line rendering for panic context.
@@ -3764,8 +4039,7 @@ where
   /// Check 7: asking `read_frontier()` moved the span.
   FrontierMoved {
     decided: Decided,
-    start: L::Offset,
-    end: L::Offset,
+    before: L::Span,
     after: L::Span,
   },
   /// Check 4: after `None`, a span whose start is past its end.
@@ -3906,8 +4180,7 @@ where
       }
       Breach::FrontierMoved {
         decided,
-        start,
-        end,
+        before,
         after,
       } => {
         refuse_component(
@@ -3916,11 +4189,11 @@ where
           &at,
           "reading",
           &decided,
-          &format!("{start:?}..{end:?}"),
+          &format!("{before:?}"),
           &format!("{after:?}"),
         );
         panic!(
-          "tokora conformance [input #{idx} read-frontier] {at}: read_frontier() moved the lexer: span() was {start:?}..{end:?} before the call and {after:?} after. It must not advance the lexer or probe new input."
+          "tokora conformance [input #{idx} read-frontier] {at}: read_frontier() moved the lexer: span() was {before:?} before the call and {after:?} after. It must not advance the lexer or probe new input."
         )
       }
       Breach::EndMalformed { span } => panic!(
@@ -3959,17 +4232,18 @@ where
 
 use watched::{Subject, Watched};
 
-/// The lexer under test, as every raw path in the kit drives it.
+/// The lexer under test, as every path in the kit — raw checks, refill legs, and [`Budgeted`]
+/// `Input` sessions alike — drives it.
 ///
 /// A private module, so that the lexer inside a [`Watched`] is out of reach of every path that
 /// drives one: a path can only ask the wrapper, and the wrapper answers only with what it has
 /// checked. Every item `lex` produces is held to checks 3, 5 and 8 before anything reads it — the
-/// terminal probe, the refill holdback, a comparison, a bump — and the span the first `None` leaves
-/// is held to check 4, then compared with every later read and every later `None`'s. Positions are
-/// compared as offsets, never through the span's own equality, which the caller writes.
+/// terminal probe, the refill holdback, an input session, a comparison, a bump — and the span the
+/// first `None` leaves is held to check 4, then compared with every later read and every later
+/// `None`'s through [`compare_span`].
 ///
-/// [`Subject`] is the only way to build one, and the paths that resume take a `Subject` rather
-/// than a source: a path without the source has nothing to build an unwatched lexer from.
+/// [`Subject`] is the only way to build one, and [`Budgeted`] wraps [`Watched`] directly, so no
+/// path outside this module can hold or call an unwatched lexer.
 mod watched {
   use super::*;
 
@@ -3993,6 +4267,11 @@ mod watched {
       Self { buf, positions }
     }
 
+    /// Whether lexers built from this subject enforce the position clause.
+    pub(super) fn positions(&self) -> Positions {
+      self.positions
+    }
+
     /// A lexer built with `L::new`, at the start of the source.
     pub(super) fn fresh(&self) -> Watched<'inp, L> {
       Watched::wrap(
@@ -4003,12 +4282,22 @@ mod watched {
       )
     }
 
+    /// A lexer built with `L::with_state`, ready for its pre-lex [`Watched::bump`].
+    pub(super) fn with_state(&self, state: L::State) -> Watched<'inp, L> {
+      Watched::wrap(
+        L::with_state(self.buf, state),
+        self.buf,
+        self.positions,
+        L::Offset::default(),
+      )
+    }
+
     /// A lexer built with `L::with_state` and bumped to `at`: the resume every input-layer read
     /// performs.
     pub(super) fn resume(&self, state: L::State, at: L::Offset) -> Watched<'inp, L> {
-      let mut inner = L::with_state(self.buf, state);
-      inner.bump(&at);
-      Watched::wrap(inner, self.buf, self.positions, at)
+      let mut watched = self.with_state(state);
+      watched.bump(&at);
+      watched
     }
 
     /// The state a lexer over the source starts in.
@@ -4035,10 +4324,14 @@ mod watched {
     c: L::Offset,
     /// The start of the item it produced last.
     previous: Option<L::Offset>,
+    /// The span of the item it produced last, checked.
+    last_span: Option<L::Span>,
     /// How many items it has produced.
     produced: usize,
     /// The span it reported at its first `None`, checked, once there was one.
     eof: Option<L::Span>,
+    /// Whether the pre-lex resume `bump` has already run on this instance.
+    bumped: bool,
   }
 
   impl<'inp, L> Watched<'inp, L>
@@ -4052,9 +4345,22 @@ mod watched {
         positions,
         c,
         previous: None,
+        last_span: None,
         produced: 0,
         eof: None,
+        bumped: false,
       }
+    }
+
+    /// Bumps a freshly rebuilt lexer to its resume offset `n` before any `lex` call.
+    pub(super) fn bump(&mut self, n: &L::Offset) {
+      assert!(
+        self.produced == 0 && self.eof.is_none() && !self.bumped,
+        "tokora conformance: Watched::bump is the single pre-lex resume step after with_state"
+      );
+      self.inner.bump(n);
+      self.c = n.clone();
+      self.bumped = true;
     }
 
     /// The next item, checked, or `None` once the lexer is exhausted, its span checked.
@@ -4118,6 +4424,9 @@ mod watched {
       let Some(source) = buf.slice(start.clone()..end.clone()) else {
         return Err(Breach::Unsliceable { span });
       };
+      if !buf.is_boundary(start.clone()) || !buf.is_boundary(end.clone()) {
+        return Err(Breach::Unsliceable { span });
+      }
       let slice = self.inner.slice();
       if let Comparison::Differs(decided) = compare_by(Decided::SLICE, &source, &slice) {
         return Err(Breach::SliceDiffers {
@@ -4130,6 +4439,7 @@ mod watched {
       let state = self.inner.state().clone();
       self.produced += 1;
       self.previous = Some(start);
+      self.last_span = Some(span.clone());
       self.c = end.clone();
       Ok(Item {
         item,
@@ -4171,7 +4481,10 @@ mod watched {
       if end > len {
         return Err(Breach::EndOutOfBounds { span, len });
       }
-      if buf.slice(start..end).is_none() {
+      if buf.slice(start.clone()..end.clone()).is_none()
+        || !buf.is_boundary(start)
+        || !buf.is_boundary(end)
+      {
         return Err(Breach::EndUnsliceable { span });
       }
       // The input layer reads this span more than once.
@@ -4190,10 +4503,10 @@ mod watched {
     }
 
     /// Check 7 on the item `lex` produced last: three more reads of `read_frontier()` agree with
-    /// the first, and asking moved neither of the span's offsets. Only the window after an item is
-    /// specified, so this asks nothing before the first one.
+    /// the first, and asking did not change the span (offsets or whole-span value). Only the
+    /// window after an item is specified, so this asks nothing before the first one.
     pub(super) fn check_read_frontier(&self) -> Result<(), Violation<'inp, L>> {
-      let Some(start) = &self.previous else {
+      let Some(before) = &self.last_span else {
         return Ok(());
       };
       let index = self.produced.saturating_sub(1);
@@ -4213,17 +4526,11 @@ mod watched {
         }
       }
       let after = self.inner.span();
-      let moved = Comparison::ranked(&[
-        &|| compare_by(Decided::OFFSET, start, after.start_ref()),
-        &|| compare_by(Decided::OFFSET, &self.c, after.end_ref()),
-      ])
-      .differs();
-      match moved {
+      match Self::moved(before, &after) {
         Some(decided) => Err(Violation {
           breach: Breach::FrontierMoved {
             decided,
-            start: start.clone(),
-            end: self.c.clone(),
+            before: before.clone(),
             after,
           },
           index,
@@ -4232,18 +4539,48 @@ mod watched {
       }
     }
 
-    /// Which of two spans' offsets differ, as [`compare_by`] decides it, or `None` when both
-    /// agree. Offsets and not the spans' own equality, which the caller writes and which may
-    /// compare less than both.
+    /// Which component of two spans differs, as [`compare_span`] decides it, or `None` when their
+    /// start offsets, end offsets, and whole-span values all agree.
     fn moved(first: &L::Span, again: &L::Span) -> Option<Decided> {
-      Comparison::ranked(&[
-        &|| compare_by(Decided::OFFSET, first.start_ref(), again.start_ref()),
-        &|| compare_by(Decided::OFFSET, first.end_ref(), again.end_ref()),
-      ])
-      .differs()
+      compare_span(first, again).differs()
     }
 
-    /// The read frontier after the item `lex` produced last, which the refill holdback reads.
+    /// The source this lexer lexes.
+    pub(super) fn source(&self) -> &'inp L::Source {
+      self.inner.source()
+    }
+
+    /// The checked span of the end of input or of the item `lex` produced last, so callers
+    /// (including `InputRef` through [`Budgeted`]) read only the span this wrapper already
+    /// checked.
+    pub(super) fn span(&self) -> L::Span {
+      if let Some(eof) = &self.eof {
+        eof.clone()
+      } else if let Some(last) = &self.last_span {
+        last.clone()
+      } else {
+        self.inner.span()
+      }
+    }
+
+    /// The slice of the item `lex` produced last.
+    pub(super) fn slice(&self) -> <L::Source as Source<L::Offset>>::Slice<'inp> {
+      self.inner.slice()
+    }
+
+    /// The lexer's current state.
+    pub(super) fn state(&self) -> &L::State {
+      self.inner.state()
+    }
+
+    /// Mutable access to the lexer's current state, forwarded only when [`Budgeted::state_mut`]
+    /// was explicitly written through.
+    pub(super) fn state_mut(&mut self) -> &mut L::State {
+      self.inner.state_mut()
+    }
+
+    /// The read frontier after the item `lex` produced last, which the refill and partial
+    /// holdbacks read.
     pub(super) fn read_frontier(&self) -> ReadFrontier<L::Offset> {
       self.inner.read_frontier()
     }
@@ -4367,6 +4704,19 @@ where
   }
 }
 
+/// Whether [`check_resume_at_exhaustion`] runs in the raw trait tier or the refill tier.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExhaustionProbe {
+  /// The raw trait tier (`run` / `run_from`): drives the lexer to its own `None`, even past a
+  /// failing `Lexer::check()`.
+  Raw,
+  /// The refill tier (`run_refill`): stops if an error item makes `Lexer::check()` fail, because a
+  /// refilling driver terminates there rather than reaching ordinary replayable exhaustion (and
+  /// `LogosLexer` latches an instance-only poison flag on `check()` failure that `with_state`
+  /// clears).
+  Refill,
+}
+
 /// Checks 2 and 8 at the resume point the reference run does not pass through: the end of input.
 ///
 /// A scan that meets the end of input commits the lexer's span there and its state after `None`,
@@ -4374,17 +4724,23 @@ where
 /// of its run, which is nothing. This is also where a lexer whose state changes at the end of input
 /// can show an item it never yields from `0`: one that does not lie past the offset it resumed
 /// from is reported as `token-position`, and any other as `state-resume`.
-fn check_resume_at_exhaustion<'inp, L>(idx: usize, subject: &Subject<'inp, L>, budget: usize)
-where
+fn check_resume_at_exhaustion<'inp, L>(
+  idx: usize,
+  subject: &Subject<'inp, L>,
+  mut lexer: Watched<'inp, L>,
+  budget: usize,
+  probe: ExhaustionProbe,
+) where
   L: Lexer<'inp>,
 {
-  let mut lexer = subject.fresh();
   let mut n = 0usize;
-  while lexer
+  while let Some(item) = lexer
     .lex()
     .unwrap_or_else(|violation| violation.report(idx, format_args!("")))
-    .is_some()
   {
+    if probe == ExhaustionProbe::Refill && item.item.is_err() && lexer.check().is_err() {
+      return;
+    }
     n += 1;
     if n > budget {
       panic!(
@@ -4420,11 +4776,35 @@ fn check_resume<'inp, L>(
   L::Token: PartialEq,
   <L::Token as Token<'inp>>::Error: PartialEq,
 {
+  check_resume_from::<L>(
+    idx,
+    subject,
+    subject.initial_state(),
+    L::Offset::default(),
+    reference,
+    budget,
+  );
+}
+
+/// Check 2 starting from `(seed_state, seed_at)`: `k == 0` resumes at `(seed_state, seed_at)`, and
+/// every later `k` resumes from `reference[k - 1]`.
+fn check_resume_from<'inp, L>(
+  idx: usize,
+  subject: &Subject<'inp, L>,
+  seed_state: L::State,
+  seed_at: L::Offset,
+  reference: &[Item<'inp, L>],
+  budget: usize,
+) where
+  L: Lexer<'inp>,
+  L::Token: PartialEq,
+  <L::Token as Token<'inp>>::Error: PartialEq,
+{
   for k in 0..=reference.len() {
-    // The resume point before item k: for k == 0 the initial state at offset 0, else
+    // The resume point before item k: for k == 0 the seed state and offset, else
     // the state captured right after item k-1, at that item's span end.
     let (state, offset) = if k == 0 {
-      (subject.initial_state(), L::Offset::default())
+      (seed_state.clone(), seed_at.clone())
     } else {
       (reference[k - 1].state.clone(), reference[k - 1].end.clone())
     };
@@ -4497,9 +4877,10 @@ fn check_resume<'inp, L>(
 ///
 /// Every link here is a fresh lexer, built from the state the previous link left and bumped to the
 /// end of its item, that lexes one item, which [`Watched`] checks against the offset it resumed
-/// from before anything compares it. The chain is then compared with the fresh run. The last link
-/// lexes nothing, and the span it leaves is checked as every end of input is. One link per item,
-/// plus that one: linear in the run.
+/// from before anything compares it. The chain is then compared with the reference run. When the
+/// last link returns `None`, its checked end offset and `into_state()` — the exact pair a
+/// committing `sync_to` / `skip_while` stores at end of input — are resumed once more and required
+/// to return a checked `None`.
 fn check_chained_resume<'inp, L>(
   idx: usize,
   subject: &Subject<'inp, L>,
@@ -4509,8 +4890,28 @@ fn check_chained_resume<'inp, L>(
   L::Token: PartialEq,
   <L::Token as Token<'inp>>::Error: PartialEq,
 {
-  let mut state = subject.initial_state();
-  let mut at = L::Offset::default();
+  check_chained_resume_from::<L>(
+    idx,
+    subject,
+    subject.initial_state(),
+    L::Offset::default(),
+    reference,
+  );
+}
+
+/// [`check_chained_resume`] starting from `(seed_state, seed_at)`.
+fn check_chained_resume_from<'inp, L>(
+  idx: usize,
+  subject: &Subject<'inp, L>,
+  mut state: L::State,
+  mut at: L::Offset,
+  reference: &[Item<'inp, L>],
+) where
+  L: Lexer<'inp>,
+  L::Token: PartialEq,
+  <L::Token as Token<'inp>>::Error: PartialEq,
+{
+  let mut eof: Option<(L::State, L::Offset)> = None;
   let mut chained: Vec<Item<'inp, L>> = Vec::new();
   loop {
     let link = chained.len();
@@ -4518,7 +4919,14 @@ fn check_chained_resume<'inp, L>(
     let next = lexer.lex().unwrap_or_else(|violation| {
       violation.report(idx, format_args!("chained resume, link {link}"))
     });
-    let Some(item) = next else { break };
+    let Some(item) = next else {
+      let end = lexer
+        .end_of_input()
+        .map(|span| span.end_ref().clone())
+        .expect("lexer.lex() returned Ok(None), so Watched checked and kept its EOF span");
+      eof = Some((lexer.into_state(), end));
+      break;
+    };
     at = item.end.clone();
     // The state the input layer carries on, by the accessor it commits with: a consumed token's
     // commit takes the lexer's `into_state`, and a rejected lexer error's takes `state().clone()`,
@@ -4535,6 +4943,20 @@ fn check_chained_resume<'inp, L>(
     }
   }
   assert_run_eq::<L>(idx, "chained-resume", reference, &chained);
+  if let Some((eof_state, eof_at)) = eof {
+    let mut resumed = subject.resume(eof_state, eof_at.clone());
+    match resumed.lex() {
+      Ok(None) => {}
+      Ok(Some(item)) => panic!(
+        "tokora conformance [input #{idx} chained-resume] chained resume after the end of input: a lexer resumed at {eof_at:?} with the state the final chained link ended in produced a {} over {:?}; that pair must reproduce the rest of the run, which is nothing",
+        noun(item.item.is_ok()),
+        item.span
+      ),
+      Err(violation) => {
+        violation.report(idx, format_args!("chained resume after the end of input"))
+      }
+    }
+  }
 }
 
 /// The refill tier for one source: resolve the driver's buffers, derive the cut schedules over the
@@ -5241,46 +5663,58 @@ fn check_lossless<'inp, L>(idx: usize, src: &'inp L::Source, reference: &[Item<'
 where
   L: Lexer<'inp>,
 {
-  let src_len = src.len();
   let zero = L::Offset::default();
+  check_lossless_from::<L>(idx, src, &zero, reference);
+}
+
+/// Check 6 starting from `origin` (`0` for [`Harness::run`], `at` for [`Harness::run_from`]).
+fn check_lossless_from<'inp, L>(
+  idx: usize,
+  src: &'inp L::Source,
+  origin: &L::Offset,
+  reference: &[Item<'inp, L>],
+) where
+  L: Lexer<'inp>,
+{
+  let src_len = src.len();
 
   // Every comparison below is an `L::Offset` equality, and `Lexer::Offset` is bounded `Ord` — a
   // TOTAL promise, and one nothing checks. So they are drawn through `compare_by` exactly as the
   // item comparisons are: an offset that will not equal itself is a fact about the caller's `Ord`
   // impl, and reporting it as a tiling defect names the wrong culprit.
   let Some(first) = reference.first() else {
-    // An empty stream is gap-free tiling of an empty source; a non-empty source with
-    // no tokens leaves the whole thing untiled.
-    if let Comparison::Differs(decided) = compare_by(Decided::OFFSET, &zero, &src_len) {
+    // An empty stream is gap-free tiling when `origin` already stands at `src_len`; a non-empty
+    // suffix with no tokens leaves it untiled.
+    if let Comparison::Differs(decided) = compare_by(Decided::OFFSET, origin, &src_len) {
       refuse_component(
         idx,
         "lossless",
         "source length",
         "endpoint",
         &decided,
-        &format!("{zero:?}"),
+        &format!("{origin:?}"),
         &format!("{src_len:?}"),
       );
       panic!(
-        "tokora conformance [input #{idx} lossless] the lexer produced no items but the source is non-empty (length {src_len:?}); lossless tiling requires covering the whole source"
+        "tokora conformance [input #{idx} lossless] the lexer produced no items from {origin:?} to the source end (length {src_len:?}); lossless tiling requires covering the whole source"
       );
     }
     return;
   };
 
   let first_start = first.span.start_ref();
-  if let Comparison::Differs(decided) = compare_by(Decided::OFFSET, &zero, first_start) {
+  if let Comparison::Differs(decided) = compare_by(Decided::OFFSET, origin, first_start) {
     refuse_component(
       idx,
       "lossless",
       "position 0",
       "endpoint",
       &decided,
-      &format!("{zero:?}"),
+      &format!("{origin:?}"),
       &format!("{first_start:?}"),
     );
     panic!(
-      "tokora conformance [input #{idx} lossless] position 0: first span {:?} does not start at 0",
+      "tokora conformance [input #{idx} lossless] position 0: first span {:?} does not start at {origin:?}",
       first.span
     );
   }
@@ -5514,15 +5948,17 @@ fn check_integration<'inp, L>(
   // Wrapping is invisible to the comparison: `Bud<'inp, L>` carries L's `Token`, `Span` and error
   // type, so the streams collected here are the same type as `raw_tokens` below.
   let units = src.slice(..).map(|s| s.len()).unwrap_or(0);
-  let tally = LexTally::new(
+  let tally = LexTally::with_positions(
     idx,
     "integration",
     units,
     lex_attempt_ceiling(5, budget),
     instance_ceiling(budget),
+    subject.positions(),
   );
 
   // The straight-lex reference: `next()` to exhaustion, no backtracking.
+  tally.set_session(SessionCtx::Integration("straight"));
   let straight = observe::<L>(src, &tally, |ir| drain_all::<Bud<'inp, L>>(ir, budget));
 
   // Cross-check: the input layer's committed TOKEN stream must equal the raw-lex tokens.
@@ -5562,6 +5998,7 @@ fn check_integration<'inp, L>(
 
   // peek-heavy: fill the cache before every consume; the drain path re-serves cached
   // tokens and re-lexes past the window.
+  tally.set_session(SessionCtx::Integration("peek-heavy"));
   let peek_heavy = observe::<L>(src, &tally, |ir| {
     let mut out = Vec::new();
     loop {
@@ -5591,6 +6028,7 @@ fn check_integration<'inp, L>(
   // would keep the errors before its save and start its token vector empty, and the two arms
   // would no longer describe the same suffix; such a schedule owes the drain loop the same
   // rewind, and this is the note that says so.
+  tally.set_session(SessionCtx::Integration("save-early-restore-late"));
   let save_early = observe::<L>(src, &tally, |ir| {
     let ckp = ir.save();
     for _ in 0..3 {
@@ -5606,6 +6044,7 @@ fn check_integration<'inp, L>(
   // drain-then-restore-across-cache: fill the cache, drain it and lex past it, then
   // restore to a save that predates the cache — the post-save cache is dropped and the
   // region re-lexes on demand.
+  tally.set_session(SessionCtx::Integration("drain-then-restore-across-cache"));
   let across_cache = observe::<L>(src, &tally, |ir| {
     let ckp = ir.save();
     let _ = ir.peek::<U3>().expect(NEVER_ERRS);
@@ -5626,6 +6065,7 @@ fn check_integration<'inp, L>(
 
   // nested-savepoints: outer save, consume, inner save, consume, restore inner (LIFO),
   // consume, restore outer, drain. Exercises nested last-in-first-out restores.
+  tally.set_session(SessionCtx::Integration("nested-savepoints"));
   let nested = observe::<L>(src, &tally, |ir| {
     let outer = ir.save();
     let _ = ir.next().expect(NEVER_ERRS);
