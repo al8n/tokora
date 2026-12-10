@@ -1,4 +1,8 @@
-use std::env::{self, var};
+use std::{
+  env::{self, var},
+  ffi::OsString,
+  path::{Path, PathBuf},
+};
 
 fn main() {
   // Don't rerun this on changes other than build.rs, as we only depend on
@@ -129,9 +133,10 @@ fn sanitizers() {
 ///
 /// `OPT_LEVEL` is the level of the profile that compiles this package, a per-package override
 /// included. Flags in `CARGO_ENCODED_RUSTFLAGS` (or `RUSTFLAGS` when `CARGO_ENCODED_RUSTFLAGS` is
-/// unset) reach rustc after the profile's level and win in argument order, with the last flag
-/// deciding across `-C`/`--codegen` `opt-level=N` and `opt_level=N`, `-O` (alone or in a combined
-/// short-flag cluster such as `-gO`), and `@response-file` arguments expanded in place.
+/// unset) reach rustc after the profile's level across `-C`/`--C`/`--codegen` `opt-level=N` and
+/// `opt_level=N`, `-O`/`--O` (and combined short-flag clusters such as `-gO`), and `@response-file`
+/// arguments expanded in place relative to rustc's working directory, resolved with rustc's own
+/// `parse_opt_level` precedence.
 ///
 /// Because the Pratt drivers are generic and monomorphized in the crate that instantiates them,
 /// this cfg reflects `tokora`'s own optimisation level rather than a downstream caller's; build
@@ -154,13 +159,20 @@ fn unoptimized() {
 }
 
 /// Decodes rustc flags from `CARGO_ENCODED_RUSTFLAGS` (`\x1f`-separated) when set, falling back
-/// to whitespace-separated `RUSTFLAGS` when `CARGO_ENCODED_RUSTFLAGS` is absent.
+/// to Cargo's space-separated `RUSTFLAGS` rule when `CARGO_ENCODED_RUSTFLAGS` is absent.
 fn decode_rustflags(encoded: Option<&str>, raw: Option<&str>) -> Vec<String> {
   match encoded {
     Some("") => Vec::new(),
     Some(encoded) => encoded.split('\u{1f}').map(String::from).collect(),
     None => raw
-      .map(|raw| raw.split_whitespace().map(String::from).collect())
+      .map(|raw| {
+        raw
+          .split(' ')
+          .map(str::trim)
+          .filter(|part| !part.is_empty())
+          .map(String::from)
+          .collect()
+      })
       .unwrap_or_default(),
   }
 }
@@ -171,15 +183,33 @@ struct FlagScan {
   response_files: Vec<String>,
 }
 
-/// Scans rustc flags in argument order, starting from `profile_level_zero`, with the last
-/// optimisation flag winning.
+/// Scans rustc flags starting from `profile_level_zero`, resolving relative `@response-file`
+/// arguments against the working directory Cargo uses for `rustc`.
 fn scan_unoptimized_flags<I, S>(profile_level_zero: bool, raw_flags: I) -> FlagScan
 where
   I: IntoIterator<Item = S>,
   S: AsRef<str>,
 {
-  let (expanded, response_files) = expand_response_files(raw_flags);
-  let mut level_zero = profile_level_zero;
+  scan_unoptimized_flags_in(profile_level_zero, rustc_working_dir, raw_flags)
+}
+
+/// Scans rustc flags using `base_dir` (evaluated lazily) to resolve relative `@response-file`
+/// arguments, matching `getopts` option parsing and `rustc_session`'s `parse_opt_level` precedence.
+fn scan_unoptimized_flags_in<I, S, F>(
+  profile_level_zero: bool,
+  base_dir: F,
+  raw_flags: I,
+) -> FlagScan
+where
+  I: IntoIterator<Item = S>,
+  S: AsRef<str>,
+  F: FnMut() -> PathBuf,
+{
+  let (expanded, response_files) = expand_response_files(raw_flags, base_dir);
+  let mut opt_pos = 0usize;
+  let mut last_o_pos = None;
+  let mut last_hyphen_opt_level_pos = None;
+  let mut cg_opt_level = None;
   let mut flags = expanded.iter().map(String::as_str);
 
   while let Some(flag) = flags.next() {
@@ -188,18 +218,34 @@ where
     }
 
     if let Some(long) = flag.strip_prefix("--") {
-      let codegen = if long == "codegen" {
-        flags.next()
-      } else if let Some(rest) = long.strip_prefix("codegen=") {
-        Some(rest)
-      } else {
-        if !long.contains('=') && long_option_takes_value(long) {
-          let _ = flags.next();
-        }
-        None
+      // `getopts` splits `--name=value` at the first `=` and treats one-character names after `--`
+      // as short options (`--O`, `--C=opt-level=0`, `--L -O`).
+      let (name, inline_val) = match long.split_once('=') {
+        Some((name, val)) => (name, Some(val)),
+        None => (long, None),
       };
-      if let Some(level) = codegen.and_then(codegen_opt_level) {
-        level_zero = level == "0";
+      match name {
+        "O" => {
+          if inline_val.is_none() {
+            opt_pos += 1;
+            last_o_pos = Some(opt_pos);
+          }
+        }
+        "C" | "codegen" => {
+          if let Some(codegen) = inline_val.or_else(|| flags.next()) {
+            record_codegen_option(
+              codegen,
+              &mut opt_pos,
+              &mut cg_opt_level,
+              &mut last_hyphen_opt_level_pos,
+            );
+          }
+        }
+        _ => {
+          if inline_val.is_none() && double_dash_option_takes_value(name) {
+            let _ = flags.next();
+          }
+        }
       }
       continue;
     }
@@ -207,7 +253,10 @@ where
     if let Some(shorts) = flag.strip_prefix('-') {
       for (idx, ch) in shorts.char_indices() {
         match ch {
-          'O' => level_zero = false,
+          'O' => {
+            opt_pos += 1;
+            last_o_pos = Some(opt_pos);
+          }
           'C' => {
             let rest = &shorts[idx + ch.len_utf8()..];
             let codegen = if rest.is_empty() {
@@ -215,8 +264,13 @@ where
             } else {
               Some(rest)
             };
-            if let Some(level) = codegen.and_then(codegen_opt_level) {
-              level_zero = level == "0";
+            if let Some(codegen) = codegen {
+              record_codegen_option(
+                codegen,
+                &mut opt_pos,
+                &mut cg_opt_level,
+                &mut last_hyphen_opt_level_pos,
+              );
             }
             break;
           }
@@ -235,22 +289,54 @@ where
     }
   }
 
+  // `rustc_session::config::parse_opt_level`: both `opt-level=` and `opt_level=` update
+  // `cg.opt_level` (last `-C` wins), while `-O` overrides `cg.opt_level` unless a hyphenated
+  // `opt-level=` appeared at a later `getopts` position than the last `-O`.
+  let unoptimized = match (last_o_pos, cg_opt_level) {
+    (None, None) => profile_level_zero,
+    (None, Some(level)) => level == "0",
+    (Some(_), None) => false,
+    (Some(o_pos), Some(level)) => {
+      last_hyphen_opt_level_pos.is_some_and(|c_pos| c_pos > o_pos) && level == "0"
+    }
+  };
+
   FlagScan {
-    unoptimized: level_zero,
+    unoptimized,
     response_files,
+  }
+}
+
+fn record_codegen_option<'a>(
+  option: &'a str,
+  opt_pos: &mut usize,
+  cg_opt_level: &mut Option<&'a str>,
+  last_hyphen_opt_level_pos: &mut Option<usize>,
+) {
+  *opt_pos += 1;
+  if let Some(level) = option.strip_prefix("opt-level=") {
+    *cg_opt_level = Some(level);
+    *last_hyphen_opt_level_pos = Some(*opt_pos);
+  } else if let Some(level) = option.strip_prefix("opt_level=") {
+    *cg_opt_level = Some(level);
   }
 }
 
 /// Expands top-level `@response-file` arguments in place, mirroring `rustc_driver_impl::args`:
 /// one argument per line by default, or POSIX shell words for `@shell:<path>` once
 /// `-Z shell-argfiles` / `-Zshell-argfiles` has appeared earlier in the argument stream.
-fn expand_response_files<I, S>(raw_flags: I) -> (Vec<String>, Vec<String>)
+///
+/// Relative paths are resolved against `base_dir` (the working directory Cargo uses for `rustc`),
+/// and the same resolved path is used both for reading and for `cargo:rerun-if-changed`.
+fn expand_response_files<I, S, F>(raw_flags: I, mut base_dir: F) -> (Vec<String>, Vec<String>)
 where
   I: IntoIterator<Item = S>,
   S: AsRef<str>,
+  F: FnMut() -> PathBuf,
 {
   let mut expanded = Vec::new();
   let mut response_files = Vec::new();
+  let mut cached_base_dir = None;
   let mut shell_argfiles = false;
   let mut pending_z = false;
 
@@ -262,13 +348,22 @@ where
       } else {
         (false, spec)
       };
-      if !path.is_empty()
-        && !path.contains(['\n', '\r'])
-        && !response_files.iter().any(|seen| seen == path)
-      {
-        response_files.push(String::from(path));
+      if path.is_empty() {
+        pending_z = false;
+        continue;
       }
-      match std::fs::read_to_string(path) {
+      let resolved = if Path::new(path).is_absolute() {
+        PathBuf::from(path)
+      } else {
+        cached_base_dir.get_or_insert_with(&mut base_dir).join(path)
+      };
+      if let Some(resolved_str) = resolved.to_str()
+        && !resolved_str.contains(['\n', '\r'])
+        && !response_files.iter().any(|seen| seen == resolved_str)
+      {
+        response_files.push(String::from(resolved_str));
+      }
+      match std::fs::read_to_string(&resolved) {
         Ok(contents) if is_shell => {
           if let Some(words) = shlex_split(&contents) {
             for word in words {
@@ -318,19 +413,77 @@ fn push_expanded_arg(
   expanded.push(item);
 }
 
-/// Extracts `<level>` from `opt-level=<level>` or its underscore alias `opt_level=<level>`.
-fn codegen_opt_level(option: &str) -> Option<&str> {
-  option
-    .strip_prefix("opt-level=")
-    .or_else(|| option.strip_prefix("opt_level="))
+/// Returns the working directory Cargo uses when invoking `rustc` for this crate: the workspace
+/// root when this crate is a local path package inside that workspace, and `CARGO_MANIFEST_DIR`
+/// otherwise (`cargo::util::workspace::path_args`).
+fn rustc_working_dir() -> PathBuf {
+  let manifest_dir = env::var_os("CARGO_MANIFEST_DIR")
+    .map(PathBuf::from)
+    .or_else(|| env::current_dir().ok())
+    .unwrap_or_default();
+  let canon_manifest =
+    std::fs::canonicalize(&manifest_dir).unwrap_or_else(|_| manifest_dir.clone());
+
+  if let Some(ws_root) = locate_workspace_root(&manifest_dir) {
+    let canon_ws = std::fs::canonicalize(&ws_root).unwrap_or_else(|_| ws_root.clone());
+    if !canon_ws.join(".cargo-ok").exists() && canon_manifest.starts_with(&canon_ws) {
+      if let Some(pwd) = env::var_os("PWD").map(PathBuf::from)
+        && let Some(pwd_ws) = locate_workspace_root(&pwd)
+      {
+        let canon_pwd_ws = std::fs::canonicalize(&pwd_ws).unwrap_or(pwd_ws);
+        if canon_pwd_ws != canon_ws
+          && !canon_manifest.starts_with(&canon_pwd_ws)
+          && env::var_os("OUT_DIR").is_some_and(|out| {
+            let out_path = Path::new(&out);
+            let canon_out =
+              std::fs::canonicalize(out_path).unwrap_or_else(|_| out_path.to_path_buf());
+            canon_out.starts_with(&canon_pwd_ws)
+          })
+        {
+          return manifest_dir;
+        }
+      }
+      return ws_root;
+    }
+  }
+
+  manifest_dir
 }
 
-/// Long options in rustc's `getopts` table (besides `--codegen`) that consume the next argument
-/// when written without `=`.
-fn long_option_takes_value(name: &str) -> bool {
+fn locate_workspace_root(dir: &Path) -> Option<PathBuf> {
+  let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
+  let out = std::process::Command::new(cargo)
+    .current_dir(dir)
+    .args(["locate-project", "--workspace", "--message-format=plain"])
+    .output()
+    .ok()?;
+  if !out.status.success() {
+    return None;
+  }
+  let text = std::str::from_utf8(&out.stdout)
+    .ok()?
+    .trim_end_matches(['\r', '\n']);
+  if text.is_empty() {
+    return None;
+  }
+  Path::new(text).parent().map(Path::to_path_buf)
+}
+
+/// Options in rustc's `getopts` table (long names and one-character short names besides
+/// `C`/`codegen`) that consume the next argument when written as `--<name>` without `=`.
+fn double_dash_option_takes_value(name: &str) -> bool {
   matches!(
     name,
-    "allow"
+    "A"
+      | "D"
+      | "F"
+      | "L"
+      | "W"
+      | "Z"
+      | "j"
+      | "l"
+      | "o"
+      | "allow"
       | "cap-lints"
       | "cfg"
       | "check-cfg"
@@ -346,6 +499,10 @@ fn long_option_takes_value(name: &str) -> bool {
       | "extern"
       | "forbid"
       | "force-warn"
+      | "jobs"
+      | "jobs-backend"
+      | "jobs-frontend"
+      | "jobs-linker"
       | "json"
       | "out-dir"
       | "print"
@@ -357,71 +514,67 @@ fn long_option_takes_value(name: &str) -> bool {
   )
 }
 
-/// POSIX shell word splitting matching the `shlex` rules rustc uses for `@shell:<path>`.
+/// POSIX shell word splitting matching the `shlex` crate rules rustc uses for `@shell:<path>`.
 fn shlex_split(input: &str) -> Option<Vec<String>> {
   let mut words = Vec::new();
-  let mut current = String::new();
-  let mut in_word = false;
   let mut chars = input.chars();
 
-  while let Some(ch) = chars.next() {
-    match ch {
-      ' ' | '\t' | '\r' | '\n' => {
-        if in_word {
-          words.push(std::mem::take(&mut current));
-          in_word = false;
+  while let Some(mut ch) = chars.next() {
+    // `shlex` treats only `' '`, `'\t'`, and `'\n'` as whitespace (`'\r'` is an ordinary word byte).
+    loop {
+      match ch {
+        ' ' | '\t' | '\n' => {}
+        '#' => {
+          let _ = chars.find(|&next| next == '\n');
         }
+        _ => break,
       }
-      '#' if !in_word => {
-        let _ = chars.find(|&next| next == '\n');
-      }
-      '\'' => {
-        in_word = true;
-        loop {
-          match chars.next() {
-            Some('\'') => break,
-            Some(c) => current.push(c),
-            None => return None,
-          }
-        }
-      }
-      '"' => {
-        in_word = true;
-        loop {
-          match chars.next() {
-            Some('"') => break,
-            Some('\\') => match chars.next() {
-              Some('\n') => {}
-              Some(escaped @ ('"' | '\\' | '$' | '`')) => current.push(escaped),
-              Some(other) => {
-                current.push('\\');
-                current.push(other);
-              }
-              None => return None,
-            },
-            Some(c) => current.push(c),
-            None => return None,
-          }
-        }
-      }
-      '\\' => match chars.next() {
-        Some('\n') => {}
-        Some(c) => {
-          in_word = true;
-          current.push(c);
-        }
-        None => return None,
-      },
-      c => {
-        in_word = true;
-        current.push(c);
+      match chars.next() {
+        Some(next) => ch = next,
+        None => return Some(words),
       }
     }
+
+    let mut word = String::new();
+    loop {
+      match ch {
+        '"' => loop {
+          match chars.next()? {
+            '"' => break,
+            '\\' => match chars.next()? {
+              '\n' => {}
+              escaped @ ('$' | '`' | '"' | '\\') => word.push(escaped),
+              other => {
+                word.push('\\');
+                word.push(other);
+              }
+            },
+            c => word.push(c),
+          }
+        },
+        '\'' => loop {
+          match chars.next()? {
+            '\'' => break,
+            c => word.push(c),
+          }
+        },
+        '\\' => {
+          let escaped = chars.next()?;
+          if escaped != '\n' {
+            word.push(escaped);
+          }
+        }
+        ' ' | '\t' | '\n' => break,
+        c => word.push(c),
+      }
+      let Some(next) = chars.next() else {
+        break;
+      };
+      ch = next;
+    }
+    words.push(word);
   }
 
-  if in_word {
-    words.push(current);
-  }
   Some(words)
 }
 
@@ -429,7 +582,10 @@ fn shlex_split(input: &str) -> Option<Vec<String>> {
 mod tests {
   use std::fs;
 
-  use super::{FlagScan, decode_rustflags, scan_unoptimized_flags};
+  use super::{
+    FlagScan, decode_rustflags, rustc_working_dir, scan_unoptimized_flags,
+    scan_unoptimized_flags_in,
+  };
 
   #[test]
   fn empty_flag_set_preserves_profile_level() {
@@ -459,8 +615,8 @@ mod tests {
       vec!["-C", "opt-level=2"]
     );
     assert_eq!(
-      decode_rustflags(None, Some("  -gO   -C opt_level=0\t")),
-      vec!["-gO", "-C", "opt_level=0"]
+      decode_rustflags(None, Some("  -gO   -C opt_level=0\t -Cmetadata=a\tb ")),
+      vec!["-gO", "-C", "opt_level=0", "-Cmetadata=a\tb"]
     );
   }
 
@@ -486,7 +642,7 @@ mod tests {
     assert!(!scan_unoptimized_flags(true, ["-Copt_level=3"]).unoptimized);
     assert!(scan_unoptimized_flags(false, ["-Copt_level=0"]).unoptimized);
 
-    // `--codegen` long spellings, hyphen and underscore
+    // `--codegen` and `getopts` `--C` double-dash short-option spellings, hyphen and underscore
     assert!(!scan_unoptimized_flags(true, ["--codegen", "opt-level=2"]).unoptimized);
     assert!(scan_unoptimized_flags(false, ["--codegen", "opt-level=0"]).unoptimized);
     assert!(!scan_unoptimized_flags(true, ["--codegen=opt-level=s"]).unoptimized);
@@ -495,32 +651,65 @@ mod tests {
     assert!(scan_unoptimized_flags(false, ["--codegen", "opt_level=0"]).unoptimized);
     assert!(!scan_unoptimized_flags(true, ["--codegen=opt_level=1"]).unoptimized);
     assert!(scan_unoptimized_flags(false, ["--codegen=opt_level=0"]).unoptimized);
+    assert!(!scan_unoptimized_flags(true, ["--C", "opt-level=2"]).unoptimized);
+    assert!(scan_unoptimized_flags(false, ["--C=opt-level=0"]).unoptimized);
+    assert!(!scan_unoptimized_flags(true, ["--C", "opt_level=2"]).unoptimized);
+    assert!(scan_unoptimized_flags(false, ["--C=opt_level=0"]).unoptimized);
 
-    // `-O` standalone and in combined short-flag clusters, plus `-C` inside a cluster
+    // `-O`, `--O`, and combined short-flag clusters, plus `-C` inside a cluster
     assert!(!scan_unoptimized_flags(true, ["-O"]).unoptimized);
+    assert!(!scan_unoptimized_flags(true, ["--O"]).unoptimized);
     assert!(!scan_unoptimized_flags(true, ["-gO"]).unoptimized);
     assert!(!scan_unoptimized_flags(true, ["-Og"]).unoptimized);
     assert!(!scan_unoptimized_flags(true, ["-gvO"]).unoptimized);
     assert!(!scan_unoptimized_flags(true, ["-gC", "opt_level=2"]).unoptimized);
     assert!(scan_unoptimized_flags(false, ["-gCopt_level=0"]).unoptimized);
 
-    // Short and long options taking values must not misread `O` or `-O` as `-O`.
+    // Short and long options taking values (including `--L` double-dash short forms) must not
+    // misread `O` or `-O` as `-O`.
     assert!(scan_unoptimized_flags(true, ["-oO", "-DO", "-LO", "-ZO", "-lO"]).unoptimized);
-    assert!(scan_unoptimized_flags(true, ["-o", "-O", "--out-dir", "-O"]).unoptimized);
+    assert!(
+      scan_unoptimized_flags(
+        true,
+        [
+          "-o",
+          "-O",
+          "--out-dir",
+          "-O",
+          "--L",
+          "-O",
+          "--jobs-frontend",
+          "-O"
+        ]
+      )
+      .unoptimized
+    );
+    assert!(!scan_unoptimized_flags(true, ["--L=-O", "--O"]).unoptimized);
     assert!(scan_unoptimized_flags(true, ["--", "-O"]).unoptimized);
   }
 
   #[test]
-  fn last_flag_wins_in_argument_order() {
+  fn override_order_matches_rustc_precedence() {
+    // Hyphenated `opt-level` and `-O` / `--O`: last in argument order wins.
     assert!(scan_unoptimized_flags(true, ["-O", "-C", "opt-level=0"]).unoptimized);
+    assert!(scan_unoptimized_flags(true, ["-O", "--C=opt-level=0"]).unoptimized);
     assert!(!scan_unoptimized_flags(true, ["-C", "opt-level=0", "-gO"]).unoptimized);
-    assert!(scan_unoptimized_flags(false, ["-gO", "-Copt_level=0"]).unoptimized);
+    assert!(!scan_unoptimized_flags(true, ["-C", "opt-level=0", "--O"]).unoptimized);
+    assert!(scan_unoptimized_flags(true, ["-OCopt-level=0"]).unoptimized);
+
+    // Without `-O`, hyphenated and underscore codegen options override each other in order.
     assert!(!scan_unoptimized_flags(true, ["-Copt-level=0", "-C", "opt_level=2"]).unoptimized);
+    assert!(scan_unoptimized_flags(false, ["-C", "opt-level=2", "-Copt_level=0"]).unoptimized);
     assert!(
       scan_unoptimized_flags(false, ["-C", "opt_level=2", "--codegen=opt-level=0"]).unoptimized
     );
-    assert!(scan_unoptimized_flags(true, ["-OCopt-level=0"]).unoptimized);
-    assert!(scan_unoptimized_flags(true, ["-OCopt_level=0"]).unoptimized);
+
+    // Against `-O`, rustc compares `-O`'s position only against hyphenated `opt-level=`.
+    assert!(!scan_unoptimized_flags(true, ["-O", "-Copt_level=0"]).unoptimized);
+    assert!(!scan_unoptimized_flags(true, ["-gO", "-Copt_level=0"]).unoptimized);
+    assert!(!scan_unoptimized_flags(true, ["-OCopt_level=0"]).unoptimized);
+    assert!(!scan_unoptimized_flags(true, ["-Copt-level=0", "-O", "-Copt_level=0"]).unoptimized);
+    assert!(scan_unoptimized_flags(true, ["-O", "-Copt-level=2", "-Copt_level=0"]).unoptimized);
   }
 
   #[test]
@@ -547,27 +736,71 @@ mod tests {
         response_files: vec![String::from(missing_str)],
       }
     );
+
+    // Bare `@` is ignored without watching the base directory.
+    assert_eq!(
+      scan_unoptimized_flags(true, ["@"]),
+      FlagScan {
+        unoptimized: true,
+        response_files: Vec::new(),
+      }
+    );
   }
 
   #[test]
-  fn response_files_scan_in_place_and_emit_rerun_paths() {
+  fn response_files_resolve_workspace_relative_and_shell_rules() {
+    // Verify `rustc_working_dir` locates an existing manifest root containing `CARGO_MANIFEST_DIR`.
+    let ws_dir = rustc_working_dir();
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    assert!(ws_dir.join("Cargo.toml").is_file());
+    if manifest_dir
+      .parent()
+      .is_some_and(|parent| parent.join("Cargo.toml").is_file())
+    {
+      assert_ne!(ws_dir, manifest_dir);
+    }
+
     let dir = tempfile::tempdir().expect("tempdir");
+    let ws_root = dir.path().join("ws");
+    let crate_dir = ws_root.join("member");
+    fs::create_dir_all(&crate_dir).expect("create workspace dirs");
+
+    // Relative `@flags.rsp` lives at `ws_root/flags.rsp`, not `crate_dir/flags.rsp`.
+    let root_rsp = ws_root.join("flags.rsp");
+    fs::write(&root_rsp, "-Copt-level=0\n").expect("write root flags.rsp");
+    let root_rsp_str = root_rsp.to_str().expect("utf-8 path");
+
+    let rel_scan = scan_unoptimized_flags_in(false, || ws_root.clone(), ["@flags.rsp"]);
+    assert_eq!(
+      rel_scan,
+      FlagScan {
+        unoptimized: true,
+        response_files: vec![String::from(root_rsp_str)],
+      }
+    );
+
     let first = dir.path().join("first.rsp");
     let second = dir.path().join("second.rsp");
     let shell = dir.path().join("shell.rsp");
+    let shell_cr = dir.path().join("shell_cr.rsp");
 
     fs::write(&first, "-gO\n-C\nopt_level=2\n").expect("write first.rsp");
-    fs::write(&second, "-Copt_level=0\n").expect("write second.rsp");
+    fs::write(&second, "-Copt-level=0\n").expect("write second.rsp");
     fs::write(&shell, "# comment\n-C \"opt-level=3\" '-gO'\n").expect("write shell.rsp");
+    // Literal `\r` is not whitespace in `shlex`, so `-Cmetadata=part\r-O` is one metadata flag
+    // rather than a separate `-O`, and `\\\n` at word start yields an empty word consumed by `-o`.
+    fs::write(&shell_cr, "-Cmetadata=part\r-O\n-o \\\n -Copt-level=2\n")
+      .expect("write shell_cr.rsp");
 
     let first_str = first.to_str().expect("utf-8 path");
     let second_str = second.to_str().expect("utf-8 path");
     let shell_str = shell.to_str().expect("utf-8 path");
+    let shell_cr_str = shell_cr.to_str().expect("utf-8 path");
     let at_first = format!("@{first_str}");
     let at_second = format!("@{second_str}");
     let at_shell = format!("@shell:{shell_str}");
+    let at_shell_cr = format!("@shell:{shell_cr_str}");
 
-    // `first.rsp` turns optimisation on; `second.rsp` overrides it back to 0.
     let scan = scan_unoptimized_flags(true, [at_first.as_str(), at_second.as_str()]);
     assert_eq!(
       scan,
@@ -577,7 +810,6 @@ mod tests {
       }
     );
 
-    // Trailing `-gO` after `second.rsp` overrides back to optimised.
     let overridden = scan_unoptimized_flags(true, [at_second.as_str(), "-gO"]);
     assert_eq!(
       overridden,
@@ -587,13 +819,21 @@ mod tests {
       }
     );
 
-    // `-C` split across a response-file boundary (`-C` then `@opt.rsp`) and a path with spaces
-    // both work in place, and `@shell:<path>` under `-Z shell-argfiles` watches `<path>` and
-    // splits shell words.
+    let cr_only = tempfile::NamedTempFile::new_in(dir.path()).expect("cr_only");
+    fs::write(cr_only.path(), "-Cmetadata=part\r-O\n").expect("write cr_only");
+    let cr_only_str = cr_only.path().to_str().expect("utf-8 path");
+    let at_cr_only = format!("@shell:{cr_only_str}");
+    assert!(
+      scan_unoptimized_flags(true, ["-Z", "shell-argfiles", at_cr_only.as_str()]).unoptimized
+    );
+    assert!(
+      !scan_unoptimized_flags(true, ["-Z", "shell-argfiles", at_shell_cr.as_str()]).unoptimized
+    );
+
     let subdir = dir.path().join("dir with spaces");
     fs::create_dir(&subdir).expect("create subdir");
     let split_value = subdir.join("value.rsp");
-    fs::write(&split_value, "opt_level=0\n").expect("write value.rsp");
+    fs::write(&split_value, "opt-level=0\n").expect("write value.rsp");
     let split_str = split_value.to_str().expect("utf-8 path");
     let at_split = format!("@{split_str}");
 
