@@ -9,6 +9,8 @@
 
 use core::marker::PhantomData;
 
+#[cfg(tokora_unoptimized)]
+use crate::input::{ResourceTripBaseline, ScannerTripBaseline};
 use crate::{
   Emitter, InputRef, Lexer, ParseAttempt, ParseContext, Token as _, TryParseInput,
   error::{NonAssociativeChain, PrattStackFull, UnexpectedEoLhs, UnexpectedEoRhs, UnexpectedEot},
@@ -45,6 +47,24 @@ mod tests;
 /// the native stack once for each four pending operators, so the depth of that recursion is at most
 /// a quarter of the bound. A grammar that re-enters an expression, through its operand parser or
 /// its handler, bounds that recursion itself.
+///
+/// # Optimisation level
+///
+/// When `tokora` is compiled at `opt-level` 0, [`Flat::parse_into`] splits its head reads into
+/// helper calls and [`InputRef::try_expect_map_or_stop`](crate::InputRef::try_expect_map_or_stop)
+/// is not forced inline, keeping token slots out of the loop frame across recursive operand calls.
+/// Because that switch reflects `tokora`'s own optimisation level while [`Flat`] is generic and
+/// monomorphized in the crate that instantiates it, a mixed configuration gets the other layout:
+///
+/// - a debug application with `tokora` alone optimised keeps the inline loop and large debug frame;
+/// - an optimised application with `tokora` at `opt-level` 0 gets the split loop.
+///
+/// Build `tokora` and the crate that instantiates its parsers at the same optimisation level, and
+/// avoid a per-package `opt-level` override on `tokora` alone. When flags reach `rustc` through a
+/// route Cargo withholds from build scripts (such as nightly Cargo's `profile-rustflags`), set
+/// `TOKORA_OPT_LEVEL` (`0`, `1`, `2`, `3`, `s`, or `z`) to `tokora`'s effective level, or set
+/// `opt-level` directly in the Cargo profile; likewise prefer absolute `@/path/to/file` paths (or
+/// `TOKORA_OPT_LEVEL`) when passing `@response-file` arguments in `RUSTFLAGS`.
 #[inline]
 pub fn flat<'inp, Expr, Power, Operand, L, O, Ctx, Lang>(
   table: PrattTable<Expr, Power>,
@@ -310,6 +330,136 @@ impl<Expr: ?Sized, Power, Operand, L, O, Ctx, Lang: ?Sized, Cst>
   }
 }
 
+/// The read at a term, where the operand parser declined: a trivia token is committed, and a
+/// prefix operator of the table is committed and told, and after either the operand parser is
+/// asked again. Anything else is no term, and its error is returned.
+///
+/// One text for both builds of the flat loop. An optimised build's `parse_loop` writes it out where
+/// it stands, and an unoptimised one's calls `term_head`, whose body it is; see `parse_loop`.
+macro_rules! term_head {
+  ($run:ident, $input:ident, $handler:ident, $scans:ident, $trips:ident) => {
+    if $input.tripped_during_attempt($trips) {
+      return Err(terminal_stop($input));
+    }
+    let head = $input.try_expect_map_or_stop(|tok| {
+      if tok.is_trivia() {
+        return Some(TermHead::Trivia);
+      }
+      match tok.try_pratt_lhs() {
+        Some(PrattLHS::Prefix(prefix)) => Some(TermHead::Prefix(prefix.into_precedence())),
+        Some(PrattLHS::Operand(())) | None => None,
+      }
+    })?;
+    match head {
+      // Committed: the operand parser is asked again.
+      Some((TermHead::Trivia, _)) => {}
+      Some((TermHead::Prefix(power), operator)) => {
+        if let Err(bound) = $run.prefix(&power) {
+          return Err(stack_full($input, bound));
+        }
+        $handler.on_prefix($input, Precedenced::new(operator, power))?;
+      }
+      // No term. A trip since the expression began answers for it, since the operand parser
+      // may have declined only because the input was cut short. Otherwise the mode knows
+      // whether an infix operator waits for it.
+      None => {
+        if $input.scanner_tripped_during_attempt($scans) {
+          return Err(terminal_stop($input));
+        }
+        let at = $input.span().end();
+        return Err(if $run.missing() {
+          UnexpectedEoRhs::<L::Offset, Lang>::eorhs_of(at).into()
+        } else {
+          UnexpectedEoLhs::<L::Offset, Lang>::eolhs_of(at).into()
+        });
+      }
+    }
+  };
+}
+
+/// The reads after an operand. A trivia token is committed, and a postfix operator the mode takes
+/// is committed and told, and after either the head is read again. An infix operator the mode
+/// takes is committed and told, and then `$after_infix` runs: a term follows it. Any other head
+/// ends the expression, staged for the next reader, and so does the end of input; an ending the
+/// mode accepts returns `$ended`, and the others their errors.
+///
+/// One text for both builds of the flat loop, as `term_head!` is: an optimised build's `parse_loop`
+/// writes it out where it stands, and an unoptimised one's calls `after_operand`.
+macro_rules! operator_heads {
+  ($run:ident, $input:ident, $handler:ident, $scans:ident, $after_infix:expr, $ended:expr) => {
+    loop {
+      let mut ending = Ending::Here;
+      let head = $input.try_expect_map_or_stop(|tok| {
+        if tok.is_trivia() {
+          return Some(OperatorHead::Trivia);
+        }
+        let rhs = tok.try_pratt_rhs()?;
+        if matches!(rhs, PrattRHS::End) {
+          return None;
+        }
+        match ($run.admit(&rhs), rhs) {
+          (PrattOffer::Take, PrattRHS::Infix(infix)) => {
+            let (associativity, power) = infix.into_components();
+            Some(OperatorHead::Infix(associativity, power))
+          }
+          (PrattOffer::Take, PrattRHS::Postfix(postfix)) => {
+            Some(OperatorHead::Postfix(postfix.into_precedence()))
+          }
+          (PrattOffer::Take, PrattRHS::Adjacent(_)) => {
+            ending = Ending::Adjacent;
+            None
+          }
+          (PrattOffer::Chain, _) => {
+            ending = Ending::Chain;
+            None
+          }
+          (PrattOffer::Decline, _) | (_, PrattRHS::End) => None,
+          (PrattOffer::Reduce, _) => {
+            unreachable!("a mode of the flat driver admitted an operator with `Reduce`")
+          }
+        }
+      })?;
+      match head {
+        // Committed: the head is read again.
+        Some((OperatorHead::Trivia, _)) => {}
+        Some((OperatorHead::Infix(associativity, power), operator)) => {
+          if let Err(bound) = $run.infix(&associativity, &power) {
+            return Err(stack_full($input, bound));
+          }
+          let operator = match associativity {
+            PrattInfix::Left(()) => PrattInfix::Left(operator),
+            PrattInfix::Right(()) => PrattInfix::Right(operator),
+            PrattInfix::Neither(()) => PrattInfix::Neither(operator),
+          };
+          $handler.on_infix($input, Precedenced::new(operator, power))?;
+          $after_infix;
+        }
+        Some((OperatorHead::Postfix(power), operator)) => {
+          $run.postfix(&power);
+          $handler.on_postfix($input, Precedenced::new(operator, power))?;
+        }
+        // The token is staged, or there is none. A trip since the expression began answers for
+        // every ending: a handler or an operand parser that read on may have left the head it
+        // stopped behind.
+        None => {
+          if $input.scanner_tripped_during_attempt($scans) {
+            return Err(terminal_stop($input));
+          }
+          return match ending {
+            Ending::Here => $ended,
+            Ending::Chain => {
+              Err(NonAssociativeChain::<L::Offset, Lang>::of($input.span().end()).into())
+            }
+            Ending::Adjacent => {
+              Err(UnexpectedEoRhs::<L::Offset, Lang>::eorhs_of($input.span().end()).into())
+            }
+          };
+        }
+      }
+    }
+  };
+}
+
 impl<Expr: ?Sized, Power, Operand, L, O, Ctx, Lang: ?Sized, Cst, Mode>
   Flat<Expr, Power, Operand, L, O, Ctx, Lang, Cst, Mode>
 {
@@ -408,6 +558,13 @@ impl<Expr: ?Sized, Power, Operand, L, O, Ctx, Lang: ?Sized, Cst, Mode>
 
   /// The loop. Its place is its program counter: the outer loop is a term, and the inner one an
   /// operator, so it asks the mode for no phase.
+  ///
+  /// Its frame is live while the operand parser runs, and an operand parser that re-enters an
+  /// expression runs the next level's whole parse inside it. Where the build optimises, slots
+  /// share storage, and the loop reads its heads where it stands, as `term_head!` and
+  /// `operator_heads!` write them. Where it does not, `cfg(tokora_unoptimized)` (see `build.rs`),
+  /// the other `parse_loop` reads them through two functions of their own instead.
+  #[cfg(not(tokora_unoptimized))]
   #[inline(always)]
   fn parse_loop<'inp, H, Cmpl, R>(
     operand: &mut Operand,
@@ -456,117 +613,119 @@ impl<Expr: ?Sized, Power, Operand, L, O, Ctx, Lang: ?Sized, Cst, Mode>
         run.operand();
         handler.on_operand(input, value)?;
       } else {
-        if input.tripped_during_attempt(trips) {
-          return Err(terminal_stop(input));
-        }
-        let head = input.try_expect_map_or_stop(|tok| {
-          if tok.is_trivia() {
-            return Some(TermHead::Trivia);
-          }
-          match tok.try_pratt_lhs() {
-            Some(PrattLHS::Prefix(prefix)) => Some(TermHead::Prefix(prefix.into_precedence())),
-            Some(PrattLHS::Operand(())) | None => None,
-          }
-        })?;
-        match head {
-          // Committed: the operand parser is asked again.
-          Some((TermHead::Trivia, _)) => {}
-          Some((TermHead::Prefix(power), operator)) => {
-            if let Err(bound) = run.prefix(&power) {
-              return Err(stack_full(input, bound));
-            }
-            handler.on_prefix(input, Precedenced::new(operator, power))?;
-          }
-          // No term. A trip since the expression began answers for it, since the operand parser
-          // may have declined only because the input was cut short. Otherwise the mode knows
-          // whether an infix operator waits for it.
-          None => {
-            if input.scanner_tripped_during_attempt(scans) {
-              return Err(terminal_stop(input));
-            }
-            let at = input.span().end();
-            return Err(if run.missing() {
-              UnexpectedEoRhs::<L::Offset, Lang>::eorhs_of(at).into()
-            } else {
-              UnexpectedEoLhs::<L::Offset, Lang>::eolhs_of(at).into()
-            });
-          }
-        }
+        term_head! { run, input, handler, scans, trips }
         continue;
       }
 
       // An operator, or the ending.
-      loop {
-        let mut ending = Ending::Here;
-        let head = input.try_expect_map_or_stop(|tok| {
-          if tok.is_trivia() {
-            return Some(OperatorHead::Trivia);
-          }
-          let rhs = tok.try_pratt_rhs()?;
-          if matches!(rhs, PrattRHS::End) {
-            return None;
-          }
-          match (run.admit(&rhs), rhs) {
-            (PrattOffer::Take, PrattRHS::Infix(infix)) => {
-              let (associativity, power) = infix.into_components();
-              Some(OperatorHead::Infix(associativity, power))
-            }
-            (PrattOffer::Take, PrattRHS::Postfix(postfix)) => {
-              Some(OperatorHead::Postfix(postfix.into_precedence()))
-            }
-            (PrattOffer::Take, PrattRHS::Adjacent(_)) => {
-              ending = Ending::Adjacent;
-              None
-            }
-            (PrattOffer::Chain, _) => {
-              ending = Ending::Chain;
-              None
-            }
-            (PrattOffer::Decline, _) | (_, PrattRHS::End) => None,
-            (PrattOffer::Reduce, _) => {
-              unreachable!("a mode of the flat driver admitted an operator with `Reduce`")
-            }
-          }
-        })?;
-        match head {
-          // Committed: the head is read again.
-          Some((OperatorHead::Trivia, _)) => {}
-          Some((OperatorHead::Infix(associativity, power), operator)) => {
-            if let Err(bound) = run.infix(&associativity, &power) {
-              return Err(stack_full(input, bound));
-            }
-            let operator = match associativity {
-              PrattInfix::Left(()) => PrattInfix::Left(operator),
-              PrattInfix::Right(()) => PrattInfix::Right(operator),
-              PrattInfix::Neither(()) => PrattInfix::Neither(operator),
-            };
-            handler.on_infix(input, Precedenced::new(operator, power))?;
-            break;
-          }
-          Some((OperatorHead::Postfix(power), operator)) => {
-            run.postfix(&power);
-            handler.on_postfix(input, Precedenced::new(operator, power))?;
-          }
-          // The token is staged, or there is none. A trip since the expression began answers for
-          // every ending: a handler or an operand parser that read on may have left the head it
-          // stopped behind.
-          None => {
-            if input.scanner_tripped_during_attempt(scans) {
-              return Err(terminal_stop(input));
-            }
-            return match ending {
-              Ending::Here => Ok(()),
-              Ending::Chain => {
-                Err(NonAssociativeChain::<L::Offset, Lang>::of(input.span().end()).into())
-              }
-              Ending::Adjacent => {
-                Err(UnexpectedEoRhs::<L::Offset, Lang>::eorhs_of(input.span().end()).into())
-              }
-            };
-          }
+      operator_heads!(run, input, handler, scans, break, Ok(()))
+    }
+  }
+
+  /// The loop where the build does not optimise: the steps of the other `parse_loop`, with the
+  /// reads between two operand attempts in `term_head` and `after_operand`, which return before
+  /// the operand parser is asked again. At opt-level 0 no two slots share storage, so what the
+  /// reads return, their `?` and the operators told to the handler would otherwise be slots of
+  /// this frame, which every level of a nested expression keeps live across the operand parser.
+  #[cfg(tokora_unoptimized)]
+  #[inline(always)]
+  fn parse_loop<'inp, H, Cmpl, R>(
+    operand: &mut Operand,
+    run: &mut R,
+    input: &mut InputRef<'inp, '_, L, Ctx, Lang, Cmpl>,
+    handler: &mut H,
+  ) -> Result<(), <Ctx::Emitter as Emitter<'inp, L, Lang>>::Error>
+  where
+    L: Lexer<'inp>,
+    L::Token: PrattToken<'inp, Expr, Power>,
+    Power: PrattPower,
+    Operand: TryParseInput<'inp, L, O, Ctx, Lang, Cmpl>,
+    H: PrattHandler<'inp, Power, L, O, Ctx, Lang, Cmpl>,
+    R: RunSteps<Power>,
+    Ctx: ParseContext<'inp, L, Lang>,
+    Cmpl: SurfaceIncomplete<'inp, L, Ctx, Lang>,
+    <Ctx::Emitter as Emitter<'inp, L, Lang>>::Error: From<UnexpectedEot<L::Offset, Lang>>
+      + From<UnexpectedEoLhs<L::Offset, Lang>>
+      + From<UnexpectedEoRhs<L::Offset, Lang>>
+      + From<NonAssociativeChain<L::Offset, Lang>>
+      + From<PrattStackFull<L::Offset, Lang>>,
+  {
+    // The two baselines, taken where the other `parse_loop` takes them, for the reasons it gives.
+    let scans = input.scanner_trip_snapshot();
+    loop {
+      let trips = input.trip_snapshot();
+      if let ParseAttempt::Accept(value) = operand.try_parse_input(input)? {
+        if let AfterOperand::Ended = Self::after_operand(run, input, handler, scans, value)? {
+          return Ok(());
         }
+      } else {
+        Self::term_head(run, input, handler, scans, trips)?;
       }
     }
+  }
+
+  /// `term_head!` as a frame of its own: `Ok` asks the operand parser again.
+  #[cfg(tokora_unoptimized)]
+  #[inline]
+  fn term_head<'inp, 'closure, H, Cmpl, R>(
+    run: &mut R,
+    input: &mut InputRef<'inp, 'closure, L, Ctx, Lang, Cmpl>,
+    handler: &mut H,
+    scans: ScannerTripBaseline<'closure>,
+    trips: ResourceTripBaseline<'closure>,
+  ) -> Result<(), <Ctx::Emitter as Emitter<'inp, L, Lang>>::Error>
+  where
+    L: Lexer<'inp>,
+    L::Token: PrattToken<'inp, Expr, Power>,
+    Power: PrattPower,
+    H: PrattHandler<'inp, Power, L, O, Ctx, Lang, Cmpl>,
+    R: RunSteps<Power>,
+    Ctx: ParseContext<'inp, L, Lang>,
+    Cmpl: SurfaceIncomplete<'inp, L, Ctx, Lang>,
+    <Ctx::Emitter as Emitter<'inp, L, Lang>>::Error: From<UnexpectedEot<L::Offset, Lang>>
+      + From<UnexpectedEoLhs<L::Offset, Lang>>
+      + From<UnexpectedEoRhs<L::Offset, Lang>>
+      + From<NonAssociativeChain<L::Offset, Lang>>
+      + From<PrattStackFull<L::Offset, Lang>>,
+  {
+    term_head! { run, input, handler, scans, trips }
+    Ok(())
+  }
+
+  /// The operand told to the handler, then `operator_heads!`, as a frame of its own.
+  #[cfg(tokora_unoptimized)]
+  #[inline]
+  fn after_operand<'inp, 'closure, H, Cmpl, R>(
+    run: &mut R,
+    input: &mut InputRef<'inp, 'closure, L, Ctx, Lang, Cmpl>,
+    handler: &mut H,
+    scans: ScannerTripBaseline<'closure>,
+    value: O,
+  ) -> Result<AfterOperand, <Ctx::Emitter as Emitter<'inp, L, Lang>>::Error>
+  where
+    L: Lexer<'inp>,
+    L::Token: PrattToken<'inp, Expr, Power>,
+    Power: PrattPower,
+    H: PrattHandler<'inp, Power, L, O, Ctx, Lang, Cmpl>,
+    R: RunSteps<Power>,
+    Ctx: ParseContext<'inp, L, Lang>,
+    Cmpl: SurfaceIncomplete<'inp, L, Ctx, Lang>,
+    <Ctx::Emitter as Emitter<'inp, L, Lang>>::Error: From<UnexpectedEot<L::Offset, Lang>>
+      + From<UnexpectedEoLhs<L::Offset, Lang>>
+      + From<UnexpectedEoRhs<L::Offset, Lang>>
+      + From<NonAssociativeChain<L::Offset, Lang>>
+      + From<PrattStackFull<L::Offset, Lang>>,
+  {
+    run.operand();
+    handler.on_operand(input, value)?;
+    operator_heads!(
+      run,
+      input,
+      handler,
+      scans,
+      return Ok(AfterOperand::Term),
+      Ok(AfterOperand::Ended)
+    )
   }
 }
 
@@ -597,6 +756,15 @@ enum Ending {
   Chain,
   /// The mode took a zero-token operator, which has no token to tell.
   Adjacent,
+}
+
+/// Where `after_operand` leaves the expression.
+#[cfg(tokora_unoptimized)]
+enum AfterOperand {
+  /// An infix operator was committed and told, and a term follows it.
+  Term,
+  /// The expression ended.
+  Ended,
 }
 
 /// A trip's terminal end of input, where the input stands: the answer the collection drivers give

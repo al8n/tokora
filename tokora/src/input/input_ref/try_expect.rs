@@ -722,7 +722,12 @@ where
   /// [`MaybeTerminal`](crate::error::MaybeTerminal#where-the-set-stops-being-closed). It is the
   /// primitive a map-shaped attempt (the token-pratt LHS/RHS classifier) should build on when a
   /// decline commits it to a different parse.
-  #[inline(always)]
+  // Every Pratt driver's loop reads its heads through here, so it is forced inline where the
+  // build optimises. At opt-level 0, where no two slots share storage, a forced inline would add
+  // every slot of this read's inline tree to the loop's frame; see `tokora_unoptimized` in
+  // `build.rs`.
+  #[cfg_attr(not(tokora_unoptimized), inline(always))]
+  #[cfg_attr(tokora_unoptimized, inline)]
   pub fn try_expect_map_or_stop<O, F>(
     &mut self,
     mut pred: F,
@@ -928,7 +933,9 @@ where
     }
   }
 
-  /// The cache-empty scan path of [`try_expect_map_or_stop`](Self::try_expect_map_or_stop), split out to mirror `try_expect_map`'s shape and forced inline alongside it into the token-pratt hot loop.
+  /// The cache-empty scan path of [`try_expect_map_or_stop`](Self::try_expect_map_or_stop), split
+  /// out to mirror `try_expect_map`'s shape and forced inline into it, so it goes wherever that
+  /// read goes: into the token-pratt hot loop where the build optimises.
   #[inline(always)]
   fn try_expect_map_or_stop_on_input<O, F>(
     &mut self,
