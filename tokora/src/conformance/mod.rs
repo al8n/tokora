@@ -2443,7 +2443,12 @@ type Bud<'inp, L> = Budgeted<'inp, L>;
 /// Wrapping [`Watched`] rather than raw `L` enforces by type that every `Input` session — partial
 /// prefix drains, complete drains, and integration schedules alike — checks every item and every
 /// post-exhaustion span against the actual buffer and resume offset before the input layer reads
-/// them. Every other observable delegates, `read_frontier` included.
+/// them. Every read the input layer makes is answered from [`Watched`]: `span` with the span it
+/// checked, `check` with the verdict its `lex` read, and `read_frontier` with
+/// [`Watched::frontier`], so the frontier the holdback acts on is held to check 7 when it is read.
+/// `state` answers with the copy described below, and `source` with the buffer the kit built the
+/// lexer over. `slice`, which the layer never calls, still reads the lexer, through
+/// [`Watched::slice`].
 ///
 /// # The instance ceiling is an optimisation, not the bound
 ///
@@ -2478,35 +2483,34 @@ type Bud<'inp, L> = Budgeted<'inp, L>;
 /// run may produce at most `budget` of them, so `budget + 1` attempts inside one scan cannot be
 /// reached by a lexer the item budget accepts.
 ///
-/// # Why the state is mirrored, and why the mirror is read-only until someone writes it
+/// # Why the state is a copy, and taken from the item
 ///
 /// `Self::State` has to be [`Tallied<L::State>`](Tallied) — that is the channel — and
 /// [`Lexer::state`] must hand out a `&Tallied<L::State>`, which cannot be synthesised from the
-/// inner lexer's `&L::State`. So this holds the composite: the inner lexer stays the authority and
-/// the mirror is refreshed from it after every call that can change it (`lex`, `bump`).
+/// inner lexer's `&L::State`. So this holds the composite, and its lexer state is a copy: the seed
+/// it was built with until the first item, and then the state [`Watched::lex`] read right after
+/// the item it produced last. That is the only window in which the input layer reads `state()` —
+/// after a token it caches, puts back or skips, and after a lexer error an emitter rejected — and
+/// nothing reads the lexer to refresh the copy: `bump` keeps the seed, and `None` keeps the last
+/// item's state, because the layer takes the state at the end of input by `into_state`, which
+/// comes from the lexer.
 ///
-/// The reverse direction — writing the mirror back into the inner lexer — happens **only if
-/// someone actually mutated through [`Lexer::state_mut`]**, tracked by `written`. That condition is
-/// not an optimisation: writing back unconditionally would call `L::state_mut` on every `lex`, and
-/// a lexer whose `State` is `()` is entitled to leave that method `unreachable!()` — an in-tree
-/// fixture does. A wrapper that only exists to count must not make a call the unwrapped kit never
-/// made.
-///
-/// Nothing in the kit or the input layer writes through a lexer's `state_mut` today —
-/// `InputRef::state_mut` re-keys the *input's* stored state and never reaches the lexer's — so the
-/// flag stays false and the two copies stay equal because only one of them is ever written.
+/// Nothing goes the other way. [`Lexer::state_mut`] is unreachable here: nothing in the kit or the
+/// input layer calls it on a lexer — `InputRef::state_mut` re-keys the *input's* stored state and
+/// never reaches the lexer's — and a lexer whose `State` is `()` is entitled to leave that method
+/// `unreachable!()`, as in-tree fixtures do, so a wrapper that only exists to count makes no call
+/// the input layer does not make.
 struct Budgeted<'inp, L>
 where
   L: Lexer<'inp>,
 {
   inner: Watched<'inp, L>,
-  /// The authoritative state: the tally handle, plus a mirror of the inner lexer's own state.
+  /// The tally handle, beside a copy of the lexer state: the seed until the first item, then the
+  /// state [`Watched::lex`] handed back with the item it produced last.
   state: Tallied<L::State>,
   /// Attempts *this instance* has made. The ceiling it fast-fails at is the tally's — see the
   /// type docs for why it may not be computed here. Not the bound.
   spent_here: usize,
-  /// Whether [`Lexer::state_mut`] handed out the mirror, so the inner lexer needs it written back.
-  written: bool,
 }
 
 impl<'inp, L> Budgeted<'inp, L>
@@ -2534,14 +2538,6 @@ where
     self.spent_here += 1;
   }
 
-  /// Carries a mutation made through [`Lexer::state_mut`] into the inner lexer, and **only** then:
-  /// see the type docs for why an unconditional write-back is not allowed.
-  fn write_back(&mut self) {
-    if core::mem::take(&mut self.written) {
-      *self.inner.state_mut() = self.state.inner.clone();
-    }
-  }
-
   /// Wraps `inner` around the state that carries the tally — which is also where the instance
   /// ceiling comes from, so nothing about this instance's own source enters it.
   fn wrap(inner: Watched<'inp, L>, state: Tallied<L::State>) -> Self {
@@ -2549,8 +2545,15 @@ where
       inner,
       state,
       spent_here: 0,
-      written: false,
     }
+  }
+
+  /// Reports what [`Watched`] found against the session this instance is lexing for.
+  fn report(&self, violation: Violation<'inp, L>) -> ! {
+    violation.report(
+      self.state.tally.idx(),
+      format_args!("{}", self.state.tally.session()),
+    )
   }
 }
 
@@ -2573,12 +2576,12 @@ where
   /// type exists to make impossible.
   fn new(src: &'inp Self::Source) -> Self {
     let units = src.slice(..).map(|s| s.len()).unwrap_or(0);
-    let inner = Subject::<L>::new(src, Positions::Checked).fresh();
+    let subject = Subject::<L>::new(src, Positions::Checked);
     let state = Tallied {
-      inner: inner.state().clone(),
+      inner: subject.initial_state(),
       tally: LexTally::new(usize::MAX, "unseeded", units, AttemptCeiling::Derived(0), 0),
     };
-    Self::wrap(inner, state)
+    Self::wrap(subject.fresh(), state)
   }
 
   fn with_state(src: &'inp Self::Source, state: Self::State) -> Self {
@@ -2587,7 +2590,7 @@ where
   }
 
   fn check(&self) -> Result<(), <Self::Token as Token<'inp>>::Error> {
-    self.inner.check()
+    self.inner.verdict().map_err(Clone::clone)
   }
 
   fn state(&self) -> &Self::State {
@@ -2595,32 +2598,20 @@ where
   }
 
   fn state_mut(&mut self) -> &mut Self::State {
-    self.written = true;
-    &mut self.state
+    unreachable!(
+      "tokora conformance: nothing in the kit or the input layer calls Lexer::state_mut on a lexer — InputRef::state_mut re-keys the input's own stored state — so Budgeted has no state to hand out"
+    )
   }
 
   fn into_state(self) -> Self::State {
-    let Self {
-      mut inner,
-      state,
-      written,
-      ..
-    } = self;
-    let Tallied {
-      inner: mirrored,
-      tally,
-    } = state;
-    if written {
-      *inner.state_mut() = mirrored;
-    }
     Tallied {
-      inner: inner.into_state(),
-      tally,
+      inner: self.inner.into_state(),
+      tally: self.state.tally,
     }
   }
 
   fn source(&self) -> &'inp Self::Source {
-    self.inner.source()
+    self.inner.buffer()
   }
 
   fn span(&self) -> Self::Span {
@@ -2633,27 +2624,25 @@ where
 
   fn lex(&mut self) -> Option<Result<Self::Token, <Self::Token as Token<'inp>>::Error>> {
     self.spend();
-    self.write_back();
-    let out = match self.inner.lex() {
-      Ok(Some(item)) => Some(item.item),
+    match self.inner.lex() {
+      Ok(Some(item)) => {
+        self.state.inner = item.state;
+        Some(item.item)
+      }
       Ok(None) => None,
-      Err(violation) => violation.report(
-        self.state.tally.idx(),
-        format_args!("{}", self.state.tally.session()),
-      ),
-    };
-    self.state.inner = self.inner.state().clone();
-    out
+      Err(violation) => self.report(violation),
+    }
   }
 
   fn read_frontier(&self) -> ReadFrontier<Self::Offset> {
-    self.inner.read_frontier()
+    self
+      .inner
+      .frontier()
+      .unwrap_or_else(|violation| self.report(violation))
   }
 
   fn bump(&mut self, n: &Self::Offset) {
-    self.write_back();
     self.inner.bump(n);
-    self.state.inner = self.inner.state().clone();
   }
 }
 
@@ -4236,11 +4225,13 @@ use watched::{Subject, Watched};
 /// `Input` sessions alike — drives it.
 ///
 /// A private module, so that the lexer inside a [`Watched`] is out of reach of every path that
-/// drives one: a path can only ask the wrapper, and the wrapper answers only with what it has
-/// checked. Every item `lex` produces is held to checks 3, 5 and 8 before anything reads it — the
-/// terminal probe, the refill holdback, an input session, a comparison, a bump — and the span the
-/// first `None` leaves is held to check 4, then compared with every later read and every later
-/// `None`'s through [`compare_span`].
+/// drives one: a path can only ask the wrapper, and the wrapper answers with what it has checked.
+/// Every item `lex` produces is held to checks 3, 5 and 8 before anything reads it — the refill
+/// holdback, an input session, a comparison, a bump — and after a lexer error `lex` reads
+/// `check()` where the input layer reads it, once, and keeps the verdict for every terminal probe
+/// to ask. The span the first `None` leaves is held to check 4, then compared with every later
+/// read and every later `None`'s through [`compare_span`]. The read frontier is read only through
+/// [`Watched::frontier`], which holds it to check 7 at the read.
 ///
 /// [`Subject`] is the only way to build one, and [`Budgeted`] wraps [`Watched`] directly, so no
 /// path outside this module can hold or call an unwatched lexer.
@@ -4330,6 +4321,8 @@ mod watched {
     produced: usize,
     /// The span it reported at its first `None`, checked, once there was one.
     eof: Option<L::Span>,
+    /// What `check()` answered when `lex` read it after the last lexer error, once there was one.
+    verdict: Option<Result<(), <L::Token as Token<'inp>>::Error>>,
     /// Whether the pre-lex resume `bump` has already run on this instance.
     bumped: bool,
   }
@@ -4348,6 +4341,7 @@ mod watched {
         last_span: None,
         produced: 0,
         eof: None,
+        verdict: None,
         bumped: false,
       }
     }
@@ -4375,7 +4369,9 @@ mod watched {
 
     /// Checks 3, 5 and 8 on the item `lex` just produced, in this order: nothing after the end,
     /// nothing at the end of the source, a nonempty span, a start not behind the item before, a
-    /// span past `c`, inside the source, and one the source slices to what `slice()` returns.
+    /// span past `c`, inside the source, and one the source slices to what `slice()` returns. Then
+    /// the reads the input layer makes after an item: `check()` after a lexer error, kept as the
+    /// verdict, and the state.
     fn check_item(
       &mut self,
       item: Result<L::Token, <L::Token as Token<'inp>>::Error>,
@@ -4435,6 +4431,11 @@ mod watched {
           source,
           slice,
         });
+      }
+      // `InputRef::classify` asks `check()` on the error arm and never after a token. Asked here,
+      // once, so every path's terminal probe answers from the read the layer makes, in its order.
+      if !token {
+        self.verdict = Some(self.inner.check());
       }
       let state = self.inner.state().clone();
       self.produced += 1;
@@ -4502,12 +4503,24 @@ mod watched {
       Ok(())
     }
 
-    /// Check 7 on the item `lex` produced last: three more reads of `read_frontier()` agree with
-    /// the first, and asking did not change the span (offsets or whole-span value). Only the
-    /// window after an item is specified, so this asks nothing before the first one.
-    pub(super) fn check_read_frontier(&self) -> Result<(), Violation<'inp, L>> {
-      let Some(before) = &self.last_span else {
-        return Ok(());
+    /// The read frontier after the item `lex` produced last, held to check 7 as it is read: four
+    /// reads of `read_frontier()` that agree, and then `span()` read again, which must answer what
+    /// `lex` checked (offsets and whole-span value), so asking did not move the lexer.
+    ///
+    /// Every read of the frontier in the kit is this one — the trait tier's, the refill holdback's
+    /// and, through [`Budgeted`], the input layer's own — so no path acts on a value that was not
+    /// checked when it was asked for.
+    ///
+    /// # Panics
+    ///
+    /// Outside the window after an item: before the first one, or once the lexer has returned
+    /// `None`. The contract leaves the value unspecified there and the input layer never reads it,
+    /// so a read there is the kit's defect, not the lexer's.
+    pub(super) fn frontier(&self) -> Result<ReadFrontier<L::Offset>, Violation<'inp, L>> {
+      let (Some(before), None) = (&self.last_span, &self.eof) else {
+        panic!(
+          "tokora conformance: the kit asked for a read frontier outside the window after an item, where the contract leaves it unspecified and the input layer never reads it; this is a defect in the kit, not in the lexer"
+        );
       };
       let index = self.produced.saturating_sub(1);
       let frontier = self.inner.read_frontier();
@@ -4535,7 +4548,7 @@ mod watched {
           },
           index,
         }),
-        None => Ok(()),
+        None => Ok(frontier),
       }
     }
 
@@ -4545,49 +4558,54 @@ mod watched {
       compare_span(first, again).differs()
     }
 
-    /// The source this lexer lexes.
-    pub(super) fn source(&self) -> &'inp L::Source {
-      self.inner.source()
+    /// The source the kit built this lexer over: the kit's own value, not the lexer's `source()`,
+    /// which the input layer never reads either.
+    pub(super) fn buffer(&self) -> &'inp L::Source {
+      self.buf
     }
 
-    /// The checked span of the end of input or of the item `lex` produced last, so callers
-    /// (including `InputRef` through [`Budgeted`]) read only the span this wrapper already
-    /// checked.
+    /// The span `lex` checked: the one the first `None` left, once there is one, and otherwise the
+    /// span of the item it produced last. Every caller, `InputRef` through [`Budgeted`] included,
+    /// reads only a span this wrapper already checked.
+    ///
+    /// # Panics
+    ///
+    /// Before the lexer has produced an item or returned `None`. There is no checked span to
+    /// answer with, and no kit path reads there: the one input-layer path that does is a met
+    /// token budget (#396), which no kit session sets.
     pub(super) fn span(&self) -> L::Span {
       if let Some(eof) = &self.eof {
         eof.clone()
       } else if let Some(last) = &self.last_span {
         last.clone()
       } else {
-        self.inner.span()
+        panic!(
+          "tokora conformance: the kit read a span before the lexer produced an item or returned None, where there is no checked span to answer with; this is a defect in the kit, not in the lexer"
+        )
       }
     }
 
-    /// The slice of the item `lex` produced last.
+    /// `Lexer::slice`, read from the lexer again. `lex` has already held the item's slice to the
+    /// source, and only [`Budgeted::slice`] asks here, which the input layer never calls.
     pub(super) fn slice(&self) -> <L::Source as Source<L::Offset>>::Slice<'inp> {
       self.inner.slice()
     }
 
-    /// The lexer's current state.
-    pub(super) fn state(&self) -> &L::State {
-      self.inner.state()
-    }
-
-    /// Mutable access to the lexer's current state, forwarded only when [`Budgeted::state_mut`]
-    /// was explicitly written through.
-    pub(super) fn state_mut(&mut self) -> &mut L::State {
-      self.inner.state_mut()
-    }
-
-    /// The read frontier after the item `lex` produced last, which the refill and partial
-    /// holdbacks read.
-    pub(super) fn read_frontier(&self) -> ReadFrontier<L::Offset> {
-      self.inner.read_frontier()
-    }
-
-    /// `Lexer::check`: the terminal probe after a lexer error.
-    pub(super) fn check(&self) -> Result<(), <L::Token as Token<'inp>>::Error> {
-      self.inner.check()
+    /// What `check()` answered when `lex` read it, after the last lexer error this lexer produced:
+    /// the terminal probe, read once and where the input layer reads it, for every path to ask.
+    ///
+    /// # Panics
+    ///
+    /// Before the lexer has produced a lexer error. The input layer asks only on the error arm,
+    /// and so does every path in the kit, so a question before one is the kit's defect.
+    pub(super) fn verdict(&self) -> Result<(), &<L::Token as Token<'inp>>::Error> {
+      match &self.verdict {
+        Some(Ok(())) => Ok(()),
+        Some(Err(error)) => Err(error),
+        None => panic!(
+          "tokora conformance: the kit asked for the check() verdict before the lexer produced a lexer error; the input layer asks only after one, so this is a defect in the kit, not in the lexer"
+        ),
+      }
     }
 
     /// The span the first `None` left, checked, once `lex` has returned one.
@@ -4625,7 +4643,7 @@ where
     // 7. The read frontier is a pure read of recorded fact: repeated calls agree, and asking does
     // not advance the lexer or probe new input. Only the after-an-item window is specified, which
     // is exactly where this asks — the same window `span()` and `slice()` answer in.
-    if let Err(violation) = lexer.check_read_frontier() {
+    if let Err(violation) = lexer.frontier() {
       violation.report(idx, format_args!(""));
     }
     out.push(item);
@@ -4738,7 +4756,7 @@ fn check_resume_at_exhaustion<'inp, L>(
     .lex()
     .unwrap_or_else(|violation| violation.report(idx, format_args!("")))
   {
-    if probe == ExhaustionProbe::Refill && item.item.is_err() && lexer.check().is_err() {
+    if probe == ExhaustionProbe::Refill && item.item.is_err() && lexer.verdict().is_err() {
       return;
     }
     n += 1;
@@ -5536,15 +5554,27 @@ where
     // TERMINAL FIRST — `InputRef::classify`'s ordering, on `classify`'s own arm. A failing
     // `Lexer::check` is a limit trip, the layer emits it and latches, and no refill follows. See
     // the header: withholding it instead re-lexes the tripping bytes on a buffer production never
-    // reaches. `is_err` gates the call the way the layer's two arms do — there is no `check` on
-    // the token path — and it is asked before the holdback, whether or not `is_final`, because a
-    // sealed buffer does not make a trip any less terminal.
-    if item.item.is_err() && lexer.check().is_err() {
+    // reaches. `is_err` gates the question the way the layer's two arms do — `lex` read `check()`
+    // after this lexer error and there is no `check` on the token path — and it is asked before
+    // the holdback, whether or not `is_final`, because a sealed buffer does not make a trip any
+    // less terminal.
+    if item.item.is_err() && lexer.verdict().is_err() {
       return (committed, carry, LegEnd::Terminal);
     }
-    if !is_final && withheld_at_frontier::<L>(&lexer, &item.span, len) {
-      // The driver never sees this item, so neither does the oracle comparison.
-      return (committed, carry, LegEnd::Refillable);
+    if !is_final {
+      // Read and checked together, and a violation is reported against this leg once the buffers
+      // it lexed are asked whether they are still the prefixes they were, as for `lex` above.
+      let frontier = match lexer.frontier() {
+        Ok(frontier) => frontier,
+        Err(violation) => {
+          revalidate_lexed_buffers::<L>(idx, src, buffers, schedule);
+          violation.report(idx, format_args!("refills {schedule:?}, leg {leg}"))
+        }
+      };
+      if withheld_at_frontier::<L>(frontier, &item.span, len) {
+        // The driver never sees this item, so neither does the oracle comparison.
+        return (committed, carry, LegEnd::Refillable);
+      }
     }
     carry = (item.state.clone(), item.end);
     committed.push(item);
@@ -5561,6 +5591,9 @@ where
 /// Whether a partial driver would **withhold** this item: its effective read frontier
 /// (`max(span.end, `[`read_frontier`](Lexer::read_frontier)`)`) reaches the non-final buffer end,
 /// so the decision consulted the end and later bytes could still change it.
+///
+/// `frontier` is the value [`Watched::frontier`] read and held to check 7 for this item, which
+/// [`refill_leg`] hands in, so the holdback never acts on a read that was not checked.
 ///
 /// # Why the kit models this instead of asking the layer
 ///
@@ -5582,12 +5615,12 @@ where
 /// means **no state crosses the buffer at all**, because the layer emits, latches and never
 /// refills. Withholding a terminal error and re-driving it on the grown buffer is a transition
 /// production does not have.
-fn withheld_at_frontier<'inp, L>(lexer: &Watched<'inp, L>, span: &L::Span, len: usize) -> bool
+fn withheld_at_frontier<'inp, L>(frontier: ReadFrontier<usize>, span: &L::Span, len: usize) -> bool
 where
   L: Lexer<'inp, Offset = usize>,
 {
   let end = *span.end_ref();
-  let reported = match lexer.read_frontier() {
+  let reported = match frontier {
     // No probe beyond the item's own span end — the terminator probe AT `span.end` included.
     ReadFrontier::SpanEnd => end,
     ReadFrontier::ReadTo(at) => at,
@@ -5893,7 +5926,7 @@ where
     let item = lexer.lex().unwrap_or_else(|violation| {
       violation.report(idx, format_args!("integration limit-trip probe"))
     })?;
-    if item.item.is_err() && lexer.check().is_err() {
+    if item.item.is_err() && lexer.verdict().is_err() {
       return Some(at);
     }
   }

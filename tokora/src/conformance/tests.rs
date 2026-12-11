@@ -9304,3 +9304,126 @@ fn run_from_catches_a_parser_selected_mode_whose_eof_span_retracts_behind_the_of
 fn run_from_refuses_an_offset_inside_a_utf8_character_as_kit_misuse() {
   Harness::<ParserSelectedModeLexer<'_, 0>>::new("éx").run_from(1, ParserMode::Interpolated);
 }
+
+// ── The read frontier is checked wherever it is read ───────────────────────────────────
+
+/// A per-character lexer whose `read_frontier()` answers `Unbounded` on its first read after an
+/// item and, over a buffer shorter than `FLICKER_BELOW` units, `SpanEnd` on every read after that.
+///
+/// The first read is the one a partial holdback acts on, and `Unbounded` withholds the item, which
+/// is always sound. So a holdback that reads the frontier once, unchecked, passes this lexer, and
+/// only a read held to check 7 where it is made sees that the answer is not a pure read.
+/// `FLICKER_BELOW == 0` never flickers: it is conforming, and the control for the two that do.
+struct FrontierReads<'a, const FLICKER_BELOW: usize> {
+  src: &'a str,
+  start: usize,
+  end: usize,
+  /// How often `read_frontier()` has been asked since `lex()` last ran.
+  reads: core::cell::Cell<u8>,
+  state: (),
+}
+
+impl<'a, const FLICKER_BELOW: usize> Lexer<'a> for FrontierReads<'a, FLICKER_BELOW> {
+  type State = ();
+  type Source = str;
+  type Token = PTok;
+  type Span = SimpleSpan;
+  type Offset = usize;
+
+  fn new(src: &'a str) -> Self {
+    Self::with_state(src, ())
+  }
+  fn with_state(src: &'a str, state: ()) -> Self {
+    Self {
+      src,
+      start: 0,
+      end: 0,
+      reads: core::cell::Cell::new(0),
+      state,
+    }
+  }
+  fn check(&self) -> Result<(), Infallible> {
+    Ok(())
+  }
+  fn state(&self) -> &() {
+    &self.state
+  }
+  fn state_mut(&mut self) -> &mut () {
+    &mut self.state
+  }
+  fn into_state(self) {}
+  fn source(&self) -> &'a str {
+    self.src
+  }
+  fn span(&self) -> SimpleSpan {
+    SimpleSpan::new(self.start, self.end)
+  }
+  fn slice(&self) -> &'a str {
+    &self.src[self.start..self.end]
+  }
+  fn lex(&mut self) -> Option<Result<PTok, Infallible>> {
+    self.reads.set(0);
+    self.start = self.end;
+    if self.start >= self.src.len() {
+      return None;
+    }
+    self.end = boundary_after(self.src, self.start);
+    Some(Ok(PTok))
+  }
+  fn read_frontier(&self) -> crate::ReadFrontier<usize> {
+    let reads = self.reads.get();
+    self.reads.set(reads.saturating_add(1));
+    if reads > 0 && self.src.len() < FLICKER_BELOW {
+      crate::ReadFrontier::SpanEnd
+    } else {
+      crate::ReadFrontier::Unbounded
+    }
+  }
+  fn bump(&mut self, n: &usize) {
+    self.end += *n;
+  }
+}
+
+/// Answers `Unbounded` on every read.
+type SteadyFrontier<'a> = FrontierReads<'a, 0>;
+
+/// Flickers over every buffer.
+type FlickeringFrontier<'a> = FrontierReads<'a, { usize::MAX }>;
+
+/// Flickers over a buffer shorter than `"ab"`, the source its cell runs over: over the buffers a
+/// refill driver hands it, and never over the source itself.
+type ShortBufferFlicker<'a> = FrontierReads<'a, 2>;
+
+#[test]
+#[should_panic(expected = "[input #0 read-frontier] partial-equivalence, split k=")]
+fn run_partial_checks_the_frontier_the_input_layer_reads() {
+  // The holdback reads the frontier through `Budgeted`, once per item. Read unchecked, the first
+  // answer withheld every item and the tier passed, so only `run`'s raw drive saw the flicker.
+  Harness::<FlickeringFrontier<'_>>::new("ab").run_partial();
+}
+
+#[test]
+#[should_panic(expected = "[input #0 read-frontier] refills [")]
+fn run_refill_checks_the_frontier_a_leg_holds_back_on() {
+  // `run` lexes only the source itself, where the frontier is steady, so it passes. A refill leg
+  // lexes a shorter buffer, and its holdback acted on the first read unchecked.
+  Harness::<ShortBufferFlicker<'_>>::new("ab").run();
+  let _ = Harness::<ShortBufferFlicker<'_>>::new("ab").run_refill(&OwnedChunks::over(["ab"]));
+}
+
+#[test]
+fn conforming_unbounded_and_read_to_frontiers_pass_all_four_entry_points() {
+  let corpus = ["ab", "a", ""];
+  let chunks = OwnedChunks::over(corpus);
+  Harness::<SteadyFrontier<'_>>::over(corpus).run();
+  Harness::<SteadyFrontier<'_>>::over(corpus).run_from(0, ());
+  Harness::<SteadyFrontier<'_>>::over(corpus).run_partial();
+  let _ = Harness::<SteadyFrontier<'_>>::over(corpus).run_refill(&chunks);
+
+  // A `ReadTo` lexer, under the code-point-aligned driver it was written for.
+  let aligned = OwnedChunks::over_cuts(BYTE_CORPUS, utf8_aligned);
+  Harness::<Utf8ByteLexer<'_>>::over(BYTE_CORPUS).run();
+  Harness::<Utf8ByteLexer<'_>>::over(BYTE_CORPUS).run_from(0, ());
+  Harness::<Utf8ByteLexer<'_>>::over(BYTE_CORPUS).run_partial();
+  let _ = Harness::<Utf8ByteLexer<'_>>::over(BYTE_CORPUS).run_refill(&aligned);
+}
