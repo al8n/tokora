@@ -9282,7 +9282,7 @@ fn run_from_certifies_a_conforming_parser_selected_mode_across_committed_offsets
 
 #[test]
 #[should_panic(
-  expected = "[input #0 token-position] position 0: token span 1..2 does not lie past 2"
+  expected = "[input #0 token-position] position 0: token span SimpleSpan { start: 1, end: 2 } does not lie past 2"
 )]
 fn run_from_catches_a_parser_selected_mode_that_returns_the_preceding_byte() {
   // From `0` in `Normal`, the lexer never enters `Interpolated`, so `run()` passes.
@@ -9292,7 +9292,7 @@ fn run_from_catches_a_parser_selected_mode_that_returns_the_preceding_byte() {
 
 #[test]
 #[should_panic(
-  expected = "[input #0 span-survives-exhaustion] after exhaustion: span() is 0..0, which ends before 3"
+  expected = "[input #0 span-survives-exhaustion] after exhaustion: span() is SimpleSpan { start: 0, end: 0 }, which ends before 3"
 )]
 fn run_from_catches_a_parser_selected_mode_whose_eof_span_retracts_behind_the_offset() {
   Harness::<ParserSelectedModeLexer<'_, 2>>::new("a{}").run();
