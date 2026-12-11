@@ -308,6 +308,10 @@ impl State for Marked {
 
 /// One token for each byte, and after each digit an end marker `.` with the digit's own span: two
 /// tokens that end at one offset, under two lexer states.
+///
+/// That breaks the `Lexer` contract's *No two items stand at one position* on purpose. The flat
+/// driver reads the head again after every fold, and the suite pins that it does so without
+/// leaning on the clause.
 pub struct Marking<'inp> {
   src: &'inp str,
   tok_start: usize,

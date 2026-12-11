@@ -320,6 +320,48 @@ method by name.
   they are recorded because `cargo semver-checks` reports both changes, as `enum_variant_added` and
   `enum_no_repr_variant_discriminant_changed`.
 
+- **The `Lexer` contract gains a clause: no two items stand at one position (#392).** The
+  positions the input layer commits form one strictly increasing sequence. Every lexer starts from
+  `0`, or from the offset it was bumped to after `with_state`, and every item it produces, a token
+  or a lexer error, an error the emitter rejects included, starts at or after that position or the
+  end of the item before it, whichever is later, and ends after it. So nothing is lexed twice, no
+  two items overlap, token starts strictly increase, and an item that ends at the end of the
+  source is the last. The input layer takes these offsets for places in the stream: a restore
+  recognizes the cache front by its start; `InputRef::span_since` and `spanning` build a span from
+  a saved cursor to the cursor now; the committed position, which a rejected error's end can be,
+  is what `InputRef::scanner_outcome`'s stall verdict compares and where a lexer resumes, after a
+  skip, a sync, the end of input or a `set_state` alike; every lexing step starts at the end of the
+  item lexed before it, where a partial input's withheld-verdict memo answers and past which the
+  lexer-error dedup watermark rises; and a met token budget takes a step that starts at the end of
+  the source for the end of input. A lexer that yielded two tokens over one span, told apart only
+  by its state, was conforming, and a restore after a peek over both gave back the second token in
+  place of the first, which the abandoned branch had consumed (#391). Items that shared or crossed
+  a position could likewise hide a token from a replay, lose a diagnostic for good, give a retry
+  loop a false stall, turn a met budget into a clean end of input, or make `span_since` panic. All
+  of these are now outside the contract. The violation posture says what is left: nothing is
+  undefined or memory-unsafe; the panics are a span the lexer put out of order or outside what the
+  source can slice, and, in debug builds, the recursive Pratt driver's progress guards; and
+  termination needs a finite token budget when a lexer can keep yielding an item that does not
+  advance. Several diagnostics about one place are one error. The clause's docs give the two
+  standard ways a language that needs zero-width tokens keeps it: one item that carries a count, or
+  a flag on the next real token. *The span survives exhaustion* now binds a rebuilt lexer as it
+  binds a fresh one: its span after `None` ends at or past the offset it started from, and lies
+  over a range the source can slice. The conformance kit checks all of it across `Harness::run`,
+  `Harness::run_from`, `Harness::run_partial` and `Harness::run_refill`, tagged `token-position`
+  and `span-survives-exhaustion`, on every lexer those entry points drive: the raw run, every
+  resume, every link of a chained rebuild that resumes from the state and offset the rebuild before
+  it left (including one final rebuild from the checked end-of-input offset and `into_state()` the
+  last link ended in), every refill leg, every budgeted `Input` session of the partial and
+  integration tiers, and once more from where the run ended (stopping before the refill tier's
+  end-of-input replay probe when an error item fails `Lexer::check()`, so terminal schedules are
+  classified by the refill sweep). `run_partial` also checks that each non-final `Incomplete`
+  offset is a valid resume boundary of the prefix and source. Every item is checked before anything
+  reads it, a withheld refill or partial item included, and the span every later `None` leaves is
+  compared with the first. Spans are compared by their start offset, their end offset, and the
+  whole span value together. So a lexer that passed any `Harness` entry point can fail now, a dense
+  one among them; only the cache kit checks no positions. The bundled logos adapter keeps the
+  clause, since `logos` never starts an item before the end of the one before it.
+
 <a id="unreleased-added"></a>
 
 ### Added
@@ -414,6 +456,10 @@ method by name.
   `RecursionLimitExceeded` to report. It is `const`, and it can take the call of a `with_depth` of
   your own: see
   [above](#unreleased-source-breaking-additions-that-can-change-behaviour-with-no-diagnostic-at-the-call-site).
+- **`conformance::Harness::run_from`**, behind `conformance`: runs the trait-tier contract suite
+  from a caller-supplied committed `(offset, state)` pair, so a lexer mode a parser selects via
+  `InputRef::set_state` rather than reaching by scanning from `0` is held to the same item,
+  position, replay, state-resume, chained-rebuild and post-exhaustion checks against that offset.
 
 ### Fixed
 
@@ -427,6 +473,11 @@ method by name.
   only a rollback as a cause of a second charge, and held up `N` for a document of `N` items as the
   calibration the end-of-input settle answers; the type's docs now qualify both. No behaviour
   changes.
+- **The conformance kit's integration tier compares the input layer's drain with the raw tokens
+  before the first limit trip.** The layer takes a lexer error after which `Lexer::check` fails for
+  a trip and lexes nothing past it, while a raw lexer may go on. A lexer whose depth limit trips on
+  an opener and recovers on the closer, as smear's GraphQL lexer does, was refused as
+  `raw-lex-vs-next`. The trait tier still checks the whole raw run.
 
 ### Performance
 

@@ -470,6 +470,67 @@ where
 /// (`lex_within_boundary`); release builds omit it. [`lex`](Lexer::lex) restates this
 /// clause on the method itself.
 ///
+/// ## No two items stand at one position
+///
+/// The positions the input layer commits form one strictly increasing sequence, and the lexer keeps
+/// it so. An **item** is a token or an [`Error`](Lexed::Error), including an error whose diagnostic
+/// the emitter rejects. Every lexer starts from a position: `0` after [`new`](Lexer::new), and the
+/// offset it was [`bump`](Lexer::bump)ed to after [`with_state`](Lexer::with_state). Call that
+/// position, or the end of the item the lexer produced last, whichever is later, `c`. Then every
+/// item the lexer produces
+///
+/// - **(a)** starts at or after `c`: nothing is lexed twice, and no two items overlap;
+/// - **(b)** ends after `c`.
+///
+/// Two consequences follow, and the input layer relies on both:
+///
+/// - **(c)** token starts strictly increase;
+/// - **(d)** an item that ends at the end of the source is the last: the next [`lex`](Lexer::lex)
+///   returns `None`.
+///
+/// The input layer resumes a lexer at every position it commits: the end of the last token
+/// consumed, the end of a skip or a sync, the end of a lexer error whose diagnostic the emitter
+/// rejected, the position a scan met the end of input at, and that position again after a
+/// [`set_state`](crate::InputRef::set_state) changes the lexer's mode. The clause holds from each.
+///
+/// It takes these offsets for places in the stream:
+///
+/// - **a token's start**: a [`restore`](crate::InputRef::restore) recognizes the token at the
+///   front of the cache by its start, which is the cursor the checkpoint saved, and a span from a
+///   saved cursor to the cursor now, as [`span_since`](crate::InputRef::span_since) builds, needs
+///   the cursor never to move back. Items keep the cursor moving forward; a failed scan that
+///   discards a cached front can still move it back, which is tokora#397;
+/// - **an item's end**, with the state the lexer left there. The committed position is one, and
+///   [`scanner_outcome`](crate::InputRef::scanner_outcome)'s stall verdict compares it. Each
+///   lexing step starts at the end of the item lexed before it, where a partial input's
+///   withheld-verdict memo answers for the item ahead, and an error counts as reported once the
+///   dedup watermark stands at or past its end;
+/// - **the end of the source**: a met token budget takes a step that starts there for the end of
+///   input, and asks the lexer nothing more.
+///
+/// Two items at one position are one place to all of them. A restore can give back the wrong token,
+/// a replay can answer [`Incomplete`](crate::error::Incomplete) before a token it owes or lose a
+/// diagnostic for good, a retry loop can be told it stalled, and a met budget can report a clean
+/// end of input with an item unread.
+///
+/// Several diagnostics about one place are one error, whose payload carries them all. Zero-width
+/// items are already excluded by *Monotone progress* above, and giving a token its neighbour's span
+/// to escape that rule breaks this one instead.
+///
+/// A language that needs zero-width tokens keeps the clause in one of two standard ways, and the
+/// lexer [`State`](Lexer::State) can hold what either needs, such as a pending count:
+///
+/// - **one item that carries a count**, instead of several items at one position: Python closing
+///   three blocks emits one `Dedent(3)` over the line break that decided it, and the parser closes
+///   that many;
+/// - **no virtual item at all**: flag the next real token instead, with "a line break came before
+///   this token" for automatic semicolon insertion, or with the column of a line's first token for
+///   Haskell-style layout, and let the parser decide.
+///
+/// Breaking the clause is a logic error, never undefined behaviour or memory-unsafe: see
+/// [*Violation posture*](#violation-posture), which also names the one panic it can cause. The
+/// `conformance` kit checks it, tagged `token-position`.
+///
 /// ## Exhaustion is sticky
 ///
 /// Once [`lex`](Lexer::lex) returns `None`, every subsequent [`lex`](Lexer::lex) on
@@ -488,9 +549,13 @@ where
 ///
 /// After [`lex`](Lexer::lex) first returns `None`, [`span`](Lexer::span) must keep returning a
 /// **well-formed** span (`start <= end`) whose `end` is the lexer's final position in the
-/// source: at least the end of the last yielded item, at most the source length. Bytes the
-/// lexer consumed and skipped after the last item — trailing trivia — are included, which is
-/// exactly what makes the value useful. Repeated calls must agree.
+/// source: at least the end of the last item it yielded, or, if it yielded none, the position it
+/// started from (the offset it was [`bump`](Lexer::bump)ed to), and at most the source length.
+/// The span is a range the source can slice. Bytes the lexer consumed and skipped after the last
+/// item — trailing trivia — are included, which is exactly what makes the value useful. Repeated
+/// calls must agree. This holds for a lexer rebuilt with [`with_state`](Lexer::with_state) as for
+/// one built with [`new`](Lexer::new): a lexer rebuilt at the end of the source that reports its
+/// default `0..0` hands a scan that commits there a position behind what was consumed.
 ///
 /// The input layer reads this at two sites, so an unspecified value is not academic: a
 /// `to`-shaped scan commits at `span().end` when it reaches end of input, and the partial-input
@@ -609,15 +674,36 @@ where
 /// ## Violation posture
 ///
 /// A lexer that breaks a clause above is **not** undefined behavior and **not**
-/// memory-unsafe. The input layer's behavior under a violating lexer is
-/// **unspecified but bounded**, exactly the posture a misused checkpoint gets (see
-/// [`restore`](crate::InputRef::restore)'s release-build section): no undefined
-/// behavior, no leak, no panic originating in this crate, and — because a resource
-/// limiter's tally travels inside the checkpointed `State` — every scan still
-/// terminates. What is *not* guaranteed is that a replay matches the original run:
-/// diagnostics may be missing or misattributed, and the replayed token stream may
-/// differ. Debug builds turn the one locally-checkable clause (nonempty spans) into an
-/// assertion at the single lexing chokepoint.
+/// memory-unsafe, whatever it does. The input layer's behavior under a violating lexer
+/// is otherwise **unspecified but bounded**, the posture a misused checkpoint gets (see
+/// [`restore`](crate::InputRef::restore)'s release-build section), and the bounds are
+/// these:
+///
+/// - no leak;
+/// - no panic originating in this crate, except from a span the lexer put out of order or
+///   outside what the source can slice. `Span::new` panics on an end before its start:
+///   [`span_since`](crate::InputRef::span_since) and
+///   [`spanning`](crate::InputRef::spanning) build a span from the cursor they were handed
+///   to the cursor now, which a broken *No two items stand at one position* can move back.
+///   [`InputRef::slice`](crate::InputRef::slice) expects the source to slice the committed
+///   span, which a broken *Span / slice coherence* or *The span survives exhaustion* can
+///   leave it unable to;
+/// - the recursive Pratt driver's progress guards read the committed end before and after
+///   each prefix report, infix or postfix report, adjacent operand and fold, and take an
+///   unmoved end for a step that consumed nothing. Under a lexer that breaks *No two items
+///   stand at one position*, consuming a token can leave the end where it was: debug builds
+///   then panic in the guard's assertion, and release builds return a terminal error;
+/// - termination, as far as a finite [`TokenBudget`](crate::input::TokenBudget) on the
+///   input takes it. A lexer that keeps yielding an item that does not advance — the
+///   same error over the same span, say — keeps a scan that accepts the item lexing for
+///   as long as it yields it, and the default unlimited budget never stops that. A
+///   resource limiter's tally in the checkpointed `State` stops it too, where the lexer
+///   counts the item there.
+///
+/// What is *not* guaranteed is that a replay matches the original run: diagnostics may
+/// be missing or misattributed, and the replayed token stream may differ. Debug builds
+/// turn the one locally-checkable clause (nonempty spans) into an assertion at the
+/// single lexing chokepoint.
 pub trait Lexer<'inp>: 'inp {
   /// The state of the lexer.
   type State: State;
@@ -687,7 +773,9 @@ pub trait Lexer<'inp>: 'inp {
   ///
   /// Returns `None` at end of input; once it returns `None` it must keep returning
   /// `None` (exhaustion is sticky). Every produced token and error must have a nonempty
-  /// span. See the [trait contract](Self#the-lexer-contract) for both clauses.
+  /// span that starts at or after the end of the item before it, or the position the lexer
+  /// started from, and ends after it. See the [trait contract](Self#the-lexer-contract) for
+  /// these clauses.
   fn lex(&mut self) -> Option<Result<Self::Token, <Self::Token as Token<'inp>>::Error>>;
 
   /// How far this lexer probed the input while deciding the item [`span`](Self::span) describes.
