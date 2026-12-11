@@ -481,6 +481,39 @@ method by name.
 
 ### Performance
 
+- **In an unoptimised build, the Pratt drivers' token reads are calls.** Every Pratt driver's loop
+  reads each head with `InputRef::try_expect_map_or_stop`, which was forced inline in every build.
+  At opt-level 0 LLVM's always-inliner still runs while no two stack slots share storage, so the
+  loop's frame held every slot of both reads' inline trees. The flat driver's loop frame stays
+  live while an operand parser that re-enters an expression parses the next level: in smear's
+  lossless layer, built for its tests on x86-64, that frame was 18,768 bytes, paid at every level
+  of a nested expression. Where `build.rs` finds the crate compiled at opt-level 0 — from
+  `TOKORA_OPT_LEVEL` (`0`, `1`, `2`, `3`, `s`, or `z`, for flags Cargo withholds from build
+  scripts such as nightly `profile-rustflags`), or otherwise from `OPT_LEVEL` and any
+  `-C`/`--codegen` `opt-level` or `opt_level`, `-O` (alone or in a combined short flag such as
+  `-gO`), or `@response-file` arguments in `CARGO_ENCODED_RUSTFLAGS` (falling back to
+  `RUSTFLAGS`; prefer absolute `@/path/to/file` paths or `TOKORA_OPT_LEVEL` across nested or
+  cross-workspace invocations) — the read is now a call, whose frame is gone before the operand
+  parser runs. Every optimised build compiles the attributes it compiled before. Because the cfg
+  reflects
+  `tokora`'s own optimisation level while Pratt parsers are generic, a crate that instantiates them
+  at a different level gets the other layout (see the next entry); build `tokora` and the crate
+  that instantiates its parsers at the same optimisation level, and avoid a per-package `opt-level`
+  override on `tokora` alone. Internal: no public item changes.
+- **In an unoptimised build, the flat driver's loop frame holds no token.** `Flat::parse_into` asks
+  its operand parser from its loop, and in an unoptimised build that frame also held what the
+  loop's two reads returned, their `?` and the operators it told the handler: all token-sized, and
+  none of them in use while the operand parser runs. There, the read at a term and the reads after
+  an operand are now functions of their own, which return before the operand parser is asked
+  again, so the loop's frame keeps the two trip baselines and the operand parser's result. An
+  optimised build compiles the loop it compiled before: each half is one macro text, which that
+  build's loop writes out where it stands, and the unoptimised build's functions wrap. Because the
+  `build.rs` cfg reflects `tokora`'s own optimisation level while Pratt parsers are generic and
+  monomorphized in the crate that instantiates them, a debug application with `tokora` alone
+  optimised keeps the inline loop and large debug frame, whereas an optimised application with
+  `tokora` at opt-level 0 gets the split loop. Build `tokora` and the crate that instantiates its
+  parsers at the same optimisation level, and avoid a per-package `opt-level` override on `tokora`
+  alone. Internal: no public item changes.
 - **The lexing site compares a hot limit (#394).** Before every `Lexer::lex`, the crate's one
   lexing site asked the budget gate inline: `TokenBudgetTally::is_exhausted`, which is
   `spent >= max && max != usize::MAX`. It now compares `spent` with the tally's hot limit, the
