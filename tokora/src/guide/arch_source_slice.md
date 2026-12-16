@@ -100,7 +100,7 @@ instead of `'data`.
 
 The borrowed core media therefore have explicit implementations: `&'data str`, `&'data [u8]`,
 and (with `bstr_1`) `&'data BStr` all return slices that preserve `'data`. Owned backends such as
-`Bytes`, `HipStr`, and the smol-bytes types implement `Source` on the owner itself. They can still
+`Bytes`, `HipStr`, and the packvec types implement `Source` on the owner itself. They can still
 be borrowed normally to call source methods, but `&Bytes` is intentionally not a distinct source
 type. This keeps the associated lifetime truthful rather than trading it for blanket convenience.
 
@@ -171,15 +171,14 @@ delegate `is_boundary` straight to the `[u8]` rule (`i <= len`); the text-shaped
 | [`bstr`](https://docs.rs/bstr) | `bstr_1` | `BStr` | borrowed | bytes — `u8` | `&'a BStr` |
 | [`hipstr`](https://docs.rs/hipstr) | `hipstr_0_8` | `HipStr<'_>` | owned *or* borrowed | text — `char` | `HipStr<'_>` |
 | [`hipstr`](https://docs.rs/hipstr) | `hipstr_0_8` | `HipByt<'_>` | owned *or* borrowed | bytes — `u8` | `HipByt<'_>` |
-| [`smol-bytes`](https://docs.rs/smol-bytes) | `smol-bytes_0_1` / `smol-bytes_0_2` | `shared::Bytes` | owned (ref-counted, ≤62 B inline) | bytes — `u8` | `shared::Bytes` |
-| [`smol-bytes`](https://docs.rs/smol-bytes) | `smol-bytes_0_1` / `smol-bytes_0_2` | `compact::Bytes` | owned (≤62 B inline) | bytes — `u8` | `compact::Bytes` |
-| [`smol-bytes`](https://docs.rs/smol-bytes) | `smol-bytes_0_1` / `smol-bytes_0_2` | `Utf8Bytes` | owned (ref-counted, ≤62 B inline) | text — `char` | `Utf8Bytes` |
+| [`packvec`](https://docs.rs/packvec) | `packvec_0_1` | `Vec<u8, S>` | owned (inline up to its budget `S`, else shared) | bytes — `u8` | `Vec<u8, S>` |
+| [`packvec`](https://docs.rs/packvec) | `packvec_0_1` | `Utf8Vec<S>` | owned (inline up to its budget `S`, else shared) | text — `char` | `Utf8Vec<S>` |
 
 The single most important column is **`Slice<'a>`**. For the borrowed backends it is a plain
 reference, as you would expect. But for the *owned* backends it is the owner type again, not a
 `&`-borrow — `bytes::Bytes::Slice = Bytes`, `HipStr::Slice = HipStr`, and so on. That is not a
-copy: these types slice in O(1) by bumping a reference count (`bytes`, `smol-bytes` `shared`) or,
-for a small enough span, by inlining ≤62 bytes into the handle (`smol-bytes`). An owned source is
+copy: these types slice in O(1) by bumping a reference count (`bytes`, `packvec` once its bytes are shared) or,
+for a small enough span, by copying the bytes into the handle (`packvec`). An owned source is
 therefore *still* zero-copy to slice — tokora does not force borrowing to get the property; it
 lets each representation express its own cheapest slice, and refcounted buffers happen to have a
 very cheap one.
@@ -199,13 +198,13 @@ A quick tour of what each backend is *for*:
   stored inline, a reference-counted heap share, or a borrow — and slicing it preserves whichever
   it is, so it is the flexible choice when you do not know in advance whether inputs are tiny or
   huge.
-- **`smol-bytes_0_1`** and **`smol-bytes_0_2`** expose three impls each from
-  [`smol-bytes`](https://docs.rs/smol-bytes), one set per version: the
-  byte-shaped `shared::Bytes` (the default; ref-counted heap with a 62-byte inline
-  small-buffer optimization, and zero-copy convertible with `bytes::Bytes`), the byte-shaped
-  `compact::Bytes` (same inline threshold, but it re-inlines a shrinking view to *release* its
-  allocation), and the text-shaped `Utf8Bytes` (a UTF-8 wrapper over the shared strategy — the
-  `char`-shaped counterpart to `HipStr`). All three are owned and all three slice cheaply.
+- **`packvec_0_1`** exposes two generic families from [`packvec`](https://docs.rs/packvec), each
+  over every inline budget `S` (a `typenum` size, or `BytesN<N>` / `Utf8BytesN<N>` for a byte
+  count; the default is four machine words, and `U0` keeps every byte out of the handle): the
+  byte-shaped `packvec::Vec<u8, S>` (`packvec::Bytes` at the default budget) and the text-shaped
+  `Utf8Vec<S>` (`Utf8Bytes` at the default), the `char`-shaped counterpart to `HipStr`. A short
+  span lives inline in the handle and a longer one is shared, so both slice cheaply. A source of
+  one budget slices into a source of the same budget.
 
 ### Why the feature names carry versions
 
@@ -213,9 +212,9 @@ The feature that turns a backend on is `bytes_1`, not `bytes`; `hipstr_0_8`, not
 versioned feature enables a `package`-renamed optional dependency pinned to one SemVer-major line
 of the upstream crate (`bytes_1 = { package = "bytes", version = "1", … }`), and a bare alias
 forwards to the current one (`bytes = ["bytes_1"]`). The name is the crate's own plus its version,
-so a hyphenated crate keeps the hyphen in the feature and spells it `_` in the module and the
-extern crate (`smol-bytes_0_2` → `integration::smol_bytes_0_2`, `smol_bytes_0_2::shared::Bytes`);
-smol-bytes ships two such lines side by side, and `smol-bytes` aliases the newer. This is the
+so the feature, the module and the extern crate carry one spelling
+(`packvec_0_1` → `integration::packvec_0_1`, `packvec_0_1::Utf8Vec`), and a crate with two
+supported lines would carry both side by side, the unversioned alias selecting the newer. This is the
 same discipline the crate uses for the logos adapter (`logos_0_16`, the only supported major —
 0.14 and 0.15 have been retired): the version in the name is what lets a future major be added
 as a purely additive feature, no breaking change to anyone pinned to the current one.
@@ -267,16 +266,16 @@ The feature graph layers up from there:
 
 The backend features themselves are uniform about `std`: none implies it.
 
-- `bytes_1`, `bstr_1`, `hipstr_0_8`, `smol-bytes_0_1` and `smol-bytes_0_2` all bring their crates
+- `bytes_1`, `bstr_1`, `hipstr_0_8` and `packvec_0_1` all bring their crates
   in with `default-features = false`, so enabling a backend does **not** drag in `std`. Every
   backend compiles with neither `std` nor `alloc` turned on in tokora (the owned buffers still need
   a global allocator to *link* into a final binary, but tokora's feature graph leaves that choice
   to you rather than forcing it).
-- `smol-bytes_0_1` and `smol-bytes_0_2` additionally turn on smol-bytes' own `alloc` feature — the
-  tier its buffer types live on — so `smol-bytes_0_1` requires smol-bytes ≥ 0.1.2, the first
-  `rlib`-only release with an `alloc` tier. (Earlier 0.1.x built a `cdylib` alongside the `rlib`,
-  which needed `std`'s global allocator and panic handler even to *check*; that is why this
-  feature once implied `std`.)
+- `packvec_0_1` follows tokora's own tiers: `std` forwards to packvec's `std` and `alloc` to its
+  `alloc`, each weakly, so neither tier turns packvec on. With neither, a handle holds only what
+  fits inline (or a static borrow), and the conversions that copy an input
+  ([`ToEquivalent`](crate::utils::ToEquivalent) and [`IntoEquivalent`](crate::utils::IntoEquivalent))
+  panic on one that does not fit, as packvec's `copy_from_slice` does.
 
 However far down you turn the graph, the parser you write does not change. It is generic over
 `L: Lexer`, and `L::Source` is *some* `Source`; the concrete choice of representation lives at the
@@ -287,7 +286,7 @@ call site, not in the grammar.
 The [`Parse`](crate::Parse) trait's methods are the ergonomic front door to all of this.
 [`parse`](crate::Parse::parse) / [`parse_with_state`](crate::Parse::parse_with_state) are the
 general form — they take `&L::Source` for whatever source your lexer declared, so a lexer whose
-`Source` is `bytes::Bytes` or `smol_bytes::compact::Bytes` is driven through exactly these. On top
+`Source` is `bytes::Bytes` or `packvec::Utf8Bytes` is driven through exactly these. On top
 of them sit conveniences: [`parse_str`](crate::Parse::parse_str) and
 [`parse_slice`](crate::Parse::parse_slice) for the core `str` / `[u8]` shapes, and — behind their
 respective backend features — `parse_bytes`, `parse_bstr`, and `parse_hipstr`.

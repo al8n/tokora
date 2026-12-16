@@ -448,12 +448,16 @@ fn hipstr_equivalent_both_directions() {
   assert!(equiv::<str, HipByt<'_>>("hello", &hb));
 }
 
-// ── smol-bytes `Equivalent` (both directions) ───────────────────────────────
+// ── packvec `Equivalent` (both directions) ──────────────────────────────────
 
-#[cfg(feature = "smol-bytes_0_1")]
+// The `U0` budget keeps its bytes on the heap, which `packvec` has under `std` or `alloc`.
+#[cfg(all(feature = "packvec_0_1", any(feature = "std", feature = "alloc")))]
 #[test]
-fn smol_bytes_equivalent_both_directions() {
-  use smol_bytes_0_1::{Utf8Bytes, compact, shared};
+fn packvec_equivalent_both_directions() {
+  use packvec_0_1::{
+    DefaultSize, Utf8Vec, Vec as PackVec,
+    typenum::{U0, U64},
+  };
   use tokora::utils::Equivalent;
 
   // Same rationale as `hipstr_equivalent_both_directions` above: this helper
@@ -467,167 +471,64 @@ fn smol_bytes_equivalent_both_directions() {
     a.equivalent(b)
   }
 
-  let sb = shared::Bytes::copy_from_slice(b"hello");
-  // shared::Bytes on the left (the previously-missing direction).
-  assert!(equiv::<shared::Bytes, str>(&sb, "hello"));
-  assert!(!equiv::<shared::Bytes, str>(&sb, "world"));
-  assert!(equiv::<shared::Bytes, [u8]>(&sb, b"hello"));
-  assert!(!equiv::<shared::Bytes, [u8]>(&sb, b"world"));
-  assert!(equiv::<shared::Bytes, shared::Bytes>(
-    &sb,
-    &shared::Bytes::copy_from_slice(b"hello")
-  ));
-  assert!(!equiv::<shared::Bytes, shared::Bytes>(
-    &sb,
-    &shared::Bytes::copy_from_slice(b"world")
-  ));
-  // str/[u8] on the left (existing blanket direction).
-  assert!(equiv::<str, shared::Bytes>("hello", &sb));
-  assert!(equiv::<[u8], shared::Bytes>(b"hello", &sb));
-
-  let cb = compact::Bytes::copy_from_slice(b"hello");
-  // compact::Bytes on the left (the previously-missing direction).
-  assert!(equiv::<compact::Bytes, str>(&cb, "hello"));
-  assert!(!equiv::<compact::Bytes, str>(&cb, "world"));
-  assert!(equiv::<compact::Bytes, [u8]>(&cb, b"hello"));
-  assert!(!equiv::<compact::Bytes, [u8]>(&cb, b"world"));
-  assert!(equiv::<compact::Bytes, compact::Bytes>(
-    &cb,
-    &compact::Bytes::copy_from_slice(b"hello")
-  ));
-  assert!(!equiv::<compact::Bytes, compact::Bytes>(
-    &cb,
-    &compact::Bytes::copy_from_slice(b"world")
-  ));
-  // str/[u8] on the left (existing blanket direction).
-  assert!(equiv::<str, compact::Bytes>("hello", &cb));
-  assert!(equiv::<[u8], compact::Bytes>(b"hello", &cb));
-
-  let ub = Utf8Bytes::from("hello");
-  // Utf8Bytes on the left (the previously-missing direction).
-  assert!(equiv::<Utf8Bytes, str>(&ub, "hello"));
-  assert!(!equiv::<Utf8Bytes, str>(&ub, "world"));
-  assert!(equiv::<Utf8Bytes, [u8]>(&ub, b"hello"));
-  assert!(!equiv::<Utf8Bytes, [u8]>(&ub, b"world"));
-  assert!(equiv::<Utf8Bytes, Utf8Bytes>(
-    &ub,
-    &Utf8Bytes::from("hello")
-  ));
-  assert!(!equiv::<Utf8Bytes, Utf8Bytes>(
-    &ub,
-    &Utf8Bytes::from("world")
-  ));
-  // str/[u8] on the left (existing blanket direction).
-  assert!(equiv::<str, Utf8Bytes>("hello", &ub));
-  assert!(equiv::<[u8], Utf8Bytes>(b"hello", &ub));
-
-  let cub = compact::Utf8Bytes::from("hello");
-  // compact::Utf8Bytes on the left (the previously-missing direction).
-  assert!(equiv::<compact::Utf8Bytes, str>(&cub, "hello"));
-  assert!(!equiv::<compact::Utf8Bytes, str>(&cub, "world"));
-  assert!(equiv::<compact::Utf8Bytes, [u8]>(&cub, b"hello"));
-  assert!(!equiv::<compact::Utf8Bytes, [u8]>(&cub, b"world"));
-  assert!(equiv::<compact::Utf8Bytes, compact::Utf8Bytes>(
-    &cub,
-    &compact::Utf8Bytes::from("hello")
-  ));
-  assert!(!equiv::<compact::Utf8Bytes, compact::Utf8Bytes>(
-    &cub,
-    &compact::Utf8Bytes::from("world")
-  ));
-  // str/[u8] on the left (existing blanket direction).
-  assert!(equiv::<str, compact::Utf8Bytes>("hello", &cub));
-  assert!(equiv::<[u8], compact::Utf8Bytes>(b"hello", &cub));
-}
-
-// The same matrix against smol-bytes 0.2, which sits beside 0.1 under its own feature.
-
-#[cfg(feature = "smol-bytes_0_2")]
-#[test]
-fn smol_bytes_0_2_equivalent_both_directions() {
-  use smol_bytes_0_2::{Utf8Bytes, compact, shared};
-  use tokora::utils::Equivalent;
-
-  // Same rationale as `hipstr_equivalent_both_directions` above: this helper
-  // forces the *impl* to be resolved for the concrete `A`, so method-call
-  // syntax can't silently deref-coerce past a missing `A: Equivalent<B>` impl.
-  fn equiv<A, B>(a: &A, b: &B) -> bool
-  where
-    A: Equivalent<B> + ?Sized,
-    B: ?Sized,
-  {
-    a.equivalent(b)
+  // The byte vector, for a budget that holds the bytes inline, a wider one, and one that holds none.
+  macro_rules! bytes_matrix {
+    ($size:ty) => {{
+      type B = PackVec<u8, $size>;
+      let b = B::copy_from_slice(b"hello");
+      // `B` on the left (the previously-missing direction).
+      assert!(equiv::<B, str>(&b, "hello"));
+      assert!(!equiv::<B, str>(&b, "world"));
+      assert!(equiv::<B, [u8]>(&b, b"hello"));
+      assert!(!equiv::<B, [u8]>(&b, b"world"));
+      assert!(equiv::<B, B>(&b, &B::copy_from_slice(b"hello")));
+      assert!(!equiv::<B, B>(&b, &B::copy_from_slice(b"world")));
+      // The other budgets compare by their bytes.
+      assert!(equiv::<B, PackVec<u8, U0>>(
+        &b,
+        &PackVec::<u8, U0>::copy_from_slice(b"hello")
+      ));
+      assert!(!equiv::<B, PackVec<u8, U64>>(
+        &b,
+        &PackVec::<u8, U64>::copy_from_slice(b"world")
+      ));
+      // str/[u8] on the left (existing blanket direction).
+      assert!(equiv::<str, B>("hello", &b));
+      assert!(equiv::<[u8], B>(b"hello", &b));
+    }};
   }
 
-  let sb = shared::Bytes::copy_from_slice(b"hello");
-  // shared::Bytes on the left (the previously-missing direction).
-  assert!(equiv::<shared::Bytes, str>(&sb, "hello"));
-  assert!(!equiv::<shared::Bytes, str>(&sb, "world"));
-  assert!(equiv::<shared::Bytes, [u8]>(&sb, b"hello"));
-  assert!(!equiv::<shared::Bytes, [u8]>(&sb, b"world"));
-  assert!(equiv::<shared::Bytes, shared::Bytes>(
-    &sb,
-    &shared::Bytes::copy_from_slice(b"hello")
-  ));
-  assert!(!equiv::<shared::Bytes, shared::Bytes>(
-    &sb,
-    &shared::Bytes::copy_from_slice(b"world")
-  ));
-  // str/[u8] on the left (existing blanket direction).
-  assert!(equiv::<str, shared::Bytes>("hello", &sb));
-  assert!(equiv::<[u8], shared::Bytes>(b"hello", &sb));
+  bytes_matrix!(DefaultSize);
+  bytes_matrix!(U64);
+  bytes_matrix!(U0);
 
-  let cb = compact::Bytes::copy_from_slice(b"hello");
-  // compact::Bytes on the left (the previously-missing direction).
-  assert!(equiv::<compact::Bytes, str>(&cb, "hello"));
-  assert!(!equiv::<compact::Bytes, str>(&cb, "world"));
-  assert!(equiv::<compact::Bytes, [u8]>(&cb, b"hello"));
-  assert!(!equiv::<compact::Bytes, [u8]>(&cb, b"world"));
-  assert!(equiv::<compact::Bytes, compact::Bytes>(
-    &cb,
-    &compact::Bytes::copy_from_slice(b"hello")
-  ));
-  assert!(!equiv::<compact::Bytes, compact::Bytes>(
-    &cb,
-    &compact::Bytes::copy_from_slice(b"world")
-  ));
-  // str/[u8] on the left (existing blanket direction).
-  assert!(equiv::<str, compact::Bytes>("hello", &cb));
-  assert!(equiv::<[u8], compact::Bytes>(b"hello", &cb));
+  macro_rules! utf8_matrix {
+    ($size:ty) => {{
+      type U = Utf8Vec<$size>;
+      let u = U::copy_from_str("hello");
+      // `U` on the left (the previously-missing direction).
+      assert!(equiv::<U, str>(&u, "hello"));
+      assert!(!equiv::<U, str>(&u, "world"));
+      assert!(equiv::<U, [u8]>(&u, b"hello"));
+      assert!(!equiv::<U, [u8]>(&u, b"world"));
+      assert!(equiv::<U, U>(&u, &U::copy_from_str("hello")));
+      assert!(!equiv::<U, U>(&u, &U::copy_from_str("world")));
+      // The other budgets compare by their bytes.
+      assert!(equiv::<U, Utf8Vec<U0>>(
+        &u,
+        &Utf8Vec::<U0>::copy_from_str("hello")
+      ));
+      assert!(!equiv::<U, Utf8Vec<U64>>(
+        &u,
+        &Utf8Vec::<U64>::copy_from_str("world")
+      ));
+      // str/[u8] on the left (existing blanket direction).
+      assert!(equiv::<str, U>("hello", &u));
+      assert!(equiv::<[u8], U>(b"hello", &u));
+    }};
+  }
 
-  let ub = Utf8Bytes::from("hello");
-  // Utf8Bytes on the left (the previously-missing direction).
-  assert!(equiv::<Utf8Bytes, str>(&ub, "hello"));
-  assert!(!equiv::<Utf8Bytes, str>(&ub, "world"));
-  assert!(equiv::<Utf8Bytes, [u8]>(&ub, b"hello"));
-  assert!(!equiv::<Utf8Bytes, [u8]>(&ub, b"world"));
-  assert!(equiv::<Utf8Bytes, Utf8Bytes>(
-    &ub,
-    &Utf8Bytes::from("hello")
-  ));
-  assert!(!equiv::<Utf8Bytes, Utf8Bytes>(
-    &ub,
-    &Utf8Bytes::from("world")
-  ));
-  // str/[u8] on the left (existing blanket direction).
-  assert!(equiv::<str, Utf8Bytes>("hello", &ub));
-  assert!(equiv::<[u8], Utf8Bytes>(b"hello", &ub));
-
-  let cub = compact::Utf8Bytes::from("hello");
-  // compact::Utf8Bytes on the left (the previously-missing direction).
-  assert!(equiv::<compact::Utf8Bytes, str>(&cub, "hello"));
-  assert!(!equiv::<compact::Utf8Bytes, str>(&cub, "world"));
-  assert!(equiv::<compact::Utf8Bytes, [u8]>(&cub, b"hello"));
-  assert!(!equiv::<compact::Utf8Bytes, [u8]>(&cub, b"world"));
-  assert!(equiv::<compact::Utf8Bytes, compact::Utf8Bytes>(
-    &cub,
-    &compact::Utf8Bytes::from("hello")
-  ));
-  assert!(!equiv::<compact::Utf8Bytes, compact::Utf8Bytes>(
-    &cub,
-    &compact::Utf8Bytes::from("world")
-  ));
-  // str/[u8] on the left (existing blanket direction).
-  assert!(equiv::<str, compact::Utf8Bytes>("hello", &cub));
-  assert!(equiv::<[u8], compact::Utf8Bytes>(b"hello", &cub));
+  utf8_matrix!(DefaultSize);
+  utf8_matrix!(U64);
+  utf8_matrix!(U0);
 }

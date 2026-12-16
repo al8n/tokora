@@ -277,7 +277,7 @@ enum BoundedDebugOutcome {
 ///   guarantee does not reach this far. No in-tree backing does this today (see the rest of
 ///   this list). See `bounded_debug_is_correct_but_unbounded_for_a_front_loading_debug_impl`
 ///   in this module's tests for a fixture that exercises exactly this shape.
-/// - `[u8]`-shaped backings (`[u8]` itself, and `HipByt`/the `smol-bytes` byte types, which
+/// - `[u8]`-shaped backings (`[u8]` itself, and `HipByt`/the `packvec` byte vector, which
 ///   delegate to it) go through `Formatter::debug_list`, which drives its element iterator
 ///   with the write failure recorded in an internal `Result` rather than by breaking its own
 ///   loop — so it keeps *pulling* elements after this sink starts refusing them, even though
