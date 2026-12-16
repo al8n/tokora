@@ -47,24 +47,21 @@ const _: () = {
   }
 
   // The impls are resolved for one budget with inline bytes and one without.
-  type Inline = packvec_0_1::DefaultSize;
-  type Heap = packvec_0_1::typenum::U0;
-
   fn __assert_packvec_to_equivalent_impl() {
     fn _assert_bytes<T: ToEquivalent<PackVec<u8, S>> + ?Sized, S: InlineSize>() {}
     fn _assert_utf8<T: ToEquivalent<Utf8Vec<S>> + ?Sized, S: InlineSize>() {}
 
-    _assert_bytes::<[u8], Inline>();
-    _assert_bytes::<&[u8], Heap>();
-    _assert_utf8::<str, Inline>();
-    _assert_utf8::<&str, Heap>();
+    _assert_bytes::<[u8], packvec_0_1::DefaultSize>();
+    _assert_bytes::<&[u8], packvec_0_1::typenum::U0>();
+    _assert_utf8::<str, packvec_0_1::DefaultSize>();
+    _assert_utf8::<&str, packvec_0_1::typenum::U0>();
   }
 
   fn __assert_packvec_into_equivalent_impl() {
     fn _assert_bytes<T: IntoEquivalent<PackVec<u8, S>> + ?Sized, S: InlineSize>() {}
     fn _assert_utf8<T: IntoEquivalent<Utf8Vec<S>> + ?Sized, S: InlineSize>() {}
 
-    _assert_bytes::<&[u8], Inline>();
-    _assert_utf8::<&str, Heap>();
+    _assert_bytes::<&[u8], packvec_0_1::DefaultSize>();
+    _assert_utf8::<&str, packvec_0_1::typenum::U0>();
   }
 };
