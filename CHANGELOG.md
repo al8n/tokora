@@ -323,7 +323,7 @@ method by name.
 - **The smol-bytes 0.1 and 0.2 integrations are removed: the `smol-bytes`, `smol-bytes_0_1` and
   `smol-bytes_0_2` features, and with them the `Source`, `Slice`, `CstText`, `Equivalent`,
   `ToEquivalent` and `IntoEquivalent` impls on `shared::Bytes`, `compact::Bytes`, `Utf8Bytes` and
-  `compact::Utf8Bytes`.** packvec replaces them (see [below](#unreleased-added)). A manifest that
+  `compact::Utf8Bytes`** (#402). packvec replaces them (see [below](#unreleased-added)). A manifest that
   names one of the three features fails to resolve until it is changed to `packvec`, and a crate
   that parses a smol-bytes source moves to `packvec::Vec<u8, S>` or `packvec::Utf8Vec<S>`.
 
@@ -426,7 +426,7 @@ method by name.
   `RecursionLimitExceeded` to report. It is `const`, and it can take the call of a `with_depth` of
   your own: see
   [above](#unreleased-source-breaking-additions-that-can-change-behaviour-with-no-diagnostic-at-the-call-site).
-- **packvec 0.1: the `packvec_0_1` feature, with `packvec` as its alias.** The byte vector
+- **packvec 0.1: the `packvec_0_1` feature, with `packvec` as its alias** (#402). The byte vector
   `packvec::Vec<u8, S>` and its UTF-8 twin `packvec::Utf8Vec<S>` implement `Source`, `Slice`,
   `CstText` (with `rowan`), `Equivalent`, `ToEquivalent` and `IntoEquivalent`, generic over every
   inline budget `S`, so one impl set covers what smol-bytes' `shared` and `compact` types did. A
