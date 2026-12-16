@@ -274,7 +274,7 @@ The backend features themselves are uniform about `std`: none implies it.
 - `packvec_0_1` follows tokora's own tiers: `std` forwards to packvec's `std` and `alloc` to its
   `alloc`, each weakly, so neither tier turns packvec on. With neither, a handle holds only what
   fits inline (or a static borrow), and the conversions that copy an input
-  ([`ToEquivalent`](crate::utils::ToEquivalent) and [`IntoEquivalent`](crate::utils::IntoEquivalent))
+  (`ToEquivalent` and `IntoEquivalent`)
   panic on one that does not fit, as packvec's `copy_from_slice` does.
 
 However far down you turn the graph, the parser you write does not change. It is generic over
