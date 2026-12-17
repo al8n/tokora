@@ -32,11 +32,15 @@
 //!
 //! Build `tokora` and the crate that instantiates its parsers at the same optimisation level, and
 //! avoid a per-package `opt-level` override (such as `` `[profile.dev.package.tokora]` ``) on
-//! `tokora` alone. When compiler flags reach `rustc` through a route Cargo withholds from build
-//! scripts (such as nightly Cargo's `profile-rustflags`), set `TOKORA_OPT_LEVEL` (`0`, `1`, `2`,
-//! `3`, `s`, or `z`) to `tokora`'s effective level, or set `opt-level` directly in the Cargo
-//! profile; likewise prefer absolute `@/path/to/file` paths (or `TOKORA_OPT_LEVEL`) when passing
-//! `@response-file` arguments in `RUSTFLAGS`.
+//! `tokora` alone. Automatic detection in `build.rs` is a best-effort reading of `tokora`'s
+//! optimisation level — any `@response-file` or ambient flag environment variable that cannot be
+//! tracked cleanly emits `cargo:warning=` and continues rather than failing the build — while
+//! `TOKORA_OPT_LEVEL` (`0`, `1`, `2`, `3`, `s`, or `z`) is the exact override (failing the build
+//! only if set to an invalid value). Use `TOKORA_OPT_LEVEL` when compiler flags reach `rustc`
+//! through a route Cargo withholds from build scripts (such as nightly Cargo's
+//! `profile-rustflags`), or set `opt-level` directly in the Cargo profile; likewise prefer
+//! absolute `@/path/to/file` paths (or `TOKORA_OPT_LEVEL`) when passing `@response-file`
+//! arguments in `RUSTFLAGS`.
 
 use crate::{
   Emitter, InputRef, Lexer, ParseContext, ParseInput,
