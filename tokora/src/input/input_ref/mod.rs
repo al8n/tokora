@@ -3034,6 +3034,12 @@ where
   /// [`span_since`](Self::span_since) — so the two spellings cannot disagree about where
   /// a construct starts or ends.
   ///
+  /// If `f` finishes with [`cursor`](Self::cursor) behind its captured start — for example,
+  /// because a failed scan such as [`sync_through`](Self::sync_through) discarded a cached front
+  /// token and fell back to the committed position — the result is the **empty span at the
+  /// captured start** (`Span::new(start, max(start, end))`), never inverted and never panicking:
+  /// the span covers what `f` consumed, and it consumed nothing net.
+  ///
   /// `f`'s error propagates unchanged and no span is produced: a failed production has no
   /// extent to report.
   ///
@@ -3748,15 +3754,17 @@ where
   ///
   /// The current position is the lookahead position, [`cursor`](Self::cursor);
   /// [`slice_since_trimmed`](Self::slice_since_trimmed) ends at the committed position instead.
+  /// It covers the same clamped range as [`span_since`](Self::span_since): if
+  /// [`cursor`](Self::cursor) now lies behind `cursor`, the end is clamped to `cursor`, yielding
+  /// the empty slice at `cursor` (or `None` when the source refuses that range).
   #[inline(always)]
   pub fn slice_since(
     &self,
     cursor: &Cursor<'inp, 'closure, L>,
   ) -> Option<<L::Source as Source<L::Offset>>::Slice<'inp>> {
-    let end = self.cursor();
-    self
-      .input
-      .slice(cursor.as_inner().clone()..end.as_inner().clone())
+    let start = cursor.as_inner();
+    let end = core::cmp::max(start, self.cursor().as_inner());
+    self.input.slice(start.clone()..end.clone())
   }
 
   /// Returns the source slice of the **trimmed span** from `cursor` to the committed position —
@@ -3812,10 +3820,16 @@ where
   ///
   /// The current position is the lookahead position, [`cursor`](Self::cursor), so this is a
   /// **lookahead span**; [`span_since_trimmed`](Self::span_since_trimmed) ends at the committed
-  /// position instead.
+  /// position instead. If [`cursor`](Self::cursor) now lies behind `cursor` — for example,
+  /// because a failed scan such as [`sync_through`](Self::sync_through) discarded a cached front
+  /// token and fell back to the committed position — the end is clamped to `cursor`, returning
+  /// the **empty span at `cursor`** (`Span::new(start, max(start, end))`), never an inverted
+  /// span or a panic.
   #[inline(always)]
   pub fn span_since(&self, cursor: &Cursor<'inp, 'closure, L>) -> L::Span {
-    Span::new(cursor.as_inner().clone(), self.cursor().as_inner().clone())
+    let start = cursor.as_inner();
+    let end = core::cmp::max(start, self.cursor().as_inner());
+    Span::new(start.clone(), end.clone())
   }
 
   /// Returns the **trimmed span** from `cursor` to the committed position — the trimmed
