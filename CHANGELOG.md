@@ -325,6 +325,18 @@ method by name.
   they are recorded because `cargo semver-checks` reports both changes, as `enum_variant_added` and
   `enum_no_repr_variant_discriminant_changed`.
 
+- **The smol-bytes 0.1 and 0.2 integrations are removed: the `smol-bytes`, `smol-bytes_0_1` and
+  `smol-bytes_0_2` features, and with them the `Source`, `Slice`, `CstText`, `Equivalent`,
+  `ToEquivalent` and `IntoEquivalent` impls on `shared::Bytes`, `compact::Bytes`, `Utf8Bytes` and
+  `compact::Utf8Bytes`** (#402). packvec replaces them (see [below](#unreleased-added)). A manifest that
+  names one of the three features fails to resolve until it is changed to `packvec`, and a crate
+  that parses a smol-bytes source moves to `packvec::Vec<u8, S>` or `packvec::Utf8Vec<S>`.
+
+  | smol-bytes | packvec |
+  |---|---|
+  | `shared::Bytes`, `compact::Bytes` | `Vec<u8, S>`, for the budget `S` that suits it: `Bytes` at the default, `BytesN<N>`, or `U0` for no inline bytes |
+  | `Utf8Bytes`, `compact::Utf8Bytes` | `Utf8Vec<S>`: `Utf8Bytes` at the default, `Utf8BytesN<N>` |
+
 <a id="unreleased-added"></a>
 
 ### Added
@@ -419,6 +431,18 @@ method by name.
   `RecursionLimitExceeded` to report. It is `const`, and it can take the call of a `with_depth` of
   your own: see
   [above](#unreleased-source-breaking-additions-that-can-change-behaviour-with-no-diagnostic-at-the-call-site).
+- **packvec 0.1: the `packvec_0_1` feature, with `packvec` as its alias** (#402). The byte vector
+  `packvec::Vec<u8, S>` and its UTF-8 twin `packvec::Utf8Vec<S>` implement `Source`, `Slice`,
+  `CstText` (with `rowan`) and `Equivalent`, generic over every inline budget `S`, so one impl set
+  covers what smol-bytes' `shared` and `compact` types did. A slice keeps its budget. Two
+  `Equivalent` operands may differ in budget, since the bytes decide. `ToEquivalent` and
+  `IntoEquivalent` copy a borrowed input, so they are implemented for the budgets that are
+  `packvec::SharedSize`, which take an input of any length and never panic for lack of capacity;
+  a one-word budget such as `Utf8BytesN<8>` has no such impl. The feature turns on the dependency
+  alone: tokora's `std` and `alloc` forward to packvec's, each weakly, and shared storage, which
+  `SharedSize` needs, comes with either tier. packvec builds on a target without atomic
+  compare-and-swap, so CI checks `alloc,bstr_1,packvec_0_1` on `thumbv6m-none-eabi`, where no
+  budget is `SharedSize` and the two conversions have no impl.
 - **`Lexer::latched` and `Lexer::with_state_latched` (#398)**, two defaulted items on `Lexer` that
   let the input layer carry a live lexer's limit latch across resumes without repeating
   `State::check` on every token. `latched(&self) -> bool` defaults to `false` (`LogosLexer` returns
@@ -442,7 +466,9 @@ method by name.
   `state_mut` lexes again. `InputRef` carries each lexer's `latched()` bit beside its current
   state, lookahead cache, parked token, scan frontier and checkpoints and resumes through
   `Lexer::with_state_latched`, while states entering from outside (`Input::with_state_and_context`,
-  `set_state`, `state_mut`) start with an unknown latch and run checked `Lexer::with_state` once.
+  `set_state`, `state_mut`) start with an unknown latch and run checked `Lexer::with_state` once
+  on the next `&mut` operation (and on each shared `InputRef::lexer(&self)` call until a `&mut`
+  operation resolves it).
 
 - **`input::TokenBudget`'s docs say when a read is charged again with no rollback (#380).** A read
   lexes again what an earlier read lexed past the newest token the input holds: a token the cache
@@ -463,19 +489,21 @@ method by name.
   loop's frame held every slot of both reads' inline trees. The flat driver's loop frame stays
   live while an operand parser that re-enters an expression parses the next level: in smear's
   lossless layer, built for its tests on x86-64, that frame was 18,768 bytes, paid at every level
-  of a nested expression. Where `build.rs` finds the crate compiled at opt-level 0 — from
-  `TOKORA_OPT_LEVEL` (`0`, `1`, `2`, `3`, `s`, or `z`, for flags Cargo withholds from build
-  scripts such as nightly `profile-rustflags`), or otherwise from `OPT_LEVEL` and any
+  of a nested expression. Where `build.rs` finds the crate compiled at opt-level 0 — from the
+  exact override `TOKORA_OPT_LEVEL` (`0`, `1`, `2`, `3`, `s`, or `z`, which fails the build only
+  if set to an invalid value, and covers flags Cargo withholds from build scripts such as nightly
+  `profile-rustflags`), or otherwise from a best-effort reading of `OPT_LEVEL` and any
   `-C`/`--codegen` `opt-level` or `opt_level`, `-O` (alone or in a combined short flag such as
   `-gO`), or `@response-file` arguments in `CARGO_ENCODED_RUSTFLAGS` (falling back to
-  `RUSTFLAGS`; prefer absolute `@/path/to/file` paths or `TOKORA_OPT_LEVEL` across nested or
-  cross-workspace invocations) — the read is now a call, whose frame is gone before the operand
-  parser runs. Every optimised build compiles the attributes it compiled before. Because the cfg
-  reflects
-  `tokora`'s own optimisation level while Pratt parsers are generic, a crate that instantiates them
-  at a different level gets the other layout (see the next entry); build `tokora` and the crate
-  that instantiates its parsers at the same optimisation level, and avoid a per-package `opt-level`
-  override on `tokora` alone. Internal: no public item changes.
+  `RUSTFLAGS`, emitting `cargo:warning=` rather than failing the build when a response file or
+  flag variable cannot be tracked cleanly; prefer absolute `@/path/to/file` paths or
+  `TOKORA_OPT_LEVEL` across nested or cross-workspace invocations) — the read is now a call, whose
+  frame is gone before the operand parser runs. Every optimised build compiles the attributes it
+  compiled before. Because the cfg reflects `tokora`'s own optimisation level while Pratt parsers
+  are generic, a crate that instantiates them at a different level gets the other layout (see the
+  next entry); build `tokora` and the crate that instantiates its parsers at the same optimisation
+  level, and avoid a per-package `opt-level` override on `tokora` alone. Internal: no public item
+  changes.
 - **In an unoptimised build, the flat driver's loop frame holds no token.** `Flat::parse_into` asks
   its operand parser from its loop, and in an unoptimised build that frame also held what the
   loop's two reads returned, their `?` and the operators it told the handler: all token-sized, and

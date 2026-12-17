@@ -271,7 +271,7 @@ pub mod span;
 /// - `bytes`: `bytes::Bytes`
 /// - `bstr`: `bstr::BStr` (byte strings)
 /// - `hipstr`: `hipstr::HipStr` and `hipstr::HipByt` (inline/heap strings)
-/// - `smol-bytes`: smol-bytes' shared and compact byte and UTF-8 buffers
+/// - `packvec`: packvec's byte and UTF-8 vectors, for every inline budget
 pub mod slice;
 
 /// State management for lexers.

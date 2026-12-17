@@ -22,6 +22,10 @@ mod heapless_0_9;
 #[cfg_attr(docsrs, doc(cfg(feature = "hipstr_0_8")))]
 mod hipstr_0_8;
 
+#[cfg(feature = "packvec_0_1")]
+#[cfg_attr(docsrs, doc(cfg(feature = "packvec_0_1")))]
+mod packvec_0_1;
+
 // `smallvec_1` turns on the dependency and no tier, and every `SmallVec` spills to the heap, so
 // the impls need `std` or `alloc` beside the feature.
 #[cfg(all(feature = "smallvec_1", any(feature = "std", feature = "alloc")))]
@@ -30,14 +34,6 @@ mod hipstr_0_8;
   doc(cfg(all(feature = "smallvec_1", any(feature = "std", feature = "alloc"))))
 )]
 mod smallvec_1;
-
-#[cfg(feature = "smol-bytes_0_1")]
-#[cfg_attr(docsrs, doc(cfg(feature = "smol-bytes_0_1")))]
-mod smol_bytes_0_1;
-
-#[cfg(feature = "smol-bytes_0_2")]
-#[cfg_attr(docsrs, doc(cfg(feature = "smol-bytes_0_2")))]
-mod smol_bytes_0_2;
 
 #[cfg(feature = "tinyvec_1")]
 #[cfg_attr(docsrs, doc(cfg(feature = "tinyvec_1")))]

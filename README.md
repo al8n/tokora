@@ -310,8 +310,7 @@ examples compile and run their tests with
 
 ## Features
 
-An integration feature is the crate's own name plus its version, so a hyphenated crate keeps its
-hyphen (`smol-bytes_0_2`), and a crate without one is just the name and version (`rowan_0_17`). The unversioned name is an
+An integration feature is the crate's own name plus its version (`rowan_0_17`, `packvec_0_1`). The unversioned name is an
 alias that selects the supported version, or the newest where two are supported, and a versioned
 feature enables the matching optional dependency.
 
@@ -362,9 +361,8 @@ build on is unconditional: `Parser`, `Parse` and the `parse` drivers, the `Parse
 | `bstr_1` | Enables `bstr::BStr` as a `Source` and `Slice`. |
 | `hipstr` | Alias for `hipstr_0_8`. |
 | `hipstr_0_8` | Enables `HipStr` and `HipByt` from `hipstr@0.8` as sources and slices. |
-| `smol-bytes` | Alias for `smol-bytes_0_2`. |
-| `smol-bytes_0_1` | Enables the `smol-bytes@0.1` types (`shared::Bytes`, `compact::Bytes`, `Utf8Bytes`, `compact::Utf8Bytes`) as sources and slices; requires smol-bytes ≥ 0.1.2. |
-| `smol-bytes_0_2` | Enables the same four types from `smol-bytes@0.2`. Both versions can be enabled together. |
+| `packvec` | Alias for `packvec_0_1`. |
+| `packvec_0_1` | Enables the byte vector `Vec<u8, S>` and its UTF-8 twin `Utf8Vec<S>` from `packvec@0.1` as sources and slices, for every inline budget `S`. `std` and `alloc` turn on packvec's own. |
 | `smallvec` | Alias for `smallvec_1`. |
 | `smallvec_1` | Enables `SmallVec` as a `Container` in a build with `alloc` or `std`, and turns on neither. |
 | `heapless` | Alias for `heapless_0_9`. |
@@ -427,9 +425,9 @@ the defaults off. Add `"combinators"` for the umbrella, or list the families the
 in `features = ["alloc", "many", "map"]`.
 
 CI checks both `no_std` builds on `thumbv6m-none-eabi`, and builds the default features for Linux,
-Android, Windows (GNU), and WebAssembly targets. `bytes`, `hipstr` and `smol-bytes` share buffers
+Android, Windows (GNU), and WebAssembly targets. `bytes` and `hipstr` share buffers
 through atomic compare-and-swap, so they do not build on a target without it, such as
-`thumbv6m-none-eabi`; `bstr` does, and CI checks `alloc,bstr_1` there.
+`thumbv6m-none-eabi`; `bstr` and `packvec` do, and CI checks `alloc,bstr_1,packvec_0_1` there.
 
 ## Design notes
 

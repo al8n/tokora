@@ -532,10 +532,11 @@ where
       let resume = lexing.as_mut().expect("the lexer is built just above");
       // `scan_with` centralizes the poison latch, the dedup watermark, the partial-input frontier
       // rules and the fatal-emit discipline, handing back only the events this loop must decide.
-      // `AtCursor` is the durable frontier here BECAUSE this loop commits per token: with the
-      // stream drained, `offset()` is `span().end()`, the end of the last skipped token — the
-      // very offset the scanner's `AtFrontier` carries.
-      let scanned = self.scan_with(resume.parts_mut(), &AtCursor);
+      // `AtCursorPollEof` latches at the committed cursor — with the stream drained, `offset()` is
+      // `span().end()`, the end of the last skipped token — and keeps the end-of-input `Lexer::lex`
+      // poll active at a met token ceiling so the `Scan::Eof` arm below commits the same span and
+      // state as an unlimited budget.
+      let scanned = self.scan_with(resume.parts_mut(), &AtCursorPollEof);
       match scanned {
         Ok(Scan::Token(tok)) => {
           // The state is paired with the token HERE, above the predicate, exactly where the
