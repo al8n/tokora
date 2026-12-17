@@ -1670,12 +1670,15 @@ where
   ///
   /// # Two steps, and the second cannot be repeated
   ///
-  /// **The end of the source, positionally.** With `lex_at` at the source end there is no item and
+  /// **The end of the source**, positionally. With `lex_at` at the source end there is no item and
   /// cannot be one, whatever the counter says. Free, and it answers a zero budget over an empty
-  /// source and every document whose last item ends at its last byte. It is asked only of an input
-  /// whose probe is **unspent**: once a refusal is on record, what `Source::len` — caller code,
-  /// answering off a `&self` this layer does not own — says about the end of the source cannot
-  /// make the refusal un-happen.
+  /// source and every document whose last item ends at its last byte — except on paths that publish
+  /// the exhausted lexer's span and state (`Fr::POLL_AT_END`: [`skip_while`](Self::skip_while) and
+  /// `SyncTo::on_eof`), which skip this shortcut and run STEP 3 so the end-of-input `Lexer::lex`
+  /// poll still updates them identically to an unlimited budget. It is asked only of an input whose
+  /// probe is **unspent**: once a refusal is on record, what `Source::len` — caller code, answering
+  /// off a `&self` this layer does not own — says about the end of the source cannot make the
+  /// refusal un-happen.
   ///
   /// **The one-shot probe**, for the residue a positional test cannot see: a tail the lexer
   /// *skips*. After the last token of `"aa  "` the lex position is `2` against a source length of
@@ -1748,8 +1751,11 @@ where
     }
     // STEP 1 — a genuine end of input is not a met ceiling. Nothing is owed yet — the probe is
     // unspent, so no refusal is on record — and the two caller-code steps this runs
-    // (`Source::len`, `Offset::Ord`) may unwind freely.
-    if lex_at.ge(&self.input.len()) {
+    // (`Source::len`, `Offset::Ord`) may unwind freely. Paths that publish the exhausted lexer's
+    // span and state (`Fr::POLL_AT_END`) skip this shortcut and fall through to STEP 3 so the
+    // end-of-input `Lexer::lex` poll still runs and updates them identically to an unlimited
+    // budget.
+    if !Fr::POLL_AT_END && lex_at.ge(&self.input.len()) {
       return MetCeiling::Stop;
     }
     // STEP 2 — STAGE the stop, before the lexer call that decides whether one is owed.
@@ -2281,7 +2287,10 @@ where
   /// The scan's resume: an [`AtFrontier`] is already the bundled (span, state) pair a scan
   /// threads, so this reads both halves from it. RESUME_CENSUS — the second of two.
   #[inline(always)]
-  fn resume_at_frontier(&self, frontier: &AtFrontier<L::Span, L::State>) -> Resume<L, L::Offset>
+  fn resume_at_frontier<P>(
+    &self,
+    frontier: &AtFrontier<L::Span, L::State, P>,
+  ) -> Resume<L, L::Offset>
   where
     L::State: Clone,
   {
@@ -2520,8 +2529,8 @@ where
   /// exit, the poison short-circuit, and a `to`-shaped stop — commits through this one call, so
   /// the position a scan leaves behind is a function of the tokens it skipped and nothing else.
   #[inline(always)]
-  fn commit_at(&mut self, frontier: AtFrontier<L::Span, L::State>) {
-    let AtFrontier { span, state } = frontier;
+  fn commit_at<P>(&mut self, frontier: AtFrontier<L::Span, L::State, P>) {
+    let AtFrontier { span, state, .. } = frontier;
     self.commit_position(span.into(), state);
   }
 }
@@ -5392,13 +5401,46 @@ where
   Withheld,
 }
 
+/// Type-level flag telling [`InputRef::settle_met_ceiling`] whether a met token ceiling at or past
+/// the source length must still run the end-of-input [`Lexer::lex`] poll.
+trait EofPollPolicy {
+  /// `true` when the caller publishes the exhausted lexer's span and state at end of input.
+  const POLL: bool;
+}
+
+/// Keeps the positional end-of-source shortcut in [`InputRef::settle_met_ceiling`]: the caller
+/// discards the exhausted lexer's span and state.
+struct SkipEofPoll;
+
+impl EofPollPolicy for SkipEofPoll {
+  const POLL: bool = false;
+}
+
+/// Skips the positional end-of-source shortcut in [`InputRef::settle_met_ceiling`] so the
+/// end-of-input [`Lexer::lex`] poll runs and updates the exhausted lexer's span and state before
+/// the caller publishes them.
+struct RunEofPoll;
+
+impl EofPollPolicy for RunEofPoll {
+  const POLL: bool = true;
+}
+
 /// Where a scan latches the poison boundary on a limit trip: the **durable frontier**, the offset
 /// up to which what the scan has already passed stays reproducible.
 ///
 /// Two shapes cover every scanner path: a scan that commits no progress before its
-/// poisoned/exhausted outcome latches at the cursor ([`AtCursor`]); a scan that consumes tokens as
-/// it goes latches at — and later commits — the end of the last consumed token ([`AtFrontier`]).
+/// poisoned/exhausted outcome latches at the cursor ([`AtCursor`] / [`AtCursorPollEof`]); a scan
+/// that consumes tokens as it goes latches at — and later commits — the end of the last consumed
+/// token ([`AtFrontier`]).
 trait Frontier<'inp, L: Lexer<'inp>> {
+  /// Whether a met token ceiling at or past the source length must still run the end-of-input
+  /// [`Lexer::lex`] poll before [`InputRef::settle_met_ceiling`] returns [`MetCeiling::Stop`].
+  ///
+  /// `false` for drivers that do not publish the exhausted lexer's span and state (`next`,
+  /// `try_expect*`, `peek`, `sync_through`, `sync_balanced`), which keep the positional shortcut;
+  /// `true` for the drivers that do (`skip_while` and `sync_to`).
+  const POLL_AT_END: bool = false;
+
   /// The offset a trip latches as the durable frontier. `cursor` is the current
   /// scan position, used by scans that accumulate no progress of their own.
   fn boundary(&self, cursor: &L::Offset) -> L::Offset;
@@ -5409,6 +5451,20 @@ trait Frontier<'inp, L: Lexer<'inp>> {
 struct AtCursor;
 
 impl<'inp, L: Lexer<'inp>> Frontier<'inp, L> for AtCursor {
+  #[inline(always)]
+  fn boundary(&self, cursor: &L::Offset) -> L::Offset {
+    cursor.clone()
+  }
+}
+
+/// [`AtCursor`] for [`InputRef::skip_while_direct`]: latches at the committed cursor and keeps the
+/// end-of-input [`Lexer::lex`] poll active at a met token ceiling so the end-of-input settle
+/// commits the same span and state as an unlimited budget.
+struct AtCursorPollEof;
+
+impl<'inp, L: Lexer<'inp>> Frontier<'inp, L> for AtCursorPollEof {
+  const POLL_AT_END: bool = true;
+
   #[inline(always)]
   fn boundary(&self, cursor: &L::Offset) -> L::Offset {
     cursor.clone()
@@ -5435,12 +5491,23 @@ impl<'inp, L: Lexer<'inp>> Frontier<'inp, L> for AtCursor {
 /// peeked. The scan needs neither: `lex_at` already carries it past the error, and the next token
 /// it finds arrives paired with the post-error lexer state, so both facts are threaded by the same
 /// two carriers that thread them everywhere else.
-struct AtFrontier<S, St> {
+struct AtFrontier<S, St, P = SkipEofPoll> {
   span: S,
   state: St,
+  _poll: core::marker::PhantomData<P>,
 }
 
-impl<S, St> AtFrontier<S, St> {
+impl<S, St, P> AtFrontier<S, St, P> {
+  /// Creates a frontier starting at the scan's entry span and lexer state.
+  #[inline(always)]
+  const fn new(span: S, state: St) -> Self {
+    Self {
+      span,
+      state,
+      _poll: core::marker::PhantomData,
+    }
+  }
+
   /// Settles a token the scan skipped behind the frontier: its span, and the state that produced
   /// it.
   ///
@@ -5471,7 +5538,11 @@ impl<S, St> AtFrontier<S, St> {
   }
 }
 
-impl<'inp, L: Lexer<'inp>> Frontier<'inp, L> for AtFrontier<L::Span, L::State> {
+impl<'inp, L: Lexer<'inp>, P: EofPollPolicy> Frontier<'inp, L>
+  for AtFrontier<L::Span, L::State, P>
+{
+  const POLL_AT_END: bool = P::POLL;
+
   #[inline(always)]
   fn boundary(&self, _cursor: &L::Offset) -> L::Offset {
     self.span.end_ref().clone()

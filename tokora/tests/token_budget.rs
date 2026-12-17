@@ -32,9 +32,10 @@ use tokora::{
   emitter::Verbose,
   error::{Incomplete, MaybeIncomplete, MaybeTerminal, UnexpectedEot, UnexpectedToken},
   input::{
-    Budget, InputContext, Partial, PartialSession, RedriveFromBase, SessionRefusal, TokenBudget,
+    Balance, Budget, InputContext, Partial, PartialSession, RedriveFromBase, SessionRefusal,
+    TokenBudget,
   },
-  state::{TokenLimitExceeded, TokenLimiter},
+  state::{State, TokenLimitExceeded, TokenLimiter},
 };
 
 // ── The instrument: every `lex()` call this process makes ─────────────────────────────────────
@@ -1496,4 +1497,897 @@ fn the_witness_is_absolute_and_says_nothing_about_the_window_it_is_read_in() {
     "while the window itself refused nothing and lexed nothing: the accessor is a fact about the \
      input's whole life, and it does not become attempt-relative by being read inside an attempt"
   );
+}
+
+// ── 7. End-of-input poll on paths that publish the exhausted lexer's span and state ───────────
+//
+// `skip_while` and `sync_to` publish the exhausted lexer's `span()` and `into_state()` at end of
+// input. Skipping `Lexer::lex` when the token ceiling is met at the end of the source leaves both
+// at the last yielded item's values instead of the post-exhaustion values an unlimited budget
+// commits. Running the end-of-input poll on those paths keeps exact and unlimited budgets
+// identical without yielding an item past the ceiling.
+
+/// Rounds `i` up to the next UTF-8 boundary of `s`, clamped to the length.
+fn boundary_after(s: &str, mut i: usize) -> usize {
+  let len = s.len();
+  if i >= len {
+    return len;
+  }
+  i += 1;
+  while i < len && !s.is_char_boundary(i) {
+    i += 1;
+  }
+  i
+}
+
+/// The conformance kit's gap-free per-character lexer shape: `bump` advances only `end`, and the
+/// exhausting `lex` call shifts `start = end` before returning `None`, turning `0..1` into `1..1`.
+struct TileLexer<'a> {
+  src: &'a str,
+  start: usize,
+  end: usize,
+  state: (),
+}
+
+impl<'a> Lexer<'a> for TileLexer<'a> {
+  type State = ();
+  type Source = str;
+  type Token = Word;
+  type Span = SimpleSpan;
+  type Offset = usize;
+
+  fn new(src: &'a str) -> Self {
+    Self {
+      src,
+      start: 0,
+      end: 0,
+      state: (),
+    }
+  }
+
+  fn with_state(src: &'a str, state: ()) -> Self {
+    Self {
+      src,
+      start: 0,
+      end: 0,
+      state,
+    }
+  }
+
+  fn check(&self) -> Result<(), LexErr> {
+    Ok(())
+  }
+
+  fn state(&self) -> &() {
+    &self.state
+  }
+
+  fn state_mut(&mut self) -> &mut () {
+    &mut self.state
+  }
+
+  fn into_state(self) {}
+
+  fn source(&self) -> &'a str {
+    self.src
+  }
+
+  fn span(&self) -> SimpleSpan {
+    SimpleSpan::new(self.start, self.end)
+  }
+
+  fn slice(&self) -> &'a str {
+    &self.src[self.start..self.end]
+  }
+
+  fn lex(&mut self) -> Option<Result<Word, LexErr>> {
+    SCANS.with(|c| c.set(c.get() + 1));
+    self.start = self.end;
+    if self.start >= self.src.len() {
+      return None;
+    }
+    self.end = boundary_after(self.src, self.start);
+    Some(Ok(Word))
+  }
+
+  fn read_frontier(&self) -> tokora::ReadFrontier<usize> {
+    tokora::ReadFrontier::SpanEnd
+  }
+
+  fn bump(&mut self, n: &usize) {
+    self.end += *n;
+  }
+}
+
+type TileCtx<'a> = ParserContext<'a, TileLexer<'a>, Verbose<Err_>, DefaultCache<'a, TileLexer<'a>>>;
+type TileNoCacheCtx<'a> = ParserContext<'a, TileLexer<'a>, Verbose<Err_>, ()>;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct CompletionState {
+  completed: bool,
+}
+
+impl State for CompletionState {
+  type Error = core::convert::Infallible;
+
+  fn check(&self) -> Result<(), Self::Error> {
+    Ok(())
+  }
+}
+
+/// A lexer that sets a completion flag in its `State` on its first `None`, and emits a plain
+/// (non-limit) lexer error on `'!'`.
+struct CompletionLexer<'a> {
+  src: &'a str,
+  start: usize,
+  end: usize,
+  state: CompletionState,
+}
+
+impl<'a> Lexer<'a> for CompletionLexer<'a> {
+  type State = CompletionState;
+  type Source = str;
+  type Token = Word;
+  type Span = SimpleSpan;
+  type Offset = usize;
+
+  fn new(src: &'a str) -> Self {
+    Self::with_state(src, CompletionState::default())
+  }
+
+  fn with_state(src: &'a str, state: CompletionState) -> Self {
+    Self {
+      src,
+      start: 0,
+      end: 0,
+      state,
+    }
+  }
+
+  fn check(&self) -> Result<(), LexErr> {
+    Ok(())
+  }
+
+  fn state(&self) -> &CompletionState {
+    &self.state
+  }
+
+  fn state_mut(&mut self) -> &mut CompletionState {
+    &mut self.state
+  }
+
+  fn into_state(self) -> CompletionState {
+    self.state
+  }
+
+  fn source(&self) -> &'a str {
+    self.src
+  }
+
+  fn span(&self) -> SimpleSpan {
+    SimpleSpan::new(self.start, self.end)
+  }
+
+  fn slice(&self) -> &'a str {
+    &self.src[self.start..self.end]
+  }
+
+  fn lex(&mut self) -> Option<Result<Word, LexErr>> {
+    SCANS.with(|c| c.set(c.get() + 1));
+    self.start = self.end;
+    if self.start >= self.src.len() {
+      self.state.completed = true;
+      return None;
+    }
+    self.end = boundary_after(self.src, self.start);
+    if self.src.as_bytes()[self.start] == b'!' {
+      Some(Err(LexErr::Bad))
+    } else {
+      Some(Ok(Word))
+    }
+  }
+
+  fn read_frontier(&self) -> tokora::ReadFrontier<usize> {
+    tokora::ReadFrontier::SpanEnd
+  }
+
+  fn bump(&mut self, n: &usize) {
+    self.end += *n;
+  }
+}
+
+type CompletionCtx<'a> =
+  ParserContext<'a, CompletionLexer<'a>, Verbose<Err_>, DefaultCache<'a, CompletionLexer<'a>>>;
+
+/// A non-conforming lexer that keeps yielding an item even at or past the end of the source.
+/// Used to verify that the end-of-input poll at a met ceiling refuses such an item instead of
+/// accepting or publishing past the ceiling.
+struct PastEndLexer<'a> {
+  src: &'a str,
+  start: usize,
+  end: usize,
+  state: CompletionState,
+}
+
+impl<'a> Lexer<'a> for PastEndLexer<'a> {
+  type State = CompletionState;
+  type Source = str;
+  type Token = Word;
+  type Span = SimpleSpan;
+  type Offset = usize;
+
+  fn new(src: &'a str) -> Self {
+    Self::with_state(src, CompletionState::default())
+  }
+
+  fn with_state(src: &'a str, state: CompletionState) -> Self {
+    Self {
+      src,
+      start: 0,
+      end: 0,
+      state,
+    }
+  }
+
+  fn check(&self) -> Result<(), LexErr> {
+    Ok(())
+  }
+
+  fn state(&self) -> &CompletionState {
+    &self.state
+  }
+
+  fn state_mut(&mut self) -> &mut CompletionState {
+    &mut self.state
+  }
+
+  fn into_state(self) -> CompletionState {
+    self.state
+  }
+
+  fn source(&self) -> &'a str {
+    self.src
+  }
+
+  fn span(&self) -> SimpleSpan {
+    SimpleSpan::new(self.start, self.end)
+  }
+
+  fn slice(&self) -> &'a str {
+    &self.src[self.start..self.end]
+  }
+
+  fn lex(&mut self) -> Option<Result<Word, LexErr>> {
+    SCANS.with(|c| c.set(c.get() + 1));
+    self.start = self.end;
+    if self.start >= self.src.len() {
+      self.state.completed = true;
+      return Some(Ok(Word));
+    }
+    self.end = boundary_after(self.src, self.start);
+    Some(Ok(Word))
+  }
+
+  fn read_frontier(&self) -> tokora::ReadFrontier<usize> {
+    tokora::ReadFrontier::SpanEnd
+  }
+
+  fn bump(&mut self, n: &usize) {
+    self.end += *n;
+  }
+}
+
+type PastEndCtx<'a> =
+  ParserContext<'a, PastEndLexer<'a>, Verbose<Err_>, DefaultCache<'a, PastEndLexer<'a>>>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EofSnapshot<St> {
+  span: SimpleSpan,
+  state: St,
+  spent: usize,
+  refused: bool,
+  stopped: bool,
+}
+
+fn snapshot_tile<'inp, Ctx, Cmpl>(
+  inp: &InputRef<'inp, '_, TileLexer<'inp>, Ctx, (), Cmpl>,
+) -> EofSnapshot<()>
+where
+  Ctx: ParseContext<'inp, TileLexer<'inp>>,
+  Cmpl: tokora::input::Completeness,
+{
+  EofSnapshot {
+    span: *inp.span(),
+    state: (),
+    spent: inp.token_budget().spent(),
+    refused: inp.token_budget().refused_an_item(),
+    stopped: inp.at_scanner_stop(),
+  }
+}
+
+fn snapshot_completion<'inp, Ctx, Cmpl>(
+  inp: &InputRef<'inp, '_, CompletionLexer<'inp>, Ctx, (), Cmpl>,
+) -> EofSnapshot<CompletionState>
+where
+  Ctx: ParseContext<'inp, CompletionLexer<'inp>>,
+  Cmpl: tokora::input::Completeness,
+{
+  EofSnapshot {
+    span: *inp.span(),
+    state: inp.state(),
+    spent: inp.token_budget().spent(),
+    refused: inp.token_budget().refused_an_item(),
+    stopped: inp.at_scanner_stop(),
+  }
+}
+
+fn run_tile<'inp, F>(src: &'inp str, budget: TokenBudget, f: F) -> (EofSnapshot<()>, usize)
+where
+  F:
+    FnMut(&mut InputRef<'inp, '_, TileLexer<'inp>, TileCtx<'inp>>) -> Result<EofSnapshot<()>, Err_>,
+{
+  reset_scans();
+  let got = Parser::with_context(TileCtx::new(Verbose::new()).with_token_budget(budget))
+    .apply(f)
+    .parse(src)
+    .expect("tile parse finishes cleanly");
+  (got, scans())
+}
+
+fn run_tile_partial<'inp, F>(src: &'inp str, budget: TokenBudget, f: F) -> (EofSnapshot<()>, usize)
+where
+  F: FnMut(
+    &mut InputRef<'inp, '_, TileLexer<'inp>, TileCtx<'inp>, (), Partial>,
+  ) -> Result<EofSnapshot<()>, Err_>,
+{
+  reset_scans();
+  let mut session = PartialSession::new((), Budget::Unbounded, RedriveFromBase);
+  let got = session
+    .parse(
+      TileCtx::new(Verbose::new()).with_token_budget(budget),
+      src,
+      true,
+      f,
+    )
+    .expect("sealed partial tile parse finishes cleanly");
+  (got, scans())
+}
+
+fn run_tile_no_cache<'inp, F>(src: &'inp str, budget: TokenBudget, f: F) -> (EofSnapshot<()>, usize)
+where
+  F: FnMut(
+    &mut InputRef<'inp, '_, TileLexer<'inp>, TileNoCacheCtx<'inp>>,
+  ) -> Result<EofSnapshot<()>, Err_>,
+{
+  reset_scans();
+  let got = Parser::with_context(TileNoCacheCtx::new(Verbose::new()).with_token_budget(budget))
+    .apply(f)
+    .parse(src)
+    .expect("parked front tile parse finishes cleanly");
+  (got, scans())
+}
+
+fn run_completion<'inp, F>(
+  src: &'inp str,
+  budget: TokenBudget,
+  f: F,
+) -> (EofSnapshot<CompletionState>, usize)
+where
+  F: FnMut(
+    &mut InputRef<'inp, '_, CompletionLexer<'inp>, CompletionCtx<'inp>>,
+  ) -> Result<EofSnapshot<CompletionState>, Err_>,
+{
+  reset_scans();
+  let got = Parser::with_context(CompletionCtx::new(Verbose::new()).with_token_budget(budget))
+    .apply(f)
+    .parse(src)
+    .expect("completion parse finishes cleanly");
+  (got, scans())
+}
+
+fn run_completion_partial<'inp, F>(
+  src: &'inp str,
+  budget: TokenBudget,
+  f: F,
+) -> (EofSnapshot<CompletionState>, usize)
+where
+  F: FnMut(
+    &mut InputRef<'inp, '_, CompletionLexer<'inp>, CompletionCtx<'inp>, (), Partial>,
+  ) -> Result<EofSnapshot<CompletionState>, Err_>,
+{
+  reset_scans();
+  let mut session = PartialSession::new(
+    CompletionState::default(),
+    Budget::Unbounded,
+    RedriveFromBase,
+  );
+  let got = session
+    .parse(
+      CompletionCtx::new(Verbose::new()).with_token_budget(budget),
+      src,
+      true,
+      f,
+    )
+    .expect("sealed partial completion parse finishes cleanly");
+  (got, scans())
+}
+
+fn run_past_end<'inp, F>(
+  src: &'inp str,
+  budget: TokenBudget,
+  f: F,
+) -> (EofSnapshot<CompletionState>, usize)
+where
+  F: FnMut(
+    &mut InputRef<'inp, '_, PastEndLexer<'inp>, PastEndCtx<'inp>>,
+  ) -> Result<EofSnapshot<CompletionState>, Err_>,
+{
+  reset_scans();
+  let got = Parser::with_context(PastEndCtx::new(Verbose::new()).with_token_budget(budget))
+    .apply(f)
+    .parse(src)
+    .expect("past-end refusal finishes cleanly");
+  (got, scans())
+}
+
+/// Issue #396: `TileLexer` on `"a"` commits `1..1` under both budget 1 and an unlimited budget,
+/// across `skip_while` and `sync_to` on both `Complete` and sealed `Partial` inputs, with cold,
+/// warm-cached, and parked fronts, and stays at `1..1` on a repeated call at end of input.
+#[test]
+fn tile_lexer_commits_end_span_under_exact_and_unlimited_budgets() {
+  fn skip_complete<'inp>(
+    inp: &mut InputRef<'inp, '_, TileLexer<'inp>, TileCtx<'inp>>,
+  ) -> Result<EofSnapshot<()>, Err_> {
+    inp.skip_while(|_| true)?;
+    Ok(snapshot_tile(inp))
+  }
+
+  fn skip_partial<'inp>(
+    inp: &mut InputRef<'inp, '_, TileLexer<'inp>, TileCtx<'inp>, (), Partial>,
+  ) -> Result<EofSnapshot<()>, Err_> {
+    inp.skip_while(|_| true)?;
+    Ok(snapshot_tile(inp))
+  }
+
+  fn sync_complete<'inp>(
+    inp: &mut InputRef<'inp, '_, TileLexer<'inp>, TileCtx<'inp>>,
+  ) -> Result<EofSnapshot<()>, Err_> {
+    let found = inp.sync_to(|_| false, || None)?;
+    assert!(found.is_none());
+    Ok(snapshot_tile(inp))
+  }
+
+  fn sync_partial<'inp>(
+    inp: &mut InputRef<'inp, '_, TileLexer<'inp>, TileCtx<'inp>, (), Partial>,
+  ) -> Result<EofSnapshot<()>, Err_> {
+    let found = inp.sync_to(|_| false, || None)?;
+    assert!(found.is_none());
+    Ok(snapshot_tile(inp))
+  }
+
+  fn skip_warm<'inp>(
+    inp: &mut InputRef<'inp, '_, TileLexer<'inp>, TileCtx<'inp>>,
+  ) -> Result<EofSnapshot<()>, Err_> {
+    assert!(inp.peek_one()?.is_some());
+    inp.skip_while(|_| true)?;
+    Ok(snapshot_tile(inp))
+  }
+
+  fn sync_warm<'inp>(
+    inp: &mut InputRef<'inp, '_, TileLexer<'inp>, TileCtx<'inp>>,
+  ) -> Result<EofSnapshot<()>, Err_> {
+    assert!(inp.peek_one()?.is_some());
+    let found = inp.sync_to(|_| false, || None)?;
+    assert!(found.is_none());
+    Ok(snapshot_tile(inp))
+  }
+
+  fn skip_parked<'inp>(
+    inp: &mut InputRef<'inp, '_, TileLexer<'inp>, TileNoCacheCtx<'inp>>,
+  ) -> Result<EofSnapshot<()>, Err_> {
+    assert!(inp.try_expect(|_| false)?.is_none());
+    inp.skip_while(|_| true)?;
+    Ok(snapshot_tile(inp))
+  }
+
+  fn sync_parked<'inp>(
+    inp: &mut InputRef<'inp, '_, TileLexer<'inp>, TileNoCacheCtx<'inp>>,
+  ) -> Result<EofSnapshot<()>, Err_> {
+    assert!(inp.try_expect(|_| false)?.is_none());
+    let found = inp.sync_to(|_| false, || None)?;
+    assert!(found.is_none());
+    Ok(snapshot_tile(inp))
+  }
+
+  fn skip_twice<'inp>(
+    inp: &mut InputRef<'inp, '_, TileLexer<'inp>, TileCtx<'inp>>,
+  ) -> Result<EofSnapshot<()>, Err_> {
+    inp.skip_while(|_| true)?;
+    inp.skip_while(|_| true)?;
+    Ok(snapshot_tile(inp))
+  }
+
+  let want = EofSnapshot {
+    span: SimpleSpan::new(1, 1),
+    state: (),
+    spent: 1,
+    refused: false,
+    stopped: false,
+  };
+
+  for budget in [TokenBudget::with_limitation(1), TokenBudget::unlimited()] {
+    for (label, (got, n_scans)) in [
+      (
+        "skip_while (Complete)",
+        run_tile("a", budget, skip_complete),
+      ),
+      ("sync_to (Complete)", run_tile("a", budget, sync_complete)),
+      ("skip_while (warm cache)", run_tile("a", budget, skip_warm)),
+      ("sync_to (warm cache)", run_tile("a", budget, sync_warm)),
+      (
+        "skip_while (sealed Partial)",
+        run_tile_partial("a", budget, skip_partial),
+      ),
+      (
+        "sync_to (sealed Partial)",
+        run_tile_partial("a", budget, sync_partial),
+      ),
+      (
+        "skip_while (parked front)",
+        run_tile_no_cache("a", budget, skip_parked),
+      ),
+      (
+        "sync_to (parked front)",
+        run_tile_no_cache("a", budget, sync_parked),
+      ),
+    ] {
+      assert_eq!(got, want, "{label} under {budget:?}");
+      assert_eq!(
+        n_scans, 2,
+        "{label} under {budget:?}: one item lex plus one end-of-input poll"
+      );
+    }
+
+    let (repeated, repeated_scans) = run_tile("a", budget, skip_twice);
+    assert_eq!(
+      repeated, want,
+      "repeated skip_while under {budget:?} must keep 1..1"
+    );
+    assert_eq!(
+      repeated_scans, 3,
+      "repeated skip_while under {budget:?}: one item lex plus one poll per call"
+    );
+  }
+}
+
+/// Issue #396: a lexer that sets a completion flag in its `State` on its first `None` commits the
+/// identical state and span under an exact budget and an unlimited budget, across `"a"` (budget 1),
+/// `""` (budget 0), a trailing non-limit lexer error `"!"` (budget 1), and a rollback retry.
+#[test]
+fn completion_flag_lexer_commits_identical_state_under_exact_and_unlimited_budgets() {
+  fn skip_complete<'inp>(
+    inp: &mut InputRef<'inp, '_, CompletionLexer<'inp>, CompletionCtx<'inp>>,
+  ) -> Result<EofSnapshot<CompletionState>, Err_> {
+    inp.skip_while(|_| true)?;
+    Ok(snapshot_completion(inp))
+  }
+
+  fn skip_partial<'inp>(
+    inp: &mut InputRef<'inp, '_, CompletionLexer<'inp>, CompletionCtx<'inp>, (), Partial>,
+  ) -> Result<EofSnapshot<CompletionState>, Err_> {
+    inp.skip_while(|_| true)?;
+    Ok(snapshot_completion(inp))
+  }
+
+  fn sync_complete<'inp>(
+    inp: &mut InputRef<'inp, '_, CompletionLexer<'inp>, CompletionCtx<'inp>>,
+  ) -> Result<EofSnapshot<CompletionState>, Err_> {
+    let found = inp.sync_to(|_| false, || None)?;
+    assert!(found.is_none());
+    Ok(snapshot_completion(inp))
+  }
+
+  fn sync_partial<'inp>(
+    inp: &mut InputRef<'inp, '_, CompletionLexer<'inp>, CompletionCtx<'inp>, (), Partial>,
+  ) -> Result<EofSnapshot<CompletionState>, Err_> {
+    let found = inp.sync_to(|_| false, || None)?;
+    assert!(found.is_none());
+    Ok(snapshot_completion(inp))
+  }
+
+  fn skip_warm<'inp>(
+    inp: &mut InputRef<'inp, '_, CompletionLexer<'inp>, CompletionCtx<'inp>>,
+  ) -> Result<EofSnapshot<CompletionState>, Err_> {
+    assert!(inp.peek_one()?.is_some());
+    inp.skip_while(|_| true)?;
+    Ok(snapshot_completion(inp))
+  }
+
+  fn sync_warm<'inp>(
+    inp: &mut InputRef<'inp, '_, CompletionLexer<'inp>, CompletionCtx<'inp>>,
+  ) -> Result<EofSnapshot<CompletionState>, Err_> {
+    assert!(inp.peek_one()?.is_some());
+    let found = inp.sync_to(|_| false, || None)?;
+    assert!(found.is_none());
+    Ok(snapshot_completion(inp))
+  }
+
+  fn attempt_decline_then_skip<'inp>(
+    inp: &mut InputRef<'inp, '_, CompletionLexer<'inp>, CompletionCtx<'inp>>,
+  ) -> Result<EofSnapshot<CompletionState>, Err_> {
+    let kept: Option<()> = inp.attempt(|txn| {
+      txn.skip_while(|_| true).expect("attempt skip_while ok");
+      assert_eq!(*txn.span(), SimpleSpan::new(1, 1));
+      assert!(txn.state().completed);
+      None
+    });
+    assert!(kept.is_none());
+    assert!(!inp.state().completed, "rollback cleared the flag");
+    inp.skip_while(|_| true)?;
+    Ok(snapshot_completion(inp))
+  }
+
+  // `"a"` under budget 1 vs unlimited: `1..1`, `completed == true`, `spent == 1`.
+  let want_a = EofSnapshot {
+    span: SimpleSpan::new(1, 1),
+    state: CompletionState { completed: true },
+    spent: 1,
+    refused: false,
+    stopped: false,
+  };
+  for budget in [TokenBudget::with_limitation(1), TokenBudget::unlimited()] {
+    for (label, (got, _)) in [
+      (
+        "skip_while (Complete)",
+        run_completion("a", budget, skip_complete),
+      ),
+      (
+        "sync_to (Complete)",
+        run_completion("a", budget, sync_complete),
+      ),
+      (
+        "skip_while (warm cache)",
+        run_completion("a", budget, skip_warm),
+      ),
+      (
+        "sync_to (warm cache)",
+        run_completion("a", budget, sync_warm),
+      ),
+      (
+        "skip_while (sealed Partial)",
+        run_completion_partial("a", budget, skip_partial),
+      ),
+      (
+        "sync_to (sealed Partial)",
+        run_completion_partial("a", budget, sync_partial),
+      ),
+    ] {
+      assert_eq!(got, want_a, "{label} over \"a\" under {budget:?}");
+    }
+  }
+
+  // `""` under budget 0 vs unlimited: `0..0`, `completed == true`, `spent == 0`.
+  let want_empty = EofSnapshot {
+    span: SimpleSpan::new(0, 0),
+    state: CompletionState { completed: true },
+    spent: 0,
+    refused: false,
+    stopped: false,
+  };
+  for budget in [TokenBudget::with_limitation(0), TokenBudget::unlimited()] {
+    for (label, (got, _)) in [
+      (
+        "skip_while (Complete)",
+        run_completion("", budget, skip_complete),
+      ),
+      (
+        "sync_to (Complete)",
+        run_completion("", budget, sync_complete),
+      ),
+      (
+        "skip_while (sealed Partial)",
+        run_completion_partial("", budget, skip_partial),
+      ),
+      (
+        "sync_to (sealed Partial)",
+        run_completion_partial("", budget, sync_partial),
+      ),
+    ] {
+      assert_eq!(got, want_empty, "{label} over \"\" under {budget:?}");
+    }
+  }
+
+  // `"!"` (a trailing non-limit lexer error) under budget 1 vs unlimited:
+  // error is charged (1) and skipped, then the end-of-input poll sets the flag and `1..1`.
+  for budget in [TokenBudget::with_limitation(1), TokenBudget::unlimited()] {
+    for (label, (got, _)) in [
+      (
+        "skip_while (trailing error)",
+        run_completion("!", budget, skip_complete),
+      ),
+      (
+        "sync_to (trailing error)",
+        run_completion("!", budget, sync_complete),
+      ),
+    ] {
+      assert_eq!(got, want_a, "{label} over \"!\" under {budget:?}");
+    }
+  }
+
+  // Declined `attempt` rollback followed by a committed `skip_while`: the second pass re-lexes
+  // `"a"` (2 produce-events total), meets the ceiling of 2, and still polls end of input.
+  let want_retry = EofSnapshot {
+    span: SimpleSpan::new(1, 1),
+    state: CompletionState { completed: true },
+    spent: 2,
+    refused: false,
+    stopped: false,
+  };
+  for budget in [TokenBudget::with_limitation(2), TokenBudget::unlimited()] {
+    let (got, _) = run_completion("a", budget, attempt_decline_then_skip);
+    assert_eq!(got, want_retry, "rollback retry under {budget:?}");
+  }
+}
+
+/// The end-of-input poll at a met ceiling never accepts or publishes an item past the ceiling,
+/// even from a non-conforming lexer that keeps yielding at the source end, and rewinding scans
+/// (`sync_through`, `sync_balanced`) keep the positional shortcut.
+#[test]
+fn end_of_input_poll_never_yields_an_item_past_the_ceiling() {
+  fn past_end_skip<'inp>(
+    inp: &mut InputRef<'inp, '_, PastEndLexer<'inp>, PastEndCtx<'inp>>,
+  ) -> Result<EofSnapshot<CompletionState>, Err_> {
+    inp.skip_while(|_| true)?;
+    let scans_after_first = scans();
+    // A second call must not invoke the lexer again once the refusal is latched.
+    inp.skip_while(|_| true)?;
+    assert_eq!(scans(), scans_after_first);
+    Ok(EofSnapshot {
+      span: *inp.span(),
+      state: inp.state(),
+      spent: inp.token_budget().spent(),
+      refused: inp.token_budget().refused_an_item(),
+      stopped: inp.at_scanner_stop(),
+    })
+  }
+
+  fn past_end_sync<'inp>(
+    inp: &mut InputRef<'inp, '_, PastEndLexer<'inp>, PastEndCtx<'inp>>,
+  ) -> Result<EofSnapshot<CompletionState>, Err_> {
+    assert!(inp.sync_to(|_| false, || None)?.is_none());
+    let scans_after_first = scans();
+    assert!(inp.sync_to(|_| false, || None)?.is_none());
+    assert_eq!(scans(), scans_after_first);
+    Ok(EofSnapshot {
+      span: *inp.span(),
+      state: inp.state(),
+      spent: inp.token_budget().spent(),
+      refused: inp.token_budget().refused_an_item(),
+      stopped: inp.at_scanner_stop(),
+    })
+  }
+
+  // Non-conforming lexer yielding past the end of `"a"` under budget 1: the extra item is refused
+  // (never yielded, never charged, state/span not adopted), and the latch stops any second probe.
+  let want_refused_a = EofSnapshot {
+    span: SimpleSpan::new(0, 1),
+    state: CompletionState { completed: false },
+    spent: 1,
+    refused: true,
+    stopped: true,
+  };
+  for (label, (got, n_scans)) in [
+    (
+      "skip_while (past-end on \"a\")",
+      run_past_end("a", TokenBudget::with_limitation(1), past_end_skip),
+    ),
+    (
+      "sync_to (past-end on \"a\")",
+      run_past_end("a", TokenBudget::with_limitation(1), past_end_sync),
+    ),
+  ] {
+    assert_eq!(got, want_refused_a, "{label}");
+    assert_eq!(
+      n_scans, 2,
+      "{label}: one authorized item plus one refused probe"
+    );
+  }
+
+  // Non-conforming lexer yielding at the end of `""` under budget 0: refused with 0 spent.
+  let want_refused_empty = EofSnapshot {
+    span: SimpleSpan::new(0, 0),
+    state: CompletionState { completed: false },
+    spent: 0,
+    refused: true,
+    stopped: true,
+  };
+  for (label, (got, n_scans)) in [
+    (
+      "skip_while (past-end on \"\")",
+      run_past_end("", TokenBudget::with_limitation(0), past_end_skip),
+    ),
+    (
+      "sync_to (past-end on \"\")",
+      run_past_end("", TokenBudget::with_limitation(0), past_end_sync),
+    ),
+  ] {
+    assert_eq!(got, want_refused_empty, "{label}");
+    assert_eq!(n_scans, 1, "{label}: one refused probe, never repeated");
+  }
+
+  // Conforming lexer with a second item `"ab"` under budget 1: `'a'` is skipped, `'b'` is refused.
+  fn ab_skip<'inp>(
+    inp: &mut InputRef<'inp, '_, CompletionLexer<'inp>, CompletionCtx<'inp>>,
+  ) -> Result<EofSnapshot<CompletionState>, Err_> {
+    inp.skip_while(|_| true)?;
+    Ok(snapshot_completion(inp))
+  }
+
+  fn ab_sync<'inp>(
+    inp: &mut InputRef<'inp, '_, CompletionLexer<'inp>, CompletionCtx<'inp>>,
+  ) -> Result<EofSnapshot<CompletionState>, Err_> {
+    assert!(inp.sync_to(|_| false, || None)?.is_none());
+    Ok(snapshot_completion(inp))
+  }
+
+  for (label, (got, n_scans)) in [
+    (
+      "skip_while (\"ab\", budget 1)",
+      run_completion("ab", TokenBudget::with_limitation(1), ab_skip),
+    ),
+    (
+      "sync_to (\"ab\", budget 1)",
+      run_completion("ab", TokenBudget::with_limitation(1), ab_sync),
+    ),
+  ] {
+    assert_eq!(got, want_refused_a, "{label}");
+    assert_eq!(n_scans, 2, "{label}: `'a'` plus one refused probe of `'b'`");
+  }
+
+  // Rewinding scans (`sync_through`, `sync_balanced`) discard the exhausted lexer on end of input,
+  // so they keep the positional shortcut and do not run an extra end-of-input poll.
+  fn rewind_sync_through<'inp>(
+    inp: &mut InputRef<'inp, '_, TileLexer<'inp>, TileCtx<'inp>>,
+  ) -> Result<EofSnapshot<()>, Err_> {
+    assert!(inp.sync_through(|_| false, || None)?.is_none());
+    Ok(snapshot_tile(inp))
+  }
+
+  fn rewind_sync_balanced<'inp>(
+    inp: &mut InputRef<'inp, '_, TileLexer<'inp>, TileCtx<'inp>>,
+  ) -> Result<EofSnapshot<()>, Err_> {
+    assert!(
+      inp
+        .sync_balanced(|_: &WordKind| Balance::<()>::Neutral, |_| false)?
+        .is_none()
+    );
+    Ok(snapshot_tile(inp))
+  }
+
+  for (label, (got, n_scans)) in [
+    (
+      "sync_through (\"a\", budget 1)",
+      run_tile("a", TokenBudget::with_limitation(1), rewind_sync_through),
+    ),
+    (
+      "sync_balanced (\"a\", budget 1)",
+      run_tile("a", TokenBudget::with_limitation(1), rewind_sync_balanced),
+    ),
+  ] {
+    assert_eq!(
+      got,
+      EofSnapshot {
+        span: SimpleSpan::new(0, 0),
+        state: (),
+        spent: 1,
+        refused: false,
+        stopped: false,
+      },
+      "{label}"
+    );
+    assert_eq!(
+      n_scans, 1,
+      "{label}: rewinding scan keeps the positional end-of-source shortcut"
+    );
+  }
 }

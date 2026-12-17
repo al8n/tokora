@@ -210,6 +210,14 @@ where
   /// [`ThroughEntry`] for the rewinding ones.
   type Snapshot;
 
+  /// Whether [`on_eof`](ScanMode::on_eof) publishes the exhausted lexer's span and state.
+  ///
+  /// [`RunEofPoll`] for the committing modes ([`SyncTo`], [`SkipWhile`]), so a met token ceiling
+  /// at the end of the source still runs the end-of-input [`Lexer::lex`] poll before committing;
+  /// [`SkipEofPoll`] for the rewinding modes ([`SyncThrough`], [`SyncBalanced`]), which discard
+  /// the lexer on end of input and keep the positional shortcut.
+  type EofPoll: EofPollPolicy;
+
   /// Whether the scan reports each skipped token through `emit_unexpected_token`. The to/through
   /// family diagnoses per skipped token; the balanced scan suppresses the per-token reports because
   /// one skipped-region diagnostic describes the whole hole (see
@@ -458,7 +466,7 @@ where
   /// arbitrary user extras — so `mem::take` does not compile. It is also `None` for the window
   /// between the scope's construction and the frontier's own `L::State: Clone`, which is a
   /// fallible step on the far side of the caller's capture and therefore has to be inside.
-  frontier: Option<AtFrontier<L::Span, L::State>>,
+  frontier: Option<AtFrontier<L::Span, L::State, M::EofPoll>>,
   /// The token under decision — owned here while caller code runs over it, and, once it leaves,
   /// still *accounted for* here. See [`TokenSlot`].
   token: TokenSlot<'inp, L>,
@@ -525,7 +533,7 @@ where
   /// The frontier, borrowed. Live for the whole loop: only a return exit takes it out, and
   /// every return exit that does so leaves immediately.
   #[inline(always)]
-  fn live_frontier(&self) -> &AtFrontier<L::Span, L::State> {
+  fn live_frontier(&self) -> &AtFrontier<L::Span, L::State, M::EofPoll> {
     self
       .frontier
       .as_ref()
@@ -547,7 +555,7 @@ where
   /// fusing the token settle and the frontier commit into one hook at the stop exit would do.
   /// If a caller ever needs work in between, the frontier has to stay in the scope for it.
   #[inline(always)]
-  fn take_frontier(&mut self) -> AtFrontier<L::Span, L::State> {
+  fn take_frontier(&mut self) -> AtFrontier<L::Span, L::State, M::EofPoll> {
     self
       .frontier
       .take()
@@ -686,6 +694,8 @@ where
 {
   type Snapshot = ();
 
+  type EofPoll = RunEofPoll;
+
   const REPORT_SKIPPED: bool = true;
 
   #[inline(always)]
@@ -759,6 +769,8 @@ where
   Cmpl: Completeness,
 {
   type Snapshot = ThroughEntry<L::Span, L::State, L::Offset>;
+
+  type EofPoll = SkipEofPoll;
 
   const REPORT_SKIPPED: bool = true;
 
@@ -844,6 +856,8 @@ where
 {
   type Snapshot = ThroughEntry<L::Span, L::State, L::Offset>;
 
+  type EofPoll = <SyncThrough as ScanMode<'inp, L, Ctx, Lang, Cmpl>>::EofPoll;
+
   const REPORT_SKIPPED: bool = false;
 
   #[inline(always)]
@@ -915,6 +929,8 @@ where
   Cmpl: Completeness,
 {
   type Snapshot = ();
+
+  type EofPoll = <SyncTo as ScanMode<'inp, L, Ctx, Lang, Cmpl>>::EofPoll;
 
   const REPORT_SKIPPED: bool = false;
 
@@ -1104,10 +1120,10 @@ where
     // The scan's uncommitted position: the pre-call span/state, then the end of each token the loop
     // settles behind it. A trip latches here, and every stop that keeps the loop's progress commits
     // here.
-    scope.frontier = Some(AtFrontier {
-      span: scope.ir.span.clone(),
-      state: scope.ir.state.clone(),
-    });
+    scope.frontier = Some(AtFrontier::new(
+      scope.ir.span.clone(),
+      scope.ir.state.clone(),
+    ));
 
     loop {
       // ── The one place the two origins differ: where the next token comes from ──
@@ -1288,7 +1304,7 @@ where
   fn skip_and_report<M, Exp>(
     &mut self,
     skipped: Fetched<'inp, L>,
-    frontier: &mut AtFrontier<L::Span, L::State>,
+    frontier: &mut AtFrontier<L::Span, L::State, M::EofPoll>,
     exp: &mut Exp,
   ) -> Result<(), <Ctx::Emitter as Emitter<'inp, L, Lang>>::Error>
   where

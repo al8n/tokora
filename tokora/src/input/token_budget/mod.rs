@@ -125,7 +125,11 @@
 ///
 /// 1. **the end of the source**, positionally. With the lex position already at the end there is no
 ///    item and cannot be one, whatever the counter says. This costs no lexer call, and it covers a
-///    zero budget over an empty source and every document whose last item ends at the last byte;
+///    zero budget over an empty source and every document whose last item ends at the last byte —
+///    except on paths that publish the exhausted lexer's span and state
+///    ([`skip_while`](crate::InputRef::skip_while) and [`sync_to`](crate::InputRef::sync_to)),
+///    which still run the end-of-input `Lexer::lex` poll so exact and unlimited budgets commit the
+///    same span and state;
 /// 2. **the one-shot probe**, for the residue step 1 cannot see: a **tail the lexer skips**. After
 ///    the last token of `"aa  "` the lex position is `2` and the source is `4` long, so the
 ///    positional test says input remains — and no item does. Every lexer that discards trailing
