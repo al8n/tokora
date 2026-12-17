@@ -417,6 +417,15 @@ method by name.
 
 ### Fixed
 
+- **`LogosLexer::with_state` and `IntoLexer::into_lexer` keep a tripped limit latch (#398).**
+  Previously, both constructors always initialized `LogosLexer`'s limit latch to unpoisoned, so a
+  lexer rebuilt from a state that had already failed `State::check` lexed on instead of matching
+  the tripped instance's latched `None` suffix (for example, 25 `(` exceeding depth 24 followed by
+  an unread `)` lowered the depth back to 24 and yielded the closer). Both constructors now start
+  latched whenever the provided state already fails `State::check` (relying on `State::check`
+  staying failed until reset), while `LogosLexer::new` starts unlatched as before and rebuilding
+  from a state reset through `state_mut` lexes again.
+
 - **`input::TokenBudget`'s docs say when a read is charged again with no rollback (#380).** A read
   lexes again what an earlier read lexed past the newest token the input holds: a token the cache
   had no room for, or a run of lexer errors with no token after it. So a run of lexer errors at the

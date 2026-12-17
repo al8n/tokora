@@ -301,6 +301,283 @@ fn logos_lexer_latch_inherited_by_lex_spanned() {
   );
 }
 
+// ── Resuming across a limit trip (#398) ──────────────────────────────────
+
+use crate::state::{RecursionLimitExceeded, RecursionLimiter};
+
+#[derive(Debug, Clone, PartialEq)]
+enum NestErr {
+  Lex,
+  Limit(RecursionLimitExceeded),
+}
+
+impl From<()> for NestErr {
+  fn from(_: ()) -> Self {
+    NestErr::Lex
+  }
+}
+
+impl From<RecursionLimitExceeded> for NestErr {
+  fn from(e: RecursionLimitExceeded) -> Self {
+    NestErr::Limit(e)
+  }
+}
+
+#[derive(Debug, Clone, PartialEq, logos::Logos)]
+#[logos(crate = logos, extras = RecursionLimiter)]
+enum NestTok {
+  #[token("(", |lex| { lex.extras.increase(); })]
+  LParen,
+  #[token(")", |lex| { lex.extras.decrease(); })]
+  RParen,
+}
+
+impl core::fmt::Display for NestTok {
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    write!(f, "{}", self.kind())
+  }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum NestKind {
+  LParen,
+  RParen,
+}
+
+impl core::fmt::Display for NestKind {
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    f.write_str(match self {
+      NestKind::LParen => "(",
+      NestKind::RParen => ")",
+    })
+  }
+}
+
+impl TokenTrait<'_> for NestTok {
+  type Kind = NestKind;
+  type Error = NestErr;
+
+  const SCAN_LOOKAHEAD: crate::ScanLookahead = crate::ScanLookahead::WithinSpan;
+
+  fn kind(&self) -> NestKind {
+    match self {
+      NestTok::LParen => NestKind::LParen,
+      NestTok::RParen => NestKind::RParen,
+    }
+  }
+
+  fn is_trivia(&self) -> bool {
+    false
+  }
+}
+
+type NestLexer<'a> = super::LogosLexer<'a, NestTok>;
+
+const NEST_LIMIT: usize = 24;
+// 25 opening parentheses followed by an unread closer: the 25th `(` exceeds depth 24.
+const NEST_WITNESS: &str = "((((((((((((((((((((((((()";
+
+#[test]
+fn logos_lexer_with_state_stays_latched_at_unread_closer_after_depth_trip() {
+  use super::super::IntoLexer;
+  use crate::logos::Logos;
+
+  assert_eq!(NEST_WITNESS.len(), NEST_LIMIT + 2);
+  assert_eq!(NEST_WITNESS.as_bytes()[NEST_LIMIT + 1], b')');
+
+  let mut lexer =
+    NestLexer::with_state(NEST_WITNESS, RecursionLimiter::with_limitation(NEST_LIMIT));
+  for _ in 0..NEST_LIMIT {
+    assert_eq!(lexer.lex(), Some(Ok(NestTok::LParen)));
+  }
+
+  // 25th `(` pushes depth to 25 (> 24), reports the limit error once, and latches.
+  match lexer.lex() {
+    Some(Err(NestErr::Limit(e))) => {
+      assert_eq!(e.depth(), NEST_LIMIT + 1);
+      assert_eq!(e.limitation(), NEST_LIMIT);
+    }
+    other => panic!("expected recursion limit error on 25th `(`, got {other:?}"),
+  }
+  let tripped_end = lexer.span().end();
+  assert_eq!(tripped_end, NEST_LIMIT + 1);
+  let tripped_state = *lexer.state();
+  assert_eq!(tripped_state.depth(), NEST_LIMIT + 1);
+  assert!(lexer.lex().is_none(), "original instance is latched");
+
+  // Rebuilding at the unread `)` must stay latched instead of lowering depth back to 24
+  // and yielding the closer.
+  let mut rebuilt = NestLexer::with_state(NEST_WITNESS, tripped_state);
+  rebuilt.bump(&tripped_end);
+  for _ in 0..3 {
+    assert_eq!(
+      rebuilt.lex(),
+      None,
+      "rebuilt lexer must stay latched at the unread `)`"
+    );
+  }
+  assert_eq!(
+    rebuilt.state().depth(),
+    NEST_LIMIT + 1,
+    "the unread `)` callback must not run"
+  );
+  assert_eq!(
+    (rebuilt.span().start(), rebuilt.span().end()),
+    (tripped_end, tripped_end),
+    "span remains well-formed at the resume offset"
+  );
+
+  // `IntoLexer::into_lexer` receives a pre-tripped state and must start latched too.
+  let mut raw = NestTok::lexer_with_extras(NEST_WITNESS, tripped_state);
+  raw.bump(tripped_end);
+  let mut via_into: NestLexer<'_> = raw.into_lexer();
+  for _ in 0..3 {
+    assert_eq!(
+      via_into.lex(),
+      None,
+      "into_lexer must start latched for a tripped state"
+    );
+  }
+  assert_eq!(via_into.state().depth(), NEST_LIMIT + 1);
+}
+
+#[test]
+fn logos_lexer_with_state_stays_latched_after_token_limiter_trip() {
+  use super::super::IntoLexer;
+  use crate::logos::Logos;
+
+  let src = "1 2 3 4 5";
+  let mut lexer = LimitedLexer::with_state(src, TokenLimiter::with_limitation(2));
+
+  assert_eq!(lexer.lex(), Some(Ok(LimitedTok::Num)));
+  assert_eq!(lexer.lex(), Some(Ok(LimitedTok::Num)));
+  assert!(matches!(lexer.lex(), Some(Err(LimitErr::Limit(_)))));
+  let tripped_end = lexer.span().end();
+  assert_eq!(tripped_end, 5);
+  let tripped_state = *lexer.state();
+  assert_eq!(tripped_state.tokens(), 3);
+  assert_eq!(lexer.lex(), None);
+
+  let mut rebuilt = LimitedLexer::with_state(src, tripped_state);
+  rebuilt.bump(&tripped_end);
+  for _ in 0..3 {
+    assert_eq!(
+      rebuilt.lex(),
+      None,
+      "rebuilt lexer must yield None rather than scanning or re-reporting the trip"
+    );
+  }
+  assert_eq!(rebuilt.state().tokens(), 3);
+
+  let mut raw = LimitedTok::lexer_with_extras(src, tripped_state);
+  raw.bump(tripped_end);
+  let mut via_into: LimitedLexer<'_> = raw.into_lexer();
+  for _ in 0..3 {
+    assert_eq!(via_into.lex(), None);
+  }
+  assert_eq!(via_into.state().tokens(), 3);
+}
+
+#[test]
+fn logos_lexer_reset_through_state_mut_stays_latched_live_but_rebuilt_lexes_again() {
+  // TokenLimiter: resetting through `state_mut` does not unlatch the live instance,
+  // while rebuilding from the reset state lexes the remaining input.
+  let src = "1 2 3 4 5";
+  let mut lexer = LimitedLexer::with_state(src, TokenLimiter::with_limitation(2));
+  assert_eq!(lexer.lex(), Some(Ok(LimitedTok::Num)));
+  assert_eq!(lexer.lex(), Some(Ok(LimitedTok::Num)));
+  assert!(matches!(lexer.lex(), Some(Err(LimitErr::Limit(_)))));
+  let tripped_end = lexer.span().end();
+
+  *lexer.state_mut() = TokenLimiter::with_limitation(5);
+  assert!(lexer.check().is_ok());
+  assert_eq!(
+    lexer.lex(),
+    None,
+    "live instance stays latched even after state_mut resets the limiter"
+  );
+  assert_eq!(lexer.state().tokens(), 0);
+
+  let mut rebuilt = LimitedLexer::with_state(src, lexer.into_state());
+  rebuilt.bump(&tripped_end);
+  assert_eq!(rebuilt.lex(), Some(Ok(LimitedTok::Num)));
+  assert_eq!(rebuilt.slice(), "4");
+  assert_eq!(rebuilt.lex(), Some(Ok(LimitedTok::Num)));
+  assert_eq!(rebuilt.slice(), "5");
+  assert_eq!(rebuilt.lex(), None);
+  assert_eq!(rebuilt.state().tokens(), 2);
+
+  // RecursionLimiter: lowering depth back within the limit through `state_mut` keeps
+  // the live instance latched, while rebuilding from the reset state lexes the `)`.
+  let mut nest = NestLexer::with_state(NEST_WITNESS, RecursionLimiter::with_limitation(NEST_LIMIT));
+  for _ in 0..NEST_LIMIT {
+    assert_eq!(nest.lex(), Some(Ok(NestTok::LParen)));
+  }
+  assert!(matches!(nest.lex(), Some(Err(NestErr::Limit(_)))));
+  let nest_end = nest.span().end();
+
+  nest.state_mut().decrease();
+  assert!(nest.check().is_ok());
+  assert_eq!(nest.lex(), None, "live instance stays latched");
+  assert_eq!(nest.state().depth(), NEST_LIMIT);
+
+  let mut rebuilt_nest = NestLexer::with_state(NEST_WITNESS, nest.into_state());
+  rebuilt_nest.bump(&nest_end);
+  assert_eq!(rebuilt_nest.lex(), Some(Ok(NestTok::RParen)));
+  assert_eq!(rebuilt_nest.state().depth(), NEST_LIMIT - 1);
+  assert_eq!(rebuilt_nest.lex(), None);
+}
+
+#[test]
+fn logos_lexer_pre_trip_state_still_lexes_on_as_before() {
+  // TokenLimiter: a state captured before the trip still lexes through the remaining
+  // valid tokens, reports the trip once, and then latches.
+  let src = "1 2 3 4 5";
+  let mut lexer = LimitedLexer::with_state(src, TokenLimiter::with_limitation(2));
+
+  assert_eq!(lexer.lex(), Some(Ok(LimitedTok::Num)));
+  let after_one_state = *lexer.state();
+  let after_one_end = lexer.span().end();
+
+  assert_eq!(lexer.lex(), Some(Ok(LimitedTok::Num)));
+  let before_trip_state = *lexer.state();
+  let before_trip_end = lexer.span().end();
+
+  assert!(matches!(lexer.lex(), Some(Err(LimitErr::Limit(_)))));
+  assert_eq!(lexer.lex(), None);
+
+  let mut from_one = LimitedLexer::with_state(src, after_one_state);
+  from_one.bump(&after_one_end);
+  assert_eq!(from_one.lex(), Some(Ok(LimitedTok::Num)));
+  assert_eq!(from_one.slice(), "2");
+  assert!(matches!(from_one.lex(), Some(Err(LimitErr::Limit(_)))));
+  assert_eq!(from_one.lex(), None);
+  assert_eq!(from_one.state().tokens(), 3);
+
+  let mut from_two = LimitedLexer::with_state(src, before_trip_state);
+  from_two.bump(&before_trip_end);
+  assert!(matches!(from_two.lex(), Some(Err(LimitErr::Limit(_)))));
+  assert_eq!(from_two.lex(), None);
+  assert_eq!(from_two.state().tokens(), 3);
+
+  // RecursionLimiter: a state captured at depth 24 (before the 25th `(`) still lexes
+  // the 25th `(`, trips once, and latches before the `)`.
+  let mut nest = NestLexer::with_state(NEST_WITNESS, RecursionLimiter::with_limitation(NEST_LIMIT));
+  for _ in 0..NEST_LIMIT {
+    assert_eq!(nest.lex(), Some(Ok(NestTok::LParen)));
+  }
+  let pre_trip_state = *nest.state();
+  let pre_trip_end = nest.span().end();
+  assert!(matches!(nest.lex(), Some(Err(NestErr::Limit(_)))));
+  assert_eq!(nest.lex(), None);
+
+  let mut rebuilt = NestLexer::with_state(NEST_WITNESS, pre_trip_state);
+  rebuilt.bump(&pre_trip_end);
+  assert!(matches!(rebuilt.lex(), Some(Err(NestErr::Limit(_)))));
+  assert_eq!(rebuilt.lex(), None);
+  assert_eq!(rebuilt.state().depth(), NEST_LIMIT + 1);
+}
+
 // ── A logos error that COINCIDES with a state trip (#267) ────────────────
 //
 // The section above is the whole precedence question asked of a *token*: the item scanned

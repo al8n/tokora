@@ -56,8 +56,15 @@ macro_rules! bail {
     /// is exhausted (the latch performs no further scanning).
     ///
     /// Mutating the state through [`state_mut`](Lexer::state_mut) (e.g. resetting the
-    /// limiter) does **not** clear the latch: poisoning is sticky for the lifetime of the
-    /// lexer instance. A fresh lexer must be constructed to lex again.
+    /// limiter) does **not** clear the latch on the live instance: poisoning is sticky for
+    /// the lifetime of that instance. Every constructor that takes a state —
+    /// [`with_state`](Lexer::with_state) and [`IntoLexer::into_lexer`] — starts already
+    /// latched when that state already fails [`State::check`], so [`lex`](Lexer::lex)
+    /// yields `None` at once without scanning or re-reporting the trip. That keeps a
+    /// rebuilt lexer faithful to the tripped suffix under the monotone [`State::check`]
+    /// contract ([`Lexer::check`]). To lex again after a trip, reset the state so
+    /// [`State::check`] succeeds and construct a fresh lexer; [`new`](Lexer::new), with its
+    /// fresh default state, starts unlatched.
     pub struct LogosLexer<'inp, T: FromLogos<'inp>> {
       inner: $lib::Lexer<'inp, T::Logos>,
       /// What the scan that produced the item now in [`span`](Lexer::span) recorded, taken out
@@ -84,12 +91,19 @@ macro_rules! bail {
     {
       type Lexer = LogosLexer<'inp, T>;
 
+      /// Wraps a `logos` lexer into a [`LogosLexer`].
+      ///
+      /// Starts already latched when `self.extras` already fails [`State::check`], so
+      /// [`lex`](Lexer::lex) yields `None` at once without scanning past a prior trip.
+      /// This relies on [`State::check`] being monotone (see [`Lexer::check`]): once
+      /// failed, it keeps failing until the state is reset.
       #[inline(always)]
       fn into_lexer(self) -> Self::Lexer {
+        let poisoned = State::check(&self.extras).is_err();
         LogosLexer {
           inner: self,
           probe: None,
-          poisoned: false,
+          poisoned,
           _marker: PhantomData,
         }
       }
@@ -137,9 +151,22 @@ macro_rules! bail {
 
       #[inline(always)]
       fn new(src: &'inp Self::Source) -> Self {
-        $lib::Lexer::new(src).into_lexer()
+        LogosLexer {
+          inner: $lib::Lexer::new(src),
+          probe: None,
+          poisoned: false,
+          _marker: PhantomData,
+        }
       }
 
+      /// Constructs a [`LogosLexer`] over `src` with an initial `state`.
+      ///
+      /// If `state` already fails [`State::check`], the lexer starts latched and
+      /// [`lex`](Lexer::lex) yields `None` at once without scanning or re-reporting
+      /// the trip. This relies on [`State::check`] being monotone (see
+      /// [`Lexer::check`]): once a limit trips, `check` keeps failing until the state
+      /// is reset, so a lexer rebuilt from a tripped state reproduces the latched
+      /// suffix while one rebuilt from a reset state lexes again.
       #[inline(always)]
       fn with_state(src: &'inp Self::Source, state: Self::State) -> Self {
         $lib::Lexer::with_extras(src, state).into_lexer()

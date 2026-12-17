@@ -2462,6 +2462,92 @@ mod logos_adapter {
       .require_every_admissible_cut()
       .require_every_cut_relocated();
   }
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+  struct Depth24(crate::state::RecursionLimiter);
+
+  impl Default for Depth24 {
+    fn default() -> Self {
+      Self(crate::state::RecursionLimiter::with_limitation(24))
+    }
+  }
+
+  impl crate::state::State for Depth24 {
+    type Error = crate::state::RecursionLimitExceeded;
+
+    fn check(&self) -> Result<(), Self::Error> {
+      self.0.check()
+    }
+  }
+
+  #[derive(Debug, Clone, PartialEq)]
+  enum DepthErr {
+    Lex,
+    Limit(crate::state::RecursionLimitExceeded),
+  }
+
+  impl From<()> for DepthErr {
+    fn from(_: ()) -> Self {
+      DepthErr::Lex
+    }
+  }
+
+  impl From<crate::state::RecursionLimitExceeded> for DepthErr {
+    fn from(e: crate::state::RecursionLimitExceeded) -> Self {
+      DepthErr::Limit(e)
+    }
+  }
+
+  #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+  enum DepthKind {
+    LParen,
+    RParen,
+  }
+
+  impl core::fmt::Display for DepthKind {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+      match self {
+        DepthKind::LParen => f.write_str("("),
+        DepthKind::RParen => f.write_str(")"),
+      }
+    }
+  }
+
+  #[derive(Debug, Clone, PartialEq, crate::logos::Logos)]
+  #[logos(crate = crate::logos, extras = Depth24)]
+  enum DepthTok {
+    #[token("(", |lex| { lex.extras.0.increase(); })]
+    LParen,
+    #[token(")", |lex| { lex.extras.0.decrease(); })]
+    RParen,
+  }
+
+  impl Token<'_> for DepthTok {
+    type Kind = DepthKind;
+    type Error = DepthErr;
+
+    const SCAN_LOOKAHEAD: crate::ScanLookahead = crate::ScanLookahead::WithinSpan;
+
+    fn kind(&self) -> DepthKind {
+      match self {
+        DepthTok::LParen => DepthKind::LParen,
+        DepthTok::RParen => DepthKind::RParen,
+      }
+    }
+
+    fn is_trivia(&self) -> bool {
+      false
+    }
+  }
+
+  type DepthLogosLexer<'a> = LogosLexer<'a, DepthTok>;
+
+  #[test]
+  fn logos_limit_trip_with_unread_closer_passes_conformance() {
+    // 25 `(` exceed depth 24, followed by an unread `)`: `check_resume` rebuilds at the
+    // closer with the tripped state and requires the rebuilt lexer to stay latched (`None`).
+    Harness::<DepthLogosLexer<'_>>::over(["((((((((((((((((((((((((()"]).run();
+  }
 }
 
 // ── The falsifier that predates the feature ───────────────────────────────────────────
