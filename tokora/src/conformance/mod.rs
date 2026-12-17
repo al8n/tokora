@@ -565,7 +565,7 @@ use capture::{Bud, ItemRecorder, PartialProbe, RecordingCtx, StreamLog, Subject,
 use capture::{Budgeted, Tallied};
 use compare::{
   Comparison, Decided, Divergence, NON_REFLEXIVE_BODY, Ranking, compare_by, compare_span, diverge,
-  refuse_component, refuse_decided, refuse_non_reflexive,
+  refuse_component, refuse_decided,
 };
 
 use core::cell::RefCell;

@@ -137,7 +137,7 @@ where
   state: Tallied<L::State>,
   /// Attempts *this instance* has made. The ceiling it fast-fails at is the tally's — see the
   /// type docs for why it may not be computed here. Not the bound.
-  spent_here: usize,
+  pub(super) spent_here: usize,
 }
 
 impl<'inp, L> Budgeted<'inp, L>
@@ -157,7 +157,7 @@ where
   /// `spent_here < per_instance`, so the count lands exactly on the ceiling and the next attempt
   /// takes the refusal. The tally is charged before either, so the aggregate bound sees every
   /// attempt this guard is about to refuse.
-  fn spend(&mut self) {
+  pub(super) fn spend(&mut self) {
     self.state.tally.spend();
     if self.spent_here >= self.state.tally.per_instance() {
       self.state.tally.refuse_instance();
