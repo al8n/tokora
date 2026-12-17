@@ -460,19 +460,21 @@ method by name.
   loop's frame held every slot of both reads' inline trees. The flat driver's loop frame stays
   live while an operand parser that re-enters an expression parses the next level: in smear's
   lossless layer, built for its tests on x86-64, that frame was 18,768 bytes, paid at every level
-  of a nested expression. Where `build.rs` finds the crate compiled at opt-level 0 — from
-  `TOKORA_OPT_LEVEL` (`0`, `1`, `2`, `3`, `s`, or `z`, for flags Cargo withholds from build
-  scripts such as nightly `profile-rustflags`), or otherwise from `OPT_LEVEL` and any
+  of a nested expression. Where `build.rs` finds the crate compiled at opt-level 0 — from the
+  exact override `TOKORA_OPT_LEVEL` (`0`, `1`, `2`, `3`, `s`, or `z`, which fails the build only
+  if set to an invalid value, and covers flags Cargo withholds from build scripts such as nightly
+  `profile-rustflags`), or otherwise from a best-effort reading of `OPT_LEVEL` and any
   `-C`/`--codegen` `opt-level` or `opt_level`, `-O` (alone or in a combined short flag such as
   `-gO`), or `@response-file` arguments in `CARGO_ENCODED_RUSTFLAGS` (falling back to
-  `RUSTFLAGS`; prefer absolute `@/path/to/file` paths or `TOKORA_OPT_LEVEL` across nested or
-  cross-workspace invocations) — the read is now a call, whose frame is gone before the operand
-  parser runs. Every optimised build compiles the attributes it compiled before. Because the cfg
-  reflects
-  `tokora`'s own optimisation level while Pratt parsers are generic, a crate that instantiates them
-  at a different level gets the other layout (see the next entry); build `tokora` and the crate
-  that instantiates its parsers at the same optimisation level, and avoid a per-package `opt-level`
-  override on `tokora` alone. Internal: no public item changes.
+  `RUSTFLAGS`, emitting `cargo:warning=` rather than failing the build when a response file or
+  flag variable cannot be tracked cleanly; prefer absolute `@/path/to/file` paths or
+  `TOKORA_OPT_LEVEL` across nested or cross-workspace invocations) — the read is now a call, whose
+  frame is gone before the operand parser runs. Every optimised build compiles the attributes it
+  compiled before. Because the cfg reflects `tokora`'s own optimisation level while Pratt parsers
+  are generic, a crate that instantiates them at a different level gets the other layout (see the
+  next entry); build `tokora` and the crate that instantiates its parsers at the same optimisation
+  level, and avoid a per-package `opt-level` override on `tokora` alone. Internal: no public item
+  changes.
 - **In an unoptimised build, the flat driver's loop frame holds no token.** `Flat::parse_into` asks
   its operand parser from its loop, and in an unoptimised build that frame also held what the
   loop's two reads returned, their `?` and the operators it told the handler: all token-sized, and
