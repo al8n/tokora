@@ -1127,12 +1127,12 @@ jobs:
         run: cargo test -p tokora --no-default-features --features pratt
       - name: cargo test -p tokora --no-default-features --features alloc,pratt
         run: cargo test -p tokora --no-default-features --features alloc,pratt
-      # The positive cell for CAS-less targets: `bstr` is the CAS-less-safe backing, pinned on
-      # the real CAS-less target. The three CAS-needing backings (`bytes`, `hipstr`,
-      # `smol-bytes`) are documented on their guide rows rather than pinned here as
+      # The positive cell for CAS-less targets: `bstr` and `packvec` are the CAS-less-safe
+      # backings, pinned on the real CAS-less target. The two CAS-needing backings (`bytes`,
+      # `hipstr`) are documented on their guide rows rather than pinned here as
       # expected-failures — an expected-fail cell inverts silently the day upstream fixes it.
-      - name: cargo check --target thumbv6m-none-eabi --no-default-features --features alloc,bstr_1
-        run: cargo check --target thumbv6m-none-eabi --no-default-features --features alloc,bstr_1
+      - name: cargo check --target thumbv6m-none-eabi --no-default-features --features alloc,bstr_1,packvec_0_1
+        run: cargo check --target thumbv6m-none-eabi --no-default-features --features alloc,bstr_1,packvec_0_1
 
   # ── Gate: docs build with deny-warnings ─────────────────────────────────────
   doc:
