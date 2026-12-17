@@ -524,23 +524,14 @@ where
         }
         // The committed pair, read from one value, with the stream provably drained: exactly
         // where the scanner's frontier resume would land.
-        let resume = if !L::CAN_LATCH {
+        if !L::CAN_LATCH {
           if self.reached_boundary(self.span.end_ref()) {
             return Ok(());
           }
-          self.resume()
-        } else if self.poison_boundary.is_clear() {
-          self.resume()
-        } else {
-          if self.reached_boundary(self.span.end_ref()) {
-            return Ok(());
-          }
-          let Some(resume) = self.resume_cold() else {
-            return Ok(());
-          };
-          resume
-        };
-        lexing = Some(resume);
+        } else if !self.poison_boundary.is_clear() && !self.resolve_resume_gate_cold() {
+          return Ok(());
+        }
+        lexing = Some(self.resume());
       }
       let resume = lexing.as_mut().expect("the lexer is built just above");
       // `scan_with` centralizes the poison latch, the dedup watermark, the partial-input frontier

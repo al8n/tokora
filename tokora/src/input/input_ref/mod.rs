@@ -2405,7 +2405,8 @@ where
   /// Cold helper reading the active resume carrier's state and whether a retained token supplied
   /// it, in the exact order [`resume`](Self::resume) and [`offset`](Self::offset) walk:
   /// cache back -> parked front -> committed state.
-  /// FRONT_CENSUS — the one cold parked reader shared by `lexer_cold` and `resume_cold`.
+  /// FRONT_CENSUS — the one cold parked reader shared by `lexer_cold` and
+  /// `resolve_resume_gate_cold`.
   #[cold]
   #[inline(never)]
   fn active_carrier_state(&self) -> (L::State, bool)
@@ -2443,7 +2444,8 @@ where
   /// pairing impossible to get wrong; the three-way match is the same one — in the same order —
   /// that [`offset`](Self::offset) walks, so the two always agree by construction. Callers reach
   /// this only when `!L::CAN_LATCH` or the active carrier's latch is known `Unlatched` (via
-  /// `self.poison_boundary.is_clear()` or the `Unlatched` arm of [`resume_cold`](Self::resume_cold)).
+  /// `self.poison_boundary.is_clear()` or after [`resolve_resume_gate_cold`](Self::resolve_resume_gate_cold)
+  /// returns `true`).
   /// RESUME_CENSUS — one of exactly two `Resume` constructors.
   #[inline(always)]
   fn resume(&self) -> Resume<L, L::Offset>
@@ -2477,15 +2479,27 @@ where
     self.resume_from(parked.state.clone(), parked.span.end_ref())
   }
 
-  /// Cold lookahead-frontier resume when `L::CAN_LATCH` and `!self.poison_boundary.is_clear()`:
-  /// dispatches on the active carrier's latch, short-circuiting known-latched states and checking
-  /// unknown states once through [`resume_checked`](Self::resume_checked).
+  /// Cold gate before hot [`resume`](Self::resume) when `L::CAN_LATCH` and
+  /// `!self.poison_boundary.is_clear()`.
+  ///
+  /// Returns `true` when lexing may proceed through hot [`resume`](Self::resume) (after resolving
+  /// any unknown latch to `StateLatch::Unlatched`), or `false` when a poison boundary is already
+  /// reached at `self.offset()` or the active carrier is latched (in which case any owed terminal
+  /// stop has already been published).
+  ///
+  /// Returns a single `bool` rather than `Option<Resume<L, L::Offset>>` for the codegen reason
+  /// [`MetCeiling`] records: returning `Option<Resume>` from an out-of-line cold helper forces a
+  /// hidden out-pointer (`sret`) in every hot scan driver, preventing SROA on `Resume` and
+  /// defeating constant-folding of the hot unlatched `with_state_latched(..., false)` path.
   #[cold]
   #[inline(never)]
-  fn resume_cold(&mut self) -> Option<Resume<L, L::Offset>>
+  fn resolve_resume_gate_cold(&mut self) -> bool
   where
     L::State: Clone,
   {
+    if self.reached_boundary(self.offset()) {
+      return false;
+    }
     let has_retained = self.has_front();
     let latch = if has_retained {
       self.poison_boundary.latch().tail()
@@ -2493,10 +2507,10 @@ where
       self.poison_boundary.latch().state()
     };
     match latch {
-      StateLatch::Unlatched => Some(self.resume()),
+      StateLatch::Unlatched => true,
       StateLatch::Latched => {
         self.publish_latched_stop(&AtCursor);
-        None
+        false
       }
       StateLatch::Unknown | StateLatch::UnknownRegime => {
         let target = if has_retained {
@@ -2507,7 +2521,7 @@ where
           LatchTarget::State
         };
         let (state, _) = self.active_carrier_state();
-        self.resume_checked(state, &AtCursor, target, None, None)
+        self.resolve_unknown_cold(state, &AtCursor, target, None)
       }
     }
   }
@@ -2527,21 +2541,25 @@ where
     self.resume_from(frontier.state.clone(), frontier.span.end_ref())
   }
 
-  /// Cold frontier resume when `L::CAN_LATCH` and `frontier.latch != Unlatched`.
+  /// Cold frontier gate before hot [`resume_at_frontier`](Self::resume_at_frontier) when
+  /// `L::CAN_LATCH` and `frontier.latch != Unlatched`.
+  ///
+  /// Returns `true` when lexing may proceed through [`resume_at_frontier`](Self::resume_at_frontier),
+  /// or `false` after publishing a terminal stop for a latched frontier state.
   #[cold]
   #[inline(never)]
-  fn resume_at_frontier_cold<P: EofPollPolicy>(
+  fn resolve_frontier_gate_cold<P: EofPollPolicy>(
     &mut self,
     frontier: &mut AtFrontier<L::Span, L::State, P>,
-  ) -> Option<Resume<L, L::Offset>>
+  ) -> bool
   where
     L::State: Clone,
   {
     match frontier.latch {
-      StateLatch::Unlatched => Some(self.resume_at_frontier(frontier)),
+      StateLatch::Unlatched => true,
       StateLatch::Latched => {
         self.publish_latched_stop(frontier);
-        None
+        false
       }
       StateLatch::Unknown | StateLatch::UnknownRegime => {
         let target = if frontier.latch.is_unknown_regime() {
@@ -2557,49 +2575,41 @@ where
           _poll: PhantomData,
         };
         let cloned_state = state.clone();
-        self.resume_checked(
-          cloned_state,
-          &span_frontier,
-          target,
-          Some(latch),
-          Some(span.end_ref()),
-        )
+        self.resolve_unknown_cold(cloned_state, &span_frontier, target, Some(latch))
       }
     }
   }
 
   /// Shared cold resolution path for an unresolved latch (`Unknown` or `UnknownRegime`): constructs
   /// via checked [`Lexer::with_state`], counts the terminal scanner trip immediately if latched
-  /// (with zero consumer code or drops in between), persists the derived latch, and bumps +
-  /// returns [`Resume`] only when unlatched.
+  /// (with zero consumer code or drops in between), persists the derived latch, and returns `true`
+  /// only when unlatched so the caller proceeds through the straight-line hot resume.
   #[cold]
   #[inline(never)]
-  fn resume_checked<Fr>(
+  fn resolve_unknown_cold<Fr>(
     &mut self,
     state: L::State,
     frontier: &Fr,
     target: LatchTarget,
     frontier_latch: Option<&mut StateLatch>,
-    frontier_at: Option<&L::Offset>,
-  ) -> Option<Resume<L, L::Offset>>
+  ) -> bool
   where
     Fr: Frontier<'inp, L>,
   {
-    let mut lexer = self.build_checked_lexer(state);
+    let lexer = self.build_checked_lexer(state);
     if lexer.latched() {
       self.count_scanner_trip();
       self.finish_latched_resume(frontier, target, frontier_latch, lexer);
-      return None;
+      return false;
     }
     self.record_resolved_latch(target, frontier_latch, StateLatch::Unlatched);
-    let at = frontier_at.unwrap_or_else(|| self.offset()).clone();
-    lexer.bump(&at);
-    Some(Resume { lexer, at })
+    drop(lexer);
+    true
   }
 
-  /// Cold cleanup after [`resume_checked`](Self::resume_checked) has already counted the terminal
-  /// scanner trip: persists the newly derived latch, installs the poison boundary memo, and drops
-  /// the constructed lexer last.
+  /// Cold cleanup after [`resolve_unknown_cold`](Self::resolve_unknown_cold) has already counted
+  /// the terminal scanner trip: persists the newly derived latch, installs the poison boundary
+  /// memo, and drops the constructed lexer last.
   #[cold]
   #[inline(never)]
   fn finish_latched_resume<Fr>(
@@ -2616,8 +2626,8 @@ where
     drop(lexer);
   }
 
-  /// Persists a latch derived by [`resume_checked`](Self::resume_checked) onto its carrier (and
-  /// the regime memo when resolving a regime's initial external state).
+  /// Persists a latch derived by [`resolve_unknown_cold`](Self::resolve_unknown_cold) onto its
+  /// carrier (and the regime memo when resolving a regime's initial external state).
   #[inline(always)]
   fn record_resolved_latch(
     &mut self,
@@ -2684,11 +2694,13 @@ where
     }
   }
 
-  /// Updates the committed `state` latch only when `L::CAN_LATCH` and the new latch differs from
-  /// the stored one, keeping the store cold on the common `Unlatched -> Unlatched` transition.
+  /// Updates the committed `state` latch only when `L::CAN_LATCH` and the stop gate is non-clear
+  /// or `latch` is non-`Unlatched`, keeping the common `Clear + Unlatched` path to a single-byte
+  /// discriminant check with zero memory stores.
   #[inline(always)]
   fn set_state_latch_if_needed(&mut self, latch: StateLatch) {
-    if L::CAN_LATCH && self.poison_boundary.latch().state() != latch {
+    if L::CAN_LATCH && (!self.poison_boundary.is_clear() || !matches!(latch, StateLatch::Unlatched))
+    {
       self.set_state_latch_cold(latch);
     }
   }
@@ -2696,7 +2708,9 @@ where
   #[cold]
   #[inline(never)]
   fn set_state_latch_cold(&mut self, latch: StateLatch) {
-    self.poison_boundary.set_state_latch(latch);
+    if self.poison_boundary.latch().state() != latch {
+      self.poison_boundary.set_state_latch(latch);
+    }
   }
 
   #[cold]
@@ -2716,7 +2730,7 @@ where
   /// maintaining Invariant A (`!has_front() => tail_latch == Unlatched`).
   #[inline(always)]
   fn take_front_latch(&mut self) -> StateLatch {
-    if !L::CAN_LATCH || self.poison_boundary.latch().is_tail_unlatched() {
+    if !L::CAN_LATCH || self.poison_boundary.is_clear() {
       return StateLatch::Unlatched;
     }
     self.take_front_latch_cold()
@@ -2726,6 +2740,9 @@ where
   #[inline(never)]
   fn take_front_latch_cold(&mut self) -> StateLatch {
     let tail = self.poison_boundary.latch().tail();
+    if matches!(tail, StateLatch::Unlatched) {
+      return StateLatch::Unlatched;
+    }
     if !self.has_front() {
       self.poison_boundary.set_tail_latch(StateLatch::Unlatched);
       tail
@@ -4964,6 +4981,29 @@ where
     }
   }
 
+  /// Cold Phase-2 helper for [`restore_unchecked`](Self::restore_unchecked) when `L::CAN_LATCH`
+  /// and either `poison_boundary` is non-clear or `regime` differs from the active regime.
+  ///
+  /// Runs pure integer/byte operations with zero caller code, zero allocations, and zero drops,
+  /// preserving Phase-2 infallibility.
+  #[cold]
+  #[inline(never)]
+  fn reconcile_restored_gate_cold(
+    &mut self,
+    regime: u64,
+    cache_retained: bool,
+    poison_boundary: &mut StopGate<L::Offset>,
+  ) {
+    let mut state_latch = poison_boundary.latch().state();
+    self.regime_seq.reconcile_restored(regime, &mut state_latch);
+    let tail_latch = if cache_retained {
+      poison_boundary.latch().tail()
+    } else {
+      StateLatch::Unlatched
+    };
+    poison_boundary.set_latch(LatchBits::from_pair(state_latch, tail_latch));
+  }
+
   #[inline(always)]
   pub(crate) fn restore_unchecked(&mut self, checkpoint: Checkpoint<'inp, '_, L>) {
     // SETTLE_CENSUS — the rollback in two phases, because staging every dying value is not
@@ -5032,7 +5072,7 @@ where
     for _ in 0..survivors {
       self.cache.pop_back();
     }
-    let cache_retained = L::CAN_LATCH && !self.cache.is_empty();
+    let cache_retained = L::CAN_LATCH && !poison_boundary.is_clear() && !self.cache.is_empty();
 
     // ── CENSUS_PHASE_BOUNDARY — the restore. No caller code below this line except
     // `Emitter::rewind`.
@@ -5052,15 +5092,8 @@ where
     self.live_pop_through(ckp_id);
     self.emitter().rewind(&cursor, emitter_checkpoint);
     self.session.lineage.restore_cache_pushes(cache_pushes);
-    if L::CAN_LATCH {
-      let mut state_latch = poison_boundary.latch().state();
-      self.regime_seq.reconcile_restored(regime, &mut state_latch);
-      let tail_latch = if cache_retained {
-        poison_boundary.latch().tail()
-      } else {
-        StateLatch::Unlatched
-      };
-      poison_boundary.set_latch(LatchBits::from_pair(state_latch, tail_latch));
+    if L::CAN_LATCH && (!poison_boundary.is_clear() || !self.regime_seq.is_active(regime)) {
+      self.reconcile_restored_gate_cold(regime, cache_retained, &mut poison_boundary);
     }
     let displaced_facts = (
       core::mem::replace(self.emitted_error_end, emitted_error_end),
@@ -5182,22 +5215,14 @@ where
 
     // `next()` commits no progress before a poisoned or exhausted outcome, so it
     // latches at the cursor and yields `None` on both a trip and end of input.
-    let mut resume = if !L::CAN_LATCH {
+    if !L::CAN_LATCH {
       if self.reached_boundary(self.offset()) {
         return Ok(None);
       }
-      self.resume()
-    } else if self.poison_boundary.is_clear() {
-      self.resume()
-    } else {
-      if self.reached_boundary(self.offset()) {
-        return Ok(None);
-      }
-      match self.resume_cold() {
-        Some(resume) => resume,
-        None => return Ok(None),
-      }
-    };
+    } else if !self.poison_boundary.is_clear() && !self.resolve_resume_gate_cold() {
+      return Ok(None);
+    }
+    let mut resume = self.resume();
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => {
         let lexer = resume.into_lexer();
@@ -5282,7 +5307,7 @@ where
 
     // `next` commits no progress before a poisoned or exhausted outcome, so it latches at the cursor
     // (`AtCursor`); the exhaustion is classified on the cold arms below.
-    let mut resume = if !L::CAN_LATCH {
+    if !L::CAN_LATCH {
       if self.reached_boundary(self.offset()) {
         return Err(
           UnexpectedEot::eot_of(self.span().end())
@@ -5290,28 +5315,14 @@ where
             .into(),
         );
       }
-      self.resume()
-    } else if self.poison_boundary.is_clear() {
-      self.resume()
-    } else {
-      if self.reached_boundary(self.offset()) {
-        return Err(
-          UnexpectedEot::eot_of(self.span().end())
-            .into_terminal()
-            .into(),
-        );
-      }
-      match self.resume_cold() {
-        Some(resume) => resume,
-        None => {
-          return Err(
-            UnexpectedEot::eot_of(self.span().end())
-              .into_terminal()
-              .into(),
-          );
-        }
-      }
-    };
+    } else if !self.poison_boundary.is_clear() && !self.resolve_resume_gate_cold() {
+      return Err(
+        UnexpectedEot::eot_of(self.span().end())
+          .into_terminal()
+          .into(),
+      );
+    }
+    let mut resume = self.resume();
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => {
         let lexer = resume.into_lexer();
@@ -5848,7 +5859,7 @@ where
   Withheld(L::Offset),
 }
 
-/// Where [`InputRef::resume_checked`] writes back a newly derived latch.
+/// Where [`InputRef::resolve_unknown_cold`] writes back a newly derived latch.
 #[derive(Clone, Copy)]
 enum LatchTarget {
   /// Committed `self.state` entered as the initial external state of `self.regime`.
@@ -5884,8 +5895,8 @@ enum StopGateCheck {
   Exhausted,
 }
 
-/// Borrowed [`Frontier`] over a span reference, used by [`InputRef::resume_at_frontier_cold`] so
-/// `frontier.latch` can be updated before boundary installation and before `lexer` drops.
+/// Borrowed [`Frontier`] over a span reference, used by [`InputRef::resolve_frontier_gate_cold`]
+/// so `frontier.latch` can be updated before boundary installation and before `lexer` drops.
 struct AtSpanEnd<'a, S, P> {
   span: &'a S,
   _poll: PhantomData<P>,

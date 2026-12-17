@@ -2225,7 +2225,7 @@ fn trip_census_every_publisher_declares_its_window() {
     // Cold checked-resume path resolving an unknown latch via `Lexer::with_state`: when the
     // constructed lexer reports `latched() == true`, the trip count lands on the very next
     // statement before any latch persistence, boundary derivation, or lexer drop.
-    ("resume_checked", &[("if lexer.latched()", false)]),
+    ("resolve_unknown_cold", &[("if lexer.latched()", false)]),
     // The THIRD publisher, and the one that publishes furthest from the lexer: the per-driver
     // gate's cold half. Its decision is a conjunction of three crate-owned cells — the probe bit
     // (read by its `#[inline(always)]` caller), the ceiling, and whether a boundary is latched —
@@ -2482,7 +2482,7 @@ fn front_census_one_front_surface() {
   // `install_look_ahead`'s re-park of that copy after the rollback, an `Option::replace` reached
   // only when a token was copied.
   // It gained one more in `active_carrier_state`'s cold parked arm shared by `lexer_cold` and
-  // `resume_cold` so reading the active carrier walks cache back -> parked front -> committed state.
+  // `resolve_resume_gate_cold` so reading the active carrier walks cache back -> parked front -> committed state.
   let pending: &[(&str, usize)] = &[("mod.rs", 22), ("peek/mod.rs", 4)];
   for (name, want) in pending {
     let got = count(source(name), "self.pending");

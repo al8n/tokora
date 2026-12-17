@@ -60,8 +60,8 @@
 //!    rather than a scan.
 //! 8. **Static capability promises** — when [`State::MAY_FAIL`](crate::state::State::MAY_FAIL) is
 //!    `false`, [`State::check`](crate::state::State::check) must return `Ok(())` on every reached
-//!    state; when [`Lexer::CAN_LATCH`](crate::Lexer::CAN_LATCH) is `false`,
-//!    [`Lexer::latched`](crate::Lexer::latched) must return `false` on every reached instance.
+//!    state; when [`Lexer::CAN_LATCH`] is `false`,
+//!    [`Lexer::latched`] must return `false` on every reached instance.
 //!
 //! **Integration tier** — driving an `Input` session through the machinery itself over
 //! a fixed set of named, deterministic save/peek/drain/restore schedules

@@ -588,12 +588,6 @@ impl LatchBits {
     StateLatch::from_bits((self.0 >> 2) & 0b11)
   }
 
-  /// Returns `true` when the retained `tail` latch is [`StateLatch::Unlatched`].
-  #[inline(always)]
-  pub(crate) const fn is_tail_unlatched(self) -> bool {
-    (self.0 & 0b1100) == 0
-  }
-
   /// Returns a copy with the committed `state` latch replaced.
   #[inline(always)]
   pub(crate) const fn with_state(self, state: StateLatch) -> Self {
@@ -611,22 +605,35 @@ impl LatchBits {
 ///
 /// Packs into the same 16 bytes as `Option<usize>` on 64-bit targets (the discriminant and
 /// [`LatchBits`] share the tag word beside `at: Off`), adding zero bytes to `Input`, `InputRef`,
-/// and `Checkpoint`, and folding the unpoisoned/unlatched hot-path test into a single
-/// [`is_clear`](Self::is_clear) check.
+/// and `Checkpoint`. Keeping [`Clear`](Self::Clear) as its own tag lets the hot-path
+/// [`is_clear`](Self::is_clear) test compile to a single-byte discriminant check identical to
+/// `Option::is_none`.
 #[derive(Clone)]
 pub(crate) enum StopGate<Off> {
-  /// No poison boundary is latched.
+  /// No poison boundary is latched and both `state` and `tail` latches are [`StateLatch::Unlatched`].
+  Clear,
+  /// No poison boundary is latched, and at least one of `state` or `tail` is non-`Unlatched`.
   Open(LatchBits),
   /// A sticky limit-error boundary is latched at `at`.
   Boundary { at: Off, latch: LatchBits },
 }
 
 impl<Off> StopGate<Off> {
+  /// Canonical open-gate constructor: folds [`LatchBits::CLEAR`] into [`Clear`](Self::Clear).
+  #[inline(always)]
+  const fn open(latch: LatchBits) -> Self {
+    if latch.0 == LatchBits::CLEAR.0 {
+      Self::Clear
+    } else {
+      Self::Open(latch)
+    }
+  }
+
   /// Initial gate for a newly constructed [`Input`].
   #[inline(always)]
   pub(crate) const fn initial(can_latch: bool, has_resident: bool) -> Self {
     if !can_latch {
-      Self::Open(LatchBits::CLEAR)
+      Self::Clear
     } else if has_resident {
       Self::Open(LatchBits::UNKNOWN_REGIME_WITH_TAIL)
     } else {
@@ -642,7 +649,7 @@ impl<Off> StopGate<Off> {
     if can_latch {
       Self::Open(LatchBits::UNKNOWN_REGIME_ONLY)
     } else {
-      Self::Open(LatchBits::CLEAR)
+      Self::Clear
     }
   }
 
@@ -650,7 +657,7 @@ impl<Off> StopGate<Off> {
   /// [`StateLatch::Unlatched`].
   #[inline(always)]
   pub(crate) const fn is_clear(&self) -> bool {
-    matches!(self, Self::Open(LatchBits::CLEAR))
+    matches!(self, Self::Clear)
   }
 
   /// Returns whether a sticky poison boundary is latched.
@@ -663,7 +670,7 @@ impl<Off> StopGate<Off> {
   #[inline(always)]
   pub(crate) const fn boundary(&self) -> Option<&Off> {
     match self {
-      Self::Open(_) => None,
+      Self::Clear | Self::Open(_) => None,
       Self::Boundary { at, .. } => Some(at),
     }
   }
@@ -675,7 +682,7 @@ impl<Off> StopGate<Off> {
     Off: Clone,
   {
     match self {
-      Self::Open(_) => None,
+      Self::Clear | Self::Open(_) => None,
       Self::Boundary { at, .. } => Some(at.clone()),
     }
   }
@@ -684,7 +691,7 @@ impl<Off> StopGate<Off> {
   #[inline(always)]
   pub(crate) fn into_boundary(self) -> Option<Off> {
     match self {
-      Self::Open(_) => None,
+      Self::Clear | Self::Open(_) => None,
       Self::Boundary { at, .. } => Some(at),
     }
   }
@@ -708,6 +715,7 @@ impl<Off> StopGate<Off> {
   #[inline(always)]
   pub(crate) const fn latch(&self) -> LatchBits {
     match self {
+      Self::Clear => LatchBits::CLEAR,
       Self::Open(latch) | Self::Boundary { latch, .. } => *latch,
     }
   }
@@ -716,7 +724,8 @@ impl<Off> StopGate<Off> {
   #[inline(always)]
   pub(crate) fn set_latch(&mut self, new: LatchBits) {
     match self {
-      Self::Open(latch) | Self::Boundary { latch, .. } => *latch = new,
+      Self::Clear | Self::Open(_) => *self = Self::open(new),
+      Self::Boundary { latch, .. } => *latch = new,
     }
   }
 
@@ -735,6 +744,13 @@ impl<Off> StopGate<Off> {
   }
 }
 
+/// Out-of-line archive of resolved initial latches for older checkpoint-live regimes.
+///
+/// Boxed on [`RegimeAllocator`] so the common single-regime input keeps only an 8-byte `None`
+/// pointer inline instead of a 24-byte `Vec` header.
+#[cfg(any(feature = "std", feature = "alloc"))]
+struct RegimeArchive(std::vec::Vec<(u64, StateLatch)>);
+
 /// Monotone regime-id allocator paired with the resolved initial latch of the active regime (and
 /// any older checkpoint-live regimes left behind by `set_state` / `state_mut`).
 ///
@@ -748,7 +764,7 @@ pub(crate) struct RegimeAllocator {
   active_regime: u64,
   active_latch: StateLatch,
   #[cfg(any(feature = "std", feature = "alloc"))]
-  archived: Option<std::boxed::Box<std::vec::Vec<(u64, StateLatch)>>>,
+  archived: Option<std::boxed::Box<RegimeArchive>>,
   #[cfg(not(any(feature = "std", feature = "alloc")))]
   archived: [(u64, StateLatch); 4],
   #[cfg(not(any(feature = "std", feature = "alloc")))]
@@ -771,6 +787,12 @@ impl RegimeAllocator {
     }
   }
 
+  /// Returns `true` when `regime` matches the currently tracked active regime.
+  #[inline(always)]
+  pub(crate) const fn is_active(&self, regime: u64) -> bool {
+    same_regime(regime, self.active_regime)
+  }
+
   /// Pre-reserves one archive slot before an infallible re-key whenever the active regime's
   /// resolved latch will be archived for live checkpoints.
   #[cfg(any(feature = "std", feature = "alloc"))]
@@ -781,7 +803,7 @@ impl RegimeAllocator {
       && self
         .archived
         .as_deref()
-        .and_then(|v| v.last())
+        .and_then(|a| a.0.last())
         .is_none_or(|(r, _)| *r != self.active_regime)
     {
       self.reserve_archive_cold();
@@ -794,8 +816,8 @@ impl RegimeAllocator {
   fn reserve_archive_cold(&mut self) {
     let archived = self
       .archived
-      .get_or_insert_with(|| std::boxed::Box::new(std::vec::Vec::new()));
-    archived.reserve(1);
+      .get_or_insert_with(|| std::boxed::Box::new(RegimeArchive(std::vec::Vec::new())));
+    archived.0.reserve(1);
   }
 
   /// Allocates the next regime id without touching latch archives (used when `!L::CAN_LATCH`).
@@ -814,16 +836,17 @@ impl RegimeAllocator {
     {
       if !keep_archived {
         if let Some(archived) = self.archived.as_deref_mut() {
-          archived.clear();
+          archived.0.clear();
         }
       } else if current_latch.is_known()
         && self.active_regime != REGIME_EXHAUSTED
         && let Some(archived) = self.archived.as_deref_mut()
         && archived
+          .0
           .last()
           .is_none_or(|(r, _)| *r != self.active_regime)
       {
-        archived.push((self.active_regime, current_latch));
+        archived.0.push((self.active_regime, current_latch));
       }
     }
     #[cfg(not(any(feature = "std", feature = "alloc")))]
@@ -881,10 +904,11 @@ impl RegimeAllocator {
       #[cfg(any(feature = "std", feature = "alloc"))]
       {
         if let Some(archived) = self.archived.as_deref_mut() {
-          while archived.last().is_some_and(|(r, _)| *r > regime) {
-            archived.pop();
+          while archived.0.last().is_some_and(|(r, _)| *r > regime) {
+            archived.0.pop();
           }
           archived
+            .0
             .last()
             .and_then(|(r, resolved)| same_regime(*r, regime).then_some(*resolved))
         } else {

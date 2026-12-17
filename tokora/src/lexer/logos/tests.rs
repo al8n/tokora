@@ -1086,8 +1086,8 @@ fn input_ref_uses_with_state_once_for_external_state_and_carries_latch_through_a
   assert_eq!(st.checked_resumes(), 1, "external state checked once");
   assert_eq!(
     st.fast_resumes(),
-    4,
-    "all subsequent resumes use with_state_latched"
+    5,
+    "all resumes use with_state_latched after one-time resolution"
   );
 
   // (b) External tripped state: `with_state` runs once even when lexing yields `None` at once,
@@ -1142,7 +1142,7 @@ fn input_ref_uses_with_state_once_for_external_state_and_carries_latch_through_a
     assert!(lex.latched(), "cache.back() carries the latch");
     assert_eq!(lex.lex(), None);
     assert_eq!(st_cache.checked_resumes(), 1);
-    assert_eq!(st_cache.fast_resumes(), 1);
+    assert_eq!(st_cache.fast_resumes(), 2);
 
     assert_eq!(inp.next().unwrap().unwrap().into_data().0, MockKind::Normal);
     assert_eq!(
@@ -1157,7 +1157,7 @@ fn input_ref_uses_with_state_once_for_external_state_and_carries_latch_through_a
     assert_eq!(st_cache.checked_resumes(), 1);
     assert_eq!(
       st_cache.fast_resumes(),
-      1,
+      2,
       "known-latched next() short-circuits without rebuilding a lexer"
     );
   }
@@ -1177,7 +1177,7 @@ fn input_ref_uses_with_state_once_for_external_state_and_carries_latch_through_a
     assert!(lex.latched(), "parked token carries the latch");
     assert_eq!(lex.lex(), None);
     assert_eq!(st_park.checked_resumes(), 1);
-    assert_eq!(st_park.fast_resumes(), 1);
+    assert_eq!(st_park.fast_resumes(), 2);
 
     assert_eq!(
       inp.next().unwrap().unwrap().into_data().0,
@@ -1187,7 +1187,7 @@ fn input_ref_uses_with_state_once_for_external_state_and_carries_latch_through_a
     assert_eq!(st_park.checked_resumes(), 1);
     assert_eq!(
       st_park.fast_resumes(),
-      1,
+      2,
       "known-latched next() short-circuits without rebuilding a lexer"
     );
   }
@@ -1725,14 +1725,14 @@ fn input_ref_shared_lexer_and_prefilled_unknown_cache_check_once() {
       3,
       "first &mut scan resolves the external state once"
     );
-    assert_eq!(st.fast.get(), 0);
+    assert_eq!(st.fast.get(), 1);
 
     let _ = inp.lexer();
     let _ = inp.lexer();
     assert_eq!(st.checked.get(), 3);
     assert_eq!(
       st.fast.get(),
-      2,
+      3,
       "after &mut resolution, shared lexer() uses with_state_latched"
     );
 
@@ -1747,7 +1747,7 @@ fn input_ref_shared_lexer_and_prefilled_unknown_cache_check_once() {
       1,
       "rewinding sync_through preserves the derived entry latch across retries"
     );
-    assert_eq!(st.fast.get(), 1);
+    assert_eq!(st.fast.get(), 2);
   }
 
   // 2. A prefilled `Unknown` `CachedToken::new` in a full 1-entry cache (`Option`) persists its
@@ -1777,7 +1777,7 @@ fn input_ref_shared_lexer_and_prefilled_unknown_cache_check_once() {
       1,
       "prefilled Unknown entry in a full 1-entry cache must check with_state once"
     );
-    assert_eq!(st_cache.fast.get(), 2);
+    assert_eq!(st_cache.fast.get(), 3);
   }
 }
 
@@ -3735,9 +3735,10 @@ fn latched_tail_invariant_blocks_further_lexing_across_peek_look_ahead_and_consu
   use std::rc::Rc;
 
   use crate::{
-    Lexer, ReadFrontier, SimpleSpan, Token,
-    cache::DefaultCache,
+    Lexer, ReadFrontier, ScanLookahead, SimpleSpan, Token,
+    cache::{DefaultCache, PeekedTokenExt},
     emitter::Verbose,
+    error::{MaybeTerminal, UnexpectedEot, UnexpectedToken},
     input::{Input, InputContext},
     utils::typenum::{U1, U2},
   };
@@ -3757,6 +3758,7 @@ fn latched_tail_invariant_blocks_further_lexing_across_peek_look_ahead_and_consu
   impl Token<'_> for SingleTok {
     type Kind = SingleKind;
     type Error = Infallible;
+    const SCAN_LOOKAHEAD: ScanLookahead = ScanLookahead::WithinSpan;
 
     fn kind(&self) -> Self::Kind {
       SingleKind
@@ -3764,6 +3766,38 @@ fn latched_tail_invariant_blocks_further_lexing_across_peek_look_ahead_and_consu
 
     fn is_trivia(&self) -> bool {
       false
+    }
+  }
+
+  #[derive(Debug, Clone, PartialEq)]
+  enum LatchErr {
+    Unexpected,
+    Eot { terminal: bool },
+  }
+
+  impl From<Infallible> for LatchErr {
+    fn from(x: Infallible) -> Self {
+      match x {}
+    }
+  }
+
+  impl<'a, T, K: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, K, S, Lang>> for LatchErr {
+    fn from(_: UnexpectedToken<'a, T, K, S, Lang>) -> Self {
+      Self::Unexpected
+    }
+  }
+
+  impl<O, Lang: ?Sized> From<UnexpectedEot<O, Lang>> for LatchErr {
+    fn from(e: UnexpectedEot<O, Lang>) -> Self {
+      Self::Eot {
+        terminal: e.is_terminal(),
+      }
+    }
+  }
+
+  impl MaybeTerminal for LatchErr {
+    fn is_terminal(&self) -> bool {
+      matches!(self, Self::Eot { terminal: true })
     }
   }
 
@@ -3883,7 +3917,7 @@ fn latched_tail_invariant_blocks_further_lexing_across_peek_look_ahead_and_consu
     }
   }
 
-  type LatchCtx<'a> = (Verbose<Infallible>, DefaultCache<'a, LatchOnFirstLexer<'a>>);
+  type LatchCtx<'a> = (Verbose<LatchErr>, DefaultCache<'a, LatchOnFirstLexer<'a>>);
 
   // 1. `peek::<U2>()` caches tok1 (which latches), consults the tail latch before lexing a second
   // token, reports `terminal == true`, and keeps `lex_calls == 1` across repeated peeks,
@@ -3904,7 +3938,7 @@ fn latched_tail_invariant_blocks_further_lexing_across_peek_look_ahead_and_consu
     let mut inp = input.as_ref();
     let (peeked, terminal, _) = inp.peek_with_emitter_terminal::<U2>().unwrap();
     assert_eq!(peeked.len(), 1);
-    assert_eq!(*peeked.front().unwrap().data(), SingleTok(b'a'));
+    assert_eq!(*peeked[0].token(), SingleTok(b'a'));
     drop(peeked);
     assert!(terminal, "latched tail must mark the short peek terminal");
     assert_eq!(calls.get(), 1, "must not call lex() past a latched tail");

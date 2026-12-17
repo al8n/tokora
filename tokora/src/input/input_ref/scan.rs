@@ -1196,20 +1196,18 @@ where
             .refusal_already_on_record(scope.frontier.as_ref().expect("live"));
           let at = scope.live_frontier().span.end_ref().clone();
           // A sticky limit trip latches a poison boundary, and an already-latched frontier state
-          // short-circuits inside `resume_at_frontier_cold`: once the lex position cannot advance,
-          // commit what the loop already skipped — real progress — and yield the exhausted
-          // outcome without running a scan loop.
-          let resume = if refused || scope.ir.reached_boundary(&at) {
-            None
+          // short-circuits inside `resolve_frontier_gate_cold`: once the lex position cannot
+          // advance, commit what the loop already skipped — real progress — and yield the
+          // exhausted outcome without running a scan loop.
+          let blocked = if refused || scope.ir.reached_boundary(&at) {
+            true
           } else {
             let frontier = scope.frontier.as_mut().expect("live");
-            if !L::CAN_LATCH || matches!(frontier.latch, StateLatch::Unlatched) {
-              Some(scope.ir.resume_at_frontier(frontier))
-            } else {
-              scope.ir.resume_at_frontier_cold(frontier)
-            }
+            L::CAN_LATCH
+              && !matches!(frontier.latch, StateLatch::Unlatched)
+              && !scope.ir.resolve_frontier_gate_cold(frontier)
           };
-          let Some(resume) = resume else {
+          if blocked {
             // Take-then-record, adjacent: see `take_frontier`.
             let frontier = scope.take_frontier();
             scope.ir.commit_at(frontier);
@@ -1218,8 +1216,8 @@ where
             scope.settled();
             scope.keep_entry();
             return Ok(Scanned::Exhausted);
-          };
-          lexing = Some(resume);
+          }
+          lexing = Some(scope.ir.resume_at_frontier(scope.live_frontier()));
         }
         let resume = lexing.as_mut().expect("the lexer is built just above");
         // `scan_with` centralizes the poison latch, the dedup watermark, the partial-input

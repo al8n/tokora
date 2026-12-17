@@ -424,14 +424,12 @@ where
     // Otherwise, lex additional tokens to fill the request. `lex_within_boundary`
     // stops the fill at the durable frontier during a replay, so an overflow peek
     // after a restore re-caches only the reproducible prefix. When `L::CAN_LATCH` and
-    // `!self.poison_boundary.is_clear()`, `resume_cold` resolves or short-circuits a
-    // latched carrier before lexing.
-    let resume = if !L::CAN_LATCH || self.poison_boundary.is_clear() {
-      Some(self.resume())
+    // `!self.poison_boundary.is_clear()`, `resolve_resume_gate_cold` resolves or
+    // short-circuits a latched carrier before lexing.
+    if L::CAN_LATCH && !self.poison_boundary.is_clear() && !self.resolve_resume_gate_cold() {
+      tripped = true;
     } else {
-      self.resume_cold()
-    };
-    if let Some(mut resume) = resume {
+      let mut resume = self.resume();
       // The lex position runs the fill loop as a BY-VALUE local (see `scan_with` for why: the opaque
       // per-token lexer call would otherwise force it to memory on every iteration); the slot is
       // written back after the loop. The two `?`-returns inside the loop skip that write-back, which
@@ -544,8 +542,6 @@ where
         }
       }
       *at_slot = lex_at;
-    } else {
-      tripped = true;
     }
 
     if tripped {

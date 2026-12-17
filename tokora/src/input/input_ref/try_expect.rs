@@ -389,7 +389,7 @@ where
           .into(),
       );
     }
-    let mut resume = if !L::CAN_LATCH {
+    if !L::CAN_LATCH {
       if self.reached_boundary(self.offset()) {
         return Err(
           UnexpectedEot::eot_of(self.span().end())
@@ -397,28 +397,14 @@ where
             .into(),
         );
       }
-      self.resume()
-    } else if self.poison_boundary.is_clear() {
-      self.resume()
-    } else {
-      if self.reached_boundary(self.offset()) {
-        return Err(
-          UnexpectedEot::eot_of(self.span().end())
-            .into_terminal()
-            .into(),
-        );
-      }
-      match self.resume_cold() {
-        Some(resume) => resume,
-        None => {
-          return Err(
-            UnexpectedEot::eot_of(self.span().end())
-              .into_terminal()
-              .into(),
-          );
-        }
-      }
-    };
+    } else if !self.poison_boundary.is_clear() && !self.resolve_resume_gate_cold() {
+      return Err(
+        UnexpectedEot::eot_of(self.span().end())
+          .into_terminal()
+          .into(),
+      );
+    }
+    let mut resume = self.resume();
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => {
         if pred(tok.as_ref()) {
@@ -527,22 +513,14 @@ where
     if self.refusal_already_on_record(&AtCursor) {
       return Ok(CloseStatus::Tripped);
     }
-    let mut resume = if !L::CAN_LATCH {
+    if !L::CAN_LATCH {
       if self.reached_boundary(self.offset()) {
         return Ok(CloseStatus::Tripped);
       }
-      self.resume()
-    } else if self.poison_boundary.is_clear() {
-      self.resume()
-    } else {
-      if self.reached_boundary(self.offset()) {
-        return Ok(CloseStatus::Tripped);
-      }
-      match self.resume_cold() {
-        Some(resume) => resume,
-        None => return Ok(CloseStatus::Tripped),
-      }
-    };
+    } else if !self.poison_boundary.is_clear() && !self.resolve_resume_gate_cold() {
+      return Ok(CloseStatus::Tripped);
+    }
+    let mut resume = self.resume();
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => {
         if pred(tok.as_ref()) {
@@ -919,22 +897,14 @@ where
       return Ok(None);
     }
 
-    let mut resume = if !L::CAN_LATCH {
+    if !L::CAN_LATCH {
       if self.reached_boundary(self.offset()) {
         return Ok(None);
       }
-      self.resume()
-    } else if self.poison_boundary.is_clear() {
-      self.resume()
-    } else {
-      if self.reached_boundary(self.offset()) {
-        return Ok(None);
-      }
-      match self.resume_cold() {
-        Some(resume) => resume,
-        None => return Ok(None),
-      }
-    };
+    } else if !self.poison_boundary.is_clear() && !self.resolve_resume_gate_cold() {
+      return Ok(None);
+    }
+    let mut resume = self.resume();
 
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => match pred(tok.as_ref()) {
@@ -983,22 +953,14 @@ where
       return Ok(None);
     }
 
-    let mut resume = if !L::CAN_LATCH {
+    if !L::CAN_LATCH {
       if self.reached_boundary(self.offset()) {
         return Ok(None);
       }
-      self.resume()
-    } else if self.poison_boundary.is_clear() {
-      self.resume()
-    } else {
-      if self.reached_boundary(self.offset()) {
-        return Ok(None);
-      }
-      match self.resume_cold() {
-        Some(resume) => resume,
-        None => return Ok(None),
-      }
-    };
+    } else if !self.poison_boundary.is_clear() && !self.resolve_resume_gate_cold() {
+      return Ok(None);
+    }
+    let mut resume = self.resume();
 
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => {
@@ -1049,22 +1011,14 @@ where
       return Ok(None);
     }
 
-    let mut resume = if !L::CAN_LATCH {
+    if !L::CAN_LATCH {
       if self.reached_boundary(self.offset()) {
         return Ok(None);
       }
-      self.resume()
-    } else if self.poison_boundary.is_clear() {
-      self.resume()
-    } else {
-      if self.reached_boundary(self.offset()) {
-        return Ok(None);
-      }
-      match self.resume_cold() {
-        Some(resume) => resume,
-        None => return Ok(None),
-      }
-    };
+    } else if !self.poison_boundary.is_clear() && !self.resolve_resume_gate_cold() {
+      return Ok(None);
+    }
+    let mut resume = self.resume();
 
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => {
@@ -1118,7 +1072,7 @@ where
           .into(),
       );
     }
-    let mut resume = if !L::CAN_LATCH {
+    if !L::CAN_LATCH {
       if self.reached_boundary(self.offset()) {
         return Err(
           UnexpectedEot::eot_of(self.span().end())
@@ -1126,28 +1080,14 @@ where
             .into(),
         );
       }
-      self.resume()
-    } else if self.poison_boundary.is_clear() {
-      self.resume()
-    } else {
-      if self.reached_boundary(self.offset()) {
-        return Err(
-          UnexpectedEot::eot_of(self.span().end())
-            .into_terminal()
-            .into(),
-        );
-      }
-      match self.resume_cold() {
-        Some(resume) => resume,
-        None => {
-          return Err(
-            UnexpectedEot::eot_of(self.span().end())
-              .into_terminal()
-              .into(),
-          );
-        }
-      }
-    };
+    } else if !self.poison_boundary.is_clear() && !self.resolve_resume_gate_cold() {
+      return Err(
+        UnexpectedEot::eot_of(self.span().end())
+          .into_terminal()
+          .into(),
+      );
+    }
+    let mut resume = self.resume();
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => match pred(tok.as_ref()) {
         Some(output) => {
