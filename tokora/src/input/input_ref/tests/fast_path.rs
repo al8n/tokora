@@ -3107,7 +3107,7 @@ fn skip_while_asking_about_addresses(via_scan: bool) -> (Left, usize, std::vec::
 
   // Read before the ledger opens, so it costs no recorded step: the address of the entry the
   // cache is holding at its front, which is what the probe hands over and what the scan moves.
-  let front = addr_of(inp.front().expect("the head is resident").token.data);
+  let front = addr_of(inp.front().expect("the head is resident").data);
   CACHE_FRONT_ADDR.with(|c| c.set(front));
   HANDED_ADDRS.with(|a| a.borrow_mut().clear());
 

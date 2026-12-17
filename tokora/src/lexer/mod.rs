@@ -653,6 +653,37 @@ pub trait Lexer<'inp>: 'inp {
   /// the (state, offset) pair must reproduce.
   fn with_state(src: &'inp Self::Source, state: Self::State) -> Self;
 
+  /// Whether this lexer instance has **latched** on a terminal condition (such as a limit trip)
+  /// so that every subsequent [`lex`](Self::lex) returns `None`.
+  ///
+  /// This is a pure read of recorded fact: it must not advance the lexer, must not probe input,
+  /// and repeated calls must agree. The default is `false` for lexers that carry no latch
+  /// separate from [`State`](Self::State); `LogosLexer` returns its limit-error latch.
+  ///
+  /// The input layer reads this once beside the state a live lexer produced and passes the
+  /// recorded bit back through [`with_state_latched`](Self::with_state_latched) on resume,
+  /// avoiding redundant [`State::check`] probes on hot paths.
+  #[inline(always)]
+  fn latched(&self) -> bool {
+    false
+  }
+
+  /// Resume constructor that accepts an already-known latch produced by an earlier instance's
+  /// [`latched`](Self::latched) instead of re-deriving it from `state`.
+  ///
+  /// # Contract
+  ///
+  /// Passing `latched == state.check().is_err()` must behave identically to
+  /// [`with_state`](Self::with_state) for both passing and failing states.
+  ///
+  /// The default ignores `latched` and delegates to [`with_state`](Self::with_state), preserving
+  /// existing behavior for lexers that do not separate latch derivation from state inspection.
+  #[inline(always)]
+  fn with_state_latched(src: &'inp Self::Source, state: Self::State, latched: bool) -> Self {
+    let _ = latched;
+    Self::with_state(src, state)
+  }
+
   /// Checks the current state of the lexer for errors.
   ///
   /// If the state is valid, returns `Ok(())`, otherwise returns an error.

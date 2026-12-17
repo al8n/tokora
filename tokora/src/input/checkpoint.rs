@@ -1,6 +1,6 @@
 use core::marker::PhantomData;
 
-use super::{Cursor, Lexer};
+use super::{Cursor, Lexer, StateSlot};
 
 /// A saved position in the token stream, together with everything needed to resume
 /// from it: the cursor, the last-consumed span, the lexer state, the emitter's
@@ -87,7 +87,7 @@ pub struct Checkpoint<'a, 'closure, L: Lexer<'a>> {
   /// than the cursor's offset) ensures that the lexer position is placed *before*
   /// any cached tokens, so they can be re-lexed after a restore.
   pub(crate) span: L::Span,
-  pub(crate) state: L::State,
+  pub(crate) state: StateSlot<L::State>,
   /// The emitter's emission mark at save time (see
   /// [`Emitter::checkpoint`](crate::emitter::Emitter::checkpoint)). Restoring
   /// replays it into [`Emitter::rewind`](crate::emitter::Emitter::rewind) so an
@@ -166,7 +166,7 @@ impl<'a, 'closure, L: Lexer<'a>> Checkpoint<'a, 'closure, L> {
   pub(super) const fn new(
     cursor: Cursor<'a, 'closure, L>,
     span: L::Span,
-    state: L::State,
+    state: StateSlot<L::State>,
     emitter_checkpoint: u64,
     emitted_error_end: L::Offset,
     front_reported_end: Option<L::Offset>,
@@ -220,6 +220,6 @@ impl<'a, 'closure, L: Lexer<'a>> Checkpoint<'a, 'closure, L> {
   /// generation the checkpoint saved — the same untracked-surgery hole, taken through the
   /// `unstable-raw` door instead of the ordinary one.
   pub fn state(&self) -> L::State {
-    self.state.clone()
+    self.state.state.clone()
   }
 }

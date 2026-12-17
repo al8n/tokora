@@ -241,7 +241,7 @@ use core::marker::PhantomData;
 
 use crate::{
   ParseContext,
-  cache::{CachedTokenOf, DefaultCache},
+  cache::{CachedTokenOf, DefaultCache, StateLatch},
   span::Span,
   state::RecursionLimiter,
 };
@@ -583,6 +583,67 @@ impl<E, C> InputContext<E, C> {
 ///   default is [`DefaultCache`].
 /// - `Lang`: the language marker the context's emitter and cache are keyed on; defaults to `()`.
 /// - `Cmpl`: the [`Completeness`] typestate, [`Complete`] (the default) or [`Partial`].
+/// A lexer [`State`](crate::state::State) paired with the latch of the lexer that produced it.
+///
+/// Bundling the two into one value keeps every position replace (`core::mem::replace(self.state, ..)`),
+/// checkpoint save/restore, frontier adopt and scan rewind atomic between the state and its latch.
+#[derive(Clone)]
+pub(crate) struct StateSlot<S> {
+  pub(crate) state: S,
+  pub(crate) latch: StateLatch,
+}
+
+impl<S: core::fmt::Debug> core::fmt::Debug for StateSlot<S> {
+  #[inline(always)]
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    self.state.fmt(f)
+  }
+}
+
+impl<S> StateSlot<S> {
+  /// Pairs `state` with an explicit `latch`.
+  #[inline(always)]
+  pub(crate) const fn new(state: S, latch: StateLatch) -> Self {
+    Self { state, latch }
+  }
+
+  /// Pairs `state` with the latch reported by a live lexer's [`Lexer::latched`](crate::Lexer::latched).
+  #[inline(always)]
+  pub(crate) const fn from_latched(state: S, latched: bool) -> Self {
+    Self {
+      state,
+      latch: StateLatch::from_bool(latched),
+    }
+  }
+
+  /// Wraps an external `state` whose latch is not yet known (checked once on first resume).
+  #[inline(always)]
+  pub(crate) const fn unknown(state: S) -> Self {
+    Self {
+      state,
+      latch: StateLatch::Unknown,
+    }
+  }
+
+  /// Returns `true` if the latch has not yet been derived from a live lexer.
+  #[inline(always)]
+  pub(crate) const fn is_unknown(&self) -> bool {
+    self.latch.is_unknown()
+  }
+
+  /// Records a derived latch for this state.
+  #[inline(always)]
+  pub(crate) fn set_latch(&mut self, latch: StateLatch) {
+    self.latch = latch;
+  }
+
+  /// Resets the latch to [`StateLatch::Unknown`] after external state surgery.
+  #[inline(always)]
+  pub(crate) fn clear_latch(&mut self) {
+    self.latch = StateLatch::Unknown;
+  }
+}
+
 pub(crate) struct Input<'inp, L, Ctx = DefaultCache<'inp, L>, Lang: ?Sized = (), Cmpl = Complete>
 where
   L: Lexer<'inp>,
@@ -590,7 +651,7 @@ where
   Cmpl: Completeness,
 {
   input: &'inp L::Source,
-  state: L::State,
+  state: StateSlot<L::State>,
   span: L::Span,
   cache: Ctx::Cache,
   /// The **parked front token**: one lexed-but-unconsumed token that the configurable cache
@@ -1234,7 +1295,7 @@ where
 
     Self {
       input,
-      state,
+      state: StateSlot::unknown(state),
       span: L::Span::new(L::Offset::default(), L::Offset::default()),
       cache,
       pending: None,

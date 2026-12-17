@@ -10,7 +10,9 @@ use mayber::{Maybe, MaybeRef};
 
 use crate::{
   ParseContext, Token,
-  cache::{CachedToken, CachedTokenOf, CachedTokenRefOf, MaybeRefCachedTokenOf, Peeked},
+  cache::{
+    CachedToken, CachedTokenOf, CachedTokenRefOf, MaybeRefCachedTokenOf, Peeked, StateLatch,
+  },
   emitter::{Emitter, EmitterView},
   error::{UnexpectedEot, UnexpectedToken},
   parse::{Window, try_parse::input::ParseAttempt},
@@ -20,7 +22,7 @@ use crate::{
 
 use super::{
   Checkpoint, Complete, Completeness, Cursor, Lexer, Lineage, ReadFrontier, Source, Span,
-  SurfaceIncomplete,
+  StateSlot, SurfaceIncomplete,
 };
 use crate::{cache::Cache, lexer::Lexed};
 
@@ -304,7 +306,7 @@ where
   Cmpl: Completeness,
 {
   pub(super) input: &'closure &'inp L::Source,
-  pub(super) state: &'closure mut L::State,
+  pub(super) state: &'closure mut StateSlot<L::State>,
   pub(super) span: &'closure mut L::Span,
   pub(super) cache: &'closure mut Ctx::Cache,
   /// The parked front token — see [`Input`](super::Input)'s field of the same name for the law it
@@ -763,7 +765,7 @@ where
   /// re-keys eagerly, or [`set_state`](Self::set_state).
   #[inline(always)]
   pub fn state(&self) -> L::State {
-    self.state.clone()
+    self.state.state.clone()
   }
 
   /// Returns whether this input is **final** — the last chunk of a stream, or a
@@ -855,7 +857,7 @@ where
   #[inline(always)]
   pub fn state_mut(&mut self) -> &mut L::State {
     self.rekey_offset_facts();
-    self.state
+    &mut self.state.state
   }
 
   /// Manually sets the lexer state (for context-sensitive lexing).
@@ -911,7 +913,7 @@ where
     // the clone costs nothing: it reads `self.span`, which neither the state write nor the
     // install touches.
     let committed = self.rekey_committed();
-    let displaced = core::mem::replace(self.state, state);
+    let displaced = core::mem::replace(self.state, StateSlot::unknown(state));
     let settled = self.install_rekey(committed);
     drop((displaced, settled));
   }
@@ -1026,6 +1028,7 @@ where
     // a re-key, which is the false stop.
     *self.regime_seq = self.regime_seq.saturating_add(1);
     *self.regime = *self.regime_seq;
+    self.state.clear_latch();
     let settled = (
       core::mem::replace(self.emitted_error_end, committed),
       // The front-report watermark dies with the regime that lexed its subject. Taken HERE,
@@ -1098,7 +1101,7 @@ where
     let Some(front) = self.front() else {
       return Ok(false);
     };
-    let report = make(front.token.cloned());
+    let report = make(front.token().copied().cloned());
     let front_end = report.span_ref().end_ref().clone();
     self.emit_unexpected_front(report, front_end)?;
     Ok(true)
@@ -2252,8 +2255,11 @@ where
     L::State: Clone,
   {
     match self.cache().back() {
-      // The newest retained token: its post-token state, at its end. One value, both facts.
-      Some(back) => self.resume_from(back.state.clone(), back.token.span.end_ref()),
+      // The newest retained token: its post-token state and latch, at its end. One value, both facts.
+      Some(back) => self.resume_from(
+        StateSlot::new(back.state.clone(), back.latch),
+        back.span.end_ref(),
+      ),
       None => {
         if Self::can_park() && self.pending.is_some() {
           // Nothing cached, but a token is parked at the front: it is then the newest retained
@@ -2266,6 +2272,24 @@ where
     }
   }
 
+  /// Mutable-handle resume used by lexing drivers: delegates to [`resume`](Self::resume) and,
+  /// when it resumed from the committed `self.state` with an [`StateLatch::Unknown`] latch,
+  /// records the lexer's derived latch back onto `self.state` so later resumes skip checked
+  /// [`Lexer::with_state`] even when the scan produces no token.
+  #[inline(always)]
+  fn resume_for_scan(&mut self) -> Resume<L, L::Offset>
+  where
+    L::State: Clone,
+  {
+    let res = self.resume();
+    if self.state.is_unknown() && !self.has_front() {
+      self
+        .state
+        .set_latch(StateLatch::from_bool(res.lexer().latched()));
+    }
+    res
+  }
+
   /// Cold parked arm of [`resume`](Self::resume) — see [`front_parked`](Self::front_parked).
   /// RESUME_CENSUS — reads BOTH halves of the pair from the parked token, one value.
   #[cold]
@@ -2275,25 +2299,40 @@ where
     L::State: Clone,
   {
     let parked = self.pending.as_ref().expect("checked by the caller");
-    self.resume_from(parked.state.clone(), parked.token.span.end_ref())
+    self.resume_from(
+      StateSlot::new(parked.state.clone(), parked.latch),
+      parked.span.end_ref(),
+    )
   }
 
-  /// The scan's resume: an [`AtFrontier`] is already the bundled (span, state) pair a scan
-  /// threads, so this reads both halves from it. RESUME_CENSUS — the second of two.
+  /// The scan's resume: an [`AtFrontier`] is already the bundled (span, state, latch) carrier a
+  /// scan threads, so this reads both halves from it and caches any derived latch back onto it.
+  /// RESUME_CENSUS — the second of two.
   #[inline(always)]
-  fn resume_at_frontier(&self, frontier: &AtFrontier<L::Span, L::State>) -> Resume<L, L::Offset>
+  fn resume_at_frontier(&self, frontier: &mut AtFrontier<L::Span, L::State>) -> Resume<L, L::Offset>
   where
     L::State: Clone,
   {
-    self.resume_from(frontier.state.clone(), frontier.span.end_ref())
+    let res = self.resume_from(frontier.state.clone(), frontier.span.end_ref());
+    if frontier.state.is_unknown() {
+      frontier
+        .state
+        .set_latch(StateLatch::from_bool(res.lexer().latched()));
+    }
+    res
   }
 
-  /// Shared body: build a fresh lexer under `state`, bump it to `at`, and keep `at` as the lex
-  /// position. Private to the two constructors above (RESUME_CENSUS), which is what keeps the
-  /// (state, offset) pair from being assembled anywhere else.
+  /// Shared body: build a fresh lexer under `slot` (checked [`Lexer::with_state`] when the latch
+  /// is [`StateLatch::Unknown`], unchecked [`Lexer::with_state_latched`] when known), bump it to
+  /// `at`, and keep `at` as the lex position. Private to the two constructors above
+  /// (RESUME_CENSUS), which is what keeps the (state, offset) pair from being assembled anywhere
+  /// else.
   #[inline(always)]
-  fn resume_from(&self, state: L::State, at: &L::Offset) -> Resume<L, L::Offset> {
-    let mut lexer = L::with_state(self.input, state);
+  fn resume_from(&self, slot: StateSlot<L::State>, at: &L::Offset) -> Resume<L, L::Offset> {
+    let mut lexer = match slot.latch {
+      StateLatch::Unknown => L::with_state(self.input, slot.state),
+      known => L::with_state_latched(self.input, slot.state, matches!(known, StateLatch::Latched)),
+    };
     lexer.bump(at);
     Resume {
       lexer,
@@ -2341,7 +2380,7 @@ where
   /// that proves why: it reads `lexer.span()` and `lexer.into_state()`, and running the second
   /// between the writes left `span = (11, 11)` paired with the entry state.
   #[inline(always)]
-  fn commit_position(&mut self, span: MaybeRef<'_, L::Span>, state: L::State) {
+  fn commit_position(&mut self, span: MaybeRef<'_, L::Span>, state: StateSlot<L::State>) {
     drop(self.replace_position(span, state));
   }
 
@@ -2358,8 +2397,8 @@ where
   fn replace_position(
     &mut self,
     span: MaybeRef<'_, L::Span>,
-    state: L::State,
-  ) -> (L::Span, L::State, Option<L::Offset>) {
+    state: StateSlot<L::State>,
+  ) -> (L::Span, StateSlot<L::State>, Option<L::Offset>) {
     let (span, spare) = self.clamped_span(span);
     self.install_position(span, spare, state)
   }
@@ -2377,8 +2416,8 @@ where
     &mut self,
     span: L::Span,
     spare: Option<L::Offset>,
-    state: L::State,
-  ) -> (L::Span, L::State, Option<L::Offset>) {
+    state: StateSlot<L::State>,
+  ) -> (L::Span, StateSlot<L::State>, Option<L::Offset>) {
     // ── commit point: two infallible moves, nothing between them ──
     let replaced_span = core::mem::replace(self.span, span);
     let replaced_state = core::mem::replace(self.state, state);
@@ -2423,7 +2462,7 @@ where
   /// afterwards. Both reach the side channel through the one infallible half, so the emitter hook
   /// still has a single home.
   #[inline(always)]
-  fn commit_token(&mut self, tok: &L::Token, span: &L::Span, state: L::State) {
+  fn commit_token(&mut self, tok: &L::Token, span: &L::Span, state: StateSlot<L::State>) {
     // The state travels WITH the span. Leaving it to the caller to write on the next line, at
     // sixteen call sites, would let a caller that forgot publish half a position: a committed span
     // paired with the lexer state of somewhere else. Taking it here makes that unrepresentable
@@ -2468,7 +2507,7 @@ where
     spare: Option<L::Offset>,
     tok: &L::Token,
     span: &L::Span,
-    state: L::State,
+    state: StateSlot<L::State>,
   ) {
     let replaced = self.install_position(clamped, spare, state);
     // The settle observed: the one home of the committed-token side channel on the
@@ -2504,11 +2543,17 @@ where
   fn commit_front(&mut self, clamped: (L::Span, Option<L::Offset>)) -> Spanned<L::Token, L::Span> {
     let (span, spare) = clamped;
     // ── nothing fallible from here to the publish: a take, a destructure, two moves ──
-    let (tok, state) = self
+    let (tok, state, latch) = self
       .take_front()
       .expect("the caller clamped a token it read at the front a moment ago")
-      .into_components();
-    self.settle_committed_token(span, spare, tok.data(), tok.span_ref(), state);
+      .into_parts();
+    self.settle_committed_token(
+      span,
+      spare,
+      tok.data(),
+      tok.span_ref(),
+      StateSlot::new(state, latch),
+    );
     tok
   }
 
@@ -3997,7 +4042,7 @@ where
     if Self::can_park()
       && let Some(parked) = self.pending.as_ref()
     {
-      return Cursor::from_ref(parked.token.span.start_ref());
+      return Cursor::from_ref(parked.span.start_ref());
     }
     Cursor::from_ref(
       self
@@ -4106,7 +4151,7 @@ where
         if Self::can_park()
           && let Some(parked) = self.pending.as_ref()
         {
-          return parked.token.span.end_ref();
+          return parked.span.end_ref();
         }
         self.span.end_ref()
       }
@@ -4681,9 +4726,9 @@ where
     Cmpl: SurfaceIncomplete<'inp, L, Ctx, Lang>,
   {
     if let Some(cached_token) = self.take_front() {
-      let (spanned_lexed, extras) = cached_token.into_components();
+      let (spanned_lexed, extras, latch) = cached_token.into_parts();
       let (span, lexed) = spanned_lexed.into_components();
-      self.commit_token(&lexed, &span, extras);
+      self.commit_token(&lexed, &span, StateSlot::new(extras, latch));
       return Ok(Some(Spanned::new(span, lexed)));
     }
 
@@ -4700,10 +4745,16 @@ where
 
     // `next()` commits no progress before a poisoned or exhausted outcome, so it
     // latches at the cursor and yields `None` on both a trip and end of input.
-    let mut resume = self.resume();
+    let mut resume = self.resume_for_scan();
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => {
-        self.commit_token(tok.data(), tok.span_ref(), resume.into_lexer().into_state());
+        let lexer = resume.into_lexer();
+        let latched = lexer.latched();
+        self.commit_token(
+          tok.data(),
+          tok.span_ref(),
+          StateSlot::from_latched(lexer.into_state(), latched),
+        );
         Ok(Some(tok))
       }
       Scan::Tripped | Scan::Eof => Ok(None),
@@ -4757,9 +4808,9 @@ where
     if let Some(cached_token) = self.take_front() {
       // A retained token is a REAL token (nothing at the front is ever an error): never terminal —
       // the identical fast path `next` takes.
-      let (spanned_lexed, extras) = cached_token.into_components();
+      let (spanned_lexed, extras, latch) = cached_token.into_parts();
       let (span, lexed) = spanned_lexed.into_components();
-      self.commit_token(&lexed, &span, extras);
+      self.commit_token(&lexed, &span, StateSlot::new(extras, latch));
       return Ok(Some(Spanned::new(span, lexed)));
     }
 
@@ -4777,10 +4828,16 @@ where
 
     // `next` commits no progress before a poisoned or exhausted outcome, so it latches at the cursor
     // (`AtCursor`); the exhaustion is classified on the cold arms below.
-    let mut resume = self.resume();
+    let mut resume = self.resume_for_scan();
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => {
-        self.commit_token(tok.data(), tok.span_ref(), resume.into_lexer().into_state());
+        let lexer = resume.into_lexer();
+        let latched = lexer.latched();
+        self.commit_token(
+          tok.data(),
+          tok.span_ref(),
+          StateSlot::from_latched(lexer.into_state(), latched),
+        );
         Ok(Some(tok))
       }
       // A fresh trip whose diagnostic a recovering emitter accepted (a fatal emitter's rejection
@@ -4927,7 +4984,8 @@ where
     // Both halves computed before either is written, as everywhere else on this surface.
     let span = lexer.span();
     let state = lexer.state().clone();
-    self.commit_position(span.into(), state);
+    let latched = lexer.latched();
+    self.commit_position(span.into(), StateSlot::from_latched(state, latched));
     e
   }
 
@@ -5437,7 +5495,7 @@ impl<'inp, L: Lexer<'inp>> Frontier<'inp, L> for AtCursor {
 /// two carriers that thread them everywhere else.
 struct AtFrontier<S, St> {
   span: S,
-  state: St,
+  state: StateSlot<St>,
 }
 
 impl<S, St> AtFrontier<S, St> {
@@ -5450,7 +5508,7 @@ impl<S, St> AtFrontier<S, St> {
   /// why a crossed lexer error is not among them.
   #[inline(always)]
   #[must_use = "drop the replaced pair AFTER the settle's notification: dropping it here puts                 caller code between adopting the token and telling the observer about it"]
-  fn adopt(&mut self, span: S, state: St) -> (S, St) {
+  fn adopt(&mut self, span: S, state: StateSlot<St>) -> (S, StateSlot<St>) {
     // `self.span = span; self.state = state;` is a TEARING pair, and the reason is not obvious
     // enough to leave implicit: an assignment installs its new value and *then* drops the value it
     // replaced, so the replaced SPAN's `Drop` — caller code — runs between the two writes. If it

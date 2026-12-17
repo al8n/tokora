@@ -2294,6 +2294,15 @@ where
     Self::wrap(inner, state)
   }
 
+  fn latched(&self) -> bool {
+    self.inner.latched()
+  }
+
+  fn with_state_latched(src: &'inp Self::Source, state: Self::State, latched: bool) -> Self {
+    let inner = L::with_state_latched(src, state.inner.clone(), latched);
+    Self::wrap(inner, state)
+  }
+
   fn check(&self) -> Result<(), <Self::Token as Token<'inp>>::Error> {
     self.inner.check()
   }

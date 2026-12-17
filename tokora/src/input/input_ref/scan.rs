@@ -112,7 +112,7 @@ where
 /// cache the loop drained (see [`sync_through`](InputRef::sync_through)).
 pub(super) struct ThroughEntry<Span, State, Offset> {
   span: Span,
-  state: State,
+  state: StateSlot<State>,
   mark: u64,
   error_end: Offset,
   /// The position a rewind resumes from, cloned at capture rather than read back at restore.
@@ -154,7 +154,9 @@ impl<Span, State, Offset> ThroughEntry<Span, State, Offset> {
   /// reaching through five borrows.
   #[inline(always)]
   #[allow(clippy::type_complexity)]
-  pub(super) fn into_components(self) -> (Span, State, u64, Offset, Offset, Option<Offset>) {
+  pub(super) fn into_components(
+    self,
+  ) -> (Span, StateSlot<State>, u64, Offset, Offset, Option<Offset>) {
     (
       self.span,
       self.state,
@@ -169,7 +171,7 @@ impl<Span, State, Offset> ThroughEntry<Span, State, Offset> {
   #[inline(always)]
   pub(super) const fn new(
     span: Span,
-    state: State,
+    state: StateSlot<State>,
     mark: u64,
     error_end: Offset,
     rewind_to: Offset,
@@ -715,8 +717,9 @@ where
     // written. Reading the span, writing it, and only then running `into_state` left the span at
     // the lexer's end paired with the entry state when `into_state` unwound.
     let span = lexer.span();
+    let latched = lexer.latched();
     let state = lexer.into_state();
-    ir.commit_position(span.into(), state);
+    ir.commit_position(span.into(), StateSlot::from_latched(state, latched));
   }
 
   #[inline(always)]
@@ -771,8 +774,8 @@ where
     // `consume_cached_one`'s body over the same carrier — and it is the same two lines whether the
     // token was popped off the cache or lexed a moment ago, because a `CachedToken` carries the
     // post-token state either way.
-    let (tok, state) = stopper.tok.into_components();
-    ir.commit_token(tok.data(), tok.span_ref(), state);
+    let (tok, state, latch) = stopper.tok.into_parts();
+    ir.commit_token(tok.data(), tok.span_ref(), StateSlot::new(state, latch));
     Some(tok)
   }
 
@@ -1153,7 +1156,7 @@ where
           lexing = Some(
             scope
               .ir
-              .resume_at_frontier(scope.frontier.as_ref().expect("live")),
+              .resume_at_frontier(scope.frontier.as_mut().expect("live")),
           );
         }
         let resume = lexing.as_mut().expect("the lexer is built just above");
@@ -1165,7 +1168,11 @@ where
           .scan_with(resume.parts_mut(), scope.frontier.as_ref().expect("live"));
         match scanned {
           Ok(Scan::Token(tok)) => Fetched {
-            tok: CachedToken::new(tok, resume.lexer().state().clone()),
+            tok: CachedToken::with_latch(
+              tok,
+              resume.lexer().state().clone(),
+              resume.lexer().latched(),
+            ),
             origin: Origin::Lexer,
           },
           Ok(Scan::Tripped) => {
@@ -1295,7 +1302,7 @@ where
     M: ScanMode<'inp, L, Ctx, Lang, Cmpl>,
     Exp: FnMut() -> Option<Expected<'inp, <L::Token as Token<'inp>>::Kind>>,
   {
-    let (spanned, state) = skipped.tok.into_components();
+    let (spanned, state, latch) = skipped.tok.into_parts();
     let (span, tok) = spanned.into_components();
 
     // THE ADOPT IS THIS BODY'S FIRST ACT, and that ordering is the whole of its unwind safety.
@@ -1314,7 +1321,7 @@ where
     // drop committed the previous frontier with a consumed token accounted for nowhere.
     //
     // Adopting stays a SINGLE call site: the census locks the skip settle to one.
-    let replaced = frontier.adopt(span, state);
+    let replaced = frontier.adopt(span, StateSlot::new(state, latch));
 
     // The skip settle observed: a skipped token flows to the committed-token side channel exactly
     // like a consume settle — and BEFORE the report's verdict, so a fatal rejection propagates

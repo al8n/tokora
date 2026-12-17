@@ -2548,6 +2548,44 @@ mod logos_adapter {
     // closer with the tripped state and requires the rebuilt lexer to stay latched (`None`).
     Harness::<DepthLogosLexer<'_>>::over(["((((((((((((((((((((((((()"]).run();
   }
+
+  #[test]
+  fn budgeted_forwards_latched_and_with_state_latched() {
+    use crate::{Lexer, state::State};
+
+    let witness = "((((((((((((((((((((((((()";
+    let tally = super::super::LexTally::new(
+      100,
+      "budgeted-latch",
+      witness.len(),
+      super::super::AttemptCeiling::Derived(100),
+      100,
+    );
+    let make_state = |depth: usize| super::super::Tallied {
+      inner: Depth24(crate::state::RecursionLimiter::with_limitation(24).with_depth(depth)),
+      tally: super::super::Rc::clone(&tally),
+    };
+
+    let mut unlatched = super::super::Budgeted::<DepthLogosLexer<'_>, Depth24>::with_state_latched(
+      witness,
+      make_state(24),
+      false,
+    );
+    unlatched.bump(&24);
+    assert!(!unlatched.latched());
+    assert!(matches!(unlatched.lex(), Some(Err(DepthErr::Limit(_)))));
+    assert!(unlatched.latched());
+    assert_eq!(unlatched.lex(), None);
+
+    let tripped = make_state(25);
+    assert!(tripped.inner.check().is_err());
+    let mut latched = super::super::Budgeted::<DepthLogosLexer<'_>, Depth24>::with_state_latched(
+      witness, tripped, true,
+    );
+    latched.bump(&25);
+    assert!(latched.latched());
+    assert_eq!(latched.lex(), None);
+  }
 }
 
 // ── The falsifier that predates the feature ───────────────────────────────────────────

@@ -57,12 +57,15 @@ macro_rules! bail {
     ///
     /// Mutating the state through [`state_mut`](Lexer::state_mut) (e.g. resetting the
     /// limiter) does **not** clear the latch on the live instance: poisoning is sticky for
-    /// the lifetime of that instance. Every constructor that takes a state —
+    /// the lifetime of that instance. Every checked state constructor —
     /// [`with_state`](Lexer::with_state) and [`IntoLexer::into_lexer`] — starts already
     /// latched when that state already fails [`State::check`], so [`lex`](Lexer::lex)
     /// yields `None` at once without scanning or re-reporting the trip. That keeps a
     /// rebuilt lexer faithful to the tripped suffix under the monotone [`State::check`]
-    /// contract ([`Lexer::check`]). To lex again after a trip, reset the state so
+    /// contract ([`Lexer::check`]). When the caller already knows the latch from an earlier
+    /// instance's [`latched`](Lexer::latched) — as the input layer does on resume —
+    /// [`with_state_latched`](Lexer::with_state_latched) installs it directly without
+    /// re-running [`State::check`]. To lex again after a trip, reset the state so
     /// [`State::check`] succeeds and construct a fresh lexer; [`new`](Lexer::new), with its
     /// fresh default state, starts unlatched.
     pub struct LogosLexer<'inp, T: FromLogos<'inp>> {
@@ -170,6 +173,27 @@ macro_rules! bail {
       #[inline(always)]
       fn with_state(src: &'inp Self::Source, state: Self::State) -> Self {
         $lib::Lexer::with_extras(src, state).into_lexer()
+      }
+
+      /// Returns whether this [`LogosLexer`] has latched on a limit error.
+      #[inline(always)]
+      fn latched(&self) -> bool {
+        self.poisoned
+      }
+
+      /// Constructs a [`LogosLexer`] over `src` with an initial `state` and an already-known
+      /// `latched` bit, without running [`State::check`].
+      ///
+      /// Passing `latched == state.check().is_err()` produces the identical lexer state as
+      /// [`with_state`](Lexer::with_state) without repeating the state check on every resume.
+      #[inline(always)]
+      fn with_state_latched(src: &'inp Self::Source, state: Self::State, latched: bool) -> Self {
+        LogosLexer {
+          inner: $lib::Lexer::with_extras(src, state),
+          probe: None,
+          poisoned: latched,
+          _marker: PhantomData,
+        }
       }
 
       #[inline(always)]

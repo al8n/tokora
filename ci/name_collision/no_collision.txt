@@ -554,3 +554,13 @@ on_postfix/later_pick_discarded
 # tokora's item where it is one.
 with_stack/used
 with_stack/discarded
+
+# ── #398's `Lexer::latched(&self)` — the by-value pick on `PLexer<'static>` ──────────────────
+#
+# Identical shape to `read_frontier/same_pick` above: `Lexer::latched` declares `&self` (pick 2) on
+# the non-deref subject `PLexer<'static>`, while the `trait_method` template's `same_pick` consumer
+# declares `self` by value (pick 1). The consumer's item claims the call on both sides and tokora's
+# is never a candidate. The controls are in the same run: `latched/later_pick_used` and
+# `latched/later_pick_discarded` put the consumer at `&self`, where tokora's item also sits, and go
+# `loud` (E0034).
+latched/same_pick

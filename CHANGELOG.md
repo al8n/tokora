@@ -211,6 +211,11 @@ method by name.
   methods meet at the same pick, and the call stops compiling. Where the container has an inherent
   method of the name, as `Vec` has `pop`, the inherent one is picked and nothing changes. Call
   yours with UFCS, or rename it.
+- **`E0034`, "multiple applicable items in scope", for a crate with its own `latched` or
+  `with_state_latched` extension item on a `Lexer` implementor**, with that trait and `Lexer` both
+  in scope. `Lexer::latched` takes `&self` and `Lexer::with_state_latched` is a receiver-less
+  associated function, so a same-pick method or path call stops compiling. Call yours with UFCS, or
+  rename it.
 
 <a id="unreleased-changed-breaking"></a>
 
@@ -414,17 +419,30 @@ method by name.
   `RecursionLimitExceeded` to report. It is `const`, and it can take the call of a `with_depth` of
   your own: see
   [above](#unreleased-source-breaking-additions-that-can-change-behaviour-with-no-diagnostic-at-the-call-site).
+- **`Lexer::latched` and `Lexer::with_state_latched` (#398)**, two defaulted items on `Lexer` that
+  let the input layer carry a live lexer's limit latch across resumes without repeating
+  `State::check` on every token. `latched(&self) -> bool` defaults to `false` (`LogosLexer` returns
+  its limit latch); `with_state_latched(src, state, latched)` defaults to `with_state(src, state)`
+  (`LogosLexer` installs `latched` directly without running `State::check`, with the contract that
+  `latched == state.check().is_err()` behaves identically to `with_state`). Delegating
+  `conformance::Budgeted` forwards both. Either name fails loudly (`E0034`) against a conflicting
+  extension item: see
+  [above](#unreleased-source-breaking-additions-that-fail-loudly).
 
 ### Fixed
 
-- **`LogosLexer::with_state` and `IntoLexer::into_lexer` keep a tripped limit latch (#398).**
-  Previously, both constructors always initialized `LogosLexer`'s limit latch to unpoisoned, so a
-  lexer rebuilt from a state that had already failed `State::check` lexed on instead of matching
-  the tripped instance's latched `None` suffix (for example, 25 `(` exceeding depth 24 followed by
-  an unread `)` lowered the depth back to 24 and yielded the closer). Both constructors now start
-  latched whenever the provided state already fails `State::check` (relying on `State::check`
-  staying failed until reset), while `LogosLexer::new` starts unlatched as before and rebuilding
-  from a state reset through `state_mut` lexes again.
+- **`LogosLexer::with_state` and `IntoLexer::into_lexer` keep a tripped limit latch, and
+  `InputRef` carries it across resumes (#398).** Previously, both constructors always initialized
+  `LogosLexer`'s limit latch to unpoisoned, so a lexer rebuilt from a state that had already failed
+  `State::check` lexed on instead of matching the tripped instance's latched `None` suffix (for
+  example, 25 `(` exceeding depth 24 followed by an unread `)` lowered the depth back to 24 and
+  yielded the closer). Both checked constructors now start latched whenever the provided state
+  already fails `State::check` (relying on `State::check` staying failed until reset), while
+  `LogosLexer::new` starts unlatched as before and rebuilding from a state reset through
+  `state_mut` lexes again. `InputRef` carries each lexer's `latched()` bit beside its current
+  state, lookahead cache, parked token, scan frontier and checkpoints and resumes through
+  `Lexer::with_state_latched`, while states entering from outside (`Input::with_state_and_context`,
+  `set_state`, `state_mut`) start with an unknown latch and run checked `Lexer::with_state` once.
 
 - **`input::TokenBudget`'s docs say when a read is charged again with no rollback (#380).** A read
   lexes again what an earlier read lexed past the newest token the input holds: a token the cache

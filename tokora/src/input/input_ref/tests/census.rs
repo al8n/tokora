@@ -1758,7 +1758,7 @@ fn capture_window_reservation_primitives_are_defined_once() {
 fn resume_census_one_pairing_site() {
   let m = source("mod.rs");
   assert!(
-    count(m, "L::with_state(") == 1,
+    count(m, "L::with_state(") == 1 && count(m, "L::with_state_latched(") == 1,
     "RESUME_CENSUS drift: a lexer is constructed outside `resume_from`, so the \
      (state, offset) pair can be assembled from two independently-read facts. Route the \
      construction through a `Resume` constructor, then update this census in the same commit \

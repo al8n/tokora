@@ -525,12 +525,44 @@ impl<T, State, Span> PeekedTokenExt<T, Span>
 {
   #[inline(always)]
   fn token(&self) -> &T {
-    self.fold_ref(|cached| cached.token.data, |cached| &cached.token.data)
+    self.fold_ref(|cached| cached.data, |cached| &cached.data)
   }
 
   #[inline(always)]
   fn span(&self) -> &Span {
-    self.fold_ref(|cached| cached.token.span, |cached| &cached.token.span)
+    self.fold_ref(|cached| cached.span, |cached| &cached.span)
+  }
+}
+
+/// Whether a stored lexer [`State`](crate::state::State) came from a latched lexer, an unlatched
+/// lexer, or outside the input layer (not yet checked).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StateLatch {
+  /// Produced by a live lexer whose [`Lexer::latched`] returned `false`.
+  Unlatched = 0,
+  /// Produced by a live lexer whose [`Lexer::latched`] returned `true`.
+  Latched = 1,
+  /// Entered from outside the input layer (constructor, `set_state`, `state_mut`, or a
+  /// pre-populated cache entry); resume once through checked [`Lexer::with_state`].
+  Unknown = 2,
+}
+
+impl StateLatch {
+  /// Encodes a live lexer's [`Lexer::latched`] result.
+  #[inline(always)]
+  pub(crate) const fn from_bool(latched: bool) -> Self {
+    if latched {
+      Self::Latched
+    } else {
+      Self::Unlatched
+    }
+  }
+
+  /// Returns `true` when the latch has not yet been derived from a live lexer.
+  #[inline(always)]
+  pub(crate) const fn is_unknown(self) -> bool {
+    matches!(self, Self::Unknown)
   }
 }
 
@@ -581,8 +613,10 @@ impl<T, State, Span> PeekedTokenExt<T, Span>
 /// Nor can one be **fabricated** — the constructor is crate-internal, so a [`Cache`]
 /// implementation can only ever hand back entries it was given.
 pub struct CachedToken<T, State, Span> {
-  pub(crate) token: Spanned<T, Span>,
+  pub(crate) span: Span,
+  pub(crate) data: T,
   pub(crate) state: State,
+  pub(crate) latch: StateLatch,
 }
 
 impl<T, State, Span> Clone for CachedToken<T, State, Span>
@@ -594,37 +628,60 @@ where
   #[inline(always)]
   fn clone(&self) -> Self {
     Self {
-      token: self.token.clone(),
+      span: self.span.clone(),
+      data: self.data.clone(),
       state: self.state.clone(),
+      latch: self.latch,
     }
   }
 }
 
 impl<T, State, Span> CachedToken<T, State, Span> {
-  /// Creates a new cached token.
+  /// Creates a new cached token with an [`StateLatch::Unknown`] latch (checked once on resume).
   #[inline(always)]
+  #[allow(dead_code)]
   pub(crate) const fn new(token: Spanned<T, Span>, state: State) -> Self {
-    Self { token, state }
+    let Spanned { span, data } = token;
+    Self {
+      span,
+      data,
+      state,
+      latch: StateLatch::Unknown,
+    }
+  }
+
+  /// Creates a new cached token carrying the live lexer's [`Lexer::latched`] flag.
+  #[inline(always)]
+  pub(crate) const fn with_latch(token: Spanned<T, Span>, state: State, latched: bool) -> Self {
+    let Spanned { span, data } = token;
+    Self {
+      span,
+      data,
+      state,
+      latch: StateLatch::from_bool(latched),
+    }
   }
 
   /// Returns a reference to the token.
   #[inline(always)]
   pub const fn token(&self) -> Spanned<&T, &Span> {
-    self.token.as_ref()
+    Spanned::new(&self.span, &self.data)
   }
 
   /// Consumes the cached token and returns the lexed token.
   #[inline(always)]
   pub fn into_token(self) -> Spanned<T, Span> {
-    self.token
+    Spanned::new(self.span, self.data)
   }
 
   /// Returns a reference to the cached token.
   #[inline(always)]
   pub const fn as_ref(&self) -> CachedToken<&T, &State, &Span> {
     CachedToken {
-      token: self.token.as_ref(),
+      span: &self.span,
+      data: &self.data,
       state: &self.state,
+      latch: self.latch,
     }
   }
 
@@ -635,8 +692,10 @@ impl<T, State, Span> CachedToken<T, State, Span> {
     F: FnOnce(T) -> U,
   {
     CachedToken {
-      token: self.token.map_data(f),
+      span: self.span,
+      data: f(self.data),
       state: self.state,
+      latch: self.latch,
     }
   }
 
@@ -680,10 +739,18 @@ impl<T, State, Span> CachedToken<T, State, Span> {
   /// Consumes the cached token and returns the extras — **crate-internal**, for
   /// [`state`](Self::state)'s reason. [`into_token`](Self::into_token) is the public half, and it
   /// hands back exactly the part that is not a regime.
+  #[allow(dead_code)]
   #[inline(always)]
   #[allow(clippy::type_complexity)]
   pub(crate) fn into_components(self) -> (Spanned<T, Span>, State) {
-    (self.token, self.state)
+    (Spanned::new(self.span, self.data), self.state)
+  }
+
+  /// Consumes the cached token and returns its token, lexer state, and latch — **crate-internal**.
+  #[inline(always)]
+  #[allow(clippy::type_complexity)]
+  pub(crate) fn into_parts(self) -> (Spanned<T, Span>, State, StateLatch) {
+    (Spanned::new(self.span, self.data), self.state, self.latch)
   }
 }
 

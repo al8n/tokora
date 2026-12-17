@@ -125,7 +125,7 @@
 //! | Cell | Owner | Class | What restore does |
 //! |---|---|---|---|
 //! | `input` (the source slice) | `Input` | — (immutable borrow, fixed for the input's life) | nothing |
-//! | `state` (the lexer regime) | `Input` | ground truth | overwrite from the checkpoint |
+//! | `state` (the lexer regime and its latch) | `Input` | ground truth | overwrite from the checkpoint |
 //! | `span` (last-consumed) | `Input` | ground truth | overwrite from the checkpoint |
 //! | `cache` (the token cache) | `Input` | ground truth | the input layer rewinds the front against the restored cursor through `Cache::pop_front`/`Cache::clear`, then drops the post-save tail through `Cache::pop_back`, sized by the count below. A look-ahead's own rollback is followed by one more write: `InputRef::install_look_ahead` swaps back in the copy `InputRef::look_ahead` took at entry, which the restored count already describes, so nothing is pushed or lexed |
 //! | `pending` (the parked front token) | `Input` | ground truth | **clear** it — a parked token is not a cache entry and is uncounted, so it is dropped rather than replayed and the region re-lexes it back under the `Lexer` determinism contract. After a look-ahead's own rollback, `InputRef::install_look_ahead` re-parks the copy `InputRef::look_ahead` took at entry, under the park id it wore then |

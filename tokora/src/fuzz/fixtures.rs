@@ -237,6 +237,11 @@ impl<'a> Lexer<'a> for ScriptLexer<'a> {
   }
 
   #[inline]
+  fn latched(&self) -> bool {
+    self.state.tripped()
+  }
+
+  #[inline]
   fn check(&self) -> Result<(), FuzzTokError> {
     self.state.check()
   }

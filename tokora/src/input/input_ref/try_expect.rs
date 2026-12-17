@@ -314,10 +314,10 @@ where
     }
 
     // pop from cache if matching
-    Ok(self.take_front_if(|t| pred(t.token)).map(|tok| {
-      let (lexed, state) = tok.into_components();
+    Ok(self.take_front_if(|t| pred(t.token().copied())).map(|tok| {
+      let (lexed, state, latch) = tok.into_parts();
       let (span, tok) = lexed.into_components();
-      self.commit_token(&tok, &span, state);
+      self.commit_token(&tok, &span, StateSlot::new(state, latch));
 
       Spanned::new(span, tok)
     }))
@@ -367,10 +367,10 @@ where
     if self.has_front() {
       // A cached token is a REAL token (the cache never holds errors): a decline
       // against it is definite absence — identical to `try_expect`'s cache arm.
-      return Ok(self.take_front_if(|t| pred(t.token)).map(|tok| {
-        let (lexed, state) = tok.into_components();
+      return Ok(self.take_front_if(|t| pred(t.token().copied())).map(|tok| {
+        let (lexed, state, latch) = tok.into_parts();
         let (span, tok) = lexed.into_components();
-        self.commit_token(&tok, &span, state);
+        self.commit_token(&tok, &span, StateSlot::new(state, latch));
         Spanned::new(span, tok)
       }));
     }
@@ -386,15 +386,25 @@ where
           .into(),
       );
     }
-    let mut resume = self.resume();
+    let mut resume = self.resume_for_scan();
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => {
         if pred(tok.as_ref()) {
-          self.commit_token(tok.data(), tok.span_ref(), resume.into_lexer().into_state());
+          let lexer = resume.into_lexer();
+          let latched = lexer.latched();
+          self.commit_token(
+            tok.data(),
+            tok.span_ref(),
+            StateSlot::from_latched(lexer.into_state(), latched),
+          );
           Ok(Some(tok))
         } else {
           let (span, tok) = tok.into_components();
-          let ct = CachedToken::new(Spanned::new(span, tok), resume.lexer().state().clone());
+          let ct = CachedToken::with_latch(
+            Spanned::new(span, tok),
+            resume.lexer().state().clone(),
+            resume.lexer().latched(),
+          );
           self.hold_front(ct, Origin::Lexer);
           Ok(None) // E1: definite absence — the token stays at the cache front.
         }
@@ -465,7 +475,11 @@ where
       // elements correctly and keeps the closer in the cache if that pass errors. It is popped
       // and settled later by `commit_probed`. A miss copies nothing out: the token stays at the
       // front, where a driver that reports it reads it.
-      let peeked = self.front().expect("a front token is present").token;
+      let peeked = self
+        .front()
+        .expect("a front token is present")
+        .token()
+        .copied();
       return Ok(if pred(peeked) {
         CloseStatus::Close(ClosePayload::AtFront {
           #[cfg(debug_assertions)]
@@ -480,7 +494,7 @@ where
     if self.refusal_already_on_record(&AtCursor) || self.reached_boundary(self.offset()) {
       return Ok(CloseStatus::Tripped);
     }
-    let mut resume = self.resume();
+    let mut resume = self.resume_for_scan();
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => {
         if pred(tok.as_ref()) {
@@ -495,8 +509,14 @@ where
           // cursor, so this reads the same offset the caller must still be at when it commits.
           #[cfg(debug_assertions)]
           let probed_at = self.span.end_ref().clone();
+          let lexer = resume.into_lexer();
+          let latched = lexer.latched();
           Ok(CloseStatus::Close(ClosePayload::Scanned {
-            carried: CachedToken::new(Spanned::new(span, token), resume.into_lexer().into_state()),
+            carried: CachedToken::with_latch(
+              Spanned::new(span, token),
+              lexer.into_state(),
+              latched,
+            ),
             #[cfg(debug_assertions)]
             probed_at,
           }))
@@ -505,7 +525,11 @@ where
           // it: the cache front, or the parked slot under a cache that holds nothing. The answer
           // carries no copy of it.
           let (span, token) = tok.into_components();
-          let ct = CachedToken::new(Spanned::new(span, token), resume.lexer().state().clone());
+          let ct = CachedToken::with_latch(
+            Spanned::new(span, token),
+            resume.lexer().state().clone(),
+            resume.lexer().latched(),
+          );
           self.hold_front(ct, Origin::Lexer);
           Ok(CloseStatus::WrongToken(self.close_miss()))
         }
@@ -605,9 +629,9 @@ where
           .expect("commit_probed(AtFront): the probed closer is still at the front")
       }
     };
-    let (lexed, state) = carried.into_components();
+    let (lexed, state, latch) = carried.into_parts();
     let (span, tok) = lexed.into_components();
-    self.commit_token(&tok, &span, state);
+    self.commit_token(&tok, &span, StateSlot::new(state, latch));
     Spanned::new(span, tok)
   }
 
@@ -633,7 +657,8 @@ where
     self
       .front()
       .expect("close_miss_token: the probed token is still at the front of the stream")
-      .token
+      .token()
+      .copied()
       .cloned()
   }
 
@@ -697,9 +722,9 @@ where
           None => false,
         })
         .map(|tok| {
-          let (lexed, state) = tok.into_components();
+          let (lexed, state, latch) = tok.into_parts();
           let (span, tok) = lexed.into_components();
-          self.commit_token(&tok, &span, state);
+          self.commit_token(&tok, &span, StateSlot::new(state, latch));
           (output.unwrap(), Spanned::new(span, tok))
         }),
     )
@@ -757,9 +782,9 @@ where
           None => false,
         })
         .map(|tok| {
-          let (lexed, state) = tok.into_components();
+          let (lexed, state, latch) = tok.into_parts();
           let (span, tok) = lexed.into_components();
-          self.commit_token(&tok, &span, state);
+          self.commit_token(&tok, &span, StateSlot::new(state, latch));
           (output.unwrap(), Spanned::new(span, tok))
         }),
     )
@@ -800,9 +825,9 @@ where
       }
       None => false,
     }) {
-      let (lexed, state) = tok.into_components();
+      let (lexed, state, latch) = tok.into_parts();
       let (span, tok) = lexed.into_components();
-      self.commit_token(&tok, &span, state);
+      self.commit_token(&tok, &span, StateSlot::new(state, latch));
 
       return match output {
         Some(res) => res.map(|o| Some((o, Spanned::new(span, tok)))),
@@ -836,18 +861,28 @@ where
       return Ok(None);
     }
 
-    let mut resume = self.resume();
+    let mut resume = self.resume_for_scan();
 
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => match pred(tok.as_ref()) {
         Some(output) => {
-          self.commit_token(tok.data(), tok.span_ref(), resume.into_lexer().into_state());
+          let lexer = resume.into_lexer();
+          let latched = lexer.latched();
+          self.commit_token(
+            tok.data(),
+            tok.span_ref(),
+            StateSlot::from_latched(lexer.into_state(), latched),
+          );
           output.map(|o| Some((o, tok)))
         }
         None => {
           let (span, tok) = tok.into_components();
           // put back the token into cache as it was peeked
-          let ct = CachedToken::new(Spanned::new(span, tok), resume.lexer().state().clone());
+          let ct = CachedToken::with_latch(
+            Spanned::new(span, tok),
+            resume.lexer().state().clone(),
+            resume.lexer().latched(),
+          );
           self.hold_front(ct, Origin::Lexer);
           Ok(None)
         }
@@ -874,17 +909,27 @@ where
       return Ok(None);
     }
 
-    let mut resume = self.resume();
+    let mut resume = self.resume_for_scan();
 
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => {
         if pred(tok.as_ref()) {
-          self.commit_token(tok.data(), tok.span_ref(), resume.into_lexer().into_state());
+          let lexer = resume.into_lexer();
+          let latched = lexer.latched();
+          self.commit_token(
+            tok.data(),
+            tok.span_ref(),
+            StateSlot::from_latched(lexer.into_state(), latched),
+          );
           Ok(Some(tok))
         } else {
           let (span, tok) = tok.into_components();
           // put back the token into cache as it was peeked
-          let ct = CachedToken::new(Spanned::new(span, tok), resume.lexer().state().clone());
+          let ct = CachedToken::with_latch(
+            Spanned::new(span, tok),
+            resume.lexer().state().clone(),
+            resume.lexer().latched(),
+          );
           self.hold_front(ct, Origin::Lexer);
           Ok(None)
         }
@@ -914,17 +959,27 @@ where
       return Ok(None);
     }
 
-    let mut resume = self.resume();
+    let mut resume = self.resume_for_scan();
 
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => {
         if let Some(out) = pred(tok.as_ref()) {
-          self.commit_token(tok.data(), tok.span_ref(), resume.into_lexer().into_state());
+          let lexer = resume.into_lexer();
+          let latched = lexer.latched();
+          self.commit_token(
+            tok.data(),
+            tok.span_ref(),
+            StateSlot::from_latched(lexer.into_state(), latched),
+          );
           Ok(Some((out, tok)))
         } else {
           let (span, tok) = tok.into_components();
           // put back the token into cache as it was peeked
-          let ct = CachedToken::new(Spanned::new(span, tok), resume.lexer().state().clone());
+          let ct = CachedToken::with_latch(
+            Spanned::new(span, tok),
+            resume.lexer().state().clone(),
+            resume.lexer().latched(),
+          );
           self.hold_front(ct, Origin::Lexer);
           Ok(None)
         }
@@ -957,16 +1012,26 @@ where
           .into(),
       );
     }
-    let mut resume = self.resume();
+    let mut resume = self.resume_for_scan();
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => match pred(tok.as_ref()) {
         Some(output) => {
-          self.commit_token(tok.data(), tok.span_ref(), resume.into_lexer().into_state());
+          let lexer = resume.into_lexer();
+          let latched = lexer.latched();
+          self.commit_token(
+            tok.data(),
+            tok.span_ref(),
+            StateSlot::from_latched(lexer.into_state(), latched),
+          );
           Ok(Some((output, tok)))
         }
         None => {
           let (span, t) = tok.into_components();
-          let ct = CachedToken::new(Spanned::new(span, t), resume.lexer().state().clone());
+          let ct = CachedToken::with_latch(
+            Spanned::new(span, t),
+            resume.lexer().state().clone(),
+            resume.lexer().latched(),
+          );
           self.hold_front(ct, Origin::Lexer);
           Ok(None) // definite absence — the token stays at the cache front.
         }

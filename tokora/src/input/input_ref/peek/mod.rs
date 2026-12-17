@@ -424,7 +424,7 @@ where
     // Otherwise, lex additional tokens to fill the request. `lex_within_boundary`
     // stops the fill at the durable frontier during a replay, so an overflow peek
     // after a restore re-caches only the reproducible prefix.
-    let mut resume = self.resume();
+    let mut resume = self.resume_for_scan();
     // The lex position runs the fill loop as a BY-VALUE local (see `scan_with` for why: the opaque
     // per-token lexer call would otherwise force it to memory on every iteration); the slot is
     // written back after the loop. The two `?`-returns inside the loop skip that write-back, which
@@ -500,7 +500,7 @@ where
               }
             }
             Verdict::Token(tok) => {
-              let cached = CachedToken::new(tok, lexer.state().clone());
+              let cached = CachedToken::with_latch(tok, lexer.state().clone(), lexer.latched());
 
               // Try to cache the token; if cache is full, stage it for the output buffer
               match self.cache_append(cached) {
@@ -1006,7 +1006,7 @@ where
     // ── The resident head, read in place (see the section above) ──
     if let Some(front) = self.front() {
       trace_event!(self, "peek");
-      return Ok(Some(f(front.token)));
+      return Ok(Some(f(front.token().copied())));
     }
     // Hoisted before the fill: the committed span does not move under a pure peek, and
     // the window borrow (`peeked` ties to `&mut self`) must not overlap the read.
