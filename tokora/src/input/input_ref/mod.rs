@@ -2683,20 +2683,20 @@ where
       return;
     }
     match latch {
-      CommitLatch::FromScan(latched) => {
+      CommitLatch::Scan(latched) => {
         debug_assert!(
           matches!(self.poison_boundary.latch().state(), StateLatch::Unlatched),
-          "FromScan runs only after a resume proved the committed state unlatched"
+          "Scan runs only after a resume proved the committed state unlatched"
         );
         if latched {
           self.set_state_latch_cold(StateLatch::Latched);
         }
       }
-      CommitLatch::FromFront(Some(latch)) => {
+      CommitLatch::Front(Some(latch)) => {
         self.set_state_latch_cold(latch);
       }
-      CommitLatch::FromFront(None) => {}
-      CommitLatch::FromState(latch) => {
+      CommitLatch::Front(None) => {}
+      CommitLatch::State(latch) => {
         self.set_state_latch_if_needed(latch);
       }
     }
@@ -2990,7 +2990,7 @@ where
       tok.data(),
       tok.span_ref(),
       state,
-      CommitLatch::FromFront(latch),
+      CommitLatch::Front(latch),
     );
     tok
   }
@@ -5219,7 +5219,7 @@ where
       let latch = self.take_front_latch_if_non_clear();
       let (spanned_lexed, extras) = cached_token.into_components();
       let (span, lexed) = spanned_lexed.into_components();
-      self.commit_token(&lexed, &span, extras, CommitLatch::FromFront(latch));
+      self.commit_token(&lexed, &span, extras, CommitLatch::Front(latch));
       return Ok(Some(Spanned::new(span, lexed)));
     }
 
@@ -5249,7 +5249,7 @@ where
           tok.data(),
           tok.span_ref(),
           resume.into_lexer().into_state(),
-          CommitLatch::FromScan(latched),
+          CommitLatch::Scan(latched),
         );
         Ok(Some(tok))
       }
@@ -5307,7 +5307,7 @@ where
       let latch = self.take_front_latch_if_non_clear();
       let (spanned_lexed, extras) = cached_token.into_components();
       let (span, lexed) = spanned_lexed.into_components();
-      self.commit_token(&lexed, &span, extras, CommitLatch::FromFront(latch));
+      self.commit_token(&lexed, &span, extras, CommitLatch::Front(latch));
       return Ok(Some(Spanned::new(span, lexed)));
     }
 
@@ -5348,7 +5348,7 @@ where
           tok.data(),
           tok.span_ref(),
           resume.into_lexer().into_state(),
-          CommitLatch::FromScan(latched),
+          CommitLatch::Scan(latched),
         );
         Ok(Some(tok))
       }
@@ -5896,11 +5896,11 @@ enum LatchTarget {
 #[derive(Clone, Copy)]
 enum CommitLatch {
   /// Freshly lexed by a live lexer whose `latched()` returned the carried `bool`.
-  FromScan(bool),
+  Scan(bool),
   /// Taken from a retained front token (`None` when the stop gate was already `Clear`).
-  FromFront(Option<StateLatch>),
+  Front(Option<StateLatch>),
   /// Carried explicitly as a [`StateLatch`] (from `scan` or `ClosePayload::Scanned`).
-  FromState(StateLatch),
+  State(StateLatch),
 }
 
 /// One-byte verdict of [`InputRef::check_stop_gate_cold`], kept out of [`LexStep`] for the

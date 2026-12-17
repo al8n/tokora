@@ -18,7 +18,7 @@ where
       tok.data(),
       tok.span_ref(),
       extras,
-      CommitLatch::FromFront(latch),
+      CommitLatch::Front(latch),
     );
     Some(tok)
   }
@@ -38,12 +38,7 @@ where
     while let Some(tok) = self.take_front_if(|t| !f(t)) {
       let latch = self.take_front_latch_if_non_clear();
       let (tok, state) = tok.into_components();
-      self.commit_token(
-        tok.data(),
-        tok.span_ref(),
-        state,
-        CommitLatch::FromFront(latch),
-      );
+      self.commit_token(tok.data(), tok.span_ref(), state, CommitLatch::Front(latch));
       last = Some(tok);
     }
 

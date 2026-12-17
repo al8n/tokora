@@ -320,7 +320,7 @@ where
       let latch = self.take_front_latch_if_non_clear();
       let (lexed, state) = tok.into_components();
       let (span, tok) = lexed.into_components();
-      self.commit_token(&tok, &span, state, CommitLatch::FromFront(latch));
+      self.commit_token(&tok, &span, state, CommitLatch::Front(latch));
 
       Spanned::new(span, tok)
     }))
@@ -374,7 +374,7 @@ where
         let latch = self.take_front_latch_if_non_clear();
         let (lexed, state) = tok.into_components();
         let (span, tok) = lexed.into_components();
-        self.commit_token(&tok, &span, state, CommitLatch::FromFront(latch));
+        self.commit_token(&tok, &span, state, CommitLatch::Front(latch));
         Spanned::new(span, tok)
       }));
     }
@@ -413,7 +413,7 @@ where
             tok.data(),
             tok.span_ref(),
             resume.into_lexer().into_state(),
-            CommitLatch::FromScan(latched),
+            CommitLatch::Scan(latched),
           );
           Ok(Some(tok))
         } else {
@@ -638,7 +638,7 @@ where
         self.assert_probe_still_current(&probed_at, COMMIT_PROBED_MOVED);
         (
           carried,
-          CommitLatch::FromState(if L::CAN_LATCH {
+          CommitLatch::State(if L::CAN_LATCH {
             StateLatch::from_bool(latched)
           } else {
             StateLatch::Unlatched
@@ -657,7 +657,7 @@ where
           .take_front()
           .expect("commit_probed(AtFront): the probed closer is still at the front");
         let latch = self.take_front_latch_if_non_clear();
-        (tok, CommitLatch::FromFront(latch))
+        (tok, CommitLatch::Front(latch))
       }
     };
     let (lexed, state) = carried.into_components();
@@ -756,7 +756,7 @@ where
           let latch = self.take_front_latch_if_non_clear();
           let (lexed, state) = tok.into_components();
           let (span, tok) = lexed.into_components();
-          self.commit_token(&tok, &span, state, CommitLatch::FromFront(latch));
+          self.commit_token(&tok, &span, state, CommitLatch::Front(latch));
           (output.unwrap(), Spanned::new(span, tok))
         }),
     )
@@ -817,7 +817,7 @@ where
           let latch = self.take_front_latch_if_non_clear();
           let (lexed, state) = tok.into_components();
           let (span, tok) = lexed.into_components();
-          self.commit_token(&tok, &span, state, CommitLatch::FromFront(latch));
+          self.commit_token(&tok, &span, state, CommitLatch::Front(latch));
           (output.unwrap(), Spanned::new(span, tok))
         }),
     )
@@ -861,7 +861,7 @@ where
       let latch = self.take_front_latch_if_non_clear();
       let (lexed, state) = tok.into_components();
       let (span, tok) = lexed.into_components();
-      self.commit_token(&tok, &span, state, CommitLatch::FromFront(latch));
+      self.commit_token(&tok, &span, state, CommitLatch::Front(latch));
 
       return match output {
         Some(res) => res.map(|o| Some((o, Spanned::new(span, tok)))),
@@ -912,7 +912,7 @@ where
             tok.data(),
             tok.span_ref(),
             resume.into_lexer().into_state(),
-            CommitLatch::FromScan(latched),
+            CommitLatch::Scan(latched),
           );
           output.map(|o| Some((o, tok)))
         }
@@ -932,8 +932,7 @@ where
     }
   }
 
-  #[cfg_attr(not(tokora_unoptimized), inline(always))]
-  #[cfg_attr(tokora_unoptimized, inline)]
+  #[inline]
   fn try_expect_on_input<F>(
     &mut self,
     mut pred: F,
@@ -968,7 +967,7 @@ where
             tok.data(),
             tok.span_ref(),
             resume.into_lexer().into_state(),
-            CommitLatch::FromScan(latched),
+            CommitLatch::Scan(latched),
           );
           Ok(Some(tok))
         } else {
@@ -1026,7 +1025,7 @@ where
             tok.data(),
             tok.span_ref(),
             resume.into_lexer().into_state(),
-            CommitLatch::FromScan(latched),
+            CommitLatch::Scan(latched),
           );
           Ok(Some((out, tok)))
         } else {
@@ -1093,7 +1092,7 @@ where
             tok.data(),
             tok.span_ref(),
             resume.into_lexer().into_state(),
-            CommitLatch::FromScan(latched),
+            CommitLatch::Scan(latched),
           );
           Ok(Some((output, tok)))
         }

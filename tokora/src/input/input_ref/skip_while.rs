@@ -762,7 +762,7 @@ where
       tok.data(),
       tok.span_ref(),
       state,
-      CommitLatch::FromScan(self.latched),
+      CommitLatch::Scan(self.latched),
     );
   }
 }
