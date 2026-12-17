@@ -2,8 +2,8 @@
 //!
 //! Provides [`Harness`], a builder that drives a lexer against
 //! the [`Lexer`] contract — replay identity, state-resume faithfulness, monotone
-//! progress, sticky exhaustion, span/slice coherence, optional gap-free tiling — and,
-//! through the input machinery, a set of deterministic save/peek/drain/restore
+//! progress, item positions, sticky exhaustion, span/slice coherence, optional gap-free
+//! tiling — and, through the input machinery, a set of deterministic save/peek/drain/restore
 //! schedules. Requires the `conformance` feature, which implies `alloc` — **not** `std`: the kit
 //! allocates but needs no operating system, and it builds on a no-std target. Reading it as
 //! `std` is how `core`-only items get imported through the crate's `extern crate alloc as std`
@@ -36,17 +36,22 @@
 //!    [`State`](crate::state::State) there and resuming with
 //!    `L::with_state(src, saved)` + [`bump`](crate::Lexer::bump) to `k`'s offset
 //!    reproduces the original suffix from `k`. This is the prefix-replay assumption
-//!    verbatim (position is threaded via `bump`, not encoded in `State`).
+//!    verbatim (position is threaded via `bump`, not encoded in `State`). It is checked
+//!    **chained** too: a lexer rebuilt after every item, errors included, from the state and
+//!    offset the rebuild before it left, as the input layer rebuilds under an emitter that
+//!    rejects lexer errors, must reproduce the run one item per rebuild.
 //! 3. **Monotone progress** — span starts are non-decreasing, every item's span is
 //!    nonempty (`start < end`), and the run terminates within a generous multiple of
 //!    the source length (an anti-hang guard so the kit itself never spins).
 //! 4. **Sticky exhaustion** — after [`lex`](crate::Lexer::lex) returns `None`, further
 //!    calls keep returning `None`; and the **span survives that exhaustion** —
 //!    [`span`](crate::Lexer::span) keeps answering, well-formed, with the lexer's final
-//!    position (at least the last item's end, at most the source length) and answers the same
-//!    on every later call. The input layer reads that value at two sites, so an unspecified one
-//!    is not academic: a `to`-shaped scan commits there at end of input, and the partial-input
-//!    frontier reports `Incomplete(offset)` from it — the offset a refill driver resumes at.
+//!    position (at least the last item's end, or the offset a rebuilt lexer started from, and at
+//!    most the source length), over a range the source can slice, and answers the same on every
+//!    later call and after every later `None`. It is checked wherever a lexer the kit drives
+//!    returns `None`. The input layer reads that value at two sites, so an unspecified one is not
+//!    academic: a `to`-shaped scan commits there at end of input, and the partial-input frontier
+//!    reports `Incomplete(offset)` from it — the offset a refill driver resumes at.
 //! 5. **Span / slice coherence** — every item's [`slice`](crate::Lexer::slice) equals
 //!    the source over its [`span`](crate::Lexer::span), and spans lie within bounds.
 //! 6. **Gap-free tiling** (optional, [`lossless`](crate::conformance::Harness::lossless)) — consecutive
@@ -56,21 +61,43 @@
 //!    on every call within an item's window, and asking does not move the lexer. The *value* it
 //!    reports is checked by the partial tier below, not here; this checks only that it is a read
 //!    rather than a scan.
+//! 8. **Item positions** — no two items stand at one position: every item, a lexer error
+//!    included, starts at or after the end of the item before it, or the position the lexer
+//!    started from, and ends after it. So token starts strictly increase, and an item that ends at
+//!    the end of the source is the last. Every item a lexer the kit drives produces is held to it,
+//!    with checks 3 and 5, against the position that lexer started from and the buffer it lexes.
+//!    Once more where the run ended, a lexer resumed with the state and offset the run ended at
+//!    must produce nothing — both after a fresh run and after the final link of the chained
+//!    rebuild — and [`run_refill`](crate::conformance::Harness::run_refill) probes that replay
+//!    after ordinary exhaustion too. For a lexer mode the parser enters explicitly via
+//!    [`InputRef::set_state`](crate::InputRef::set_state) rather than by scanning,
+//!    [`run_from`](crate::conformance::Harness::run_from) drives the same trait-tier suite from a
+//!    caller-supplied `(offset, state)` pair. Tagged `token-position`. See the [`Lexer`] contract
+//!    for the offsets the input layer takes for places in the stream.
+//!
+//! The kit drives every lexer of the trait tier, [`run_from`](crate::conformance::Harness::run_from),
+//! the refill tier, and the `Input` sessions of the partial and integration tiers through one
+//! private observing type, and nothing outside that module touches the raw lexer: every item is
+//! checked before anything reads it, and every span a `None` leaves before anything bumps to or
+//! reports it. Spans are compared by their start offset, their end offset, and the whole span
+//! value together, so neither width-only span equality nor endpoint-only comparison can hide a
+//! difference.
 //!
 //! **Integration tier** — driving an `Input` session through the machinery itself over
 //! a fixed set of named, deterministic save/peek/drain/restore schedules
 //! (`peek-heavy`, `save-early-restore-late`, `drain-then-restore-across-cache`,
 //! `nested-savepoints`) and requiring every schedule to observe the layer the way the straight
 //! drain did: the same **committed tokens** and the same **raised lexer errors**, both by value.
-//! The straight drain's tokens are additionally required to equal the raw-lex tokens. No
-//! randomness — the schedules are enumerated.
+//! The straight drain's tokens are additionally required to equal the raw-lex tokens up to the
+//! first limit trip, where the layer stops and a raw lexer may go on. No randomness — the
+//! schedules are enumerated.
 //!
 //! The two arms are compared as two sequences rather than as one interleaved stream, and the
 //! error arm is not cross-checked against the raw lexer. Both are facts about the input layer,
 //! not weaker claims: a `peek` reports a refusal the moment it lexes the region, so where an
 //! error sits *between* two committed tokens varies by schedule on a conforming lexer; and the
-//! layer reports each refused region once, so a lexer that errors repeatedly over one span is
-//! conforming while the layer raises one error. See `check_integration`.
+//! layer reports each refused region once, keyed on its end, so what it raises is its own
+//! sequence and not a copy of the lexer's. See `check_integration`.
 //!
 //! **Partial-input tier** (`run_partial`, a separate entry point for
 //! `usize`-offset `str` / `[u8]` sources) — driving the input in
@@ -528,6 +555,19 @@ pub use emitter::*;
 pub(crate) mod cache;
 pub(crate) mod emitter;
 
+mod capture;
+mod compare;
+
+// What the tier code, `tests.rs` and `cache` still name through `super::`. `Subject` and `Watched`
+// stay here until the tiers move over to the capture module.
+use capture::{Bud, ItemRecorder, PartialProbe, RecordingCtx, StreamLog, Subject, Watched, seeded};
+#[cfg(test)]
+use capture::{Budgeted, Tallied};
+use compare::{
+  Comparison, Decided, Divergence, NON_REFLEXIVE_BODY, Ranking, compare_by, compare_span, diverge,
+  refuse_component, refuse_decided,
+};
+
 use core::cell::RefCell;
 // `std` is `alloc` on a no-std build (`extern crate alloc as std`), and that is exactly the
 // configuration `conformance` selects — the feature enables `alloc`, not `std`. So `Rc` comes
@@ -566,15 +606,16 @@ const ATTEMPTS_PER_DRAIN_MULTIPLE: usize = 4;
 ///
 /// So the multiples are bounded here, and every ceiling derived from one is computed with checked
 /// arithmetic (see [`Harness::budget`] and `CacheHarness::corpus`) so that the *product* cannot
-/// silently saturate either. What the cap costs is the ability to certify a lexer that legitimately
-/// emits more than 65536 items per source unit — which is not a lexer this kit can tell apart from
-/// a nonterminating one, and saying so is the honest limit.
+/// silently saturate either. What the cap costs is the ability to drive a lexer that emits more
+/// than 65536 items per source unit — which is not a lexer this kit can tell apart from a
+/// nonterminating one, and saying so is the honest limit. No conforming lexer pays it: every item
+/// ends after the one before it, so a conforming run has at most one item per source unit.
 ///
 /// # A cap is enforced by refusing, not by clamping
 ///
 /// A clamp to this value *is* a silent lowering of the caller's budget: the kit would then refuse
 /// the dense-but-finite lexer that fits the requested budget and not the clamped one, reporting it
-/// as nonterminating — a conforming lexer rejected, from a setting accepted without a word. So
+/// as nonterminating — a finite lexer rejected, from a setting accepted without a word. So
 /// both knobs panic above this cap and name themselves and this number, and a caller who needs
 /// more is told the kit cannot certify it instead of being handed a verdict about their lexer.
 /// Below `1` they still adjust silently: that direction only widens the
@@ -669,6 +710,8 @@ where
   inputs: Vec<&'inp L::Source>,
   lossless: bool,
   budget_multiple: usize,
+  /// What the trait tier holds this lexer to. See [`Positions`].
+  positions: Positions,
 }
 
 impl<'inp, L> Harness<'inp, L>
@@ -682,6 +725,7 @@ where
       inputs: vec![input],
       lossless: false,
       budget_multiple: DEFAULT_BUDGET_MULTIPLE,
+      positions: Positions::Checked,
     }
   }
 
@@ -695,7 +739,17 @@ where
       inputs: inputs.into_iter().collect(),
       lossless: false,
       budget_multiple: DEFAULT_BUDGET_MULTIPLE,
+      positions: Positions::Checked,
     }
+  }
+
+  /// Exempts this lexer from the trait tier's `token-position` check, for one of the kit's own
+  /// tests whose lexer breaks *No two items stand at one position* on purpose.
+  #[cfg(test)]
+  #[must_use]
+  pub(crate) fn unsupported_positions(mut self) -> Self {
+    self.positions = Positions::Unsupported;
+    self
   }
 
   /// Adds another source input to the corpus (builder style).
@@ -745,14 +799,15 @@ where
   /// different problem again: it is about what a clamp does to a caller the kit accepts.
   ///
   /// But *clamping* to the cap is the wrong way to enforce it, because a clamp is silent and it
-  /// hands back a **smaller budget than the caller asked for**. The lexer contract permits finite
-  /// density above the cap, so the clamp had a reachable victim: on a one-unit source
-  /// `budget_multiple(65_601)` should allow 65,665 items, the clamp allowed 65,600, and a legal
-  /// lexer that emits 65,601 errors and then `None` was refused on its exhaustion probe by
-  /// [`run_partial`](Self::run_partial) while [`run`](Self::run) reported it as possibly
-  /// nonterminating. Both are the same outcome — a conforming lexer rejected — reached from a
-  /// setting the builder accepted without a word, which is the failure a test kit can least
-  /// afford: the caller reads it as a verdict on their lexer.
+  /// hands back a **smaller budget than the caller asked for**. The clamp had a reachable victim:
+  /// on a one-unit source `budget_multiple(65_601)` should allow 65,665 items, the clamp allowed
+  /// 65,600, and a lexer that emits 65,601 errors and then `None` was refused on its exhaustion
+  /// probe by [`run_partial`](Self::run_partial) while [`run`](Self::run) reported it as possibly
+  /// nonterminating. Both are the same outcome — a finite lexer rejected — reached from a setting
+  /// the builder accepted without a word, which is the failure a test kit can least afford: the
+  /// caller reads it as a verdict on their lexer. The `Lexer` contract no longer admits that lexer,
+  /// since every item must end after the one before it, so every `Harness` entry point now refuses
+  /// it as `token-position`.
   ///
   /// Above the cap this kit genuinely cannot tell a dense lexer from a nonterminating one. The
   /// honest answer to a caller who needs more is to say that, at the call site, rather than to
@@ -770,8 +825,8 @@ where
       multiple <= cap,
       "tokora conformance: Harness::budget_multiple is capped at {cap} items per source unit and \
        was given {multiple}. The request is refused rather than lowered to {cap}: a silent clamp \
-       certifies a budget you did not ask for, and a lexer that legitimately emits more than the \
-       clamped budget allows is then reported as nonterminating — a failure that reads as the \
+       certifies a budget you did not ask for, and a lexer that emits more than the clamped \
+       budget allows is then reported as nonterminating — a failure that reads as the \
        lexer's and is the kit's. Above {cap} per unit this kit cannot tell a dense lexer from an \
        endless one."
     );
@@ -872,21 +927,30 @@ where
     );
     for (idx, &src) in self.inputs.iter().enumerate() {
       let budget = self.budget(src);
+      // Every lexer the trait tier drives is built by this, and checked as it goes.
+      let subject = Subject::<L>::new(src, self.positions);
 
       // Trait tier: capture a reference run (this enforces monotone progress, nonempty
-      // spans, span/slice coherence, in-bounds spans, and the anti-hang budget inline).
-      let reference = lex_run::<L>(idx, src, budget);
+      // spans, item positions, span/slice coherence, in-bounds spans, the span exhaustion
+      // leaves, and the anti-hang budget inline).
+      let reference = lex_run::<L>(idx, subject.fresh(), budget);
 
       // 1. Replay identity: a second fresh run must match the reference exactly.
-      let replay = lex_run::<L>(idx, src, budget);
+      let replay = lex_run::<L>(idx, subject.fresh(), budget);
       assert_run_eq::<L>(idx, "replay-identity", &reference, &replay);
 
       // 4. Sticky exhaustion, and the span that must survive it.
-      check_sticky::<L>(idx, src, budget);
-      check_span_after_exhaustion::<L>(idx, src, budget);
+      check_sticky::<L>(idx, subject.fresh(), budget);
 
       // 2. State-resume faithfulness (every position k).
-      check_resume::<L>(idx, src, &reference, budget);
+      check_resume::<L>(idx, &subject, &reference, budget);
+
+      // 2 and 8, chained: every rebuild from the state and offset the rebuild before it left.
+      check_chained_resume::<L>(idx, &subject, &reference);
+
+      // 2 and 8. The one resume point the reference run does not pass through: where it met the
+      // end of input.
+      check_resume_at_exhaustion::<L>(idx, &subject, subject.fresh(), budget, ExhaustionProbe::Raw);
 
       // 6. Gap-free tiling (opt-in).
       if self.lossless {
@@ -894,7 +958,153 @@ where
       }
 
       // Integration tier: the input machinery over deterministic schedules.
-      check_integration::<L>(idx, src, &reference, budget);
+      check_integration::<L>(idx, src, &subject, &reference, budget);
+    }
+  }
+
+  /// Runs the trait-tier contract checks from a caller-supplied committed offset `at` and lexer
+  /// `state`, modeling a parser-selected mode change via [`InputRef::set_state`].
+  ///
+  /// [`run`](Self::run) reaches only the initial state and the states the lexer enters on its own
+  /// while scanning from `0`. When a grammar switches modes explicitly at a committed cursor —
+  /// entering a string-interpolation body, a template literal, or a raw-text block via
+  /// [`InputRef::set_state`] — the next read rebuilds the lexer with
+  /// [`Lexer::with_state`] and [`Lexer::bump`]s it to `at`. A defect confined to that mode (for
+  /// example, returning the preceding byte at `at - 1..at` or retracting the post-exhaustion span
+  /// behind `at`) is unreachable from `0` and therefore invisible to [`run`](Self::run).
+  ///
+  /// For every input in the harness, this entry point validates that `at` is a valid boundary of
+  /// the source in `0..=src.len()`, builds the resumed lexer at `(state, at)` through the kit's
+  /// single checking wrapper, and runs the full trait-tier suite over the suffix from `at`:
+  ///
+  /// - inline item and end-of-input checks (monotone progress, nonempty spans, item positions at
+  ///   or past `at`, span/slice coherence, read-frontier purity, post-exhaustion span at or past
+  ///   `at`, and the anti-hang budget);
+  /// - replay identity across two independent `(state, at)` resumes;
+  /// - sticky exhaustion from `(state, at)`;
+  /// - state-resume faithfulness from `(state, at)` and every suffix item reached after it;
+  /// - chained one-item-per-rebuild resume starting at `(state, at)`, including a final rebuild
+  ///   from the checked end-of-input offset and state;
+  /// - end-of-input replay after exhausting from `(state, at)`;
+  /// - optional gap-free tiling over `at..src.len()` when [`lossless`](Self::lossless) is set.
+  ///
+  /// # Example
+  ///
+  /// ```
+  /// use core::convert::Infallible;
+  /// use tokora::{Lexer, SimpleSpan, Token, state::State};
+  /// use tokora::conformance::Harness;
+  ///
+  /// #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+  /// enum Mode {
+  ///   #[default]
+  ///   Normal,
+  ///   // Selected by the parser via `InputRef::set_state` at a committed offset.
+  ///   RawTail,
+  /// }
+  ///
+  /// impl State for Mode {
+  ///   type Error = Infallible;
+  ///   fn check(&self) -> Result<(), Infallible> { Ok(()) }
+  /// }
+  ///
+  /// #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+  /// struct MKind;
+  /// impl core::fmt::Display for MKind {
+  ///   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { f.write_str("m") }
+  /// }
+  ///
+  /// #[derive(Clone, Debug, PartialEq)]
+  /// struct MTok;
+  /// impl Token<'_> for MTok {
+  ///   type Kind = MKind;
+  ///   type Error = Infallible;
+  ///   const SCAN_LOOKAHEAD: tokora::ScanLookahead = tokora::ScanLookahead::WithinSpan;
+  ///   fn kind(&self) -> MKind { MKind }
+  ///   fn is_trivia(&self) -> bool { false }
+  /// }
+  ///
+  /// struct ModalLexer<'a> { src: &'a str, start: usize, end: usize, mode: Mode }
+  /// impl<'a> Lexer<'a> for ModalLexer<'a> {
+  ///   type State = Mode;
+  ///   type Source = str;
+  ///   type Token = MTok;
+  ///   type Span = SimpleSpan;
+  ///   type Offset = usize;
+  ///   fn new(src: &'a str) -> Self { Self::with_state(src, Mode::Normal) }
+  ///   fn with_state(src: &'a str, mode: Mode) -> Self { Self { src, start: 0, end: 0, mode } }
+  ///   fn check(&self) -> Result<(), Infallible> { Ok(()) }
+  ///   fn state(&self) -> &Mode { &self.mode }
+  ///   fn state_mut(&mut self) -> &mut Mode { &mut self.mode }
+  ///   fn into_state(self) -> Mode { self.mode }
+  ///   fn source(&self) -> &'a str { self.src }
+  ///   fn span(&self) -> SimpleSpan { SimpleSpan::new(self.start, self.end) }
+  ///   fn slice(&self) -> &'a str { &self.src[self.start..self.end] }
+  ///   fn lex(&mut self) -> Option<Result<MTok, Infallible>> {
+  ///     self.start = self.end;
+  ///     if self.start >= self.src.len() { return None; }
+  ///     self.end = match self.mode {
+  ///       Mode::Normal => {
+  ///         let mut e = self.start + 1;
+  ///         while e < self.src.len() && !self.src.is_char_boundary(e) { e += 1; }
+  ///         e
+  ///       }
+  ///       Mode::RawTail => self.src.len(),
+  ///     };
+  ///     Some(Ok(MTok))
+  ///   }
+  ///   fn read_frontier(&self) -> tokora::ReadFrontier<usize> { tokora::ReadFrontier::SpanEnd }
+  ///   fn bump(&mut self, n: &usize) {
+  ///     self.start += *n;
+  ///     self.end += *n;
+  ///   }
+  /// }
+  ///
+  /// Harness::<ModalLexer<'_>>::new("hdr:payload").run_from(4, Mode::RawTail);
+  /// ```
+  ///
+  /// # Panics
+  ///
+  /// Panics if the harness has no inputs, if `at` is not a valid boundary of an input in
+  /// `0..=src.len()`, or on the first contract violation reached from `(state, at)`.
+  pub fn run_from(&self, at: L::Offset, state: L::State) {
+    assert!(
+      !self.inputs.is_empty(),
+      "tokora conformance: Harness has no inputs; construct it with `new`/`over` over at least one source"
+    );
+    for (idx, &src) in self.inputs.iter().enumerate() {
+      let len = src.len();
+      assert!(
+        at.cmp(&len) != core::cmp::Ordering::Greater
+          && src.is_boundary(at.clone())
+          && src.slice(at.clone()..at.clone()).is_some(),
+        "tokora conformance [input #{idx}]: Harness::run_from offset {at:?} is not a valid boundary of a source of length {len:?}; `InputRef::set_state` only ever resumes at a committed source boundary in `0..=src.len()`"
+      );
+      let budget = self.budget(src);
+      let subject = Subject::<L>::new(src, self.positions);
+
+      let reference = lex_run::<L>(idx, subject.resume(state.clone(), at.clone()), budget);
+
+      let replay = lex_run::<L>(idx, subject.resume(state.clone(), at.clone()), budget);
+      assert_run_eq::<L>(idx, "replay-identity", &reference, &replay);
+
+      check_sticky::<L>(idx, subject.resume(state.clone(), at.clone()), budget);
+
+      check_resume_from::<L>(idx, &subject, state.clone(), at.clone(), &reference, budget);
+
+      check_chained_resume_from::<L>(idx, &subject, state.clone(), at.clone(), &reference);
+
+      check_resume_at_exhaustion::<L>(
+        idx,
+        &subject,
+        subject.resume(state.clone(), at.clone()),
+        budget,
+        ExhaustionProbe::Raw,
+      );
+
+      if self.lossless {
+        check_lossless_from::<L>(idx, src, &at, &reference);
+      }
     }
   }
 }
@@ -992,7 +1202,10 @@ where
   /// # Panics
   ///
   /// Panics — tagged `partial-equivalence`, with the input index, split point, and expected-vs-got
-  /// — on the first divergence. Returns normally on full conformance.
+  /// — on the first stream or resume-boundary divergence, or with the owning trait-tier check tag
+  /// (`token-position`, `span-survives-exhaustion`, `monotone-progress`, `span/slice-coherence`,
+  /// `sticky-exhaustion`) if any prefix or complete drain violates a lexer invariant. Returns
+  /// normally on full conformance.
   pub fn run_partial(&self) {
     assert!(
       !self.inputs.is_empty(),
@@ -1000,7 +1213,7 @@ where
     );
     for (idx, &src) in self.inputs.iter().enumerate() {
       let budget = self.budget(src);
-      check_partial::<L>(idx, src, budget);
+      check_partial::<L>(idx, src, budget, self.positions);
     }
   }
 }
@@ -1246,10 +1459,28 @@ where
       // The oracle, and the same reference `run` captures — so a lexer that reaches this entry
       // point without having passed `run` still meets the always-on trait-tier invariants
       // `lex_run` enforces inline, instead of having its refill verdict decided by a broken span.
-      let reference = lex_run::<L>(idx, src, budget);
-      coverage
-        .per_input
-        .push(check_refill::<L, D>(idx, src, &reference, budget, &driver));
+      let subject = Subject::<L>::new(src, self.positions);
+      let reference = lex_run::<L>(idx, subject.fresh(), budget);
+      // The resume `run` checks at the end of input, which no refill schedule passes through:
+      // every leg is driven from the state a cut left, never from the one the run ended in. When
+      // an error item fails `Lexer::check()`, the run ended on a terminal limit trip rather than
+      // ordinary exhaustion, so the probe stops there and leaves terminal classification to
+      // `check_refill`.
+      check_resume_at_exhaustion::<L>(
+        idx,
+        &subject,
+        subject.fresh(),
+        budget,
+        ExhaustionProbe::Refill,
+      );
+      coverage.per_input.push(check_refill::<L, D>(
+        idx,
+        src,
+        &reference,
+        budget,
+        &driver,
+        self.positions,
+      ));
     }
     coverage
   }
@@ -1813,8 +2044,8 @@ impl RefillCoverage {
 ///
 /// That sentence is the whole rule, and it is easy to get wrong. The kit lexes in two shapes:
 ///
-/// - **directly**, in [`lex_run`], [`check_sticky`], [`check_span_after_exhaustion`],
-///   [`check_resume`] and [`CacheHarness::corpus`](cache::CacheHarness) — there the counter and the
+/// - **directly**, in [`lex_run`], [`check_sticky`], [`check_resume`] and
+///   [`CacheHarness::corpus`](cache::CacheHarness) — there the counter and the
 ///   `lex()` call are in the *same loop body*, so the counter is the loop's own trip count and
 ///   bounds it by construction. Those need nothing from here.
 /// - **through the input layer**, where the nesting is `Harness` → prefix or schedule → drain loop
@@ -1890,10 +2121,38 @@ impl RefillCoverage {
 /// Nor is there a constructor reachable from a lexer: [`Lexer::new`] is handed only a source, so
 /// [`Budgeted::new`] cannot obtain a tally — it builds an already-spent one, so a drive the kit did
 /// not seed refuses on its first attempt instead of running unbounded.
+/// Which `Input` session a [`Watched`] inside [`Budgeted`] is currently serving, rendered only on
+/// a contract violation so passing runs format nothing.
+#[derive(Clone, Copy)]
+enum SessionCtx {
+  /// A standalone or test-driven session named by its tier label.
+  Named(&'static str),
+  /// `check_partial`'s complete-mode oracle drain.
+  PartialComplete,
+  /// `check_partial`'s sealed final partial drain.
+  PartialFinal,
+  /// `check_partial`'s non-final prefix drain at split `k`.
+  PartialSplit(usize),
+  /// One of `check_integration`'s named schedules.
+  Integration(&'static str),
+}
+
+impl core::fmt::Display for SessionCtx {
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    match *self {
+      Self::Named(tier) => f.write_str(tier),
+      Self::PartialComplete => f.write_str("partial-equivalence, complete drain"),
+      Self::PartialFinal => f.write_str("partial-equivalence, final partial drain"),
+      Self::PartialSplit(k) => write!(f, "partial-equivalence, split k={k}"),
+      Self::Integration(schedule) => write!(f, "integration/{schedule}"),
+    }
+  }
+}
+
 mod tally {
   use core::cell::Cell;
 
-  use super::{AttemptCeiling, Rc};
+  use super::{AttemptCeiling, Positions, Rc, SessionCtx};
 
   /// See the module-level block above this `mod` for the invariant this type carries.
   pub(super) struct LexTally {
@@ -1923,16 +2182,32 @@ mod tally {
     idx: usize,
     /// Which tier's work this tally covers.
     tier: &'static str,
+    /// Whether [`Watched`](super::Watched) holds sessions under this tally to the position clause.
+    positions: Positions,
+    /// Which drain or schedule is running right now, for [`Violation::report`](super::Violation::report).
+    session: Cell<SessionCtx>,
   }
 
   impl LexTally {
-    /// A tally for one tier's work on one input.
+    /// A tally for one tier's work on one input, enforcing [`Positions::Checked`].
     pub(super) fn new(
       idx: usize,
       tier: &'static str,
       units: usize,
       ceiling: AttemptCeiling,
       per_instance: usize,
+    ) -> Rc<Self> {
+      Self::with_positions(idx, tier, units, ceiling, per_instance, Positions::Checked)
+    }
+
+    /// A tally for one tier's work on one input under `positions`.
+    pub(super) fn with_positions(
+      idx: usize,
+      tier: &'static str,
+      units: usize,
+      ceiling: AttemptCeiling,
+      per_instance: usize,
+      positions: Positions,
     ) -> Rc<Self> {
       Rc::new(Self {
         spent: Cell::new(0),
@@ -1942,6 +2217,8 @@ mod tally {
         units,
         idx,
         tier,
+        positions,
+        session: Cell::new(SessionCtx::Named(tier)),
       })
     }
 
@@ -1973,6 +2250,8 @@ mod tally {
         units,
         idx,
         tier,
+        positions: Positions::Checked,
+        session: Cell::new(SessionCtx::Named(tier)),
       })
     }
 
@@ -1989,6 +2268,26 @@ mod tally {
     /// The single-instance early-refusal ceiling this tally was built with.
     pub(super) fn per_instance(&self) -> usize {
       self.per_instance
+    }
+
+    /// The input index this tally reports against.
+    pub(super) fn idx(&self) -> usize {
+      self.idx
+    }
+
+    /// Whether lexers built under this tally are held to the position clause.
+    pub(super) fn positions(&self) -> Positions {
+      self.positions
+    }
+
+    /// The current drain or schedule context.
+    pub(super) fn session(&self) -> SessionCtx {
+      self.session.get()
+    }
+
+    /// Updates the current drain or schedule context before an `Input` session runs.
+    pub(super) fn set_session(&self, session: SessionCtx) {
+      self.session.set(session);
     }
 
     /// Charges one [`Lexer::lex`](crate::Lexer::lex) attempt. The only mutator, and it only
@@ -2093,270 +2392,6 @@ mod tally {
 }
 
 use tally::LexTally;
-
-/// A lexer state carrying the run's [`LexTally`] handle beside the wrapped lexer's own state.
-///
-/// This is how the counter reaches a lexer the kit never constructs: the input layer rebuilds the
-/// lexer from `(source, state)` on every operation, so the state is the only channel that survives
-/// a rebuild — and, because the handle is an [`Rc`], the only one a checkpoint restore cannot
-/// rewind. See [`LexTally`].
-struct Tallied<S> {
-  /// The wrapped lexer's own state, mirrored — see [`Budgeted`].
-  inner: S,
-  /// The shared, non-rewindable counter. Cloning this state shares it; nothing copies the count.
-  tally: Rc<LexTally>,
-}
-
-impl<S> Clone for Tallied<S>
-where
-  S: Clone,
-{
-  fn clone(&self) -> Self {
-    Self {
-      inner: self.inner.clone(),
-      tally: Rc::clone(&self.tally),
-    }
-  }
-}
-
-impl<S> core::fmt::Debug for Tallied<S>
-where
-  S: core::fmt::Debug,
-{
-  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    f.debug_struct("Tallied")
-      .field("inner", &self.inner)
-      .field("spent", &self.tally.spent())
-      .field("limit", &self.tally.limit())
-      .finish()
-  }
-}
-
-impl<S> crate::state::State for Tallied<S>
-where
-  S: crate::state::State,
-{
-  type Error = S::Error;
-
-  fn check(&self) -> Result<(), Self::Error> {
-    self.inner.check()
-  }
-
-  fn take_probe(&mut self) -> Option<crate::state::Probe> {
-    self.inner.take_probe()
-  }
-}
-
-/// `L` under the kit's attempt tally — the lexer every [`Input`] in this module actually runs.
-type Bud<'inp, L> = Budgeted<L, <L as Lexer<'inp>>::State>;
-
-/// A [`Lexer`] wrapper that charges every [`lex`](Lexer::lex) attempt to a shared [`LexTally`].
-///
-/// Every observable delegates, `read_frontier` included, so the wrapped lexer is the lexer under
-/// test: the wrapper adds a counter and nothing else.
-///
-/// # The instance ceiling is an optimisation, not the bound
-///
-/// [`spend`](Self::spend) also refuses once *one instance* has made
-/// [`instance_ceiling(budget)`](instance_ceiling) attempts — one for every item the tier's own
-/// budget allows, plus the exhaustion probe. It is **not** what bounds the run: [`LexTally`] is. A
-/// guard is allowed to be narrower than the bound; it is not allowed to *be* the bound while a
-/// loop underneath it resets it, which a count per instance does.
-///
-/// ## The case it makes clearer
-///
-/// A lexer that never returns from a single [`InputRef::next`](crate::InputRef::next) — the
-/// scanner accepting the same error forever inside one call. The tally catches that too, but only
-/// after the whole tier's allowance: `O(units²)` attempts in the partial tier, against `O(units)`
-/// here. And the message differs in kind, not only in latency — "one lexer instance was asked to
-/// lex more than N times without yielding a token or exhausting" names a scan that will not
-/// return, where the aggregate can only report that the tier as a whole did too much work.
-///
-/// ## Why the number may only come from the tally
-///
-/// `DEFAULT_BUDGET_MULTIPLE * units + BUDGET_FLOOR`, computed in [`wrap`](Self::wrap) from the
-/// source *this instance* was handed, would be wrong twice over: it ignores
-/// [`Harness::budget_multiple`], so a lexer certified under a raised budget is refused at the
-/// default anyway; and in the partial tier the source is a *prefix*, so the ceiling shrinks with
-/// the cut while the run it is bounding does not. Both directions produce the same failure — a
-/// **conforming lexer rejected** — which is the one failure a narrower guard may never cause,
-/// because the sharper message it exists to give is worth nothing if it is a lie.
-///
-/// So the number is derived once, from the configured budget, and carried on the tally: every
-/// instance under one tier gets the same ceiling, and it is one this run's own item budget already
-/// says a conforming lexer stays under. A scan produces at most the items left in the run, and the
-/// run may produce at most `budget` of them, so `budget + 1` attempts inside one scan cannot be
-/// reached by a lexer the item budget accepts.
-///
-/// # Why the state is mirrored, and why the mirror is read-only until someone writes it
-///
-/// `Self::State` has to be [`Tallied<L::State>`](Tallied) — that is the channel — and
-/// [`Lexer::state`] must hand out a `&Tallied<L::State>`, which cannot be synthesised from the
-/// inner lexer's `&L::State`. So this holds the composite: the inner lexer stays the authority and
-/// the mirror is refreshed from it after every call that can change it (`lex`, `bump`).
-///
-/// The reverse direction — writing the mirror back into the inner lexer — happens **only if
-/// someone actually mutated through [`Lexer::state_mut`]**, tracked by `written`. That condition is
-/// not an optimisation: writing back unconditionally would call `L::state_mut` on every `lex`, and
-/// a lexer whose `State` is `()` is entitled to leave that method `unreachable!()` — an in-tree
-/// fixture does. A wrapper that only exists to count must not make a call the unwrapped kit never
-/// made.
-///
-/// Nothing in the kit or the input layer writes through a lexer's `state_mut` today —
-/// `InputRef::state_mut` re-keys the *input's* stored state and never reaches the lexer's — so the
-/// flag stays false and the two copies stay equal because only one of them is ever written.
-struct Budgeted<L, S> {
-  inner: L,
-  /// The authoritative state: the tally handle, plus a mirror of the inner lexer's own state.
-  state: Tallied<S>,
-  /// Attempts *this instance* has made. The ceiling it fast-fails at is the tally's — see the
-  /// type docs for why it may not be computed here. Not the bound.
-  spent_here: usize,
-  /// Whether [`Lexer::state_mut`] handed out the mirror, so the inner lexer needs it written back.
-  written: bool,
-}
-
-impl<L, S> Budgeted<L, S> {
-  /// Charges one attempt to the shared tally, then to this instance's fast-fail ceiling.
-  ///
-  /// Both charges check *before* they increment, and this one for the same reason
-  /// `LexTally::spend` does: the ceiling it compares against is
-  /// [`instance_ceiling(budget)`](instance_ceiling), which is `budget + 1`, and
-  /// [`representable_budget`] is permitted to return `usize::MAX - 1` — so `per_instance` can be
-  /// [`usize::MAX`], a value `spent_here` cannot exceed.
-  ///
-  /// Under an increment-first order that is where `spent_here += 1` would overflow. Checking first
-  /// is what removes it rather than making it unlikely: the increment runs only when
-  /// `spent_here < per_instance`, so the count lands exactly on the ceiling and the next attempt
-  /// takes the refusal. The tally is charged before either, so the aggregate bound sees every
-  /// attempt this guard is about to refuse.
-  fn spend(&mut self) {
-    self.state.tally.spend();
-    if self.spent_here >= self.state.tally.per_instance() {
-      self.state.tally.refuse_instance();
-    }
-    self.spent_here += 1;
-  }
-
-  /// Carries a mutation made through [`Lexer::state_mut`] into the inner lexer, and **only** then:
-  /// see the type docs for why an unconditional write-back is not allowed.
-  fn write_back<'inp>(&mut self)
-  where
-    L: Lexer<'inp, State = S>,
-    S: Clone,
-  {
-    if core::mem::take(&mut self.written) {
-      *self.inner.state_mut() = self.state.inner.clone();
-    }
-  }
-
-  /// Wraps `inner` around the state that carries the tally — which is also where the instance
-  /// ceiling comes from, so nothing about this instance's own source enters it.
-  fn wrap(inner: L, state: Tallied<S>) -> Self {
-    Self {
-      inner,
-      state,
-      spent_here: 0,
-      written: false,
-    }
-  }
-}
-
-impl<'inp, L> Lexer<'inp> for Budgeted<L, L::State>
-where
-  L: Lexer<'inp>,
-{
-  type State = Tallied<L::State>;
-  type Source = L::Source;
-  type Token = L::Token;
-  type Span = L::Span;
-  type Offset = L::Offset;
-
-  const SURFACES_TRIVIA: bool = L::SURFACES_TRIVIA;
-
-  /// The one constructor with no channel for the shared tally, so it mints **no capacity**: the
-  /// tally it builds is already spent and the first attempt refuses. The kit never takes this
-  /// path — every drive is seeded through [`Input::with_state_and_context`] with a state the tier
-  /// built — and a drive that did would be a drive with no bound, which is the defect this whole
-  /// type exists to make impossible.
-  fn new(src: &'inp Self::Source) -> Self {
-    let units = src.slice(..).map(|s| s.len()).unwrap_or(0);
-    let inner = L::new(src);
-    let state = Tallied {
-      inner: inner.state().clone(),
-      tally: LexTally::new(usize::MAX, "unseeded", units, AttemptCeiling::Derived(0), 0),
-    };
-    Self::wrap(inner, state)
-  }
-
-  fn with_state(src: &'inp Self::Source, state: Self::State) -> Self {
-    let inner = L::with_state(src, state.inner.clone());
-    Self::wrap(inner, state)
-  }
-
-  fn check(&self) -> Result<(), <Self::Token as Token<'inp>>::Error> {
-    self.inner.check()
-  }
-
-  fn state(&self) -> &Self::State {
-    &self.state
-  }
-
-  fn state_mut(&mut self) -> &mut Self::State {
-    self.written = true;
-    &mut self.state
-  }
-
-  fn into_state(self) -> Self::State {
-    let Self {
-      mut inner,
-      state,
-      written,
-      ..
-    } = self;
-    let Tallied {
-      inner: mirrored,
-      tally,
-    } = state;
-    if written {
-      *inner.state_mut() = mirrored;
-    }
-    Tallied {
-      inner: inner.into_state(),
-      tally,
-    }
-  }
-
-  fn source(&self) -> &'inp Self::Source {
-    self.inner.source()
-  }
-
-  fn span(&self) -> Self::Span {
-    self.inner.span()
-  }
-
-  fn slice(&self) -> <Self::Source as Source<Self::Offset>>::Slice<'inp> {
-    self.inner.slice()
-  }
-
-  fn lex(&mut self) -> Option<Result<Self::Token, <Self::Token as Token<'inp>>::Error>> {
-    self.spend();
-    self.write_back();
-    let out = self.inner.lex();
-    self.state.inner = self.inner.state().clone();
-    out
-  }
-
-  fn read_frontier(&self) -> ReadFrontier<Self::Offset> {
-    self.inner.read_frontier()
-  }
-
-  fn bump(&mut self, n: &Self::Offset) {
-    self.write_back();
-    self.inner.bump(n);
-    self.state.inner = self.inner.state().clone();
-  }
-}
 
 /// `multiple * units + BUDGET_FLOOR`, or `None` when that does not fit in a `usize` **with room
 /// left above it for the exhaustion probe**.
@@ -2489,29 +2524,6 @@ fn lex_attempt_ceiling(drains: usize, budget: usize) -> AttemptCeiling {
     .map_or(AttemptCeiling::Capacity, AttemptCeiling::Derived)
 }
 
-/// The emitter error the partial check surfaces: the input layer builds it from the frontier
-/// [`Incomplete`] (via [`SurfaceIncomplete`](crate::input::SurfaceIncomplete)), and it is the only
-/// thing that reaches the `Err` channel — [`ItemRecorder`] never rejects a diagnostic. The
-/// check never inspects the payload, only that `next` returned `Err` at the frontier.
-#[derive(Debug)]
-enum PartialProbe {
-  Incomplete,
-}
-
-impl<O> From<Incomplete<O>> for PartialProbe {
-  #[inline(always)]
-  fn from(_: Incomplete<O>) -> Self {
-    PartialProbe::Incomplete
-  }
-}
-
-impl MaybeIncomplete for PartialProbe {
-  #[inline(always)]
-  fn is_incomplete(&self) -> bool {
-    true
-  }
-}
-
 /// One item of a committed stream — the unit **both** tiers that drive an `Input` compare, the
 /// partial one and the integration one.
 ///
@@ -2625,11 +2637,11 @@ where
     match (self, other) {
       (Self::Token(a, sa), Self::Token(b, sb)) => Comparison::ranked(&[
         &|| compare_by(Decided::KIND, &a.kind(), &b.kind()),
-        &|| compare_by(Decided::SPAN, sa, sb),
+        &|| compare_span(sa, sb),
         &|| compare_by(Decided::TOKEN_PAYLOAD, a, b),
       ]),
       (Self::LexerError(sa, a), Self::LexerError(sb, b)) => {
-        Comparison::ranked(&[&|| compare_by(Decided::SPAN, sa, sb), &|| {
+        Comparison::ranked(&[&|| compare_span(sa, sb), &|| {
           compare_by(Decided::ERROR_PAYLOAD, a, b)
         }])
       }
@@ -2654,137 +2666,16 @@ where
   }
 }
 
-/// The shared, ordered log both partial-tier drains append to: [`ItemRecorder`] pushes each
-/// lexer error the input layer reports, the drain loop pushes each token `next` hands back, and
-/// because the layer reports an error during the very `next` call that goes on to find the
-/// following token, the vector ends up being the interleaved item stream in production order.
-type StreamLog<'inp, L> = Rc<RefCell<Vec<StreamItem<'inp, L>>>>;
-
-/// The emitter **both** `Input`-driving tiers run under, and the reason neither is [`Silent`].
-///
-/// `Silent` discards every lexer error, which made the whole error arm invisible to chunked
-/// equivalence: a lexer could refuse a region on a truncated buffer and tokenize the same region
-/// once the missing bytes arrived, and the check saw an empty token list on one side and a token
-/// on the other — a legal *prefix*, and green.
-///
-/// The integration tier ran under `Silent` for one release longer, and the same sentence applies
-/// to it with "truncated buffer" replaced by "schedule": a refusal raised by the straight drain
-/// and not by `peek-heavy` — or raised by both with a payload that moved — left the two token
-/// streams identical, so the whole error arm of the committed stream was outside every one of
-/// that tier's five comparisons. See [`check_integration`].
-///
-/// # What it compares, and what it deliberately does not
-///
-/// It records exactly three things per error: that the item **was** an error, its **span**, and
-/// the lexer's error **payload itself**. That is the minimum that separates the two divergences the
-/// token-only comparison could not see — an error that becomes a token at the same span, and an
-/// error whose payload changes once the missing bytes arrive.
-///
-/// It deliberately records **nothing from the diagnostic channel**: no rendered message, no
-/// [`Severity`](crate::emitter::Severity), no label stack, no `Diagnostic`. That is why this is a
-/// purpose-built recorder and not [`Verbose`](crate::emitter::Verbose) — collecting diagnostics
-/// would put presentation into a correctness check. Nor does it record the parser-facing doors
-/// ([`emit_error`](Emitter::emit_error),
-/// [`emit_unexpected_token`](Emitter::emit_unexpected_token)); the tier runs no parser, so the
-/// only route into [`emit_lexer_error`](Emitter::emit_lexer_error) is the input layer's own
-/// deduped refusal, arriving through the default
-/// [`commit_lexer_error`](Emitter::commit_lexer_error) forward.
-///
-/// # It records the payload, not a rendering of it
-///
-/// This recorded `format!("{payload:?}")` until 0.11.0, defended on the ground that both sides of
-/// every comparison come from the same build of the same lexer inside one
-/// [`run_partial`](Harness::run_partial) call — the complete parse is the oracle, never a recorded
-/// string — so editing an error type's `Debug` moves `expected` and `got` together. That argument
-/// is **true**, and it answers only the question of wording drift. It is silent about the two
-/// properties a comparison key has to have, and `Debug` has neither: it is not injective, so a
-/// payload that really does move can render identically and pass; and it is not stable, so a
-/// payload rendering an address or a counter reds on a conforming lexer. See
-/// [`StreamItem::compare`] for the full argument and for what the bound on
-/// [`run_partial`](Harness::run_partial) buys.
-struct ItemRecorder<'inp, L>
-where
-  L: Lexer<'inp>,
-{
-  log: StreamLog<'inp, L>,
-}
-
-impl<'inp, L> Emitter<'inp, L> for ItemRecorder<'inp, L>
-where
-  L: Lexer<'inp>,
-{
-  type Error = PartialProbe;
-
-  fn emit_lexer_error(
-    &mut self,
-    err: Spanned<<L::Token as Token<'inp>>::Error, L::Span>,
-  ) -> Result<(), Self::Error> {
-    let (span, payload) = err.into_components();
-    self
-      .log
-      .borrow_mut()
-      .push(StreamItem::LexerError(span, payload));
-    Ok(())
-  }
-
-  fn emit_unexpected_token(&mut self, _: UnexpectedTokenOf<'inp, L>) -> Result<(), Self::Error> {
-    Ok(())
-  }
-
-  fn emit_error(&mut self, _: Spanned<Self::Error, L::Span>) -> Result<(), Self::Error> {
-    Ok(())
-  }
-
-  /// A recording emitter owes the log the same rollback discipline a collecting one does, so the
-  /// mark is the log's length and a rewind truncates to it. The partial tier's two drains are
-  /// straight forward drains and never save or restore, so this was written for a schedule that
-  /// did not exist yet; three of the integration tier's five now do exactly that, and the
-  /// discipline is what makes their error streams comparable at all — a restore that rewinds the
-  /// dedup watermark without rewinding the log would leave every re-lexed refusal recorded twice.
-  fn checkpoint(&mut self) -> u64 {
-    self.log.borrow().len() as u64
-  }
-
-  fn rewind(&mut self, _: &Cursor<'inp, '_, L>, checkpoint: u64) {
-    self.log.borrow_mut().truncate(checkpoint as usize);
-  }
-}
-
-/// The context both `Input`-driving tiers parse under: an [`ItemRecorder`] over [`PartialProbe`]
-/// and the default cache.
-///
-/// One alias for both, because the tiers differ in the input's *completeness mode* and in nothing
-/// the context carries. [`PartialProbe`] is uninhabited on the integration tier — its only
-/// constructor is `From<Incomplete>`, which a [`Complete`](crate::input::Complete) input never
-/// raises — so a `next()` there still cannot fail, exactly as it could not under [`Silent`].
-type RecordingCtx<'inp, L> = (ItemRecorder<'inp, L>, DefaultCache<'inp, L>);
-
-/// Seeds the state every drive in this module starts from: the caller's lexer state under the
-/// tier's shared [`LexTally`].
-///
-/// This is the *only* way an `Input` in this module is constructed, and it is why no drive site can
-/// forget the tally: [`Lexer::new`] on [`Budgeted`] mints no capacity, so a drive that skipped this
-/// would refuse on its first attempt rather than run unbounded.
-fn seeded<'inp, L>(src: &'inp L::Source, tally: &Rc<LexTally>) -> Tallied<L::State>
-where
-  L: Lexer<'inp>,
-{
-  Tallied {
-    inner: L::new(src).into_state(),
-    tally: Rc::clone(tally),
-  }
-}
-
 /// Drives a partial input over `src` at `is_final`, returning the committed **item** stream —
-/// tokens and lexer errors interleaved in production order — and whether the drain terminated
-/// incomplete (rather than at genuine end of input).
+/// tokens and lexer errors interleaved in production order — and the reported [`Incomplete`]
+/// resume offset when the drain terminated incomplete (`None` at genuine end of input).
 fn partial_stream<'inp, L>(
   src: &'inp L::Source,
   tally: &Rc<LexTally>,
   is_final: bool,
   budget: usize,
   idx: usize,
-) -> (Vec<StreamItem<'inp, Bud<'inp, L>>>, bool)
+) -> (Vec<StreamItem<'inp, Bud<'inp, L>>>, Option<L::Offset>)
 where
   L: Lexer<'inp>,
   L::State: Clone,
@@ -2820,8 +2711,8 @@ where
         let (span, tok) = spanned.into_components();
         log.borrow_mut().push(StreamItem::Token(tok, span));
       }
-      Ok(None) => break false,
-      Err(_) => break true,
+      Ok(None) => break None,
+      Err(PartialProbe(at)) => break Some(at),
     }
   };
   let out = core::mem::take(&mut *log.borrow_mut());
@@ -2877,7 +2768,7 @@ where
 }
 
 /// The partial-equivalence check for one source: exhaustive over every split point.
-fn check_partial<'inp, L>(idx: usize, src: &'inp L::Source, budget: usize)
+fn check_partial<'inp, L>(idx: usize, src: &'inp L::Source, budget: usize, positions: Positions)
 where
   L: Lexer<'inp, Offset = usize>,
   L::State: Clone,
@@ -2894,21 +2785,24 @@ where
   // The drain count it is sized for: one complete drain, one final partial drain, and one per
   // split point of the source, which is at most `len + 1`.
   let units = src.slice(..).map(|s| s.len()).unwrap_or(0);
-  let tally = LexTally::new(
+  let tally = LexTally::with_positions(
     idx,
     "partial-equivalence",
     units,
     lex_attempt_ceiling(units.saturating_add(3), budget),
     instance_ceiling(budget),
+    positions,
   );
 
+  tally.set_session(SessionCtx::PartialComplete);
   let complete = complete_stream::<L>(src, &tally, budget, idx);
 
   // The "complete over the full input" leg: a final partial drain reproduces the complete parse.
+  tally.set_session(SessionCtx::PartialFinal);
   let (final_items, final_incomplete) = partial_stream::<L>(src, &tally, true, budget, idx);
-  if final_incomplete {
+  if let Some(at) = final_incomplete {
     panic!(
-      "tokora conformance [input #{idx} partial-equivalence] a FINAL partial drain surfaced Incomplete; a final input must reach genuine end of input like a complete parse"
+      "tokora conformance [input #{idx} partial-equivalence] a FINAL partial drain surfaced Incomplete({at}); a final input must reach genuine end of input like a complete parse"
     );
   }
   assert_partial_stream_eq::<Bud<'inp, L>>(idx, usize::MAX, &complete, &final_items);
@@ -2919,6 +2813,7 @@ where
       continue;
     }
     let prefix: &L::Source = &src[..k];
+    tally.set_session(SessionCtx::PartialSplit(k));
     let (prefix_items, incomplete) = partial_stream::<L>(prefix, &tally, false, budget, idx);
 
     // A non-final prefix yields a PREFIX of the complete ITEMS strictly before the cut. Equality
@@ -2943,9 +2838,21 @@ where
       .collect();
     assert_partial_prefix_of::<Bud<'inp, L>>(idx, k, &expected, &prefix_items);
 
-    if !incomplete {
+    let Some(resume_at) = incomplete else {
       panic!(
         "tokora conformance [input #{idx} partial-equivalence] split k={k}: a non-final prefix drain reached genuine end of input; it must surface Incomplete (more input may arrive)"
+      );
+    };
+    let floor = prefix_items.last().map_or(0, |item| *item.end());
+    if resume_at > k
+      || (positions == Positions::Checked && resume_at < floor)
+      || !prefix.is_boundary(resume_at)
+      || prefix.slice(resume_at..resume_at).is_none()
+      || !src.is_boundary(resume_at)
+      || src.slice(resume_at..resume_at).is_none()
+    {
+      panic!(
+        "tokora conformance [input #{idx} partial-equivalence] split k={k}: non-final prefix drain reported Incomplete({resume_at}), which is not a valid resume boundary of the prefix in {floor}..={k}"
       );
     }
   }
@@ -3048,490 +2955,6 @@ fn assert_partial_prefix_of<'inp, L>(
   }
 }
 
-/// The second half of every `non-reflexive-payload` refusal, shared by the trait/partial tiers
-/// here and by the cache kit in `cache` so that the two cannot drift apart on what the
-/// diagnosis means or on what it asks the caller to do about it.
-const NON_REFLEXIVE_BODY: &str = "`PartialEq` is partial: it promises symmetry and transitivity, \
-   never reflexivity, and a payload holding an `f64` that can be `NaN` is the case that reaches \
-   this kit. `Eq` and `Ord` DO promise it, and nothing checks that promise — so a component \
-   bounded to a TOTAL equality reaches this line too, and a refusal naming one reports a broken \
-   total-equality promise rather than the partial one a payload carries. Either way, such a type \
-   must hand-write the impl that says what equality means for it — `Harness::run_partial`'s \
-   documentation has carried that obligation since the value comparison landed. Until it does, \
-   this kit cannot tell a value that will not compare from an implementation that diverges, and \
-   the failure it would otherwise report renders expected and got identically.";
-
-/// Whether `value` compares equal to **itself**.
-///
-/// Written as a call rather than as `value == value` because the two read as opposites: the
-/// operator form is a tautology — `clippy::eq_op` refuses it, and rightly, in the code this kit is
-/// made of — while here the answer really can be `false`. [`PartialEq`] is *partial*, and it
-/// promises symmetry and transitivity and **not** reflexivity; a payload holding an `f64` that can
-/// be `NaN` is the case that reaches this kit.
-fn self_equal<T>(value: &T) -> bool
-where
-  T: PartialEq + ?Sized,
-{
-  let mirror = value;
-  value == mirror
-}
-
-/// What a verdict-drawing comparison found: the two sides agreed, or they differed and the
-/// answer says **which operation decided it**.
-///
-/// A `bool` said only *whether*. The refusal below then had to guess *why*, and the only tool it
-/// had was a scan of everything the item holds — a second question, asked of values the
-/// comparison may never have looked at. Nothing linked the two, and the gap is not academic: a
-/// committed token on one side and a lexer error on the other differ at the **discriminant**,
-/// with no caller comparison run at all, and a whole-item scan still found a `NaN` in the payload
-/// and refused. That refusal states a diagnosis the kit did not establish, over exactly the
-/// truncation nonconformance the partial tier exists to report.
-enum Comparison {
-  /// Every component the comparison consults agreed.
-  Equal,
-  /// The two sides differ, and [`Decided`] names the operation the verdict rests on.
-  Differs(Decided),
-}
-
-impl Comparison {
-  /// [`Ranking`] over a fixed list of comparisons, in the caller's declared order: the first
-  /// **conclusive** difference, or — when none of them is conclusive — the first inconclusive
-  /// one, or [`Equal`](Self::Equal).
-  ///
-  /// A thin adapter and deliberately so: the rule lives in [`Ranking`] and this only spells it
-  /// for the sites that need no tag on the step that answered. Each step is a closure because
-  /// **the search short-circuits**: the moment one of them is conclusive the rest are never run,
-  /// so a comparison that agrees, and one that fails the ordinary way, pay exactly what they paid
-  /// before.
-  fn ranked(steps: &[&dyn Fn() -> Self]) -> Self {
-    let mut ranking = Ranking::new();
-    for step in steps {
-      if let Some(((), decided)) = ranking.settle((), step().differs()) {
-        return Self::Differs(decided);
-      }
-    }
-    ranking
-      .refusal()
-      .map_or(Self::Equal, |((), decided)| Self::Differs(decided))
-  }
-
-  /// The difference, when there is one — [`Ranking`]'s input shape. `Equal` and "nothing to
-  /// rank" are the same fact, and this is where the two spellings meet.
-  const fn differs(self) -> Option<Decided> {
-    match self {
-      Self::Equal => None,
-      Self::Differs(decided) => Some(decided),
-    }
-  }
-}
-
-/// One component's equality, asked as a [`Comparison`] so that the answer carries the operation
-/// that produced it.
-///
-/// **Every equality this kit draws a verdict from is built here.** That is what makes the guarded
-/// population a matter of construction rather than of a count in a comment: a comparison that
-/// does not come through this cannot produce a [`Decided`], and so cannot reach either the
-/// verdict or the refusal. Reflexivity is probed only on the failure path — see [`decided_by`].
-fn compare_by<T>(name: &'static str, expected: &T, got: &T) -> Comparison
-where
-  T: PartialEq + ?Sized,
-{
-  if expected == got {
-    Comparison::Equal
-  } else {
-    Comparison::Differs(decided_by(name, expected, got))
-  }
-}
-
-/// The ranked search for the difference a verdict is drawn from: **a conclusive difference
-/// outranks an inconclusive one, wherever both are available.**
-///
-/// # The other half of the rule
-///
-/// [`refuse_non_reflexive`] is the half that says the kit never reports a diagnosis it did not
-/// establish. This is the half that says it never withholds one it did. Without it the first
-/// difference a comparison happens to reach decides everything, and an inconclusive one reached
-/// first buries every conclusive one behind it:
-///
-/// - `[Tok(NaN)]` against `[Tok(NaN), Tok(0.0)]` refused at position 0 over the payload and never
-///   reached the length check — while the **extra item** proves replay divergence with no caller
-///   equality consulted at all.
-/// - A cache that returns the right span and the right token beside a corrupted, perfectly
-///   reflexive `L::State` refused over the token, because `NaN != NaN` came first in
-///   `triple_compare`'s order — while the unexamined state difference convicts the cache on its
-///   own.
-///
-/// So the first inconclusive difference is *retained as a fallback* and the search goes on. It is
-/// reported only if nothing conclusive is found anywhere: in the remaining components of the same
-/// item, at a later position of the same stream, or in the item **count**.
-///
-/// # What counts as conclusive
-///
-/// [`Decided::is_conclusive`] is the test, and it is a question about the two values the
-/// comparison actually ran on rather than about the bound the component carries:
-///
-/// - a difference at the **discriminant** — no caller equality ran at all;
-/// - a difference in item **count** — likewise, which is why it carries no [`Decided`] and is
-///   conclusive by construction (see [`Divergence::Count`]);
-/// - a component whose comparison **is** sound on both sides: each value equals itself. That
-///   covers every component bounded to a total equality whose promise holds, and it covers the
-///   ordinary `PartialEq` case — two self-equal payloads that disagree with each other. The
-///   ordinary case is the whole population of honest failures and is **not** demoted by any of
-///   this.
-///
-/// Inconclusive is the complement and nothing else: a comparison one of whose two values will not
-/// equal itself.
-///
-/// # Ordering still chooses among conclusive answers
-///
-/// Each site declares the order its components are consulted in, and that order still picks which
-/// *conclusive* difference speaks — `triple_compare`'s "span first, always" is unchanged for
-/// every entry whose span comparison is sound. Ranking only ever moves an answer past a step the
-/// kit could not have drawn a verdict from.
-struct Ranking<T, D = Decided> {
-  /// The first inconclusive difference seen, and what the caller calls the step that produced
-  /// it. Never overwritten: "first" is in the site's own declared order.
-  inconclusive: Option<(T, D)>,
-}
-
-impl<T, D> Ranking<T, D>
-where
-  D: Conclusive,
-{
-  /// A search with nothing found yet.
-  const fn new() -> Self {
-    Self { inconclusive: None }
-  }
-
-  /// Feeds the next step's answer, tagged with whatever the caller needs back to render its own
-  /// message — which component of an entry, which position in a stream, which half of a buffer,
-  /// or `()` where the answer already says everything.
-  ///
-  /// `Some` ends the search: this step is conclusive and outranks anything held. `None` means
-  /// keep going, either because the step found nothing or because it is now the fallback.
-  fn settle(&mut self, tag: T, answer: Option<D>) -> Option<(T, D)> {
-    let found = answer?;
-    if found.is_conclusive() {
-      return Some((tag, found));
-    }
-    if self.inconclusive.is_none() {
-      self.inconclusive = Some((tag, found));
-    }
-    None
-  }
-
-  /// The answer once every step has run without one of them being conclusive: the retained
-  /// fallback, which is what the refusal is drawn from, or `None` when nothing differed.
-  fn refusal(self) -> Option<(T, D)> {
-    self.inconclusive
-  }
-}
-
-/// What [`Ranking`] needs of a step's answer, and the only thing it needs: whether the kit may
-/// convict on it.
-///
-/// A trait rather than a method on [`Decided`] because the rule composes. A whole stream's
-/// [`Divergence`] is a step of a bigger search — the two arms of one integration observation, the
-/// two halves of one prefilled peek — and those compositions were the two extra instances round
-/// 5's header audit turned up. One rule, one place, three levels.
-trait Conclusive {
-  /// Whether this difference rests on no equality the kit cannot trust.
-  fn is_conclusive(&self) -> bool;
-}
-
-impl Conclusive for Decided {
-  fn is_conclusive(&self) -> bool {
-    Self::is_conclusive(self)
-  }
-}
-
-impl Conclusive for Divergence {
-  fn is_conclusive(&self) -> bool {
-    match self {
-      // A count is the kit's own `len()`; see [`Divergence::Count`].
-      Self::Count => true,
-      Self::At(_, decided) => decided.is_conclusive(),
-    }
-  }
-}
-
-/// The difference between two item streams a verdict is drawn from — [`Ranking`]'s answer with
-/// the one step a [`Comparison`] cannot express folded in.
-enum Divergence {
-  /// A position differs, and [`Decided`] names the operation that decided it.
-  At(usize, Decided),
-  /// Every shared position agreed, or every difference among them was inconclusive: the two
-  /// streams differ in item **count**.
-  ///
-  /// **Conclusive by construction.** A count is the kit's own `len()`, so no caller equality
-  /// stands behind it and there is nothing here that could fail to equal itself — which is
-  /// exactly why it outranks a retained fallback instead of queueing behind one.
-  Count,
-}
-
-/// [`Ranking`] over two item streams: the first **conclusive** difference among the shared
-/// positions, else a cardinality difference if there is one, else the first inconclusive
-/// position, else `None`.
-///
-/// The four stream comparisons in this module and `cache`'s purity comparison all read their
-/// answer from here, so the ordering between a position and a count cannot come to hold at one of
-/// them and not at another — the shape that repairing one site at a time keeps missing.
-///
-/// `counts_differ` is the caller's, because the two legs do not agree on what a count difference
-/// *is*: inequality for a stream compared against a stream, and `got` longer than `expected` for
-/// the prefix leg, where withholding more is sound (see [`assert_partial_prefix_of`]).
-fn diverge<T, F>(expected: &[T], got: &[T], counts_differ: bool, compare: F) -> Option<Divergence>
-where
-  F: Fn(&T, &T) -> Comparison,
-{
-  let mut ranking = Ranking::new();
-  for i in 0..expected.len().min(got.len()) {
-    if let Some((i, decided)) = ranking.settle(i, compare(&expected[i], &got[i]).differs()) {
-      return Some(Divergence::At(i, decided));
-    }
-  }
-  if counts_differ {
-    return Some(Divergence::Count);
-  }
-  ranking
-    .refusal()
-    .map(|(i, decided)| Divergence::At(i, decided))
-}
-
-/// The operation a failed comparison was decided by, carrying the reflexivity question asked of
-/// **that** operation — and of nothing else — on each side.
-///
-/// The probe is computed by [`decided_by`] from the same two values the failed comparison was
-/// drawn from, on the same statement. That adjacency is the repair: a refusal can no longer speak
-/// about a component the comparison never consulted, because the only way to build one is from
-/// the comparison that ran.
-enum Decided {
-  /// The kit's own `match` on the two discriminants: a committed token on one side and a lexer
-  /// error on the other.
-  ///
-  /// **No caller comparison ran.** There is no equality behind this to be non-reflexive, so
-  /// there is nothing to refuse and the divergence is reported directly — which is right, since
-  /// an item that is an error on a truncated buffer and a token on the full one is precisely the
-  /// truncation nonconformance the partial tier is for.
-  Discriminant,
-  /// One named component's comparison decided it, and it is sound on whichever side is marked
-  /// reflexive.
-  Component {
-    /// The component, named as the refusal names it.
-    name: &'static str,
-    /// Whether the expected side's `name` compares equal to itself.
-    expected_reflexive: bool,
-    /// Whether the got side's `name` compares equal to itself.
-    got_reflexive: bool,
-  },
-}
-
-impl Decided {
-  /// ``"the token's `Kind`"`` — bounded [`Eq`], so a refusal naming it is a broken **total**
-  /// equality promise rather than the partial one a payload carries.
-  const KIND: &'static str = "the token's `Kind`";
-  /// `"the span"` — [`Lexer::Span`] is bounded `Ord`, so this too is a total promise.
-  const SPAN: &'static str = "the span";
-  /// `"the slice"` — [`Slice`] is bounded `Eq`, so this too is a total promise.
-  const SLICE: &'static str = "the slice";
-  /// `"the token payload"` — the caller's [`PartialEq`] on [`Lexer::Token`], where reflexivity is
-  /// promised by nothing. This is #295's home.
-  const TOKEN_PAYLOAD: &'static str = "the token payload";
-  /// `"the lexer error payload"` — the caller's [`PartialEq`] on [`Token::Error`], the other half
-  /// of that population.
-  const ERROR_PAYLOAD: &'static str = "the lexer error payload";
-  /// ``"the `L::State`"`` — the caller's [`PartialEq`] on [`Lexer::State`], which only the cache
-  /// tier compares.
-  const STATE: &'static str = "the `L::State`";
-  /// `"the span offset"` — [`Lexer::Offset`] is bounded `Ord`, another total promise. The
-  /// endpoint comparisons the tiling and combined-span laws are drawn from name this rather than
-  /// [`SPAN`](Self::SPAN), because a start or an end is what those laws compare and a reader
-  /// looking for the value in the message needs the same noun.
-  const OFFSET: &'static str = "the span offset";
-  /// `"the read frontier"` — [`ReadFrontier`] derives its equality from [`Lexer::Offset`]'s, so
-  /// this is the total promise again, one type further out.
-  const FRONTIER: &'static str = "the read frontier";
-  /// `"the span vector"` — a whole run of spans compared as **one** value, which is what the
-  /// cache kit's order laws do. A slice's equality is elementwise, so one lying [`Lexer::Span`]
-  /// anywhere in the run makes the run unequal to itself and the refusal names the run.
-  const SPANS: &'static str = "the span vector";
-
-  /// Whether the difference this describes is **conclusive**: the kit can convict on it, because
-  /// no equality it cannot trust decided it.
-  ///
-  /// This is [`Ranking`]'s test, written here so it is one statement rather than an inference
-  /// from two `Option`s at each site. `true` exactly when the refusal has nothing to say — at the
-  /// discriminant, where no caller comparison ran, and at a component both of whose values equal
-  /// themselves, which is the ordinary case and the one that must never be demoted.
-  const fn is_conclusive(&self) -> bool {
-    self.expected().is_none() && self.got().is_none()
-  }
-
-  /// The component to refuse over on the **expected** side, and `None` when the operation that
-  /// failed is sound there — or when no caller comparison ran at all.
-  const fn expected(&self) -> Option<&'static str> {
-    match self {
-      Self::Discriminant => None,
-      Self::Component {
-        name,
-        expected_reflexive,
-        ..
-      } => {
-        if *expected_reflexive {
-          None
-        } else {
-          Some(*name)
-        }
-      }
-    }
-  }
-
-  /// [`expected`](Self::expected) on the **got** side.
-  const fn got(&self) -> Option<&'static str> {
-    match self {
-      Self::Discriminant => None,
-      Self::Component {
-        name,
-        got_reflexive,
-        ..
-      } => {
-        if *got_reflexive {
-          None
-        } else {
-          Some(*name)
-        }
-      }
-    }
-  }
-}
-
-/// One component's comparison that **failed**, together with the reflexivity question asked of
-/// that same comparison on both sides.
-///
-/// Every [`Decided::Component`] in the kit is built here, from the two values the caller has just
-/// compared, so the probe and the failure cannot be about different operations. Reached only on
-/// the failure path, so a passing comparison pays for none of it.
-fn decided_by<T>(name: &'static str, expected: &T, got: &T) -> Decided
-where
-  T: PartialEq + ?Sized,
-{
-  Decided::Component {
-    name,
-    expected_reflexive: self_equal(expected),
-    got_reflexive: self_equal(got),
-  }
-}
-
-/// Both sides' [`refuse_non_reflexive`] for one failed item comparison, asked of the operation
-/// that decided it. Shared by every site that compares two items — no count is given, because a
-/// count in a comment is a thing that drifts: the population is whichever sites call this, and
-/// calling it is the only way to reach the refusal.
-fn refuse_decided(idx: usize, op: &str, at: &str, decided: &Decided, expected: &str, got: &str) {
-  refuse_component(idx, op, at, "item", decided, expected, got);
-}
-
-/// [`refuse_decided`] where the two sides are not items: one `slice()` against the source, one
-/// `read_frontier()` reading against the next, one span endpoint against another.
-///
-/// `noun` is what the side being refused *is*, and it is a parameter rather than a constant
-/// because these comparisons draw verdicts from values no item holds. A refusal that
-/// called a source slice an "item" would be describing something the comparison never had.
-fn refuse_component(
-  idx: usize,
-  op: &str,
-  at: &str,
-  noun: &str,
-  decided: &Decided,
-  expected: &str,
-  got: &str,
-) {
-  refuse_non_reflexive(idx, op, at, "expected", noun, decided.expected(), expected);
-  refuse_non_reflexive(idx, op, at, "got", noun, decided.got(), got);
-}
-
-/// Refuses to draw a conformance verdict from a comparison that a value decided by failing to
-/// equal itself, and returns without a word when there is nothing to refuse.
-///
-/// # Why the kit refuses instead of reporting the failure it found
-///
-/// Every tier here decides pass/fail with equality on values it does not own — the token, the
-/// lexer's error payload, the cache kit's lexer state, and, no differently, the token's `Kind`,
-/// the span, the source slice, the span offsets and the read frontier. Reflexivity is the one law
-/// of an equivalence relation that `PartialEq` does not promise, and when a payload breaks it the
-/// comparison fails for a reason that is a **fact about the value type** and not about the lexer,
-/// the cache or the input layer under test.
-///
-/// The components bounded to a *total* equality reach this line too, and that is deliberate
-/// rather than an oversight. `Eq` and `Ord` do promise reflexivity — but they are markers,
-/// nothing verifies the promise, and a caller who breaks one has broken a **stronger** contract,
-/// not put themselves outside this kit's reach. Refusing there says the same true thing: the
-/// comparison that failed was the caller's and the kit convicted nobody. The tag stays
-/// `non-reflexive-payload` for every component, because the tag names the *diagnosis* #295
-/// established and every cell and downstream grep keys on it; the component the refusal names is
-/// what says whether a total or a partial promise was the one broken.
-///
-/// The failure that produced is not merely mislabelled, it is unreadable: a final partial drain
-/// compares a stream against itself, so `expected` and `got` are the same item, and the
-/// `partial-equivalence` panic hands the consumer a red accusing their lexer with two values that
-/// **render identically** (`NaN` and `NaN`). That was #295, and 38 corpus queries in one
-/// downstream reached it.
-///
-/// So before a tier reports divergence it asks whether the **operation that decided it** is equal
-/// to itself, and a side whose is not gets this refusal instead — a distinct tag, the component
-/// that will not compare, and the obligation it comes from. The kit says what it cannot check
-/// rather than naming a culprit it has not identified.
-///
-/// # It asks about the comparison that ran, and about nothing else
-///
-/// `component` comes from [`Decided`], which every [`Comparison`] in the kit produces from the
-/// two values whose comparison failed. It is never a scan of the item, and the difference is the
-/// whole of what a scan got wrong: a scan runs afterwards and knows nothing about *why*, so a
-/// divergence settled at the **discriminant** — a committed token on one side, a lexer error on
-/// the other, no caller equality consulted at all — still turned up a `NaN` somewhere in the
-/// payload and was refused. That is a diagnosis stated without having been established, and the
-/// thing it hid is the truncation nonconformance the partial tier is built to report. A
-/// difference at the discriminant, or at a component whose comparison is sound, is therefore
-/// terminal here: this returns without a word and the ordinary verdict follows.
-///
-/// # It can only ever re-label a failure, never create one
-///
-/// Every call site reaches this **after** its own comparison has already failed, so a run that
-/// passes cannot be turned red by it and a run this refuses was already going to be reported as a
-/// failure. That is what keeps the repair from trading a false red for a false green: a
-/// genuinely non-conforming lexer whose payloads *are* reflexive never reaches this line and
-/// still fails the ordinary way, with the ordinary tag.
-///
-/// It is reached later still: only once [`Ranking`] has run every remaining step of the same
-/// search — the rest of the item, the rest of the stream, the item count, the other arm — and
-/// found nothing the kit could convict on. A refusal is the answer of last resort in the strict
-/// sense, and that is the second half of the same rule.
-///
-/// # This is not a relaxation of the contract
-///
-/// The obligation predates the report: [`Harness::run_partial`]'s documentation has said since
-/// 0.10.0 that a payload holding a `NaN`-capable `f64` must hand-write the impl that says what
-/// equality means for it. Nothing here excuses that. What changes is the *diagnosis* — the kit
-/// stops calling an unmet obligation a lexer defect.
-fn refuse_non_reflexive(
-  idx: usize,
-  op: &str,
-  at: &str,
-  side: &str,
-  noun: &str,
-  component: Option<&'static str>,
-  rendered: &str,
-) {
-  let Some(component) = component else {
-    return;
-  };
-  panic!(
-    "tokora conformance [input #{idx} non-reflexive-payload] {op} {at}: INCONCLUSIVE — \
-     {component} of the {side} {noun} {rendered} is not equal to ITSELF, so the comparison that \
-     just failed was decided by the value type and not by the lexer, which this kit has \
-     therefore not convicted of anything. {NON_REFLEXIVE_BODY}"
-  )
-}
-
 /// One observed lexer item, captured with everything the checks compare or resume from.
 struct Item<'inp, L>
 where
@@ -3607,19 +3030,22 @@ where
     }
   }
 
-  /// The span and the slice — the two components both arms of
-  /// [`compare`](Self::compare) share, consulted in its order and answering in its terms.
+  /// The span (both endpoints and the whole span value) and the slice — the components both arms
+  /// of [`compare`](Self::compare) share, consulted in its order and answering in its terms.
   ///
-  /// Both are bounded to a *total* equality (the span is `Ord`, the slice is `Eq`), which is why
-  /// they are asked before either payload: a divergence one of them can settle is never
-  /// attributed to a `PartialEq` that promises no reflexivity. "Can settle" is
-  /// [`Ranking`]'s test and not the bound — a span whose own `Ord` will not equal itself settles
-  /// nothing, and the payload behind it is then what speaks.
+  /// [`compare_span`] checks start offset, end offset, and whole-span equality together so neither
+  /// a width-only span equality nor an endpoint-only check that ignores span metadata (such as a
+  /// file identifier) can let two distinct spans pass as identical.
+  ///
+  /// All four checks are bounded to a *total* equality (`Ord` on the offsets and span, `Eq` on the
+  /// slice), which is why they are asked before either payload: a divergence one of them can
+  /// settle is never attributed to a `PartialEq` that promises no reflexivity. "Can settle" is
+  /// [`Ranking`]'s test and not the bound — an offset or span whose own `Ord` will not equal
+  /// itself settles nothing, and the payload behind it is then what speaks.
   fn compare_shared(&self, other: &Self) -> Comparison {
-    Comparison::ranked(&[
-      &|| compare_by(Decided::SPAN, &self.span, &other.span),
-      &|| compare_by(Decided::SLICE, &self.slice, &other.slice),
-    ])
+    Comparison::ranked(&[&|| compare_span(&self.span, &other.span), &|| {
+      compare_by(Decided::SLICE, &self.slice, &other.slice)
+    }])
   }
 
   /// A human-readable one-line rendering for panic context.
@@ -3642,18 +3068,263 @@ where
   }
 }
 
-/// Runs `L::new(src)` to exhaustion, enforcing the always-on trait-tier invariants
-/// inline (monotone progress, nonempty + in-bounds spans, span/slice coherence, the
-/// anti-hang budget) and returning the captured items.
-fn lex_run<'inp, L>(idx: usize, src: &'inp L::Source, budget: usize) -> Vec<Item<'inp, L>>
+/// Whether [`Watched`] holds a lexer to the contract's *No two items stand at one position*.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Positions {
+  /// Every item ends after the end of the item before it, and every token starts after the start
+  /// of the token before it. Always, outside the kit's own tests.
+  Checked,
+  /// The kit's own tests drive a few lexers that break the clause on purpose, to reach a guard
+  /// behind it. Each names the test it serves.
+  #[cfg(test)]
+  Unsupported,
+}
+
+/// What the lexer under test did that its contract does not admit, as [`Watched`] found it: the
+/// check it failed and the values that show it.
+///
+/// Data rather than a message. The path that drove the lexer names itself only when it reports
+/// one, through [`Violation::report`], so a run that passes renders nothing: a refill schedule
+/// names itself by its cuts, and over an input with every cut admitted that name is longer than
+/// the input.
+enum Breach<'inp, L>
 where
   L: Lexer<'inp>,
 {
-  let src_len = src.len();
-  let mut lexer = L::new(src);
-  let mut out: Vec<Item<'inp, L>> = Vec::new();
-  let mut prev_start: Option<L::Offset> = None;
+  /// Check 4: `lex` produced an item after it had returned `None`.
+  AfterEnd,
+  /// Check 8: `lex` produced an item with the lexer at `c`, the end of the source.
+  PastSource { token: bool, c: L::Offset },
+  /// Check 3: a zero-width or reversed span.
+  Empty { span: L::Span },
+  /// Check 3: a span starting before the item before it.
+  Backward { previous: L::Offset, span: L::Span },
+  /// Check 8: a span that does not lie past `c`.
+  Behind {
+    token: bool,
+    c: L::Offset,
+    span: L::Span,
+  },
+  /// Check 5: a span that ends past the end of the source.
+  OutOfBounds { span: L::Span, len: L::Offset },
+  /// Check 5: a span the source cannot slice.
+  Unsliceable { span: L::Span },
+  /// Check 5: a `slice()` other than the source's own slice at the span.
+  SliceDiffers {
+    span: L::Span,
+    decided: Decided,
+    source: <L::Source as Source<L::Offset>>::Slice<'inp>,
+    slice: <L::Source as Source<L::Offset>>::Slice<'inp>,
+  },
+  /// Check 7: `read_frontier()` answered differently on a later call.
+  FrontierChanged {
+    decided: Decided,
+    first: ReadFrontier<L::Offset>,
+    again: ReadFrontier<L::Offset>,
+    probe: usize,
+  },
+  /// Check 7: asking `read_frontier()` moved the span.
+  FrontierMoved {
+    decided: Decided,
+    before: L::Span,
+    after: L::Span,
+  },
+  /// Check 4: after `None`, a span whose start is past its end.
+  EndMalformed { span: L::Span },
+  /// Check 4: after `None`, a span that ends before `c`.
+  EndBehind { span: L::Span, c: L::Offset },
+  /// Check 4: after `None`, a span that ends past the end of the source.
+  EndOutOfBounds { span: L::Span, len: L::Offset },
+  /// Check 4: after `None`, a span the source cannot slice.
+  EndUnsliceable { span: L::Span },
+  /// Check 4: a later read of the span after `None` with other offsets than the first.
+  EndChanged {
+    decided: Decided,
+    first: L::Span,
+    again: L::Span,
+  },
+}
 
+impl<'inp, L> Breach<'inp, L>
+where
+  L: Lexer<'inp>,
+{
+  /// Whether this is about the span a `None` left rather than about an item.
+  fn after_none(&self) -> bool {
+    matches!(
+      self,
+      Self::EndMalformed { .. }
+        | Self::EndBehind { .. }
+        | Self::EndOutOfBounds { .. }
+        | Self::EndUnsliceable { .. }
+        | Self::EndChanged { .. }
+    )
+  }
+}
+
+/// What a message calls the item a breach is about.
+const fn noun(token: bool) -> &'static str {
+  if token { "token" } else { "lexer error" }
+}
+
+/// A [`Breach`] and where in the lexer's run [`Watched`] found it.
+struct Violation<'inp, L>
+where
+  L: Lexer<'inp>,
+{
+  /// What the lexer did.
+  breach: Breach<'inp, L>,
+  /// How many items the lexer had produced before the one this is about.
+  index: usize,
+}
+
+impl<'inp, L> Violation<'inp, L>
+where
+  L: Lexer<'inp>,
+{
+  /// Panics with the verdict, placed by `ctx`: the name the reporting path gives itself, empty for
+  /// a fresh lexer.
+  ///
+  /// `ctx` is rendered here and nowhere else, so a path that passes never formats it.
+  fn report(self, idx: usize, ctx: core::fmt::Arguments<'_>) -> ! {
+    let Self { breach, index } = self;
+    let ctx = format!("{ctx}");
+    let tail = if breach.after_none() {
+      "after exhaustion".to_owned()
+    } else {
+      format!("position {index}")
+    };
+    let at = if ctx.is_empty() {
+      tail
+    } else {
+      format!("{ctx}, {tail}")
+    };
+    match breach {
+      Breach::AfterEnd => panic!(
+        "tokora conformance [input #{idx} sticky-exhaustion] {at}: lex() returned Some after returning None; exhaustion must be sticky"
+      ),
+      Breach::PastSource { token, c } => panic!(
+        "tokora conformance [input #{idx} token-position] {at}: lex() produced a {} with the lexer at {c:?}, the end of the source; once an item ends at the end of the source, lex() must return None",
+        noun(token)
+      ),
+      Breach::Empty { span } => panic!(
+        "tokora conformance [input #{idx} monotone-progress] {at}: zero-width or reversed span {span:?}; every item must satisfy start < end"
+      ),
+      Breach::Backward { previous, span } => panic!(
+        "tokora conformance [input #{idx} monotone-progress] {at}: span start moved backward: previous start {previous:?}, this span {span:?}"
+      ),
+      Breach::Behind { token, c, span } => panic!(
+        "tokora conformance [input #{idx} token-position] {at}: {} span {span:?} does not lie past {c:?}, the end of the item before it or the position the lexer started from; every item must start at or after it and end after it, because the input layer names a place in the stream by the end of the item lexed there and lexes nothing twice",
+        noun(token)
+      ),
+      Breach::OutOfBounds { span, len } => panic!(
+        "tokora conformance [input #{idx} span/slice-coherence] {at}: span {span:?} ends past the source length {len:?}"
+      ),
+      Breach::Unsliceable { span } => panic!(
+        "tokora conformance [input #{idx} span/slice-coherence] {at}: span {span:?} does not address a valid source slice"
+      ),
+      Breach::SliceDiffers {
+        span,
+        decided,
+        source,
+        slice,
+      } => {
+        // Through `compare_by` for the reason every other verdict-drawing equality here is: the
+        // `Slice` bound is `Eq`, but `Eq` is a marker and nothing checks its promise, so a caller
+        // whose slice comparison answers `false` to everything — itself included — got a red
+        // naming their lexer for a fact about their own `PartialEq`. Same population, same refusal.
+        refuse_component(
+          idx,
+          "span/slice-coherence",
+          &at,
+          "reading",
+          &decided,
+          &format!("{source:?}"),
+          &format!("{slice:?}"),
+        );
+        panic!(
+          "tokora conformance [input #{idx} span/slice-coherence] {at}: slice() disagrees with the source at span {span:?}: source {source:?}, slice() {slice:?}"
+        )
+      }
+      Breach::FrontierChanged {
+        decided,
+        first,
+        again,
+        probe,
+      } => {
+        refuse_component(
+          idx,
+          "read-frontier",
+          &at,
+          "reading",
+          &decided,
+          &format!("{first:?}"),
+          &format!("{again:?}"),
+        );
+        panic!(
+          "tokora conformance [input #{idx} read-frontier] {at}: read_frontier() changed between calls: first read {first:?}, probe #{probe} read {again:?}. It must be a pure read of recorded fact — the input layer's contract lets it be called at most once per item, but nothing may depend on that."
+        )
+      }
+      Breach::FrontierMoved {
+        decided,
+        before,
+        after,
+      } => {
+        refuse_component(
+          idx,
+          "read-frontier",
+          &at,
+          "reading",
+          &decided,
+          &format!("{before:?}"),
+          &format!("{after:?}"),
+        );
+        panic!(
+          "tokora conformance [input #{idx} read-frontier] {at}: read_frontier() moved the lexer: span() was {before:?} before the call and {after:?} after. It must not advance the lexer or probe new input."
+        )
+      }
+      Breach::EndMalformed { span } => panic!(
+        "tokora conformance [input #{idx} span-survives-exhaustion] {at}: span() is malformed: {span:?} has start > end. It must stay well-formed — the partial-input frontier reports this offset to a refill driver."
+      ),
+      Breach::EndBehind { span, c } => panic!(
+        "tokora conformance [input #{idx} span-survives-exhaustion] {at}: span() is {span:?}, which ends before {c:?}, the end of the last item the lexer produced or the position it started from. The final position can only be at or past it: a scan that meets the end of input commits this end, and a retracting one hands back what was already consumed."
+      ),
+      Breach::EndOutOfBounds { span, len } => panic!(
+        "tokora conformance [input #{idx} span-survives-exhaustion] {at}: span() is {span:?}, which ends past the source length {len:?}. The final position is bounded by the source; an over-reporting span hands a refill driver an offset past its own buffer."
+      ),
+      Breach::EndUnsliceable { span } => panic!(
+        "tokora conformance [input #{idx} span-survives-exhaustion] {at}: span() is {span:?}, a range the source cannot slice. A scan that meets the end of input commits it, and InputRef::slice() slices what was committed."
+      ),
+      Breach::EndChanged {
+        decided,
+        first,
+        again,
+      } => {
+        refuse_component(
+          idx,
+          "span-survives-exhaustion",
+          &at,
+          "reading",
+          &decided,
+          &format!("{first:?}"),
+          &format!("{again:?}"),
+        );
+        panic!(
+          "tokora conformance [input #{idx} span-survives-exhaustion] {at}: span() changed: it read {first:?} at the first None and {again:?} on a later read. Every read must agree, after every None — the input layer reads it more than once."
+        )
+      }
+    }
+  }
+}
+
+/// Runs a fresh lexer to its end and returns what it produced: the trait tier's reference run.
+/// [`Watched`] holds every item and the end to checks 3, 4, 5 and 8; this adds check 7 after every
+/// item, and the anti-hang budget.
+fn lex_run<'inp, L>(idx: usize, mut lexer: Watched<'inp, L>, budget: usize) -> Vec<Item<'inp, L>>
+where
+  L: Lexer<'inp>,
+{
+  let mut out: Vec<Item<'inp, L>> = Vec::new();
   loop {
     if out.len() > budget {
       panic!(
@@ -3661,113 +3332,18 @@ where
         out.len()
       );
     }
-    let Some(res) = lexer.lex() else { break };
-    let span = lexer.span();
-    let slice = lexer.slice();
-    let state = lexer.state().clone();
-    let start = span.start_ref().clone();
-    let end = span.end_ref().clone();
-    let pos = out.len();
-
-    // 3. Nonempty span.
-    if end <= start {
-      panic!(
-        "tokora conformance [input #{idx} monotone-progress] position {pos}: zero-width or reversed span {span:?}; every item must satisfy start < end"
-      );
-    }
-    // 3. Monotone (non-decreasing) span starts.
-    if let Some(ps) = &prev_start
-      && start < *ps
-    {
-      panic!(
-        "tokora conformance [input #{idx} monotone-progress] position {pos}: span start moved backward: previous start {ps:?}, this span {span:?}"
-      );
-    }
-    prev_start = Some(start.clone());
-
-    // 5. Spans within source bounds.
-    if end > src_len {
-      panic!(
-        "tokora conformance [input #{idx} span/slice-coherence] position {pos}: span {span:?} ends past the source length {src_len:?}"
-      );
-    }
-    // 5. slice() equals the source content at span().
-    //
-    // Through `compare_by` for the reason every other verdict-drawing equality here is: the
-    // `Slice` bound is `Eq`, but `Eq` is a marker and nothing checks its promise, so a caller
-    // whose slice comparison answers `false` to everything — itself included — got a red naming
-    // their lexer for a fact about their own `PartialEq`. Same population, same refusal.
-    match src.slice(start.clone()..end.clone()) {
-      Some(from_source) => {
-        if let Comparison::Differs(decided) = compare_by(Decided::SLICE, &from_source, &slice) {
-          let at = format!("position {pos}");
-          refuse_component(
-            idx,
-            "span/slice-coherence",
-            &at,
-            "reading",
-            &decided,
-            &format!("{from_source:?}"),
-            &format!("{slice:?}"),
-          );
-          panic!(
-            "tokora conformance [input #{idx} span/slice-coherence] position {pos}: slice() disagrees with the source at span {span:?}: source {from_source:?}, slice() {slice:?}"
-          );
-        }
-      }
-      None => panic!(
-        "tokora conformance [input #{idx} span/slice-coherence] position {pos}: span {span:?} does not address a valid source slice"
-      ),
-    }
-
+    let next = lexer
+      .lex()
+      .unwrap_or_else(|violation| violation.report(idx, format_args!("")));
+    let Some(item) = next else { break };
     // 7. The read frontier is a pure read of recorded fact: repeated calls agree, and asking does
     // not advance the lexer or probe new input. Only the after-an-item window is specified, which
     // is exactly where this asks — the same window `span()` and `slice()` answer in.
-    let frontier = lexer.read_frontier();
-    for probe in 0..3 {
-      let again = lexer.read_frontier();
-      if let Comparison::Differs(decided) = compare_by(Decided::FRONTIER, &frontier, &again) {
-        let at = format!("position {pos}");
-        refuse_component(
-          idx,
-          "read-frontier",
-          &at,
-          "reading",
-          &decided,
-          &format!("{frontier:?}"),
-          &format!("{again:?}"),
-        );
-        panic!(
-          "tokora conformance [input #{idx} read-frontier] position {pos}: read_frontier() changed between calls: first read {frontier:?}, probe #{probe} read {again:?}. It must be a pure read of recorded fact — the input layer's contract lets it be called at most once per item, but nothing may depend on that."
-        );
-      }
+    if let Err(violation) = lexer.frontier() {
+      violation.report(idx, format_args!(""));
     }
-    let after = lexer.span();
-    if let Comparison::Differs(decided) = compare_by(Decided::SPAN, &span, &after) {
-      let at = format!("position {pos}");
-      refuse_component(
-        idx,
-        "read-frontier",
-        &at,
-        "reading",
-        &decided,
-        &format!("{span:?}"),
-        &format!("{after:?}"),
-      );
-      panic!(
-        "tokora conformance [input #{idx} read-frontier] position {pos}: read_frontier() moved the lexer: span() was {span:?} before the call and {after:?} after. It must not advance the lexer or probe new input."
-      );
-    }
-
-    out.push(Item {
-      item: res,
-      span,
-      slice,
-      end,
-      state,
-    });
+    out.push(item);
   }
-
   out
 }
 
@@ -3814,14 +3390,19 @@ where
   }
 }
 
-/// Check 4: after the first `None`, `lex()` must keep returning `None`.
-fn check_sticky<'inp, L>(idx: usize, src: &'inp L::Source, budget: usize)
+/// Check 4: after the first `None`, `lex()` keeps returning `None`, and the span it left keeps
+/// answering. [`Watched`] checks that span at the first `None` and compares the span every later
+/// `None` leaves with it; this polls four more times.
+fn check_sticky<'inp, L>(idx: usize, mut lexer: Watched<'inp, L>, budget: usize)
 where
   L: Lexer<'inp>,
 {
-  let mut lexer = L::new(src);
   let mut n = 0usize;
-  while lexer.lex().is_some() {
+  while lexer
+    .lex()
+    .unwrap_or_else(|violation| violation.report(idx, format_args!("")))
+    .is_some()
+  {
     n += 1;
     if n > budget {
       panic!(
@@ -3829,76 +3410,71 @@ where
       );
     }
   }
+  // An item after the end is a breach the wrapper reports, so `Ok` is always `Ok(None)` here.
   for probe in 0..4 {
-    if lexer.lex().is_some() {
-      panic!(
-        "tokora conformance [input #{idx} sticky-exhaustion] position {n}: lex() returned Some on probe #{probe} after returning None; exhaustion must be sticky"
-      );
+    if let Err(violation) = lexer.lex() {
+      violation.report(idx, format_args!("sticky probe #{probe}"));
     }
   }
 }
 
-/// Check 4b: the span survives exhaustion — well-formed, ending at the lexer's final position
-/// within `[last item end, source len]`, and stable across repeated calls.
+/// Whether [`check_resume_at_exhaustion`] runs in the raw trait tier or the refill tier.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExhaustionProbe {
+  /// The raw trait tier (`run` / `run_from`): drives the lexer to its own `None`, even past a
+  /// failing `Lexer::check()`.
+  Raw,
+  /// The refill tier (`run_refill`): stops if an error item makes `Lexer::check()` fail, because a
+  /// refilling driver terminates there rather than reaching ordinary replayable exhaustion (and
+  /// `LogosLexer` latches an instance-only poison flag on `check()` failure that `with_state`
+  /// clears).
+  Refill,
+}
+
+/// Checks 2 and 8 at the resume point the reference run does not pass through: the end of input.
 ///
-/// This is the clause's executable form. The clause was written because the input layer grew a
-/// *second* reader of the value (the partial-input frontier, after the `to`-shaped
-/// end-of-input commit), and the first fixture that reader met left `start > end`.
-fn check_span_after_exhaustion<'inp, L>(idx: usize, src: &'inp L::Source, budget: usize)
-where
+/// A scan that meets the end of input commits the lexer's span there and its state after `None`,
+/// and the next read resumes a lexer from that pair. Resumed there, a lexer must reproduce the rest
+/// of its run, which is nothing. This is also where a lexer whose state changes at the end of input
+/// can show an item it never yields from `0`: one that does not lie past the offset it resumed
+/// from is reported as `token-position`, and any other as `state-resume`.
+fn check_resume_at_exhaustion<'inp, L>(
+  idx: usize,
+  subject: &Subject<'inp, L>,
+  mut lexer: Watched<'inp, L>,
+  budget: usize,
+  probe: ExhaustionProbe,
+) where
   L: Lexer<'inp>,
 {
-  let src_len = src.len();
-  let mut lexer = L::new(src);
-  let mut last_end: Option<L::Offset> = None;
   let mut n = 0usize;
-  while lexer.lex().is_some() {
+  while let Some(item) = lexer
+    .lex()
+    .unwrap_or_else(|violation| violation.report(idx, format_args!("")))
+  {
+    if probe == ExhaustionProbe::Refill && item.item.is_err() && lexer.verdict().is_err() {
+      return;
+    }
     n += 1;
     if n > budget {
       panic!(
-        "tokora conformance [input #{idx} span-survives-exhaustion] lex() produced more than the budget of {budget} items without exhausting"
+        "tokora conformance [input #{idx} state-resume] resume at the end of input: lex() produced more than the budget of {budget} items without exhausting"
       );
     }
-    last_end = Some(lexer.span().end());
   }
-
-  let span = lexer.span();
-  let start = span.start_ref().clone();
-  let end = span.end_ref().clone();
-
-  if end < start {
-    panic!(
-      "tokora conformance [input #{idx} span-survives-exhaustion] after exhaustion span() is malformed: {span:?} has start > end. It must stay well-formed — the partial-input frontier reports this offset to a refill driver."
-    );
-  }
-  if let Some(item_end) = &last_end
-    && end < *item_end
-  {
-    panic!(
-      "tokora conformance [input #{idx} span-survives-exhaustion] after exhaustion span() ends at {end:?}, before the last item's end {item_end:?}. The final position can only be at or past the last item the lexer yielded; a retracting span hands a refill driver an offset it has already consumed."
-    );
-  }
-  if end > src_len {
-    panic!(
-      "tokora conformance [input #{idx} span-survives-exhaustion] after exhaustion span() ends at {end:?}, past the source length {src_len:?}. The final position is bounded by the source; an over-reporting span hands a refill driver an offset past its own buffer."
-    );
-  }
-  for probe in 0..3 {
-    let again = lexer.span();
-    if let Comparison::Differs(decided) = compare_by(Decided::SPAN, &span, &again) {
-      refuse_component(
-        idx,
-        "span-survives-exhaustion",
-        "after exhaustion",
-        "reading",
-        &decided,
-        &format!("{span:?}"),
-        &format!("{again:?}"),
-      );
-      panic!(
-        "tokora conformance [input #{idx} span-survives-exhaustion] span() changed after exhaustion: first read {span:?}, probe #{probe} read {again:?}. Repeated reads must agree — the input layer reads it more than once."
-      );
-    }
+  let at = lexer
+    .end_of_input()
+    .map(|span| span.end_ref().clone())
+    .expect("the loop above stops at the first None, and the lexer checked and kept its span");
+  let mut resumed = subject.resume(lexer.into_state(), at.clone());
+  match resumed.lex() {
+    Ok(None) => {}
+    Ok(Some(item)) => panic!(
+      "tokora conformance [input #{idx} state-resume] resume at the end of input: a lexer resumed at {at:?} with the state the run ended in produced a {} over {:?}; that pair must reproduce the rest of the run, which is nothing",
+      noun(item.item.is_ok()),
+      item.span
+    ),
+    Err(violation) => violation.report(idx, format_args!("resume at the end of input")),
   }
 }
 
@@ -3906,7 +3482,31 @@ where
 /// `with_state` + `bump` reproduces the original suffix from `k`.
 fn check_resume<'inp, L>(
   idx: usize,
-  src: &'inp L::Source,
+  subject: &Subject<'inp, L>,
+  reference: &[Item<'inp, L>],
+  budget: usize,
+) where
+  L: Lexer<'inp>,
+  L::Token: PartialEq,
+  <L::Token as Token<'inp>>::Error: PartialEq,
+{
+  check_resume_from::<L>(
+    idx,
+    subject,
+    subject.initial_state(),
+    L::Offset::default(),
+    reference,
+    budget,
+  );
+}
+
+/// Check 2 starting from `(seed_state, seed_at)`: `k == 0` resumes at `(seed_state, seed_at)`, and
+/// every later `k` resumes from `reference[k - 1]`.
+fn check_resume_from<'inp, L>(
+  idx: usize,
+  subject: &Subject<'inp, L>,
+  seed_state: L::State,
+  seed_at: L::Offset,
   reference: &[Item<'inp, L>],
   budget: usize,
 ) where
@@ -3915,16 +3515,14 @@ fn check_resume<'inp, L>(
   <L::Token as Token<'inp>>::Error: PartialEq,
 {
   for k in 0..=reference.len() {
-    // The resume point before item k: for k == 0 the initial state at offset 0, else
+    // The resume point before item k: for k == 0 the seed state and offset, else
     // the state captured right after item k-1, at that item's span end.
     let (state, offset) = if k == 0 {
-      (L::new(src).into_state(), L::Offset::default())
+      (seed_state.clone(), seed_at.clone())
     } else {
       (reference[k - 1].state.clone(), reference[k - 1].end.clone())
     };
-
-    let mut resumed = L::with_state(src, state);
-    resumed.bump(&offset);
+    let mut resumed = subject.resume(state, offset);
 
     // Collected and then ranked, rather than compared item-by-item as it is produced. The
     // streaming shape settled the verdict at the first position that differed, which is the same
@@ -3940,17 +3538,11 @@ fn check_resume<'inp, L>(
           "tokora conformance [input #{idx} state-resume] resume-from k={k}: produced more than the budget of {budget} items without exhausting"
         );
       }
-      let Some(res) = resumed.lex() else { break };
-      let span = resumed.span();
-      let slice = resumed.slice();
-      let end = span.end_ref().clone();
-      observed.push(Item::<L> {
-        item: res,
-        span,
-        slice,
-        end,
-        state: resumed.state().clone(),
-      });
+      let next = resumed
+        .lex()
+        .unwrap_or_else(|violation| violation.report(idx, format_args!("resume-from k={k}")));
+      let Some(item) = next else { break };
+      observed.push(item);
     }
 
     let suffix = &reference[k..];
@@ -3988,6 +3580,95 @@ fn check_resume<'inp, L>(
         "tokora conformance [input #{idx} state-resume] resume-from k={k}: resume produced FEWER items than the original suffix: expected {}, got {produced}",
         suffix.len()
       ),
+    }
+  }
+}
+
+/// Check 2, chained, with check 8 at every link: the input layer rebuilds a lexer after every item
+/// it commits, and under an emitter that rejects lexer errors after every error too, each time from
+/// the state and offset the rebuild before it left. Check 2 resumes from states the fresh run
+/// captured, so a lexer that goes wrong only from a state a rebuild produced passes it.
+///
+/// Every link here is a fresh lexer, built from the state the previous link left and bumped to the
+/// end of its item, that lexes one item, which [`Watched`] checks against the offset it resumed
+/// from before anything compares it. The chain is then compared with the reference run. When the
+/// last link returns `None`, its checked end offset and `into_state()` — the exact pair a
+/// committing `sync_to` / `skip_while` stores at end of input — are resumed once more and required
+/// to return a checked `None`.
+fn check_chained_resume<'inp, L>(
+  idx: usize,
+  subject: &Subject<'inp, L>,
+  reference: &[Item<'inp, L>],
+) where
+  L: Lexer<'inp>,
+  L::Token: PartialEq,
+  <L::Token as Token<'inp>>::Error: PartialEq,
+{
+  check_chained_resume_from::<L>(
+    idx,
+    subject,
+    subject.initial_state(),
+    L::Offset::default(),
+    reference,
+  );
+}
+
+/// [`check_chained_resume`] starting from `(seed_state, seed_at)`.
+fn check_chained_resume_from<'inp, L>(
+  idx: usize,
+  subject: &Subject<'inp, L>,
+  mut state: L::State,
+  mut at: L::Offset,
+  reference: &[Item<'inp, L>],
+) where
+  L: Lexer<'inp>,
+  L::Token: PartialEq,
+  <L::Token as Token<'inp>>::Error: PartialEq,
+{
+  let mut eof: Option<(L::State, L::Offset)> = None;
+  let mut chained: Vec<Item<'inp, L>> = Vec::new();
+  loop {
+    let link = chained.len();
+    let mut lexer = subject.resume(state, at);
+    let next = lexer.lex().unwrap_or_else(|violation| {
+      violation.report(idx, format_args!("chained resume, link {link}"))
+    });
+    let Some(item) = next else {
+      let end = lexer
+        .end_of_input()
+        .map(|span| span.end_ref().clone())
+        .expect("lexer.lex() returned Ok(None), so Watched checked and kept its EOF span");
+      eof = Some((lexer.into_state(), end));
+      break;
+    };
+    at = item.end.clone();
+    // The state the input layer carries on, by the accessor it commits with: a consumed token's
+    // commit takes the lexer's `into_state`, and a rejected lexer error's takes `state().clone()`,
+    // leaving the lexer where it stands, which is the state the item already holds.
+    state = if item.item.is_ok() {
+      lexer.into_state()
+    } else {
+      item.state.clone()
+    };
+    chained.push(item);
+    // One link past the run is enough to report the difference in count.
+    if chained.len() > reference.len() {
+      break;
+    }
+  }
+  assert_run_eq::<L>(idx, "chained-resume", reference, &chained);
+  if let Some((eof_state, eof_at)) = eof {
+    let mut resumed = subject.resume(eof_state, eof_at.clone());
+    match resumed.lex() {
+      Ok(None) => {}
+      Ok(Some(item)) => panic!(
+        "tokora conformance [input #{idx} chained-resume] chained resume after the end of input: a lexer resumed at {eof_at:?} with the state the final chained link ended in produced a {} over {:?}; that pair must reproduce the rest of the run, which is nothing",
+        noun(item.item.is_ok()),
+        item.span
+      ),
+      Err(violation) => {
+        violation.report(idx, format_args!("chained resume after the end of input"))
+      }
     }
   }
 }
@@ -4040,6 +3721,7 @@ fn check_refill<'inp, L, D>(
   reference: &[Item<'inp, L>],
   budget: usize,
   driver: &D,
+  positions: Positions,
 ) -> InputCoverage
 where
   L: Lexer<'inp, Offset = usize>,
@@ -4072,6 +3754,7 @@ where
         &buffers,
         &[k, len],
         budget,
+        positions,
       ));
     }
     record(refill_schedule::<L>(
@@ -4081,6 +3764,7 @@ where
       &buffers,
       &[k, k, len],
       budget,
+      positions,
     ));
     if let Some(&next) = cuts.get(i + 1)
       && next < len
@@ -4092,12 +3776,13 @@ where
         &buffers,
         &[k, next, len],
         budget,
+        positions,
       ));
     }
   }
 
   record(refill_schedule::<L>(
-    idx, src, reference, &buffers, &cuts, budget,
+    idx, src, reference, &buffers, &cuts, budget, positions,
   ));
 
   // The last validation of the table, and the one the *lexing* is behind. The settled pass closes
@@ -4403,6 +4088,7 @@ fn refill_schedule<'inp, L>(
   buffers: &[Option<&'inp L::Source>],
   schedule: &[usize],
   budget: usize,
+  positions: Positions,
 ) -> LegEnd
 where
   L: Lexer<'inp, Offset = usize>,
@@ -4416,21 +4102,23 @@ where
      whole source, sealed, and that is what the oracle comparison is against"
   );
   let mut carried = (
-    L::new(refill_buffer::<L>(src, buffers, len, schedule[0])).into_state(),
+    Subject::<L>::new(
+      refill_buffer::<L>(src, buffers, len, schedule[0]),
+      positions,
+    )
+    .initial_state(),
     0usize,
   );
   let mut committed: Vec<Item<'inp, L>> = Vec::new();
 
   for (leg, &k) in schedule.iter().enumerate() {
-    let (items, next, end) = refill_leg::<L>(
-      idx,
-      src,
-      schedule,
-      leg,
-      refill_buffer::<L>(src, buffers, len, k),
-      carried,
-      budget,
-    );
+    // The resume the contract specifies, and the one `InputRef::resume_from` performs: a lexer
+    // built from the carried state and bumped to the carried offset. The only thing this tier
+    // varies is the source it is built over.
+    let lexer = Subject::<L>::new(refill_buffer::<L>(src, buffers, len, k), positions)
+      .resume(carried.0.clone(), carried.1);
+    let (items, next, end) =
+      refill_leg::<L>(idx, src, buffers, schedule, leg, lexer, carried, budget);
     if end == LegEnd::Terminal {
       return LegEnd::Terminal;
     }
@@ -4502,21 +4190,21 @@ where
 ///   exists for**: the position covers bytes the lexer *skipped* without emitting an item, so a
 ///   driver resuming there resumes inside whatever the lexer was in the middle of.
 ///
-/// The position is clamped into `[last committed end, buffer len]`, which is the identical
-/// defence in depth `InputRef::scan_with` applies to the offset it reports — a floor against a
-/// retracting span and a ceiling against one that over-reports. It is not the specification: the
-/// post-exhaustion span is specified by the trait and checked by `check_span_after_exhaustion`,
-/// which reports a violation of it precisely. The clamp only keeps *that* defect from arriving
-/// here dressed as a refill divergence.
+/// The position is the end of the span the lexer left at `None`, as [`Watched`] read and checked
+/// it: at or past the last committed end, inside the buffer, and one the buffer slices. A span
+/// that is none of those is reported as the check 4 violation it is, here, against this leg, and
+/// the pair is never built from a read the wrapper did not check.
 ///
 /// A third answer, [`LegEnd::Terminal`], is not a pair at all: it is the leg reporting that the
 /// document ended inside it, and the pair it returns beside it is never resumed from.
+#[allow(clippy::too_many_arguments)]
 fn refill_leg<'inp, L>(
   idx: usize,
   src: &'inp L::Source,
+  buffers: &[Option<&'inp L::Source>],
   schedule: &[usize],
   leg: usize,
-  buf: &'inp L::Source,
+  mut lexer: Watched<'inp, L>,
   entry: (L::State, usize),
   budget: usize,
 ) -> (Vec<Item<'inp, L>>, (L::State, usize), LegEnd)
@@ -4528,61 +4216,70 @@ where
   // the holdback inert — the same seal a `Partial` input gets from `Input::seal`. Derived here
   // rather than passed so that the cut and the seal are read off the same schedule.
   let is_final = leg == schedule.len() - 1;
+  let src_len = <L::Source as Source<usize>>::len(src);
+  let buf = refill_buffer::<L>(src, buffers, src_len, k);
   let len = buf.len();
-  let (entry_state, entry_at) = entry;
-  // The resume the contract specifies, and the one `InputRef::resume_from` performs: a lexer
-  // built from the carried state and bumped to the carried offset. The only thing this tier
-  // varies is the source it is built over.
-  let mut lexer = L::with_state(buf, entry_state.clone());
-  lexer.bump(&entry_at);
 
   let mut committed: Vec<Item<'inp, L>> = Vec::new();
-  let mut carry = (entry_state, entry_at);
+  let mut carry = entry;
 
   loop {
     if committed.len() > budget {
       // The same question `assert_refill_eq` asks before its verdict, asked before this one: this
       // refusal names the lexer too, and a buffer that grew under the leg is a reason for it that
       // is not the lexer's. `k == src.len()` is the source itself and has nothing to answer for.
-      if k < <L::Source as Source<usize>>::len(src) {
+      if k < src_len {
         assert_supplied_prefix::<L>(idx, src, k, buf, BufferCheck::Diverged);
       }
       panic!(
         "tokora conformance [input #{idx} refill-equivalence] refills {schedule:?}, leg {leg} over a buffer of {len} units: produced more than the budget of {budget} items without exhausting; the lexer may not terminate or re-lexes without progress"
       );
     }
-    let Some(item) = lexer.lex() else { break };
-    let span = lexer.span();
-    let end = *span.end_ref();
+    // Checked against this leg's buffer and the pair it resumed from before anything here reads
+    // it: the terminal probe, the holdback, the comparison with the oracle.
+    let next = match lexer.lex() {
+      Ok(next) => next,
+      Err(violation) => {
+        // Before the lexer is blamed, the buffers it lexed are asked whether they are still the
+        // prefixes they were, so a rewritten one keeps its own diagnosis. See `resolve_buffers`.
+        revalidate_lexed_buffers::<L>(idx, src, buffers, schedule);
+        violation.report(idx, format_args!("refills {schedule:?}, leg {leg}"))
+      }
+    };
+    let Some(item) = next else { break };
     // TERMINAL FIRST — `InputRef::classify`'s ordering, on `classify`'s own arm. A failing
     // `Lexer::check` is a limit trip, the layer emits it and latches, and no refill follows. See
     // the header: withholding it instead re-lexes the tripping bytes on a buffer production never
-    // reaches. `is_err` gates the call the way the layer's two arms do — there is no `check` on
-    // the token path — and it is asked before the holdback, whether or not `is_final`, because a
-    // sealed buffer does not make a trip any less terminal.
-    if item.is_err() && lexer.check().is_err() {
+    // reaches. `is_err` gates the question the way the layer's two arms do — `lex` read `check()`
+    // after this lexer error and there is no `check` on the token path — and it is asked before
+    // the holdback, whether or not `is_final`, because a sealed buffer does not make a trip any
+    // less terminal.
+    if item.item.is_err() && lexer.verdict().is_err() {
       return (committed, carry, LegEnd::Terminal);
     }
-    if !is_final && withheld_at_frontier::<L>(&lexer, &span, len) {
-      // The driver never sees this item, so neither does the oracle comparison.
-      return (committed, carry, LegEnd::Refillable);
+    if !is_final {
+      // Read and checked together, and a violation is reported against this leg once the buffers
+      // it lexed are asked whether they are still the prefixes they were, as for `lex` above.
+      let frontier = match lexer.frontier() {
+        Ok(frontier) => frontier,
+        Err(violation) => {
+          revalidate_lexed_buffers::<L>(idx, src, buffers, schedule);
+          violation.report(idx, format_args!("refills {schedule:?}, leg {leg}"))
+        }
+      };
+      if withheld_at_frontier::<L>(frontier, &item.span, len) {
+        // The driver never sees this item, so neither does the oracle comparison.
+        return (committed, carry, LegEnd::Refillable);
+      }
     }
-    let slice = lexer.slice();
-    let state = lexer.state().clone();
-    carry = (state.clone(), end);
-    committed.push(Item {
-      item,
-      span,
-      slice,
-      end,
-      state,
-    });
+    carry = (item.state.clone(), item.end);
+    committed.push(item);
   }
 
-  // Both reads happen before the lexer is consumed. `SyncTo::on_eof` is the site that proves why
-  // that ordering is not a style: reading the span after moving the state out paired a position
-  // with the wrong state.
-  let at = (*lexer.span().end_ref()).max(carry.1).min(len);
+  // The pair the next buffer resumes from: the end of the span the lexer left at `None`, which
+  // the wrapper checked lies at or past the last committed end and inside this buffer, and the
+  // state there. The end is the checked read, not a later one.
+  let at = lexer.end_of_input().map_or(carry.1, |span| *span.end_ref());
   let state = lexer.into_state();
   (committed, (state, at), LegEnd::Refillable)
 }
@@ -4590,6 +4287,9 @@ where
 /// Whether a partial driver would **withhold** this item: its effective read frontier
 /// (`max(span.end, `[`read_frontier`](Lexer::read_frontier)`)`) reaches the non-final buffer end,
 /// so the decision consulted the end and later bytes could still change it.
+///
+/// `frontier` is the value [`Watched::frontier`] read and held to check 7 for this item, which
+/// [`refill_leg`] hands in, so the holdback never acts on a read that was not checked.
 ///
 /// # Why the kit models this instead of asking the layer
 ///
@@ -4611,12 +4311,12 @@ where
 /// means **no state crosses the buffer at all**, because the layer emits, latches and never
 /// refills. Withholding a terminal error and re-driving it on the grown buffer is a transition
 /// production does not have.
-fn withheld_at_frontier<'inp, L>(lexer: &L, span: &L::Span, len: usize) -> bool
+fn withheld_at_frontier<'inp, L>(frontier: ReadFrontier<usize>, span: &L::Span, len: usize) -> bool
 where
   L: Lexer<'inp, Offset = usize>,
 {
   let end = *span.end_ref();
-  let reported = match lexer.read_frontier() {
+  let reported = match frontier {
     // No probe beyond the item's own span end — the terminator probe AT `span.end` included.
     ReadFrontier::SpanEnd => end,
     ReadFrontier::ReadTo(at) => at,
@@ -4692,46 +4392,58 @@ fn check_lossless<'inp, L>(idx: usize, src: &'inp L::Source, reference: &[Item<'
 where
   L: Lexer<'inp>,
 {
-  let src_len = src.len();
   let zero = L::Offset::default();
+  check_lossless_from::<L>(idx, src, &zero, reference);
+}
+
+/// Check 6 starting from `origin` (`0` for [`Harness::run`], `at` for [`Harness::run_from`]).
+fn check_lossless_from<'inp, L>(
+  idx: usize,
+  src: &'inp L::Source,
+  origin: &L::Offset,
+  reference: &[Item<'inp, L>],
+) where
+  L: Lexer<'inp>,
+{
+  let src_len = src.len();
 
   // Every comparison below is an `L::Offset` equality, and `Lexer::Offset` is bounded `Ord` — a
   // TOTAL promise, and one nothing checks. So they are drawn through `compare_by` exactly as the
   // item comparisons are: an offset that will not equal itself is a fact about the caller's `Ord`
   // impl, and reporting it as a tiling defect names the wrong culprit.
   let Some(first) = reference.first() else {
-    // An empty stream is gap-free tiling of an empty source; a non-empty source with
-    // no tokens leaves the whole thing untiled.
-    if let Comparison::Differs(decided) = compare_by(Decided::OFFSET, &zero, &src_len) {
+    // An empty stream is gap-free tiling when `origin` already stands at `src_len`; a non-empty
+    // suffix with no tokens leaves it untiled.
+    if let Comparison::Differs(decided) = compare_by(Decided::OFFSET, origin, &src_len) {
       refuse_component(
         idx,
         "lossless",
         "source length",
         "endpoint",
         &decided,
-        &format!("{zero:?}"),
+        &format!("{origin:?}"),
         &format!("{src_len:?}"),
       );
       panic!(
-        "tokora conformance [input #{idx} lossless] the lexer produced no items but the source is non-empty (length {src_len:?}); lossless tiling requires covering the whole source"
+        "tokora conformance [input #{idx} lossless] the lexer produced no items from {origin:?} to the source end (length {src_len:?}); lossless tiling requires covering the whole source"
       );
     }
     return;
   };
 
   let first_start = first.span.start_ref();
-  if let Comparison::Differs(decided) = compare_by(Decided::OFFSET, &zero, first_start) {
+  if let Comparison::Differs(decided) = compare_by(Decided::OFFSET, origin, first_start) {
     refuse_component(
       idx,
       "lossless",
       "position 0",
       "endpoint",
       &decided,
-      &format!("{zero:?}"),
+      &format!("{origin:?}"),
       &format!("{first_start:?}"),
     );
     panic!(
-      "tokora conformance [input #{idx} lossless] position 0: first span {:?} does not start at 0",
+      "tokora conformance [input #{idx} lossless] position 0: first span {:?} does not start at {origin:?}",
       first.span
     );
   }
@@ -4896,6 +4608,27 @@ where
 /// reach — see [`RecordingCtx`].
 const NEVER_ERRS: &str = "the conformance kit's recording emitter never returns Err";
 
+/// The index of the first raw item the input layer takes for a limit trip: a lexer error after
+/// which `Lexer::check` fails, read the way `InputRef::classify` reads it. `None` when the run
+/// has none.
+///
+/// A fresh lexer replays the reference, which replay identity has already pinned, and lexes no
+/// further than its `len` items.
+fn first_trip<'inp, L>(idx: usize, mut lexer: Watched<'inp, L>, len: usize) -> Option<usize>
+where
+  L: Lexer<'inp>,
+{
+  for at in 0..len {
+    let item = lexer.lex().unwrap_or_else(|violation| {
+      violation.report(idx, format_args!("integration limit-trip probe"))
+    })?;
+    if item.item.is_err() && lexer.verdict().is_err() {
+      return Some(at);
+    }
+  }
+  None
+}
+
 /// Integration tier: the committed stream from each named schedule must equal the
 /// straight-lex stream, and the straight stream must equal the raw-lex items.
 ///
@@ -4918,6 +4651,7 @@ const NEVER_ERRS: &str = "the conformance kit's recording emitter never returns 
 fn check_integration<'inp, L>(
   idx: usize,
   src: &'inp L::Source,
+  subject: &Subject<'inp, L>,
   reference: &[Item<'inp, L>],
   budget: usize,
 ) where
@@ -4943,15 +4677,17 @@ fn check_integration<'inp, L>(
   // Wrapping is invisible to the comparison: `Bud<'inp, L>` carries L's `Token`, `Span` and error
   // type, so the streams collected here are the same type as `raw_tokens` below.
   let units = src.slice(..).map(|s| s.len()).unwrap_or(0);
-  let tally = LexTally::new(
+  let tally = LexTally::with_positions(
     idx,
     "integration",
     units,
     lex_attempt_ceiling(5, budget),
     instance_ceiling(budget),
+    subject.positions(),
   );
 
   // The straight-lex reference: `next()` to exhaustion, no backtracking.
+  tally.set_session(SessionCtx::Integration("straight"));
   let straight = observe::<L>(src, &tally, |ir| drain_all::<Bud<'inp, L>>(ir, budget));
 
   // Cross-check: the input layer's committed TOKEN stream must equal the raw-lex tokens.
@@ -4960,11 +4696,19 @@ fn check_integration<'inp, L>(
   // `lex()` errors and the refusals the layer raises are not the same sequence and are not
   // supposed to be: the layer reports each refused *region* exactly once, keyed on the error
   // span's end against a high-water mark (`emit_lexer_error_deduped`), so a lexer that errors
-  // eighty times over one span is conforming and the layer raises one. Asking for equality here
-  // would red it — the in-tree `RepeatErrLexer` is exactly that lexer, and it is a positive cell.
+  // eighty times over one span raises one. The `Lexer` contract no longer admits that lexer, but
+  // the kit's own tests still drive one here, the in-tree `RepeatErrLexer`, exempt from the
+  // position check so that this tier's guards are reached, and asking for equality would red it.
   // What the dedup does NOT vary with is the schedule, which is where the error arm is compared
   // below.
-  let raw_tokens: Vec<StreamItem<'inp, Bud<'inp, L>>> = reference
+  //
+  // And only up to the first limit trip. The layer takes a lexer error after which `Lexer::check`
+  // fails for a trip, latches its poison boundary and lexes nothing past it, while a raw lexer may
+  // go on: the bundled logos adapter stops, and nothing obliges a hand-written one to. A lexer
+  // whose depth limit trips on an opener and recovers on the closer yields the closer raw, and the
+  // layer never does. The trait tier still checked the whole raw run.
+  let raw_end = first_trip::<L>(idx, subject.fresh(), reference.len()).unwrap_or(reference.len());
+  let raw_tokens: Vec<StreamItem<'inp, Bud<'inp, L>>> = reference[..raw_end]
     .iter()
     .filter_map(|it| {
       it.item
@@ -4983,6 +4727,7 @@ fn check_integration<'inp, L>(
 
   // peek-heavy: fill the cache before every consume; the drain path re-serves cached
   // tokens and re-lexes past the window.
+  tally.set_session(SessionCtx::Integration("peek-heavy"));
   let peek_heavy = observe::<L>(src, &tally, |ir| {
     let mut out = Vec::new();
     loop {
@@ -5012,6 +4757,7 @@ fn check_integration<'inp, L>(
   // would keep the errors before its save and start its token vector empty, and the two arms
   // would no longer describe the same suffix; such a schedule owes the drain loop the same
   // rewind, and this is the note that says so.
+  tally.set_session(SessionCtx::Integration("save-early-restore-late"));
   let save_early = observe::<L>(src, &tally, |ir| {
     let ckp = ir.save();
     for _ in 0..3 {
@@ -5027,6 +4773,7 @@ fn check_integration<'inp, L>(
   // drain-then-restore-across-cache: fill the cache, drain it and lex past it, then
   // restore to a save that predates the cache — the post-save cache is dropped and the
   // region re-lexes on demand.
+  tally.set_session(SessionCtx::Integration("drain-then-restore-across-cache"));
   let across_cache = observe::<L>(src, &tally, |ir| {
     let ckp = ir.save();
     let _ = ir.peek::<U3>().expect(NEVER_ERRS);
@@ -5047,6 +4794,7 @@ fn check_integration<'inp, L>(
 
   // nested-savepoints: outer save, consume, inner save, consume, restore inner (LIFO),
   // consume, restore outer, drain. Exercises nested last-in-first-out restores.
+  tally.set_session(SessionCtx::Integration("nested-savepoints"));
   let nested = observe::<L>(src, &tally, |ir| {
     let outer = ir.save();
     let _ = ir.next().expect(NEVER_ERRS);
