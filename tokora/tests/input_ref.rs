@@ -1036,9 +1036,11 @@ fn spanning_after_peek_reports_consumed_span_when_closure_consumes() {
 fn lookahead_span_and_slice_captures_clamp_after_failed_sync_through() {
   use tokora::{ParseInput as _, SimpleSpan, slice::Sliced, span::Located};
 
+  type SyncOut = Option<Spanned<Token, SimpleSpan>>;
+
   fn failed_sync<'inp>(
     inp: &mut InputRef<'inp, '_, TestLexer<'inp>, IgnoredContext<'inp>>,
-  ) -> Result<Option<Spanned<Token, SimpleSpan>>, ()> {
+  ) -> Result<SyncOut, ()> {
     inp.sync_through(|_| false, || None)
   }
 
@@ -1061,7 +1063,7 @@ fn lookahead_span_and_slice_captures_clamp_after_failed_sync_through() {
 
   fn via_spanned<'inp>(
     inp: &mut InputRef<'inp, '_, TestLexer<'inp>, IgnoredContext<'inp>>,
-  ) -> Result<Spanned<Option<Spanned<Token, SimpleSpan>>, SimpleSpan>, ()> {
+  ) -> Result<Spanned<SyncOut, SimpleSpan>, ()> {
     assert!(inp.peek_one()?.is_some());
     failed_sync.spanned().parse_input(inp)
   }
@@ -1074,7 +1076,7 @@ fn lookahead_span_and_slice_captures_clamp_after_failed_sync_through() {
 
   fn via_sliced<'inp>(
     inp: &mut InputRef<'inp, '_, TestLexer<'inp>, IgnoredContext<'inp>>,
-  ) -> Result<Sliced<Option<Spanned<Token, SimpleSpan>>, &'inp str>, ()> {
+  ) -> Result<Sliced<SyncOut, &'inp str>, ()> {
     assert!(inp.peek_one()?.is_some());
     failed_sync.sliced().parse_input(inp)
   }
@@ -1084,7 +1086,7 @@ fn lookahead_span_and_slice_captures_clamp_after_failed_sync_through() {
 
   fn via_located<'inp>(
     inp: &mut InputRef<'inp, '_, TestLexer<'inp>, IgnoredContext<'inp>>,
-  ) -> Result<Located<Option<Spanned<Token, SimpleSpan>>, SimpleSpan, &'inp str>, ()> {
+  ) -> Result<Located<SyncOut, SimpleSpan, &'inp str>, ()> {
     assert!(inp.peek_one()?.is_some());
     failed_sync.located().parse_input(inp)
   }
