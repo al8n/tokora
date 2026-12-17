@@ -1218,17 +1218,6 @@ where
   /// before it, lexing proceeds normally.
   #[inline(always)]
   fn reached_boundary(&self, pos: &L::Offset) -> bool {
-    if self.poison_boundary.is_clear() {
-      return false;
-    }
-    self.reached_boundary_cold(pos)
-  }
-
-  /// Cold path for [`reached_boundary`](Self::reached_boundary) when `poison_boundary` is not
-  /// [`StopGate::Clear`].
-  #[cold]
-  #[inline(never)]
-  fn reached_boundary_cold(&self, pos: &L::Offset) -> bool {
     matches!(self.poison_boundary.boundary(), Some(b) if pos >= b)
   }
 
@@ -1621,13 +1610,17 @@ where
         return LexStep::Stop;
       }
     } else if !self.poison_boundary.is_clear() || lexer.latched() {
-      // Structural invariant: the single lexing path consults the retained tail latch first (via
-      // the folded stop gate in `check_stop_gate_cold`) so no new token is ever lexed past a
-      // latched tail.
-      match self.check_stop_gate_cold(lexer.latched(), lex_at, frontier) {
-        StopGateCheck::Continue => {}
-        StopGateCheck::Stop => return LexStep::Stop,
-        StopGateCheck::Exhausted => return LexStep::Exhausted,
+      // Structural invariant: the single lexing path consults the retained tail latch (via
+      // `check_latched_stop_cold`) before `lexer.lex()` so no new token is ever lexed past a
+      // latched tail, while short-circuiting without double-counting when a poison boundary is
+      // already reached at `lex_at`. Keeping `reached_boundary` inline here avoids passing
+      // `lex_at` into a cold call (keeping `lex_at` unaliased in a register) and avoids cloning
+      // `lex_at` ahead of `count_scanner_trip` when no boundary is latched.
+      if self.reached_boundary(lex_at) {
+        return LexStep::Stop;
+      }
+      if self.check_latched_stop_cold(lexer.latched(), frontier) {
+        return LexStep::Exhausted;
       }
     }
     // The withheld-head memo: below the boundary probe, above the budget preflight. See the
@@ -1700,38 +1693,23 @@ where
     }
   }
 
-  /// Cold half of [`lex_within_boundary`](Self::lex_within_boundary)'s stop-gate check when
-  /// `L::CAN_LATCH` and either `!self.poison_boundary.is_clear()` or `lexer.latched()`.
+  /// Cold half of [`lex_within_boundary`](Self::lex_within_boundary)'s latch check when
+  /// `L::CAN_LATCH` and no poison boundary was reached at `lex_at`.
   ///
   /// Consults the retained `tail` latch **first** so no new token is ever lexed past a latched
-  /// tail, while returning [`StopGateCheck::Stop`] without double-counting when a poison boundary
-  /// was already latched at `lex_at`.
+  /// tail, then `lexer_latched`, publishing a terminal stop and returning `true` when either is
+  /// latched.
   #[cold]
   #[inline(never)]
-  fn check_stop_gate_cold<Fr>(
-    &mut self,
-    lexer_latched: bool,
-    lex_at: &L::Offset,
-    frontier: &Fr,
-  ) -> StopGateCheck
+  fn check_latched_stop_cold<Fr>(&mut self, lexer_latched: bool, frontier: &Fr) -> bool
   where
     Fr: Frontier<'inp, L>,
   {
-    if matches!(self.poison_boundary.latch().tail(), StateLatch::Latched) {
-      if self.reached_boundary(lex_at) {
-        return StopGateCheck::Stop;
-      }
+    if matches!(self.poison_boundary.latch().tail(), StateLatch::Latched) || lexer_latched {
       self.publish_latched_stop(frontier);
-      return StopGateCheck::Exhausted;
+      return true;
     }
-    if self.reached_boundary(lex_at) {
-      return StopGateCheck::Stop;
-    }
-    if lexer_latched {
-      self.publish_latched_stop(frontier);
-      return StopGateCheck::Exhausted;
-    }
-    StopGateCheck::Continue
+    false
   }
 
   /// The cold publication half for an already-latched lexer reaching or finishing a scan step:
@@ -2494,6 +2472,21 @@ where
     self.resume_from(parked.state.clone(), parked.span.end_ref())
   }
 
+  /// Returns `true` when the stop gate blocks a fresh cursor resume (either a poison boundary is
+  /// reached at `self.offset()`, or under `L::CAN_LATCH` a non-clear gate resolves to a terminal
+  /// stop).
+  #[inline(always)]
+  fn resume_gate_blocked(&mut self) -> bool
+  where
+    L::State: Clone,
+  {
+    if !L::CAN_LATCH {
+      self.reached_boundary(self.offset())
+    } else {
+      !self.poison_boundary.is_clear() && !self.resolve_resume_gate_cold()
+    }
+  }
+
   /// Cold gate before hot [`resume`](Self::resume) when `L::CAN_LATCH` and
   /// `!self.poison_boundary.is_clear()`.
   ///
@@ -2714,8 +2707,8 @@ where
   }
 
   /// Updates the committed `state` latch only when `L::CAN_LATCH` and the stop gate is non-clear
-  /// or `latch` is non-`Unlatched`, keeping the common `Clear + Unlatched` path to a single-byte
-  /// discriminant check with zero memory stores.
+  /// or `latch` is non-`Unlatched`, keeping the common clear-gate + `Unlatched` path to a
+  /// read-only check with zero memory stores.
   #[inline(always)]
   fn set_state_latch_if_needed(&mut self, latch: StateLatch) {
     if L::CAN_LATCH && (!self.poison_boundary.is_clear() || !matches!(latch, StateLatch::Unlatched))
@@ -5239,17 +5232,9 @@ where
     // `refusal_already_on_record` publishes it in front of the prologue below rather than behind it
     // (see there). Second, the folded stop gate: when `L::CAN_LATCH` and `is_clear()` holds, no
     // boundary is latched and the state is known unlatched so the hot `resume()` runs directly.
-    if self.refusal_already_on_record(&AtCursor) {
-      return Ok(None);
-    }
-
-    // `next()` commits no progress before a poisoned or exhausted outcome, so it
-    // latches at the cursor and yields `None` on both a trip and end of input.
-    if !L::CAN_LATCH {
-      if self.reached_boundary(self.offset()) {
-        return Ok(None);
-      }
-    } else if !self.poison_boundary.is_clear() && !self.resolve_resume_gate_cold() {
+    // `next()` commits no progress before a poisoned or exhausted outcome, so it latches at the
+    // cursor and yields `None` on both a trip and end of input.
+    if self.refusal_already_on_record(&AtCursor) || self.resume_gate_blocked() {
       return Ok(None);
     }
     let mut resume = self.resume();
@@ -5326,25 +5311,7 @@ where
     // sticky limit trip latches a poison boundary at the cursor. Either way it is a terminal stop,
     // not genuine end of input, so surface the terminal-marked end-of-input error where `next`
     // returns a plain `None`. Mirrors `try_expect_or_stop`'s E4.
-    if self.refusal_already_on_record(&AtCursor) {
-      return Err(
-        UnexpectedEot::eot_of(self.span().end())
-          .into_terminal()
-          .into(),
-      );
-    }
-
-    // `next` commits no progress before a poisoned or exhausted outcome, so it latches at the cursor
-    // (`AtCursor`); the exhaustion is classified on the cold arms below.
-    if !L::CAN_LATCH {
-      if self.reached_boundary(self.offset()) {
-        return Err(
-          UnexpectedEot::eot_of(self.span().end())
-            .into_terminal()
-            .into(),
-        );
-      }
-    } else if !self.poison_boundary.is_clear() && !self.resolve_resume_gate_cold() {
+    if self.refusal_already_on_record(&AtCursor) || self.resume_gate_blocked() {
       return Err(
         UnexpectedEot::eot_of(self.span().end())
           .into_terminal()
@@ -5907,22 +5874,10 @@ enum LatchTarget {
 enum CommitLatch {
   /// Freshly lexed by a live lexer whose `latched()` returned the carried `bool`.
   Scan(bool),
-  /// Taken from a retained front token (`None` when the stop gate was already `Clear`).
+  /// Taken from a retained front token (`None` when the stop gate was already clear).
   Front(Option<StateLatch>),
   /// Carried explicitly as a [`StateLatch`] (from `scan` or `ClosePayload::Scanned`).
   State(StateLatch),
-}
-
-/// One-byte verdict of [`InputRef::check_stop_gate_cold`], kept out of [`LexStep`] for the
-/// codegen reason [`MetCeiling`] documents.
-enum StopGateCheck {
-  /// Neither the tail latch nor a poison boundary stops this step.
-  Continue,
-  /// A poison boundary was already reached at `lex_at` (widens to [`LexStep::Stop`]).
-  Stop,
-  /// The retained tail is latched; a terminal stop has been published (widens to
-  /// [`LexStep::Exhausted`]).
-  Exhausted,
 }
 
 /// Borrowed [`Frontier`] over a span reference, used by [`InputRef::resolve_frontier_gate_cold`]

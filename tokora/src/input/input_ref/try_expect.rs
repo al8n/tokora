@@ -382,22 +382,7 @@ where
     // error, marked terminal so recovery re-raises it. Two of them: a budget refusal already on
     // record, asked first because it costs no consumer code and publishes in front of the prologue
     // (`InputRef::refusal_already_on_record`), then the folded stop gate.
-    if self.refusal_already_on_record(&AtCursor) {
-      return Err(
-        UnexpectedEot::eot_of(self.span().end())
-          .into_terminal()
-          .into(),
-      );
-    }
-    if !L::CAN_LATCH {
-      if self.reached_boundary(self.offset()) {
-        return Err(
-          UnexpectedEot::eot_of(self.span().end())
-            .into_terminal()
-            .into(),
-        );
-      }
-    } else if !self.poison_boundary.is_clear() && !self.resolve_resume_gate_cold() {
+    if self.refusal_already_on_record(&AtCursor) || self.resume_gate_blocked() {
       return Err(
         UnexpectedEot::eot_of(self.span().end())
           .into_terminal()
@@ -509,14 +494,7 @@ where
     }
     // A budget refusal already on record, or a latched poison boundary at the cursor: either is a
     // terminal stop, not proof of absence — mirrors `try_expect_or_stop`'s E4.
-    if self.refusal_already_on_record(&AtCursor) {
-      return Ok(CloseStatus::Tripped);
-    }
-    if !L::CAN_LATCH {
-      if self.reached_boundary(self.offset()) {
-        return Ok(CloseStatus::Tripped);
-      }
-    } else if !self.poison_boundary.is_clear() && !self.resolve_resume_gate_cold() {
+    if self.refusal_already_on_record(&AtCursor) || self.resume_gate_blocked() {
       return Ok(CloseStatus::Tripped);
     }
     let mut resume = self.resume();
@@ -891,15 +869,7 @@ where
     // frontier, stop without rebuilding a lexer, mirroring the short-circuit in
     // `next()`; strictly before it, lexing proceeds (replaying a drained prefix). A
     // scan that finds no matching token yields `Ok(None)`, the poisoned outcome too.
-    if self.refusal_already_on_record(&AtCursor) {
-      return Ok(None);
-    }
-
-    if !L::CAN_LATCH {
-      if self.reached_boundary(self.offset()) {
-        return Ok(None);
-      }
-    } else if !self.poison_boundary.is_clear() && !self.resolve_resume_gate_cold() {
+    if self.refusal_already_on_record(&AtCursor) || self.resume_gate_blocked() {
       return Ok(None);
     }
     let mut resume = self.resume();
@@ -946,15 +916,7 @@ where
     // frontier, stop without rebuilding a lexer, mirroring the short-circuit in
     // `next()`; strictly before it, lexing proceeds (replaying a drained prefix). A
     // scan that finds no matching token yields `Ok(None)`, the poisoned outcome too.
-    if self.refusal_already_on_record(&AtCursor) {
-      return Ok(None);
-    }
-
-    if !L::CAN_LATCH {
-      if self.reached_boundary(self.offset()) {
-        return Ok(None);
-      }
-    } else if !self.poison_boundary.is_clear() && !self.resolve_resume_gate_cold() {
+    if self.refusal_already_on_record(&AtCursor) || self.resume_gate_blocked() {
       return Ok(None);
     }
     let mut resume = self.resume();
@@ -1003,15 +965,7 @@ where
     // frontier, stop without rebuilding a lexer, mirroring the short-circuit in
     // `next()`; strictly before it, lexing proceeds (replaying a drained prefix). A
     // scan that finds no matching token yields `Ok(None)`, the poisoned outcome too.
-    if self.refusal_already_on_record(&AtCursor) {
-      return Ok(None);
-    }
-
-    if !L::CAN_LATCH {
-      if self.reached_boundary(self.offset()) {
-        return Ok(None);
-      }
-    } else if !self.poison_boundary.is_clear() && !self.resolve_resume_gate_cold() {
+    if self.refusal_already_on_record(&AtCursor) || self.resume_gate_blocked() {
       return Ok(None);
     }
     let mut resume = self.resume();
@@ -1060,22 +1014,7 @@ where
   {
     // A budget refusal already on record, or the folded stop gate: either is a terminal stop,
     // not proof of absence — mirrors `try_expect_or_stop`'s E4.
-    if self.refusal_already_on_record(&AtCursor) {
-      return Err(
-        UnexpectedEot::eot_of(self.span().end())
-          .into_terminal()
-          .into(),
-      );
-    }
-    if !L::CAN_LATCH {
-      if self.reached_boundary(self.offset()) {
-        return Err(
-          UnexpectedEot::eot_of(self.span().end())
-            .into_terminal()
-            .into(),
-        );
-      }
-    } else if !self.poison_boundary.is_clear() && !self.resolve_resume_gate_cold() {
+    if self.refusal_already_on_record(&AtCursor) || self.resume_gate_blocked() {
       return Err(
         UnexpectedEot::eot_of(self.span().end())
           .into_terminal()

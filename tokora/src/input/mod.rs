@@ -603,37 +603,26 @@ impl LatchBits {
 
 /// Sticky terminal frontier packed alongside the committed `state` and retained `tail` latches.
 ///
-/// Packs into the same 16 bytes as `Option<usize>` on 64-bit targets (the discriminant and
-/// [`LatchBits`] share the tag word beside `at: Off`), adding zero bytes to `Input`, `InputRef`,
-/// and `Checkpoint`. Keeping [`Clear`](Self::Clear) as its own tag lets the hot-path
-/// [`is_clear`](Self::is_clear) test compile to a single-byte discriminant check identical to
-/// `Option::is_none`.
+/// Packs into the same 16 bytes as `Option<usize>` on 64-bit targets (the 2-variant discriminant
+/// and [`LatchBits`] share the tag word beside `at: Off`), adding zero bytes to `Input`,
+/// `InputRef`, and `Checkpoint`. Keeping two variants lets [`boundary`](Self::boundary) and
+/// [`has_boundary`](Self::has_boundary) compile to the same single-discriminant test as
+/// `Option::is_some`, while [`is_clear`](Self::is_clear) checks both the tag and [`LatchBits`]
+/// against zero.
 #[derive(Clone)]
 pub(crate) enum StopGate<Off> {
-  /// No poison boundary is latched and both `state` and `tail` latches are [`StateLatch::Unlatched`].
-  Clear,
-  /// No poison boundary is latched, and at least one of `state` or `tail` is non-`Unlatched`.
+  /// No poison boundary is latched.
   Open(LatchBits),
   /// A sticky limit-error boundary is latched at `at`.
   Boundary { at: Off, latch: LatchBits },
 }
 
 impl<Off> StopGate<Off> {
-  /// Canonical open-gate constructor: folds [`LatchBits::CLEAR`] into [`Clear`](Self::Clear).
-  #[inline(always)]
-  const fn open(latch: LatchBits) -> Self {
-    if latch.0 == LatchBits::CLEAR.0 {
-      Self::Clear
-    } else {
-      Self::Open(latch)
-    }
-  }
-
   /// Initial gate for a newly constructed [`Input`].
   #[inline(always)]
   pub(crate) const fn initial(can_latch: bool, has_resident: bool) -> Self {
     if !can_latch {
-      Self::Clear
+      Self::Open(LatchBits::CLEAR)
     } else if has_resident {
       Self::Open(LatchBits::UNKNOWN_REGIME_WITH_TAIL)
     } else {
@@ -649,7 +638,7 @@ impl<Off> StopGate<Off> {
     if can_latch {
       Self::Open(LatchBits::UNKNOWN_REGIME_ONLY)
     } else {
-      Self::Clear
+      Self::Open(LatchBits::CLEAR)
     }
   }
 
@@ -657,7 +646,7 @@ impl<Off> StopGate<Off> {
   /// [`StateLatch::Unlatched`].
   #[inline(always)]
   pub(crate) const fn is_clear(&self) -> bool {
-    matches!(self, Self::Clear)
+    matches!(self, Self::Open(latch) if latch.0 == LatchBits::CLEAR.0)
   }
 
   /// Returns whether a sticky poison boundary is latched.
@@ -670,7 +659,7 @@ impl<Off> StopGate<Off> {
   #[inline(always)]
   pub(crate) const fn boundary(&self) -> Option<&Off> {
     match self {
-      Self::Clear | Self::Open(_) => None,
+      Self::Open(_) => None,
       Self::Boundary { at, .. } => Some(at),
     }
   }
@@ -682,7 +671,7 @@ impl<Off> StopGate<Off> {
     Off: Clone,
   {
     match self {
-      Self::Clear | Self::Open(_) => None,
+      Self::Open(_) => None,
       Self::Boundary { at, .. } => Some(at.clone()),
     }
   }
@@ -691,7 +680,7 @@ impl<Off> StopGate<Off> {
   #[inline(always)]
   pub(crate) fn into_boundary(self) -> Option<Off> {
     match self {
-      Self::Clear | Self::Open(_) => None,
+      Self::Open(_) => None,
       Self::Boundary { at, .. } => Some(at),
     }
   }
@@ -715,7 +704,6 @@ impl<Off> StopGate<Off> {
   #[inline(always)]
   pub(crate) const fn latch(&self) -> LatchBits {
     match self {
-      Self::Clear => LatchBits::CLEAR,
       Self::Open(latch) | Self::Boundary { latch, .. } => *latch,
     }
   }
@@ -724,8 +712,7 @@ impl<Off> StopGate<Off> {
   #[inline(always)]
   pub(crate) fn set_latch(&mut self, new: LatchBits) {
     match self {
-      Self::Clear | Self::Open(_) => *self = Self::open(new),
-      Self::Boundary { latch, .. } => *latch = new,
+      Self::Open(latch) | Self::Boundary { latch, .. } => *latch = new,
     }
   }
 
