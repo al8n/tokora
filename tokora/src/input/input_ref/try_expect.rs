@@ -932,12 +932,7 @@ where
     }
   }
 
-  /// Outlined cache-miss path of [`try_expect`](Self::try_expect).
-  ///
-  /// Kept `#[inline(never)]` so `try_expect`'s cache-hit fast path stays small in
-  /// peek-then-consume loops and recursive parser frames; `scan_with_inline` is forced inline only
-  /// inside this helper so cache misses avoid a nested scan call boundary.
-  #[inline(never)]
+  #[inline]
   fn try_expect_on_input<F>(
     &mut self,
     mut pred: F,
@@ -964,7 +959,7 @@ where
     }
     let mut resume = self.resume();
 
-    match self.scan_with_inline(resume.parts_mut(), &AtCursor)? {
+    match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => {
         if pred(tok.as_ref()) {
           let latched = L::CAN_LATCH && resume.lexer().latched();

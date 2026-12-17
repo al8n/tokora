@@ -1218,6 +1218,17 @@ where
   /// before it, lexing proceeds normally.
   #[inline(always)]
   fn reached_boundary(&self, pos: &L::Offset) -> bool {
+    if self.poison_boundary.is_clear() {
+      return false;
+    }
+    self.reached_boundary_cold(pos)
+  }
+
+  /// Cold path for [`reached_boundary`](Self::reached_boundary) when `poison_boundary` is not
+  /// [`StopGate::Clear`].
+  #[cold]
+  #[inline(never)]
+  fn reached_boundary_cold(&self, pos: &L::Offset) -> bool {
     matches!(self.poison_boundary.boundary(), Some(b) if pos >= b)
   }
 
@@ -5645,23 +5656,6 @@ where
   /// monomorphization and this compiles to the pre-typestate scanner byte for byte.
   #[inline]
   fn scan_with<Fr>(
-    &mut self,
-    parts: ResumeParts<'_, L, L::Offset>,
-    frontier: &Fr,
-  ) -> Result<Scan<'inp, L>, <Ctx::Emitter as Emitter<'inp, L, Lang>>::Error>
-  where
-    Fr: Frontier<'inp, L>,
-    Cmpl: SurfaceIncomplete<'inp, L, Ctx, Lang>,
-  {
-    self.scan_with_inline(parts, frontier)
-  }
-
-  /// Forced-inline inner body of [`scan_with`](Self::scan_with), called directly only by outlined
-  /// cache-miss helpers (such as `try_expect_on_input`) so callers of `scan_with` keep normal
-  /// `#[inline]` heuristics without growing recursive parser frames.
-  #[cfg_attr(not(tokora_unoptimized), inline(always))]
-  #[cfg_attr(tokora_unoptimized, inline)]
-  fn scan_with_inline<Fr>(
     &mut self,
     parts: ResumeParts<'_, L, L::Offset>,
     frontier: &Fr,
