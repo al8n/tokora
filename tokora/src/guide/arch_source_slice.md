@@ -273,9 +273,10 @@ The backend features themselves are uniform about `std`: none implies it.
   to you rather than forcing it).
 - `packvec_0_1` follows tokora's own tiers: `std` forwards to packvec's `std` and `alloc` to its
   `alloc`, each weakly, so neither tier turns packvec on. With neither, a handle holds only what
-  fits inline (or a static borrow), and the conversions that copy an input
-  (`ToEquivalent` and `IntoEquivalent`)
-  panic on one that does not fit, as packvec's `copy_from_slice` does.
+  fits inline (or a static borrow). The conversions that copy an input (`ToEquivalent` and
+  `IntoEquivalent`) are implemented for the budgets that are `packvec::SharedSize`, which take an
+  input of any length, so they cannot panic for lack of capacity; with neither tier, or on a target
+  without atomic compare-and-swap, no budget is `SharedSize` and they have no impl.
 
 However far down you turn the graph, the parser you write does not change. It is generic over
 `L: Lexer`, and `L::Source` is *some* `Source`; the concrete choice of representation lives at the

@@ -428,14 +428,16 @@ method by name.
   [above](#unreleased-source-breaking-additions-that-can-change-behaviour-with-no-diagnostic-at-the-call-site).
 - **packvec 0.1: the `packvec_0_1` feature, with `packvec` as its alias** (#402). The byte vector
   `packvec::Vec<u8, S>` and its UTF-8 twin `packvec::Utf8Vec<S>` implement `Source`, `Slice`,
-  `CstText` (with `rowan`), `Equivalent`, `ToEquivalent` and `IntoEquivalent`, generic over every
-  inline budget `S`, so one impl set covers what smol-bytes' `shared` and `compact` types did. A
-  slice keeps its budget. Two `Equivalent` operands may differ in budget, since the bytes decide.
-  The feature turns on the dependency alone: tokora's `std` and `alloc` forward to packvec's, each
-  weakly. The conversions that copy an input panic on one the handle has no storage for, as
-  packvec's `copy_from_slice` does, which is an input past the inline capacity in a build with
-  neither tier. packvec builds on a target without atomic compare-and-swap, so CI checks
-  `alloc,bstr_1,packvec_0_1` on `thumbv6m-none-eabi`.
+  `CstText` (with `rowan`) and `Equivalent`, generic over every inline budget `S`, so one impl set
+  covers what smol-bytes' `shared` and `compact` types did. A slice keeps its budget. Two
+  `Equivalent` operands may differ in budget, since the bytes decide. `ToEquivalent` and
+  `IntoEquivalent` copy a borrowed input, so they are implemented for the budgets that are
+  `packvec::SharedSize`, which take an input of any length and never panic for lack of capacity;
+  a one-word budget such as `Utf8BytesN<8>` has no such impl. The feature turns on the dependency
+  alone: tokora's `std` and `alloc` forward to packvec's, each weakly, and shared storage, which
+  `SharedSize` needs, comes with either tier. packvec builds on a target without atomic
+  compare-and-swap, so CI checks `alloc,bstr_1,packvec_0_1` on `thumbv6m-none-eabi`, where no
+  budget is `SharedSize` and the two conversions have no impl.
 
 ### Fixed
 

@@ -593,8 +593,9 @@ on a target like `thumbv6m-none-eabi`, whatever tokora does.
 
 `bstr` is a CAS-free choice: it is a byte-string *view*, so it adds no shared ownership on
 top of the allocator. `packvec` is the other: on a target without atomic CAS it builds without
-shared storage, and a handle holds only what fits inline or a static borrow. That is pinned
-rather than asserted — CI compiles
+shared storage, and a handle holds only what fits inline or a static borrow, so its copying
+conversions (`ToEquivalent` and `IntoEquivalent`, which need a `SharedSize` budget) have no impl.
+That is pinned rather than asserted — CI compiles
 `--target thumbv6m-none-eabi --no-default-features --features alloc,bstr_1,packvec_0_1` on every
 run. The CAS-needing two are documented here rather than pinned as expected-failures, because an
 expected-failure cell would go green for the wrong reason the day an upstream crate gained a

@@ -1,4 +1,7 @@
-use packvec_0_1::{DefaultSize, Utf8Vec, Vec as PackVec, typenum::U64};
+use packvec_0_1::{
+  DefaultSize, SharedSize, Utf8Vec, Vec as PackVec,
+  typenum::{U0, U64},
+};
 
 use crate::utils::{IntoEquivalent, ToEquivalent};
 
@@ -60,16 +63,48 @@ fn into_equivalent_packvec_utf8_wide_budget() {
   assert_eq!(result.as_str(), s);
 }
 
-// A conversion that cannot fit inline is exercised only where heap storage exists.
-#[cfg(any(feature = "std", feature = "alloc"))]
-#[test]
-fn to_equivalent_packvec_past_the_inline_capacity() {
-  let data: std::vec::Vec<u8> = std::vec![b'x'; 4096];
-  let bytes: PackVec<u8, DefaultSize> =
-    ToEquivalent::<PackVec<u8, DefaultSize>>::to_equivalent(data.as_slice());
-  assert_eq!(bytes.as_slice(), data.as_slice());
+// A `SharedSize` budget takes an input past its inline capacity into shared storage, so none of
+// these conversions panics for lack of capacity: one at the capacity stays inline, and one past it,
+// by a byte or by a wide margin, is copied.
+fn convert_around_the_inline_capacity<S: SharedSize>() {
+  for len in [
+    PackVec::<u8, S>::INLINE_CAPACITY,
+    PackVec::<u8, S>::INLINE_CAPACITY + 1,
+    4096,
+  ] {
+    let bytes: std::vec::Vec<u8> = std::vec![b'x'; len];
+    let by_ref: PackVec<u8, S> = ToEquivalent::<PackVec<u8, S>>::to_equivalent(bytes.as_slice());
+    assert_eq!(by_ref.as_slice(), bytes.as_slice());
+    let by_value: PackVec<u8, S> =
+      IntoEquivalent::<PackVec<u8, S>>::into_equivalent(bytes.as_slice());
+    assert_eq!(by_value.as_slice(), bytes.as_slice());
+  }
 
-  let text = "y".repeat(4096);
-  let utf8: Utf8Vec<DefaultSize> = ToEquivalent::<Utf8Vec<DefaultSize>>::to_equivalent(&*text);
-  assert_eq!(utf8.as_str(), text);
+  for len in [
+    Utf8Vec::<S>::INLINE_CAPACITY,
+    Utf8Vec::<S>::INLINE_CAPACITY + 1,
+    4096,
+  ] {
+    let text = "y".repeat(len);
+    let by_ref: Utf8Vec<S> = ToEquivalent::<Utf8Vec<S>>::to_equivalent(&*text);
+    assert_eq!(by_ref.as_str(), text);
+    let by_value: Utf8Vec<S> = IntoEquivalent::<Utf8Vec<S>>::into_equivalent(&*text);
+    assert_eq!(by_value.as_str(), text);
+  }
+}
+
+#[test]
+fn convert_past_the_inline_capacity_default_budget() {
+  convert_around_the_inline_capacity::<DefaultSize>();
+}
+
+// `U0` has no inline bytes, so every non-empty input is past its capacity.
+#[test]
+fn convert_past_the_inline_capacity_empty_budget() {
+  convert_around_the_inline_capacity::<U0>();
+}
+
+#[test]
+fn convert_past_the_inline_capacity_wide_budget() {
+  convert_around_the_inline_capacity::<U64>();
 }

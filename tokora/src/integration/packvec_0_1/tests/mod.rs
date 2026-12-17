@@ -1,8 +1,11 @@
+// `CstText` exists only with `rowan`, which turns on `std`.
+#[cfg(feature = "rowan_0_17")]
+mod cst_text;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod slice;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod source;
 
-// Gated by `cfg(test)` alone, as `utils/to_equivalent`'s tests were: these need neither this
-// crate's `std` nor its `alloc`.
+// The conversions exist for `SharedSize` budgets, which packvec has only with `std` or `alloc`.
+#[cfg(any(feature = "std", feature = "alloc"))]
 mod to_equivalent;
