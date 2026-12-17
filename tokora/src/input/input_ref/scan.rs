@@ -809,7 +809,7 @@ where
       tok.data(),
       tok.span_ref(),
       state,
-      CommitLatch::FromRetained(stopper.latch),
+      CommitLatch::FromState(stopper.latch),
     );
     Some(tok)
   }

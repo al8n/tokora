@@ -274,48 +274,36 @@ macro_rules! bail {
         // stale value in place for the adapter to accept — see `State::take_probe`.
         self.probe = None;
         let _ = self.inner.extras.take_probe();
-        match self.inner.next() {
-          // ONE post-scan check, outside the `Ok`/`Err` split. A logos callback may mutate
-          // `extras` and *still* return `Err` for the same matched item, so an item that arrives
-          // as a lexer error is a completed scan exactly as a token is. Asking `check` only on
-          // the token arm treats it as if nothing had been scanned: a limit trip that coincides
-          // with a lexer error is then reported as the raw lexer error, latches nothing, and a
-          // recovery loop keeps scanning past the configured limit.
-          //
-          // The check therefore also *ranks* the two. A tripped state outranks the raw lexer
-          // error it arrived with, for the reason it outranks everything else: the tally is
-          // monotone and no further input can clear it, while a lexer error is a fact about one
-          // item. That is the same precedence the input layer applies one level up, where a
-          // tripped limit outranks an incomplete frontier.
+        // ONE post-scan check across both `Some` (`Ok`/`Err`) and `None`. A logos callback may
+        // mutate `extras` and still return `Err` (or `Skip` on trailing input before EOF), so
+        // checking once after `next()` covers all three without duplicating `State::check`:
+        // - on `Some`, a failing state check outranks any raw logos error and latches `poisoned`;
+        // - on `None`, a failing state check from trailing skipped input still latches `poisoned`
+        //   so `latched()` agrees with checked reconstruction;
+        // - when `Self::CAN_LATCH` is `false` (e.g. `Extras = ()`), the check folds away.
+        let next = self.inner.next();
+        if Self::CAN_LATCH
+          && let Err(e) = State::check(&self.inner.extras)
+        {
+          self.poisoned = true;
+          return match next {
+            Some(_) => {
+              self.probe = self.inner.extras.take_probe();
+              Some(Err(e.into()))
+            }
+            None => None,
+          };
+        }
+        match next {
           Some(scanned) => {
             // Capture what THIS call recorded, before anything else can run. Taking is what the
             // channel's one accessor does, so the state is left empty for the next scan whether
             // or not the value is ultimately accepted — the provenance check in `read_frontier`
             // decides that, and it decides it about an item that exists.
             self.probe = self.inner.extras.take_probe();
-            if Self::CAN_LATCH {
-              match self.check() {
-                Ok(()) => Some(scanned.map(T::from_logos).map_err(Into::into)),
-                Err(e) => {
-                  self.poisoned = true;
-                  Some(Err(e))
-                }
-              }
-            } else {
-              Some(scanned.map(T::from_logos).map_err(Into::into))
-            }
+            Some(scanned.map(T::from_logos).map_err(Into::into))
           }
-          // No item was scanned, so there is no span to report against and no probe to capture.
-          // A `logos` callback can still mutate `extras` and return `Skip` on trailing input
-          // before reaching EOF; checking `State::check` here latches `poisoned` so callers that
-          // observe `latched()` after exhaustion agree with checked reconstruction. When
-          // `Self::CAN_LATCH` is `false` (such as `Extras = ()`), the check folds away completely.
-          None => {
-            if Self::CAN_LATCH && State::check(&self.inner.extras).is_err() {
-              self.poisoned = true;
-            }
-            None
-          }
+          None => None,
         }
       }
 

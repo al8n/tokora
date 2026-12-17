@@ -317,10 +317,10 @@ where
 
     // pop from cache if matching
     Ok(self.take_front_if(|t| pred(t.token().copied())).map(|tok| {
-      let latch = self.take_front_latch();
+      let latch = self.take_front_latch_if_non_clear();
       let (lexed, state) = tok.into_components();
       let (span, tok) = lexed.into_components();
-      self.commit_token(&tok, &span, state, CommitLatch::FromRetained(latch));
+      self.commit_token(&tok, &span, state, CommitLatch::FromFront(latch));
 
       Spanned::new(span, tok)
     }))
@@ -371,10 +371,10 @@ where
       // A cached token is a REAL token (the cache never holds errors): a decline
       // against it is definite absence — identical to `try_expect`'s cache arm.
       return Ok(self.take_front_if(|t| pred(t.token().copied())).map(|tok| {
-        let latch = self.take_front_latch();
+        let latch = self.take_front_latch_if_non_clear();
         let (lexed, state) = tok.into_components();
         let (span, tok) = lexed.into_components();
-        self.commit_token(&tok, &span, state, CommitLatch::FromRetained(latch));
+        self.commit_token(&tok, &span, state, CommitLatch::FromFront(latch));
         Spanned::new(span, tok)
       }));
     }
@@ -408,12 +408,11 @@ where
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => {
         if pred(tok.as_ref()) {
-          let lexer = resume.into_lexer();
-          let latched = L::CAN_LATCH && lexer.latched();
+          let latched = L::CAN_LATCH && resume.lexer().latched();
           self.commit_token(
             tok.data(),
             tok.span_ref(),
-            lexer.into_state(),
+            resume.into_lexer().into_state(),
             CommitLatch::FromScan(latched),
           );
           Ok(Some(tok))
@@ -535,10 +534,9 @@ where
           // cursor, so this reads the same offset the caller must still be at when it commits.
           #[cfg(debug_assertions)]
           let probed_at = self.span.end_ref().clone();
-          let lexer = resume.into_lexer();
-          let latched = L::CAN_LATCH && lexer.latched();
+          let latched = L::CAN_LATCH && resume.lexer().latched();
           Ok(CloseStatus::Close(ClosePayload::Scanned {
-            carried: CachedToken::new(Spanned::new(span, token), lexer.into_state()),
+            carried: CachedToken::new(Spanned::new(span, token), resume.into_lexer().into_state()),
             latched,
             #[cfg(debug_assertions)]
             probed_at,
@@ -640,11 +638,11 @@ where
         self.assert_probe_still_current(&probed_at, COMMIT_PROBED_MOVED);
         (
           carried,
-          if L::CAN_LATCH {
+          CommitLatch::FromState(if L::CAN_LATCH {
             StateLatch::from_bool(latched)
           } else {
             StateLatch::Unlatched
-          },
+          }),
         )
       }
       // The probe left the closer at the front of the stream; take it at the commit point (never
@@ -658,13 +656,13 @@ where
         let tok = self
           .take_front()
           .expect("commit_probed(AtFront): the probed closer is still at the front");
-        let latch = self.take_front_latch();
-        (tok, latch)
+        let latch = self.take_front_latch_if_non_clear();
+        (tok, CommitLatch::FromFront(latch))
       }
     };
     let (lexed, state) = carried.into_components();
     let (span, tok) = lexed.into_components();
-    self.commit_token(&tok, &span, state, CommitLatch::FromRetained(latch));
+    self.commit_token(&tok, &span, state, latch);
     Spanned::new(span, tok)
   }
 
@@ -755,10 +753,10 @@ where
           None => false,
         })
         .map(|tok| {
-          let latch = self.take_front_latch();
+          let latch = self.take_front_latch_if_non_clear();
           let (lexed, state) = tok.into_components();
           let (span, tok) = lexed.into_components();
-          self.commit_token(&tok, &span, state, CommitLatch::FromRetained(latch));
+          self.commit_token(&tok, &span, state, CommitLatch::FromFront(latch));
           (output.unwrap(), Spanned::new(span, tok))
         }),
     )
@@ -816,10 +814,10 @@ where
           None => false,
         })
         .map(|tok| {
-          let latch = self.take_front_latch();
+          let latch = self.take_front_latch_if_non_clear();
           let (lexed, state) = tok.into_components();
           let (span, tok) = lexed.into_components();
-          self.commit_token(&tok, &span, state, CommitLatch::FromRetained(latch));
+          self.commit_token(&tok, &span, state, CommitLatch::FromFront(latch));
           (output.unwrap(), Spanned::new(span, tok))
         }),
     )
@@ -860,10 +858,10 @@ where
       }
       None => false,
     }) {
-      let latch = self.take_front_latch();
+      let latch = self.take_front_latch_if_non_clear();
       let (lexed, state) = tok.into_components();
       let (span, tok) = lexed.into_components();
-      self.commit_token(&tok, &span, state, CommitLatch::FromRetained(latch));
+      self.commit_token(&tok, &span, state, CommitLatch::FromFront(latch));
 
       return match output {
         Some(res) => res.map(|o| Some((o, Spanned::new(span, tok)))),
@@ -909,12 +907,11 @@ where
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => match pred(tok.as_ref()) {
         Some(output) => {
-          let lexer = resume.into_lexer();
-          let latched = L::CAN_LATCH && lexer.latched();
+          let latched = L::CAN_LATCH && resume.lexer().latched();
           self.commit_token(
             tok.data(),
             tok.span_ref(),
-            lexer.into_state(),
+            resume.into_lexer().into_state(),
             CommitLatch::FromScan(latched),
           );
           output.map(|o| Some((o, tok)))
@@ -935,7 +932,8 @@ where
     }
   }
 
-  #[inline]
+  #[cfg_attr(not(tokora_unoptimized), inline(always))]
+  #[cfg_attr(tokora_unoptimized, inline)]
   fn try_expect_on_input<F>(
     &mut self,
     mut pred: F,
@@ -965,12 +963,11 @@ where
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => {
         if pred(tok.as_ref()) {
-          let lexer = resume.into_lexer();
-          let latched = L::CAN_LATCH && lexer.latched();
+          let latched = L::CAN_LATCH && resume.lexer().latched();
           self.commit_token(
             tok.data(),
             tok.span_ref(),
-            lexer.into_state(),
+            resume.into_lexer().into_state(),
             CommitLatch::FromScan(latched),
           );
           Ok(Some(tok))
@@ -990,7 +987,8 @@ where
     }
   }
 
-  #[inline]
+  #[cfg_attr(not(tokora_unoptimized), inline(always))]
+  #[cfg_attr(tokora_unoptimized, inline)]
   fn try_expect_map_on_input<O, F>(
     &mut self,
     mut pred: F,
@@ -1023,12 +1021,11 @@ where
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => {
         if let Some(out) = pred(tok.as_ref()) {
-          let lexer = resume.into_lexer();
-          let latched = L::CAN_LATCH && lexer.latched();
+          let latched = L::CAN_LATCH && resume.lexer().latched();
           self.commit_token(
             tok.data(),
             tok.span_ref(),
-            lexer.into_state(),
+            resume.into_lexer().into_state(),
             CommitLatch::FromScan(latched),
           );
           Ok(Some((out, tok)))
@@ -1091,12 +1088,11 @@ where
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => match pred(tok.as_ref()) {
         Some(output) => {
-          let lexer = resume.into_lexer();
-          let latched = L::CAN_LATCH && lexer.latched();
+          let latched = L::CAN_LATCH && resume.lexer().latched();
           self.commit_token(
             tok.data(),
             tok.span_ref(),
-            lexer.into_state(),
+            resume.into_lexer().into_state(),
             CommitLatch::FromScan(latched),
           );
           Ok(Some((output, tok)))

@@ -1609,19 +1609,14 @@ where
       if self.reached_boundary(lex_at) {
         return LexStep::Stop;
       }
-    } else {
+    } else if !self.poison_boundary.is_clear() || lexer.latched() {
       // Structural invariant: the single lexing path consults the retained tail latch first (via
-      // the folded stop gate) so no new token is ever lexed past a latched tail.
-      if !self.poison_boundary.is_clear() {
-        match self.check_stop_gate_cold(lex_at, frontier) {
-          StopGateCheck::Continue => {}
-          StopGateCheck::Stop => return LexStep::Stop,
-          StopGateCheck::Exhausted => return LexStep::Exhausted,
-        }
-      }
-      if lexer.latched() {
-        self.publish_latched_stop(frontier);
-        return LexStep::Exhausted;
+      // the folded stop gate in `check_stop_gate_cold`) so no new token is ever lexed past a
+      // latched tail.
+      match self.check_stop_gate_cold(lexer.latched(), lex_at, frontier) {
+        StopGateCheck::Continue => {}
+        StopGateCheck::Stop => return LexStep::Stop,
+        StopGateCheck::Exhausted => return LexStep::Exhausted,
       }
     }
     // The withheld-head memo: below the boundary probe, above the budget preflight. See the
@@ -1695,14 +1690,19 @@ where
   }
 
   /// Cold half of [`lex_within_boundary`](Self::lex_within_boundary)'s stop-gate check when
-  /// `L::CAN_LATCH` and `!self.poison_boundary.is_clear()`.
+  /// `L::CAN_LATCH` and either `!self.poison_boundary.is_clear()` or `lexer.latched()`.
   ///
   /// Consults the retained `tail` latch **first** so no new token is ever lexed past a latched
   /// tail, while returning [`StopGateCheck::Stop`] without double-counting when a poison boundary
   /// was already latched at `lex_at`.
   #[cold]
   #[inline(never)]
-  fn check_stop_gate_cold<Fr>(&mut self, lex_at: &L::Offset, frontier: &Fr) -> StopGateCheck
+  fn check_stop_gate_cold<Fr>(
+    &mut self,
+    lexer_latched: bool,
+    lex_at: &L::Offset,
+    frontier: &Fr,
+  ) -> StopGateCheck
   where
     Fr: Frontier<'inp, L>,
   {
@@ -1715,6 +1715,10 @@ where
     }
     if self.reached_boundary(lex_at) {
       return StopGateCheck::Stop;
+    }
+    if lexer_latched {
+      self.publish_latched_stop(frontier);
+      return StopGateCheck::Exhausted;
     }
     StopGateCheck::Continue
   }
@@ -2688,7 +2692,11 @@ where
           self.set_state_latch_cold(StateLatch::Latched);
         }
       }
-      CommitLatch::FromRetained(latch) => {
+      CommitLatch::FromFront(Some(latch)) => {
+        self.set_state_latch_cold(latch);
+      }
+      CommitLatch::FromFront(None) => {}
+      CommitLatch::FromState(latch) => {
         self.set_state_latch_if_needed(latch);
       }
     }
@@ -2724,6 +2732,17 @@ where
   #[inline(always)]
   fn needs_tail_latch(&self, latch: StateLatch) -> bool {
     L::CAN_LATCH && !matches!(latch, StateLatch::Unlatched) && !self.has_front()
+  }
+
+  /// Extracts the [`StateLatch`] of the token just removed from the front of the stream only when
+  /// the stop gate is non-clear, returning `None` on the common clear path so the commit settle
+  /// skips any second gate check.
+  #[inline(always)]
+  fn take_front_latch_if_non_clear(&mut self) -> Option<StateLatch> {
+    if !L::CAN_LATCH || self.poison_boundary.is_clear() {
+      return None;
+    }
+    Some(self.take_front_latch_cold())
   }
 
   /// Extracts the [`StateLatch`] of the token just removed from the front of the stream,
@@ -2964,14 +2983,14 @@ where
       .take_front()
       .expect("the caller clamped a token it read at the front a moment ago")
       .into_components();
-    let latch = self.take_front_latch();
+    let latch = self.take_front_latch_if_non_clear();
     self.settle_committed_token(
       span,
       spare,
       tok.data(),
       tok.span_ref(),
       state,
-      CommitLatch::FromRetained(latch),
+      CommitLatch::FromFront(latch),
     );
     tok
   }
@@ -5197,10 +5216,10 @@ where
     Cmpl: SurfaceIncomplete<'inp, L, Ctx, Lang>,
   {
     if let Some(cached_token) = self.take_front() {
-      let latch = self.take_front_latch();
+      let latch = self.take_front_latch_if_non_clear();
       let (spanned_lexed, extras) = cached_token.into_components();
       let (span, lexed) = spanned_lexed.into_components();
-      self.commit_token(&lexed, &span, extras, CommitLatch::FromRetained(latch));
+      self.commit_token(&lexed, &span, extras, CommitLatch::FromFront(latch));
       return Ok(Some(Spanned::new(span, lexed)));
     }
 
@@ -5225,12 +5244,11 @@ where
     let mut resume = self.resume();
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => {
-        let lexer = resume.into_lexer();
-        let latched = L::CAN_LATCH && lexer.latched();
+        let latched = L::CAN_LATCH && resume.lexer().latched();
         self.commit_token(
           tok.data(),
           tok.span_ref(),
-          lexer.into_state(),
+          resume.into_lexer().into_state(),
           CommitLatch::FromScan(latched),
         );
         Ok(Some(tok))
@@ -5286,10 +5304,10 @@ where
     if let Some(cached_token) = self.take_front() {
       // A retained token is a REAL token (nothing at the front is ever an error): never terminal —
       // the identical fast path `next` takes.
-      let latch = self.take_front_latch();
+      let latch = self.take_front_latch_if_non_clear();
       let (spanned_lexed, extras) = cached_token.into_components();
       let (span, lexed) = spanned_lexed.into_components();
-      self.commit_token(&lexed, &span, extras, CommitLatch::FromRetained(latch));
+      self.commit_token(&lexed, &span, extras, CommitLatch::FromFront(latch));
       return Ok(Some(Spanned::new(span, lexed)));
     }
 
@@ -5325,12 +5343,11 @@ where
     let mut resume = self.resume();
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => {
-        let lexer = resume.into_lexer();
-        let latched = L::CAN_LATCH && lexer.latched();
+        let latched = L::CAN_LATCH && resume.lexer().latched();
         self.commit_token(
           tok.data(),
           tok.span_ref(),
-          lexer.into_state(),
+          resume.into_lexer().into_state(),
           CommitLatch::FromScan(latched),
         );
         Ok(Some(tok))
@@ -5626,7 +5643,8 @@ where
   /// All of it is written `if Cmpl::PARTIAL && …`; on a [`Complete`](crate::input::Complete)
   /// input `Cmpl::PARTIAL` is a `false` constant, so the whole block is eliminated at
   /// monomorphization and this compiles to the pre-typestate scanner byte for byte.
-  #[inline]
+  #[cfg_attr(not(tokora_unoptimized), inline(always))]
+  #[cfg_attr(tokora_unoptimized, inline)]
   fn scan_with<Fr>(
     &mut self,
     parts: ResumeParts<'_, L, L::Offset>,
@@ -5879,8 +5897,10 @@ enum LatchTarget {
 enum CommitLatch {
   /// Freshly lexed by a live lexer whose `latched()` returned the carried `bool`.
   FromScan(bool),
-  /// Taken from a retained token (`cache` or `pending`) or `ClosePayload::Scanned`.
-  FromRetained(StateLatch),
+  /// Taken from a retained front token (`None` when the stop gate was already `Clear`).
+  FromFront(Option<StateLatch>),
+  /// Carried explicitly as a [`StateLatch`] (from `scan` or `ClosePayload::Scanned`).
+  FromState(StateLatch),
 }
 
 /// One-byte verdict of [`InputRef::check_stop_gate_cold`], kept out of [`LexStep`] for the

@@ -409,6 +409,7 @@ trait Lexer<'inp> {
     type Span:   Span<Offset = Self::Offset> + …;
     type Offset: …;                               // usize for str / [u8]
     const SURFACES_TRIVIA: bool = <Self::Token>::SURFACES_TRIVIA;   // defaults to the vocabulary's
+    const CAN_LATCH: bool = true;                  // default: true; LogosLexer derives from State::MAY_FAIL
 
     fn new(src: &'inp Self::Source) -> Self;
     fn with_state(src: &'inp Self::Source, state: Self::State) -> Self;  // the *resume* constructor

@@ -435,11 +435,16 @@ fn logos_lexer_with_state_stays_latched_at_unread_closer_after_depth_trip() {
     NEST_LIMIT + 1,
     "the unread `)` callback must not run"
   );
+  let mut bumped_raw = NestTok::lexer_with_extras(NEST_WITNESS, tripped_state);
+  bumped_raw.bump(tripped_end);
+  let raw_span = bumped_raw.span();
   assert_eq!(
     (rebuilt.span().start(), rebuilt.span().end()),
-    (tripped_end, tripped_end),
-    "span remains well-formed at the resume offset"
+    (raw_span.start, raw_span.end),
+    "latched rebuilt lexer delegates span() to the bumped inner logos::Lexer without scanning"
   );
+  assert_eq!(rebuilt.span().end(), tripped_end);
+  assert!(rebuilt.span().start() <= rebuilt.span().end());
 
   // `IntoLexer::into_lexer` receives a pre-tripped state and must start latched too.
   let mut raw = NestTok::lexer_with_extras(NEST_WITNESS, tripped_state);
