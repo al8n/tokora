@@ -413,7 +413,7 @@ trait Lexer<'inp> {
     fn new(src: &'inp Self::Source) -> Self;
     fn with_state(src: &'inp Self::Source, state: Self::State) -> Self;  // the *resume* constructor
     fn latched(&self) -> bool { false }           // default: false; LogosLexer returns its limit latch
-    fn with_state_latched(src: &'inp Self::Source, state: Self::State, latched: bool) -> Self { Self::with_state(src, state) }
+    fn with_state_latched(src: &'inp Self::Source, state: Self::State, latched: bool) -> Self where Self: Sized { Self::with_state(src, state) }
     fn check(&self) -> Result<(), TokenError>;    // e.g. a resource-limit probe
     fn state(&self) -> &Self::State;
     fn state_mut(&mut self) -> &mut Self::State;

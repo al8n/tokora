@@ -62,17 +62,18 @@
 //! and position read reaches the front through them, never through `Ctx::Cache` directly
 //! — a path that talks to the cache sees a zero-capacity one as empty and re-lexes a token
 //! that is parked right there. The `self.pending` counts the census pins per file are the
-//! checklist: `mod.rs` 21 (the five primitives and the three cold parked halves they gate
-//! into, the `park` write and the head guard above it, `resume` and its cold parked arm,
-//! `cursor`, `offset`, the re-key, the restore, `has_front_parked`, `unwind_clear_stream`,
-//! `settle_fatal`'s store-empty guard, and the look-ahead's copy of the token and its re-park),
+//! checklist: `mod.rs` 22 (the five primitives and the three cold parked halves they gate
+//! into, the `park` write and the head guard above it, `resume`, its cold parked arm, and
+//! `record_derived_latch`'s parked arm, `cursor`, `offset`, the re-key, the restore,
+//! `has_front_parked`, `unwind_clear_stream`, `settle_fatal`'s store-empty guard, and the
+//! look-ahead's copy of the token and its re-park),
 //! `peek/mod.rs` 4 (one accounting read and the three window exits), everywhere else 0.
 //!
 //! **Every hot-path probe of the slot is gated on `Cache::RETAINS_FRONT`**, through
 //! `InputRef::can_park()`. Only a cache that can *refuse* a front push into an empty cache
 //! ever parks anything, so under a retaining cache the slot is statically `None` and the
 //! probe folds away at monomorphization. The gate counts are censused beside the slot
-//! counts — `mod.rs` 10, `peek/mod.rs` 4, `scan.rs` 1 — so a new reader of the slot has to
+//! counts — `mod.rs` 11, `peek/mod.rs` 4, `scan.rs` 1 — so a new reader of the slot has to
 //! decide its gating rather than inherit an ungated probe; the touches that are
 //! deliberately ungated are the cold ones (the parked halves reached through a gate, the
 //! `park` write, the two drops in the re-key and the restore, and the look-ahead's re-park,
@@ -2217,6 +2218,11 @@ fn trip_census_every_publisher_declares_its_window() {
     // caller-implemented call this predicate makes, and it answers with `Token::Error` — a
     // consumer type bounded `Clone + Debug` and nothing more, so it may carry a destructor.
     ("latch_if_limit_tripped", &[("lexer.check(", true)]),
+    // An already-latched lexer reaching the single lexing site (e.g. a pre-tripped state injected
+    // through `with_state_and_context`, `set_state`, or `state_mut`): `Lexer::latched` answers a
+    // plain `bool`, and the trip count lands on the very next statement with nothing consumer-
+    // controlled between them before the boundary memo is derived out of line.
+    ("lex_within_boundary", &[("lexer.latched(", false)]),
     // The THIRD publisher, and the one that publishes furthest from the lexer: the per-driver
     // gate's cold half. Its decision is a conjunction of three crate-owned cells — the probe bit
     // (read by its `#[inline(always)]` caller), the ceiling, and whether a boundary is latched —
@@ -2472,7 +2478,9 @@ fn front_census_one_front_surface() {
   // look-ahead: `look_ahead`'s gated copy of the parked token at entry, and
   // `install_look_ahead`'s re-park of that copy after the rollback, an `Option::replace` reached
   // only when a token was copied.
-  let pending: &[(&str, usize)] = &[("mod.rs", 21), ("peek/mod.rs", 4)];
+  // It gained one more in `record_derived_latch`'s cold parked arm so an unknown latch derived on
+  // a parked token is persisted in place.
+  let pending: &[(&str, usize)] = &[("mod.rs", 22), ("peek/mod.rs", 4)];
   for (name, want) in pending {
     let got = count(source(name), "self.pending");
     assert!(
@@ -2589,9 +2597,10 @@ fn front_census_every_probe_is_const_gated() {
   let gates: &[(&str, usize, &str)] = &[
     (
       "mod.rs",
-      10,
-      "`front`, `has_front`, `take_front`, `take_front_if`, `resume`, `cursor`, `offset`, \
-       `staged_entry`, `look_ahead`'s copy of the parked token, and `park`'s lying-cache assert",
+      11,
+      "`front`, `has_front`, `take_front`, `take_front_if`, `resume`, `record_derived_latch`, \
+       `cursor`, `offset`, `staged_entry`, `look_ahead`'s copy of the parked token, and `park`'s \
+       lying-cache assert",
     ),
     (
       "peek/mod.rs",

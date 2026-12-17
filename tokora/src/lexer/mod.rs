@@ -679,7 +679,10 @@ pub trait Lexer<'inp>: 'inp {
   /// The default ignores `latched` and delegates to [`with_state`](Self::with_state), preserving
   /// existing behavior for lexers that do not separate latch derivation from state inspection.
   #[inline(always)]
-  fn with_state_latched(src: &'inp Self::Source, state: Self::State, latched: bool) -> Self {
+  fn with_state_latched(src: &'inp Self::Source, state: Self::State, latched: bool) -> Self
+  where
+    Self: Sized,
+  {
     let _ = latched;
     Self::with_state(src, state)
   }

@@ -583,6 +583,81 @@ impl<E, C> InputContext<E, C> {
 ///   default is [`DefaultCache`].
 /// - `Lang`: the language marker the context's emitter and cache are keyed on; defaults to `()`.
 /// - `Cmpl`: the [`Completeness`] typestate, [`Complete`] (the default) or [`Partial`].
+/// Interior-mutable 1-byte cell holding a [`StateLatch`] while preserving `Send + Sync` and
+/// `no_std` portability (including targets without 8-bit atomics).
+///
+/// Mutable paths use `get_mut` / `into_inner` (plain non-atomic byte access); the shared
+/// [`InputRef::lexer`] accessor uses relaxed atomic loads/stores on targets with 8-bit atomics
+/// so an external [`StateLatch::Unknown`] state is checked once even through `&self`.
+#[cfg(target_has_atomic = "8")]
+pub(crate) struct LatchCell(core::sync::atomic::AtomicU8);
+
+#[cfg(not(target_has_atomic = "8"))]
+pub(crate) struct LatchCell(StateLatch);
+
+#[cfg(target_has_atomic = "8")]
+impl LatchCell {
+  #[inline(always)]
+  const fn new(latch: StateLatch) -> Self {
+    Self(core::sync::atomic::AtomicU8::new(latch as u8))
+  }
+
+  #[inline(always)]
+  fn get(&self) -> StateLatch {
+    StateLatch::from_u8(self.0.load(core::sync::atomic::Ordering::Relaxed))
+  }
+
+  #[inline(always)]
+  fn into_inner(self) -> StateLatch {
+    StateLatch::from_u8(self.0.into_inner())
+  }
+
+  #[inline(always)]
+  fn set(&mut self, latch: StateLatch) {
+    *self.0.get_mut() = latch as u8;
+  }
+
+  #[inline(always)]
+  fn set_shared(&self, latch: StateLatch) {
+    self
+      .0
+      .store(latch as u8, core::sync::atomic::Ordering::Relaxed);
+  }
+}
+
+#[cfg(not(target_has_atomic = "8"))]
+impl LatchCell {
+  #[inline(always)]
+  const fn new(latch: StateLatch) -> Self {
+    Self(latch)
+  }
+
+  #[inline(always)]
+  const fn get(&self) -> StateLatch {
+    self.0
+  }
+
+  #[inline(always)]
+  const fn into_inner(self) -> StateLatch {
+    self.0
+  }
+
+  #[inline(always)]
+  fn set(&mut self, latch: StateLatch) {
+    self.0 = latch;
+  }
+
+  #[inline(always)]
+  fn set_shared(&self, _latch: StateLatch) {}
+}
+
+impl Clone for LatchCell {
+  #[inline(always)]
+  fn clone(&self) -> Self {
+    Self::new(self.get())
+  }
+}
+
 /// A lexer [`State`](crate::state::State) paired with the latch of the lexer that produced it.
 ///
 /// Bundling the two into one value keeps every position replace (`core::mem::replace(self.state, ..)`),
@@ -590,7 +665,7 @@ impl<E, C> InputContext<E, C> {
 #[derive(Clone)]
 pub(crate) struct StateSlot<S> {
   pub(crate) state: S,
-  pub(crate) latch: StateLatch,
+  latch: LatchCell,
 }
 
 impl<S: core::fmt::Debug> core::fmt::Debug for StateSlot<S> {
@@ -604,7 +679,10 @@ impl<S> StateSlot<S> {
   /// Pairs `state` with an explicit `latch`.
   #[inline(always)]
   pub(crate) const fn new(state: S, latch: StateLatch) -> Self {
-    Self { state, latch }
+    Self {
+      state,
+      latch: LatchCell::new(latch),
+    }
   }
 
   /// Pairs `state` with the latch reported by a live lexer's [`Lexer::latched`](crate::Lexer::latched).
@@ -612,7 +690,7 @@ impl<S> StateSlot<S> {
   pub(crate) const fn from_latched(state: S, latched: bool) -> Self {
     Self {
       state,
-      latch: StateLatch::from_bool(latched),
+      latch: LatchCell::new(StateLatch::from_bool(latched)),
     }
   }
 
@@ -621,26 +699,32 @@ impl<S> StateSlot<S> {
   pub(crate) const fn unknown(state: S) -> Self {
     Self {
       state,
-      latch: StateLatch::Unknown,
+      latch: LatchCell::new(StateLatch::Unknown),
     }
   }
 
-  /// Returns `true` if the latch has not yet been derived from a live lexer.
+  /// Consumes the slot and returns its state and recorded latch without atomic traffic.
   #[inline(always)]
-  pub(crate) const fn is_unknown(&self) -> bool {
-    self.latch.is_unknown()
+  pub(crate) fn into_parts(self) -> (S, StateLatch) {
+    (self.state, self.latch.into_inner())
   }
 
   /// Records a derived latch for this state.
   #[inline(always)]
   pub(crate) fn set_latch(&mut self, latch: StateLatch) {
-    self.latch = latch;
+    self.latch.set(latch);
+  }
+
+  /// Records a derived latch through a shared reference (relaxed atomic store where supported).
+  #[inline(always)]
+  pub(crate) fn set_shared_latch(&self, latch: StateLatch) {
+    self.latch.set_shared(latch);
   }
 
   /// Resets the latch to [`StateLatch::Unknown`] after external state surgery.
   #[inline(always)]
   pub(crate) fn clear_latch(&mut self) {
-    self.latch = StateLatch::Unknown;
+    self.latch.set(StateLatch::Unknown);
   }
 }
 

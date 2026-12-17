@@ -564,6 +564,17 @@ impl StateLatch {
   pub(crate) const fn is_unknown(self) -> bool {
     matches!(self, Self::Unknown)
   }
+
+  /// Decodes a raw `u8` representation back into a [`StateLatch`].
+  #[cfg(target_has_atomic = "8")]
+  #[inline(always)]
+  pub(crate) const fn from_u8(v: u8) -> Self {
+    match v {
+      0 => Self::Unlatched,
+      1 => Self::Latched,
+      _ => Self::Unknown,
+    }
+  }
 }
 
 /// A cached token with its associated state.
@@ -640,7 +651,7 @@ impl<T, State, Span> CachedToken<T, State, Span> {
   /// Creates a new cached token with an [`StateLatch::Unknown`] latch (checked once on resume).
   #[inline(always)]
   #[allow(dead_code)]
-  pub(crate) const fn new(token: Spanned<T, Span>, state: State) -> Self {
+  pub(crate) fn new(token: Spanned<T, Span>, state: State) -> Self {
     let Spanned { span, data } = token;
     Self {
       span,
@@ -652,7 +663,7 @@ impl<T, State, Span> CachedToken<T, State, Span> {
 
   /// Creates a new cached token carrying the live lexer's [`Lexer::latched`] flag.
   #[inline(always)]
-  pub(crate) const fn with_latch(token: Spanned<T, Span>, state: State, latched: bool) -> Self {
+  pub(crate) fn with_latch(token: Spanned<T, Span>, state: State, latched: bool) -> Self {
     let Spanned { span, data } = token;
     Self {
       span,

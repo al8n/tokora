@@ -1568,6 +1568,14 @@ where
     if self.reached_boundary(lex_at) {
       return LexStep::Stop;
     }
+    if lexer.latched() {
+      // A lexer resumed from an already-latched state owes a terminal stop before any
+      // withheld-head memo or token-budget preflight runs: count the witness first, with nothing
+      // consumer-controlled in front of it, then install the boundary memo out of line.
+      self.count_scanner_trip();
+      self.install_latched_boundary(frontier);
+      return LexStep::Exhausted;
+    }
     // The withheld-head memo: below the boundary probe, above the budget preflight. See the
     // section above.
     if Cmpl::PARTIAL && self.withheld_here(lex_at) {
@@ -1627,6 +1635,23 @@ where
         LexStep::Item(lexed)
       }
     }
+  }
+
+  /// The cold memo half of an already-latched lexer stop: derives and installs the poison boundary
+  /// after [`lex_within_boundary`](Self::lex_within_boundary) has already counted the scanner trip.
+  ///
+  /// Returns `()` rather than [`LexStep`] for the codegen reason [`MetCeiling`] records: the
+  /// widening to [`LexStep::Exhausted`] stays on the cold arm of `lex_within_boundary` so the hot
+  /// path never reserves a hidden out-pointer for `LexStep`.
+  #[cold]
+  #[inline(never)]
+  fn install_latched_boundary<Fr>(&mut self, frontier: &Fr)
+  where
+    Fr: Frontier<'inp, L>,
+  {
+    let stop = self.stage_scanner_trip(frontier.boundary(self.offset()));
+    let displaced = self.install_scanner_boundary(stop);
+    drop(displaced);
   }
 
   /// The cold half of [`lex_within_boundary`](Self::lex_within_boundary): the ceiling is met, and
@@ -2239,27 +2264,36 @@ where
   where
     L::State: Clone,
   {
-    self.resume().into_lexer()
+    let (res, unknown) = self.resume();
+    if matches!(unknown, Some(UnknownSource::State)) {
+      self
+        .state
+        .set_shared_latch(StateLatch::from_bool(res.lexer().latched()));
+    }
+    res.into_lexer()
   }
 
   /// The lookahead-frontier resume: [`lexer`](Self::lexer) plus the offset it was bumped to, as
-  /// one value.
+  /// one value, paired with which carrier (if any) resumed from an [`StateLatch::Unknown`] latch.
   ///
   /// Each arm reads **both** halves of the pair from a single carrier, which is what makes the
   /// pairing impossible to get wrong; the three-way match is the same one — in the same order —
   /// that [`offset`](Self::offset) walks, so the two always agree by construction.
   /// RESUME_CENSUS — one of exactly two `Resume` constructors.
   #[inline(always)]
-  fn resume(&self) -> Resume<L, L::Offset>
+  fn resume(&self) -> (Resume<L, L::Offset>, Option<UnknownSource>)
   where
     L::State: Clone,
   {
     match self.cache().back() {
       // The newest retained token: its post-token state and latch, at its end. One value, both facts.
-      Some(back) => self.resume_from(
-        StateSlot::new(back.state.clone(), back.latch),
-        back.span.end_ref(),
-      ),
+      Some(back) => {
+        let (res, was_unknown) = self.resume_from(
+          StateSlot::new(back.state.clone(), back.latch),
+          back.span.end_ref(),
+        );
+        (res, was_unknown.then_some(UnknownSource::CacheBack))
+      }
       None => {
         if Self::can_park() && self.pending.is_some() {
           // Nothing cached, but a token is parked at the front: it is then the newest retained
@@ -2267,59 +2301,90 @@ where
           return self.resume_parked();
         }
         // Nothing retained: the committed pair, which is what `offset()` reports here too.
-        self.resume_from(self.state.clone(), self.span.end_ref())
+        let (res, was_unknown) = self.resume_from(self.state.clone(), self.span.end_ref());
+        (res, was_unknown.then_some(UnknownSource::State))
       }
     }
   }
 
   /// Mutable-handle resume used by lexing drivers: delegates to [`resume`](Self::resume) and,
-  /// when it resumed from the committed `self.state` with an [`StateLatch::Unknown`] latch,
-  /// records the lexer's derived latch back onto `self.state` so later resumes skip checked
-  /// [`Lexer::with_state`] even when the scan produces no token.
+  /// whenever the resumed carrier held [`StateLatch::Unknown`] (the committed state, a prefilled
+  /// cache back, or a parked token), persists the derived latch onto that carrier out of line so
+  /// later resumes skip checked [`Lexer::with_state`] even when the scan produces no token.
   #[inline(always)]
   fn resume_for_scan(&mut self) -> Resume<L, L::Offset>
   where
     L::State: Clone,
   {
-    let res = self.resume();
-    if self.state.is_unknown() && !self.has_front() {
-      self
-        .state
-        .set_latch(StateLatch::from_bool(res.lexer().latched()));
+    let (res, unknown) = self.resume();
+    if let Some(source) = unknown {
+      self.record_derived_latch(source, res.lexer().latched());
     }
     res
+  }
+
+  /// Cold latch-persistence half of [`resume_for_scan`](Self::resume_for_scan): writes a derived
+  /// latch back to the exact carrier that resumed from [`StateLatch::Unknown`].
+  #[cold]
+  #[inline(never)]
+  fn record_derived_latch(&mut self, source: UnknownSource, latched: bool) {
+    let derived = StateLatch::from_bool(latched);
+    match source {
+      UnknownSource::State => self.state.set_latch(derived),
+      UnknownSource::CacheBack => {
+        if let Some(mut back) = self.cache_mut().pop_back() {
+          back.latch = derived;
+          let _ = self.cache_mut().push_back(back);
+        }
+      }
+      UnknownSource::Parked => {
+        if Self::can_park()
+          && let Some(parked) = self.pending.as_mut()
+        {
+          parked.latch = derived;
+        }
+      }
+    }
   }
 
   /// Cold parked arm of [`resume`](Self::resume) — see [`front_parked`](Self::front_parked).
   /// RESUME_CENSUS — reads BOTH halves of the pair from the parked token, one value.
   #[cold]
   #[inline(never)]
-  fn resume_parked(&self) -> Resume<L, L::Offset>
+  fn resume_parked(&self) -> (Resume<L, L::Offset>, Option<UnknownSource>)
   where
     L::State: Clone,
   {
     let parked = self.pending.as_ref().expect("checked by the caller");
-    self.resume_from(
+    let (res, was_unknown) = self.resume_from(
       StateSlot::new(parked.state.clone(), parked.latch),
       parked.span.end_ref(),
-    )
+    );
+    (res, was_unknown.then_some(UnknownSource::Parked))
   }
 
   /// The scan's resume: an [`AtFrontier`] is already the bundled (span, state, latch) carrier a
-  /// scan threads, so this reads both halves from it and caches any derived latch back onto it.
+  /// scan threads, so this reads both halves from it and caches any derived latch back onto it,
+  /// returning the derived latch when the frontier started [`StateLatch::Unknown`] so the caller
+  /// can propagate it to an entry snapshot if nothing was drained yet.
   /// RESUME_CENSUS — the second of two.
   #[inline(always)]
-  fn resume_at_frontier(&self, frontier: &mut AtFrontier<L::Span, L::State>) -> Resume<L, L::Offset>
+  fn resume_at_frontier(
+    &self,
+    frontier: &mut AtFrontier<L::Span, L::State>,
+  ) -> (Resume<L, L::Offset>, Option<StateLatch>)
   where
     L::State: Clone,
   {
-    let res = self.resume_from(frontier.state.clone(), frontier.span.end_ref());
-    if frontier.state.is_unknown() {
-      frontier
-        .state
-        .set_latch(StateLatch::from_bool(res.lexer().latched()));
-    }
-    res
+    let (res, was_unknown) = self.resume_from(frontier.state.clone(), frontier.span.end_ref());
+    let derived = if was_unknown {
+      let latch = StateLatch::from_bool(res.lexer().latched());
+      frontier.state.set_latch(latch);
+      Some(latch)
+    } else {
+      None
+    };
+    (res, derived)
   }
 
   /// Shared body: build a fresh lexer under `slot` (checked [`Lexer::with_state`] when the latch
@@ -2328,16 +2393,22 @@ where
   /// (RESUME_CENSUS), which is what keeps the (state, offset) pair from being assembled anywhere
   /// else.
   #[inline(always)]
-  fn resume_from(&self, slot: StateSlot<L::State>, at: &L::Offset) -> Resume<L, L::Offset> {
-    let mut lexer = match slot.latch {
-      StateLatch::Unknown => L::with_state(self.input, slot.state),
-      known => L::with_state_latched(self.input, slot.state, matches!(known, StateLatch::Latched)),
+  fn resume_from(&self, slot: StateSlot<L::State>, at: &L::Offset) -> (Resume<L, L::Offset>, bool) {
+    let (mut lexer, was_unknown) = match slot.into_parts() {
+      (state, StateLatch::Unknown) => (L::with_state(self.input, state), true),
+      (state, known) => (
+        L::with_state_latched(self.input, state, matches!(known, StateLatch::Latched)),
+        false,
+      ),
     };
     lexer.bump(at);
-    Resume {
-      lexer,
-      at: at.clone(),
-    }
+    (
+      Resume {
+        lexer,
+        at: at.clone(),
+      },
+      was_unknown,
+    )
   }
 
   /// The span a write would store, clamped to the source — **computed, not stored**.
@@ -5356,6 +5427,15 @@ where
   /// Built only under `Cmpl::PARTIAL`, so a [`Complete`](crate::input::Complete) input never
   /// constructs it and the arm compiles away.
   Withheld(L::Offset),
+}
+
+/// Which carrier supplied an [`StateLatch::Unknown`] latch to [`InputRef::resume`], so the caller
+/// can persist the derived latch onto that exact carrier without probing the others.
+#[derive(Clone, Copy)]
+enum UnknownSource {
+  State,
+  CacheBack,
+  Parked,
 }
 
 /// What [`InputRef::settle_met_ceiling`] decided, in **one byte**.
