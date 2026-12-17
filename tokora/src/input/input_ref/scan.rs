@@ -258,12 +258,6 @@ where
     snapshot: Self::Snapshot,
   );
 
-  /// Records a derived latch onto the mode's entry snapshot when the scan started from an
-  /// [`StateLatch::Unknown`] committed state without draining any retained token, so a rewinding
-  /// exit does not restore `Unknown` back over the derived latch.
-  #[inline(always)]
-  fn record_entry_latch(_snapshot: &mut Self::Snapshot, _latch: StateLatch) {}
-
   /// RELEASE_CENSUS — settle the pre-call snapshot on an exit that **keeps** the scan's
   /// progress (a stop, a trip, a boundary drain, either fatal propagation): the snapshot will
   /// never be restored, so a rewinding mode [`release`](Emitter::release)s the emitter mark it
@@ -606,20 +600,6 @@ where
     (self.disarm(), self.entry.take())
   }
 
-  /// Propagates a derived entry latch back to the live state, the mode snapshot, and any Partial
-  /// entry capture so a rewinding exit does not restore [`StateLatch::Unknown`].
-  #[cold]
-  #[inline(never)]
-  fn record_entry_latch(&mut self, derived: StateLatch) {
-    self.ir.state.set_latch(derived);
-    if let Some(snapshot) = self.snapshot.as_mut() {
-      M::record_entry_latch(snapshot, derived);
-    }
-    if let Some(entry) = self.entry.as_mut() {
-      entry.state.set_latch(derived);
-    }
-  }
-
   /// Runs the skip-and-report through the owned frontier.
   #[inline(always)]
   fn skip_one<Exp>(
@@ -832,11 +812,6 @@ where
   }
 
   #[inline(always)]
-  fn record_entry_latch(snapshot: &mut Self::Snapshot, latch: StateLatch) {
-    snapshot.state.set_latch(latch);
-  }
-
-  #[inline(always)]
   fn on_commit(ir: &mut InputRef<'inp, '_, L, Ctx, Lang, Cmpl>, snapshot: Self::Snapshot) {
     // The scan kept its progress, so the entry snapshot will never be restored: release the
     // emitter mark it captured — the keep-dual of `on_eof`'s rewind. Advisory (a no-op for
@@ -909,11 +884,6 @@ where
   ) {
     // A failed balanced sync leaves no trace, exactly as `sync_through`'s no-match exit.
     <SyncThrough as ScanMode<'inp, L, Ctx, Lang, Cmpl>>::on_eof(ir, lexer, latched, snapshot)
-  }
-
-  #[inline(always)]
-  fn record_entry_latch(snapshot: &mut Self::Snapshot, latch: StateLatch) {
-    <SyncThrough as ScanMode<'inp, L, Ctx, Lang, Cmpl>>::record_entry_latch(snapshot, latch)
   }
 
   #[inline(always)]
@@ -1106,7 +1076,6 @@ where
     // which is exactly where the drained cache left the lex position. A call answered entirely out
     // of the cache never builds one.
     let mut lexing: Option<Resume<L, L::Offset>> = None;
-    let mut drained = false;
 
     // The scope takes ownership of the input, the snapshot, the frontier and the token under
     // decision, so that an unwind through any caller-code window is an exit with a settle. It is
@@ -1171,13 +1140,11 @@ where
       // already counted by the peek that cached it; one taken out of the parked slot never was,
       // so putting it back is a genuinely new entry for a cache that now has room.
       let fetched = if Self::can_park() && scope.ir.has_front_parked() {
-        drained = true;
         Fetched {
           tok: scope.ir.take_front_parked().expect("probed just above"),
           origin: Origin::Parked,
         }
       } else if let Some(tok) = scope.ir.take_front() {
-        drained = true;
         // Reached with the parked slot provably empty, so this is the cache pop.
         Fetched {
           tok,
@@ -1194,11 +1161,18 @@ where
             .ir
             .refusal_already_on_record(scope.frontier.as_ref().expect("live"));
           let at = scope.live_frontier().span.end_ref().clone();
-          // A sticky limit trip latches a poison boundary: once the lex position has reached the
-          // durable frontier there is no token left to scan. Commit what the loop already
-          // skipped — real progress — and yield the exhausted outcome without rebuilding a lexer.
-          // The refusal above takes the same exit for the same reason.
-          if refused || scope.ir.reached_boundary(&at) {
+          // A sticky limit trip latches a poison boundary, and an already-latched frontier state
+          // short-circuits inside `resume_at_frontier`: once the lex position cannot advance,
+          // commit what the loop already skipped — real progress — and yield the exhausted
+          // outcome without running a scan loop.
+          let resume = if refused || scope.ir.reached_boundary(&at) {
+            None
+          } else {
+            scope
+              .ir
+              .resume_at_frontier(scope.frontier.as_mut().expect("live"))
+          };
+          let Some(resume) = resume else {
             // Take-then-record, adjacent: see `take_frontier`.
             let frontier = scope.take_frontier();
             scope.ir.commit_at(frontier);
@@ -1207,15 +1181,7 @@ where
             scope.settled();
             scope.keep_entry();
             return Ok(Scanned::Exhausted);
-          }
-          let (resume, derived) = scope
-            .ir
-            .resume_at_frontier(scope.frontier.as_mut().expect("live"));
-          if let Some(derived) = derived
-            && !drained
-          {
-            scope.record_entry_latch(derived);
-          }
+          };
           lexing = Some(resume);
         }
         let resume = lexing.as_mut().expect("the lexer is built just above");

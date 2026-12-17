@@ -1155,7 +1155,11 @@ fn input_ref_uses_with_state_once_for_external_state_and_carries_latch_through_a
       "latch copied out of cache prevents scanning trailing `a`"
     );
     assert_eq!(st_cache.checked_resumes(), 1);
-    assert_eq!(st_cache.fast_resumes(), 2);
+    assert_eq!(
+      st_cache.fast_resumes(),
+      1,
+      "known-latched next() short-circuits without rebuilding a lexer"
+    );
   }
 
   // (d) Parked token (`()` zero-capacity cache): declining `!` parks it with `Latched`.
@@ -1181,7 +1185,11 @@ fn input_ref_uses_with_state_once_for_external_state_and_carries_latch_through_a
     );
     assert_eq!(inp.next().unwrap(), None);
     assert_eq!(st_park.checked_resumes(), 1);
-    assert_eq!(st_park.fast_resumes(), 2);
+    assert_eq!(
+      st_park.fast_resumes(),
+      1,
+      "known-latched next() short-circuits without rebuilding a lexer"
+    );
   }
 
   // (e) Frontier (`skip_while` and `sync_to`): stops at the latch without scanning trailing `a`
@@ -1264,7 +1272,11 @@ fn input_ref_uses_with_state_once_for_external_state_and_carries_latch_through_a
       0,
       "restoring known-latched checkpoint uses with_state_latched"
     );
-    assert_eq!(st_ckp.fast_resumes(), 2);
+    assert_eq!(
+      st_ckp.fast_resumes(),
+      1,
+      "shared lexer() calls with_state_latched once; known-latched next() short-circuits"
+    );
 
     inp.restore(ckp_unlatched);
     assert!(!inp.lexer().latched());
@@ -1820,35 +1832,57 @@ fn sync_to_eof_latched_panic_commits_skipped_frontier() {
     }
   }
 
+  #[derive(Debug, Clone, Copy)]
+  struct PanicAt(usize);
+
+  impl crate::state::State for PanicAt {
+    type Error = Infallible;
+
+    fn check(&self) -> Result<(), Infallible> {
+      Ok(())
+    }
+  }
+
   struct EofPanicLatchLexer<'a> {
     src: &'a str,
     start: usize,
     end: usize,
     at_eof: bool,
+    panic_on_eof_call: PanicAt,
+    eof_latched_calls: core::cell::Cell<usize>,
   }
 
   impl<'a> Lexer<'a> for EofPanicLatchLexer<'a> {
-    type State = ();
+    type State = PanicAt;
     type Source = str;
     type Token = PTok;
     type Span = SimpleSpan;
     type Offset = usize;
 
     fn new(src: &'a str) -> Self {
+      Self::with_state(src, PanicAt(0))
+    }
+
+    fn with_state(src: &'a str, panic_on_eof_call: PanicAt) -> Self {
       Self {
         src,
         start: 0,
         end: 0,
         at_eof: false,
+        panic_on_eof_call,
+        eof_latched_calls: core::cell::Cell::new(0),
       }
     }
 
-    fn with_state(src: &'a str, _state: ()) -> Self {
-      Self::new(src)
-    }
-
     fn latched(&self) -> bool {
-      assert!(!self.at_eof, "injected panic in EOF latched()");
+      if self.at_eof {
+        let n = self.eof_latched_calls.get() + 1;
+        self.eof_latched_calls.set(n);
+        assert!(
+          n != self.panic_on_eof_call.0,
+          "injected panic in EOF latched() call #{n}"
+        );
+      }
       false
     }
 
@@ -1856,15 +1890,17 @@ fn sync_to_eof_latched_panic_commits_skipped_frontier() {
       Ok(())
     }
 
-    fn state(&self) -> &() {
-      &()
+    fn state(&self) -> &PanicAt {
+      &self.panic_on_eof_call
     }
 
-    fn state_mut(&mut self) -> &mut () {
-      unreachable!()
+    fn state_mut(&mut self) -> &mut PanicAt {
+      &mut self.panic_on_eof_call
     }
 
-    fn into_state(self) {}
+    fn into_state(self) -> PanicAt {
+      self.panic_on_eof_call
+    }
 
     fn source(&self) -> &'a str {
       self.src
@@ -1901,41 +1937,49 @@ fn sync_to_eof_latched_panic_commits_skipped_frontier() {
 
   type PanicCtx<'a> = (Verbose<PErr>, DefaultCache<'a, EofPanicLatchLexer<'a>>);
 
-  // 1. Committing mode (`sync_to`): an unwind out of EOF `latched()` runs while `ScanScope` is
-  // still armed, committing the skipped frontier so retrying duplicates zero diagnostics.
-  let mut input = Input::<EofPanicLatchLexer<'_>, PanicCtx<'_>>::with_state_and_context(
-    "aa",
-    (),
-    InputContext::new(
-      Verbose::new(),
-      DefaultCache::<'_, EofPanicLatchLexer<'_>>::default(),
-    ),
-  );
-  {
-    let mut inp = input.as_ref();
-    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-      let _ = inp.sync_to(|_| false, || None);
-    }));
-    assert!(caught.is_err(), "EOF latched() panic must unwind");
-    assert_eq!(
-      inp.span().end(),
-      2,
-      "armed ScanScope must commit the skipped frontier when EOF latched() panics"
+  // 1. Committing mode (`sync_to`): an unwind out of EOF `latched()` (both inside
+  // `lex_within_boundary` on call #1 and right before `scope.disarm()` on call #2) runs while
+  // `ScanScope` is still armed, committing the skipped frontier so retrying duplicates zero
+  // diagnostics.
+  for panic_call in [1usize, 2usize] {
+    let mut input = Input::<EofPanicLatchLexer<'_>, PanicCtx<'_>>::with_state_and_context(
+      "aa",
+      PanicAt(panic_call),
+      InputContext::new(
+        Verbose::new(),
+        DefaultCache::<'_, EofPanicLatchLexer<'_>>::default(),
+      ),
     );
-    // Retrying at EOF must not re-skip or duplicate the two diagnostics.
-    assert_eq!(inp.next().unwrap(), None);
+    {
+      let mut inp = input.as_ref();
+      let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = inp.sync_to(|_| false, || None);
+      }));
+      assert!(
+        caught.is_err(),
+        "EOF latched() panic #{panic_call} must unwind"
+      );
+      assert_eq!(
+        inp.span().end(),
+        2,
+        "armed ScanScope must commit the skipped frontier when EOF latched() panics"
+      );
+      // Disarm for retry: at EOF must not re-skip or duplicate the two diagnostics.
+      *inp.state_mut() = PanicAt(0);
+      assert_eq!(inp.next().unwrap(), None);
+    }
+    let diag_count: usize = input.emitter().errors().values().map(|v| v.len()).sum();
+    assert_eq!(
+      diag_count, 2,
+      "exactly the two skipped tokens were diagnosed, with no duplicates after retry"
+    );
   }
-  let diag_count: usize = input.emitter().errors().values().map(|v| v.len()).sum();
-  assert_eq!(
-    diag_count, 2,
-    "exactly the two skipped tokens were diagnosed, with no duplicates after retry"
-  );
 
-  // 2. Rewinding mode (`sync_through`): never invokes EOF `latched()`, so it rewinds cleanly
-  // without panicking.
+  // 2. Rewinding mode (`sync_through`): never invokes `ScanMode::on_eof`'s `latched()` (call #2),
+  // so call #2 never fires and rewinds cleanly without panicking.
   let mut rewind_input = Input::<EofPanicLatchLexer<'_>, PanicCtx<'_>>::with_state_and_context(
     "aa",
-    (),
+    PanicAt(2),
     InputContext::new(
       Verbose::new(),
       DefaultCache::<'_, EofPanicLatchLexer<'_>>::default(),
@@ -1947,6 +1991,858 @@ fn sync_to_eof_latched_panic_commits_skipped_frontier() {
     assert_eq!(inp.span().end(), 0);
   }
   assert!(rewind_input.emitter().errors().is_empty());
+}
+
+#[test]
+fn trailing_logos_skip_trip_latches_and_stops_terminally() {
+  use hybrid_arraydeque::typenum::U2;
+
+  use crate::{
+    cache::DefaultCache,
+    emitter::Verbose,
+    error::{Incomplete, MaybeIncomplete, MaybeTerminal, UnexpectedEot, UnexpectedToken},
+    input::{Input, InputContext, Partial, TokenBudget},
+  };
+
+  #[derive(Debug, Clone, PartialEq, logos::Logos)]
+  #[logos(crate = logos, extras = RecursionLimiter)]
+  enum SkipTripTok {
+    #[token("a")]
+    A,
+    #[regex(r"!", |lex| { lex.extras.increase(); logos::Skip })]
+    SkipBang,
+  }
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+  struct SkipTripKind;
+
+  impl core::fmt::Display for SkipTripKind {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+      f.write_str("a")
+    }
+  }
+
+  impl core::fmt::Display for SkipTripTok {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+      f.write_str("a")
+    }
+  }
+
+  impl TokenTrait<'_> for SkipTripTok {
+    type Kind = SkipTripKind;
+    type Error = NestErr;
+    const SCAN_LOOKAHEAD: crate::ScanLookahead = crate::ScanLookahead::WithinSpan;
+
+    fn kind(&self) -> SkipTripKind {
+      SkipTripKind
+    }
+
+    fn is_trivia(&self) -> bool {
+      false
+    }
+  }
+
+  #[derive(Debug, Clone, PartialEq)]
+  enum SkipTermErr {
+    Lex(NestErr),
+    Unexpected,
+    Eot { terminal: bool },
+    Incomplete,
+  }
+
+  impl From<NestErr> for SkipTermErr {
+    fn from(e: NestErr) -> Self {
+      Self::Lex(e)
+    }
+  }
+
+  impl<'a, T, K: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, K, S, Lang>> for SkipTermErr {
+    fn from(_: UnexpectedToken<'a, T, K, S, Lang>) -> Self {
+      Self::Unexpected
+    }
+  }
+
+  impl<O, Lang: ?Sized> From<UnexpectedEot<O, Lang>> for SkipTermErr {
+    fn from(e: UnexpectedEot<O, Lang>) -> Self {
+      Self::Eot {
+        terminal: e.is_terminal(),
+      }
+    }
+  }
+
+  impl<O> From<Incomplete<O>> for SkipTermErr {
+    fn from(_: Incomplete<O>) -> Self {
+      Self::Incomplete
+    }
+  }
+
+  impl MaybeIncomplete for SkipTermErr {
+    fn is_incomplete(&self) -> bool {
+      matches!(self, Self::Incomplete)
+    }
+  }
+
+  impl MaybeTerminal for SkipTermErr {
+    fn is_terminal(&self) -> bool {
+      matches!(self, Self::Eot { terminal: true })
+    }
+  }
+
+  type SkipLexer<'a> = super::LogosLexer<'a, SkipTripTok>;
+  type SkipCtx<'a> = (Verbose<SkipTermErr>, DefaultCache<'a, SkipLexer<'a>>);
+
+  // 1. Direct `LogosLexer`: trailing `Skip` callbacks tripping `extras` before EOF must latch
+  // `poisoned` so `latched()` agrees with checked `with_state`.
+  let mut direct = SkipLexer::with_state("a!!!", RecursionLimiter::with_limitation(2));
+  assert_eq!(direct.lex(), Some(Ok(SkipTripTok::A)));
+  assert!(!direct.latched());
+  assert_eq!(direct.lex(), None);
+  assert!(
+    direct.latched(),
+    "trailing Skip trip reaching EOF must latch LogosLexer"
+  );
+  let rebuilt = SkipLexer::with_state("a!!!", direct.into_state());
+  assert!(rebuilt.latched());
+
+  // 2. `skip_while` / `sync_to` in Complete mode: trailing `Skip` trip stops terminally instead
+  // of committing `(eof_span, failing_state, latched=false)`, so subsequent `next_or_stop`
+  // reports a terminal stop and agrees with a no-op `state_mut()` + `next_or_stop`.
+  for use_sync_to in [false, true] {
+    let mut input = Input::<SkipLexer<'_>, SkipCtx<'_>>::with_state_and_context(
+      "a!!!",
+      RecursionLimiter::with_limitation(2),
+      InputContext::new(Verbose::new(), DefaultCache::<'_, SkipLexer<'_>>::default()),
+    );
+    {
+      let mut inp = input.as_ref();
+      let base = inp.scanner_trip_snapshot();
+      if use_sync_to {
+        assert!(inp.sync_to(|_| false, || None).unwrap().is_none());
+      } else {
+        inp.skip_while(|_| true).unwrap();
+      }
+      assert!(
+        inp.scanner_tripped_during_attempt(base),
+        "trailing Skip trip must increment scanner_trips"
+      );
+      assert!(inp.at_scanner_stop());
+      assert!(inp.next_or_stop().unwrap_err().is_terminal());
+      // No-op `state_mut` re-checks from the committed pre-trip state; scanning again hits the
+      // same trailing Skip trip and agrees on terminality.
+      let _ = inp.state_mut();
+      assert!(inp.next_or_stop().unwrap_err().is_terminal());
+    }
+  }
+
+  // 3. Non-final `Partial` mode: trailing `Skip` trip beats `Incomplete`.
+  let mut partial = Input::<SkipLexer<'_>, SkipCtx<'_>, (), Partial>::with_state_and_context(
+    "!!!",
+    RecursionLimiter::with_limitation(2),
+    InputContext::new(Verbose::new(), DefaultCache::<'_, SkipLexer<'_>>::default()),
+  );
+  {
+    let mut inp = partial.as_ref();
+    assert!(!inp.is_final());
+    let err = inp.next_or_stop().unwrap_err();
+    assert!(err.is_terminal());
+    assert!(!err.is_incomplete());
+    assert!(inp.at_scanner_stop());
+    let (peeked, terminal, _) = inp.peek_with_emitter_terminal::<U2>().unwrap();
+    assert!(peeked.is_empty());
+    assert!(terminal);
+  }
+
+  // 4. Met-ceiling `TokenBudget` probing trailing `Skip` that trips `extras`: stops terminally
+  // via `lexer.latched()` without spuriously latching `token_budget.refused_an_item()`.
+  let mut budgeted = Input::<SkipLexer<'_>, SkipCtx<'_>>::with_state_and_context(
+    "a!!!",
+    RecursionLimiter::with_limitation(2),
+    InputContext::new(Verbose::new(), DefaultCache::<'_, SkipLexer<'_>>::default())
+      .with_token_budget(TokenBudget::with_limitation(1)),
+  );
+  {
+    let mut inp = budgeted.as_ref();
+    assert_eq!(
+      inp.next_or_stop().unwrap().unwrap().into_data(),
+      SkipTripTok::A
+    );
+    let err = inp.next_or_stop().unwrap_err();
+    assert!(err.is_terminal());
+    assert!(inp.at_scanner_stop());
+    assert!(
+      !inp.token_budget().refused_an_item(),
+      "trailing Skip trip is a lexer-state trip, not a token-budget item refusal"
+    );
+  }
+}
+
+#[test]
+fn checkpoint_rollback_preserves_derived_regime_latch_and_isolates_regimes() {
+  use core::{cell::Cell, convert::Infallible};
+  use std::rc::Rc;
+
+  use crate::{
+    ReadFrontier, ScanLookahead, SimpleSpan, Source,
+    cache::DefaultCache,
+    emitter::Verbose,
+    error::{MaybeTerminal, UnexpectedEot, UnexpectedToken},
+    input::{Input, InputContext},
+    state::State,
+  };
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+  enum CkpKind {
+    Normal,
+    Latching,
+  }
+
+  impl core::fmt::Display for CkpKind {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+      f.write_str(match self {
+        CkpKind::Normal => "a",
+        CkpKind::Latching => "!",
+      })
+    }
+  }
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+  struct CkpTok(CkpKind);
+
+  impl core::fmt::Display for CkpTok {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+      write!(f, "{}", self.0)
+    }
+  }
+
+  #[derive(Debug, Clone, PartialEq)]
+  enum CkpErr {
+    Unexpected,
+    Eot { terminal: bool },
+  }
+
+  impl From<Infallible> for CkpErr {
+    fn from(x: Infallible) -> Self {
+      match x {}
+    }
+  }
+
+  impl<'a, T, K: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, K, S, Lang>> for CkpErr {
+    fn from(_: UnexpectedToken<'a, T, K, S, Lang>) -> Self {
+      Self::Unexpected
+    }
+  }
+
+  impl<O, Lang: ?Sized> From<UnexpectedEot<O, Lang>> for CkpErr {
+    fn from(e: UnexpectedEot<O, Lang>) -> Self {
+      Self::Eot {
+        terminal: e.is_terminal(),
+      }
+    }
+  }
+
+  impl MaybeTerminal for CkpErr {
+    fn is_terminal(&self) -> bool {
+      matches!(self, Self::Eot { terminal: true })
+    }
+  }
+
+  impl TokenTrait<'_> for CkpTok {
+    type Kind = CkpKind;
+    type Error = Infallible;
+    const SCAN_LOOKAHEAD: ScanLookahead = ScanLookahead::WithinSpan;
+
+    fn kind(&self) -> CkpKind {
+      self.0
+    }
+
+    fn is_trivia(&self) -> bool {
+      false
+    }
+  }
+
+  #[derive(Debug, Clone)]
+  struct TrackedState {
+    tripped: bool,
+    checked: Rc<Cell<usize>>,
+    fast: Rc<Cell<usize>>,
+  }
+
+  impl TrackedState {
+    fn new(tripped: bool) -> Self {
+      Self {
+        tripped,
+        checked: Rc::new(Cell::new(0)),
+        fast: Rc::new(Cell::new(0)),
+      }
+    }
+  }
+
+  impl State for TrackedState {
+    type Error = ();
+
+    fn check(&self) -> Result<(), ()> {
+      if self.tripped { Err(()) } else { Ok(()) }
+    }
+  }
+
+  struct TrackedLexer<'a> {
+    src: &'a str,
+    start: usize,
+    end: usize,
+    state: TrackedState,
+    latched: bool,
+  }
+
+  impl<'a> Lexer<'a> for TrackedLexer<'a> {
+    type State = TrackedState;
+    type Source = str;
+    type Token = CkpTok;
+    type Span = SimpleSpan;
+    type Offset = usize;
+
+    fn new(src: &'a str) -> Self {
+      Self::with_state(src, TrackedState::new(false))
+    }
+
+    fn with_state(src: &'a str, state: TrackedState) -> Self {
+      state.checked.set(state.checked.get() + 1);
+      let latched = state.check().is_err();
+      Self {
+        src,
+        start: 0,
+        end: 0,
+        state,
+        latched,
+      }
+    }
+
+    fn latched(&self) -> bool {
+      self.latched
+    }
+
+    fn with_state_latched(src: &'a str, state: TrackedState, latched: bool) -> Self {
+      state.fast.set(state.fast.get() + 1);
+      Self {
+        src,
+        start: 0,
+        end: 0,
+        state,
+        latched,
+      }
+    }
+
+    fn check(&self) -> Result<(), Infallible> {
+      Ok(())
+    }
+
+    fn state(&self) -> &TrackedState {
+      &self.state
+    }
+
+    fn state_mut(&mut self) -> &mut TrackedState {
+      &mut self.state
+    }
+
+    fn into_state(self) -> TrackedState {
+      self.state
+    }
+
+    fn source(&self) -> &'a str {
+      self.src
+    }
+
+    fn span(&self) -> SimpleSpan {
+      SimpleSpan::new(self.start, self.end)
+    }
+
+    fn slice(&self) -> <Self::Source as Source<usize>>::Slice<'a> {
+      &self.src[self.start..self.end]
+    }
+
+    fn lex(&mut self) -> Option<Result<CkpTok, Infallible>> {
+      if self.latched || self.end >= self.src.len() {
+        self.start = self.end;
+        return None;
+      }
+      self.start = self.end;
+      self.end += 1;
+      match self.src.as_bytes()[self.start] {
+        b'!' => {
+          self.latched = true;
+          Some(Ok(CkpTok(CkpKind::Latching)))
+        }
+        _ => Some(Ok(CkpTok(CkpKind::Normal))),
+      }
+    }
+
+    fn read_frontier(&self) -> ReadFrontier<usize> {
+      ReadFrontier::SpanEnd
+    }
+
+    fn bump(&mut self, n: &usize) {
+      self.end += *n;
+      self.start = self.end;
+    }
+  }
+
+  type TrackedCtx<'a> = (Verbose<CkpErr>, DefaultCache<'a, TrackedLexer<'a>>);
+
+  // 1. Repeated `look_ahead(|i| i.lexer())` and `look_ahead(|i| i.next())` followed by committed
+  // `next()` check the external state ONCE (rollback never restores `UnknownRegime` over it).
+  let st = TrackedState::new(false);
+  let mut input = Input::<TrackedLexer<'_>, TrackedCtx<'_>>::with_state_and_context(
+    "!a",
+    st.clone(),
+    InputContext::new(
+      Verbose::new(),
+      DefaultCache::<'_, TrackedLexer<'_>>::default(),
+    ),
+  );
+  {
+    let mut inp = input.as_ref();
+    for _ in 0..3 {
+      let latched = inp.look_ahead(|i| i.lexer().latched());
+      assert!(!latched);
+    }
+    let tok = inp.look_ahead(|i| i.next().unwrap().unwrap().into_data().0);
+    assert_eq!(tok, CkpKind::Latching);
+    assert_eq!(
+      inp.next().unwrap().unwrap().into_data().0,
+      CkpKind::Latching
+    );
+  }
+  #[cfg(target_has_atomic = "8")]
+  assert_eq!(
+    st.checked.get(),
+    1,
+    "look_ahead rollback must preserve the derived latch from the first checked resume"
+  );
+
+  // 2. Multi-regime isolation: regime 0 (`Unlatched`) -> save cp0 -> consume `!` (post-token
+  // `Latched`) -> save cp1 -> `set_state(tripped)` (regime 1 `Latched`) -> resolve regime 1 ->
+  // restore cp1 (stays `Latched`, zero checks) -> restore cp0 (reconciles to regime 0's
+  // `Unlatched`, never polluted by token 1's `Latched` or regime 1's `Latched`, zero checks).
+  let st0 = TrackedState::new(false);
+  let st1 = TrackedState::new(true);
+  let mut multi = Input::<TrackedLexer<'_>, TrackedCtx<'_>>::with_state_and_context(
+    "!a",
+    st0.clone(),
+    InputContext::new(
+      Verbose::new(),
+      DefaultCache::<'_, TrackedLexer<'_>>::default(),
+    ),
+  );
+  {
+    let mut inp = multi.as_ref();
+    let cp0 = inp.save();
+    assert_eq!(
+      inp.next().unwrap().unwrap().into_data().0,
+      CkpKind::Latching
+    );
+    assert_eq!(st0.checked.get(), 1);
+    let cp1 = inp.save();
+
+    inp.set_state(st1.clone());
+    assert!(inp.next_or_stop().unwrap_err().is_terminal());
+    assert_eq!(st1.checked.get(), 1);
+
+    st0.checked.set(0);
+    inp.restore(cp1);
+    assert!(inp.lexer().latched(), "cp1 keeps post-`!` Latched");
+    assert!(inp.next_or_stop().unwrap_err().is_terminal());
+    assert_eq!(st0.checked.get(), 0);
+
+    inp.restore(cp0);
+    assert!(
+      !inp.lexer().latched(),
+      "cp0 reconciles to regime 0's initial Unlatched, not token 1 or regime 1"
+    );
+    assert_eq!(
+      inp.next().unwrap().unwrap().into_data().0,
+      CkpKind::Latching
+    );
+    assert_eq!(
+      st0.checked.get(),
+      0,
+      "archived regime 0 initial latch avoids re-running with_state after cross-regime rollback"
+    );
+  }
+
+  // 3. Unresolved regime 0 saved before `set_state` to tripped regime 1 must NOT import regime 1's
+  // `Latched` on restore.
+  let st_unres = TrackedState::new(false);
+  let st_trip = TrackedState::new(true);
+  let mut unres = Input::<TrackedLexer<'_>, TrackedCtx<'_>>::with_state_and_context(
+    "aa",
+    st_unres.clone(),
+    InputContext::new(
+      Verbose::new(),
+      DefaultCache::<'_, TrackedLexer<'_>>::default(),
+    ),
+  );
+  {
+    let mut inp = unres.as_ref();
+    let cp0 = inp.save();
+    inp.set_state(st_trip.clone());
+    assert!(inp.next_or_stop().unwrap_err().is_terminal());
+    assert_eq!(st_trip.checked.get(), 1);
+
+    inp.restore(cp0);
+    let latched = inp.look_ahead(|i| i.lexer().latched());
+    assert!(
+      !latched,
+      "unresolved regime 0 must not inherit regime 1's Latched"
+    );
+    assert_eq!(inp.next().unwrap().unwrap().into_data().0, CkpKind::Normal);
+    #[cfg(target_has_atomic = "8")]
+    assert_eq!(st_unres.checked.get(), 1);
+  }
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn latched_resume_publishes_scanner_trip_before_offset_clone_or_drop_unwind() {
+  use core::{cell::Cell, convert::Infallible};
+  use hybrid_arraydeque::typenum::U2;
+  use std::rc::Rc;
+
+  use crate::{
+    ReadFrontier, ScanLookahead, Source,
+    cache::DefaultCache,
+    emitter::Verbose,
+    error::UnexpectedToken,
+    input::{Input, InputContext},
+  };
+
+  std::thread_local! {
+    static CLONE_COUNT: Cell<usize> = const { Cell::new(0) };
+    static CLONE_BOMB: Cell<usize> = const { Cell::new(0) };
+  }
+
+  #[derive(Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+  struct ArmedOffset(usize);
+
+  impl Clone for ArmedOffset {
+    fn clone(&self) -> Self {
+      let n = CLONE_COUNT.with(|c| {
+        let v = c.get() + 1;
+        c.set(v);
+        v
+      });
+      if CLONE_BOMB.with(Cell::get) == n {
+        panic!("armed offset clone #{n}");
+      }
+      Self(self.0)
+    }
+  }
+
+  #[derive(Debug)]
+  struct ArmedSrc<'a>(&'a str);
+
+  impl Source<ArmedOffset> for ArmedSrc<'_> {
+    type Slice<'source>
+      = &'source str
+    where
+      Self: 'source;
+
+    fn is_empty(&self) -> bool {
+      self.0.is_empty()
+    }
+
+    fn len(&self) -> ArmedOffset {
+      ArmedOffset(self.0.len())
+    }
+
+    fn as_slice(&self) -> Self::Slice<'_> {
+      self.0
+    }
+
+    fn slice<R>(&self, range: R) -> Option<Self::Slice<'_>>
+    where
+      R: core::ops::RangeBounds<ArmedOffset>,
+    {
+      self.0.get((
+        range.start_bound().map(|s| s.0),
+        range.end_bound().map(|s| s.0),
+      ))
+    }
+
+    fn find_boundary(&self, index: ArmedOffset) -> ArmedOffset {
+      index
+    }
+
+    fn is_boundary(&self, index: ArmedOffset) -> bool {
+      self.0.is_char_boundary(index.0)
+    }
+  }
+
+  #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+  struct ArmedSpan {
+    start: ArmedOffset,
+    end: ArmedOffset,
+  }
+
+  impl Span for ArmedSpan {
+    type Offset = ArmedOffset;
+
+    fn new(start: ArmedOffset, end: ArmedOffset) -> Self {
+      Self { start, end }
+    }
+
+    fn into_range(self) -> core::ops::Range<ArmedOffset> {
+      self.start..self.end
+    }
+
+    fn start_ref(&self) -> &ArmedOffset {
+      &self.start
+    }
+
+    fn start_mut(&mut self) -> &mut ArmedOffset {
+      &mut self.start
+    }
+
+    fn into_start(self) -> ArmedOffset {
+      self.start
+    }
+
+    fn end_ref(&self) -> &ArmedOffset {
+      &self.end
+    }
+
+    fn end_mut(&mut self) -> &mut ArmedOffset {
+      &mut self.end
+    }
+
+    fn into_end(self) -> ArmedOffset {
+      self.end
+    }
+
+    fn bump(&mut self, n: &ArmedOffset) {
+      self.end.0 += n.0;
+    }
+  }
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+  struct ArmedKind;
+
+  impl core::fmt::Display for ArmedKind {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+      f.write_str("a")
+    }
+  }
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+  struct ArmedTok;
+
+  impl core::fmt::Display for ArmedTok {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+      f.write_str("a")
+    }
+  }
+
+  #[derive(Debug, Clone, PartialEq)]
+  struct ArmedErr;
+
+  impl From<Infallible> for ArmedErr {
+    fn from(x: Infallible) -> Self {
+      match x {}
+    }
+  }
+
+  impl<'a, T, K: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, K, S, Lang>> for ArmedErr {
+    fn from(_: UnexpectedToken<'a, T, K, S, Lang>) -> Self {
+      Self
+    }
+  }
+
+  impl TokenTrait<'_> for ArmedTok {
+    type Kind = ArmedKind;
+    type Error = Infallible;
+    const SCAN_LOOKAHEAD: ScanLookahead = ScanLookahead::WithinSpan;
+
+    fn kind(&self) -> ArmedKind {
+      ArmedKind
+    }
+
+    fn is_trivia(&self) -> bool {
+      false
+    }
+  }
+
+  #[derive(Debug, Clone)]
+  struct ArmedState {
+    arm_next_clone_bomb: bool,
+    panic_on_lexer_drop: Rc<Cell<bool>>,
+  }
+
+  impl crate::state::State for ArmedState {
+    type Error = Infallible;
+
+    fn check(&self) -> Result<(), Infallible> {
+      Ok(())
+    }
+  }
+
+  struct ArmedLexer<'a> {
+    src: &'a ArmedSrc<'a>,
+    state: ArmedState,
+  }
+
+  impl Drop for ArmedLexer<'_> {
+    fn drop(&mut self) {
+      if self.state.panic_on_lexer_drop.replace(false) {
+        panic!("armed lexer drop after latched with_state");
+      }
+    }
+  }
+
+  impl<'a> Lexer<'a> for ArmedLexer<'a> {
+    type State = ArmedState;
+    type Source = ArmedSrc<'a>;
+    type Token = ArmedTok;
+    type Span = ArmedSpan;
+    type Offset = ArmedOffset;
+
+    fn new(src: &'a ArmedSrc<'a>) -> Self {
+      Self::with_state(
+        src,
+        ArmedState {
+          arm_next_clone_bomb: false,
+          panic_on_lexer_drop: Rc::new(Cell::new(false)),
+        },
+      )
+    }
+
+    fn with_state(src: &'a ArmedSrc<'a>, state: ArmedState) -> Self {
+      Self { src, state }
+    }
+
+    fn latched(&self) -> bool {
+      if self.state.arm_next_clone_bomb {
+        let next_clone = CLONE_COUNT.with(Cell::get) + 1;
+        CLONE_BOMB.with(|b| b.set(next_clone));
+      }
+      true
+    }
+
+    fn check(&self) -> Result<(), Infallible> {
+      Ok(())
+    }
+
+    fn state(&self) -> &ArmedState {
+      &self.state
+    }
+
+    fn state_mut(&mut self) -> &mut ArmedState {
+      &mut self.state
+    }
+
+    fn into_state(self) -> ArmedState {
+      self.state.clone()
+    }
+
+    fn source(&self) -> &'a ArmedSrc<'a> {
+      self.src
+    }
+
+    fn span(&self) -> ArmedSpan {
+      ArmedSpan::new(ArmedOffset(0), ArmedOffset(0))
+    }
+
+    fn slice(&self) -> &'a str {
+      ""
+    }
+
+    fn lex(&mut self) -> Option<Result<ArmedTok, Infallible>> {
+      None
+    }
+
+    fn read_frontier(&self) -> ReadFrontier<ArmedOffset> {
+      ReadFrontier::SpanEnd
+    }
+
+    fn bump(&mut self, _n: &ArmedOffset) {
+      panic!("latched scanner resume must short-circuit before bump()");
+    }
+  }
+
+  type ArmedCtx<'a> = (Verbose<ArmedErr>, DefaultCache<'a, ArmedLexer<'a>>);
+  let src = ArmedSrc("aa");
+
+  // 1. `Offset::clone` armed inside `latched()` to panic on the very next clone (during
+  // `install_latched_boundary`): `scanner_trips` is ALREADY incremented before the unwind on
+  // `next`, `peek`, and `sync_to`.
+  for op in 0..3 {
+    CLONE_COUNT.with(|c| c.set(0));
+    CLONE_BOMB.with(|b| b.set(0));
+    let state = ArmedState {
+      arm_next_clone_bomb: true,
+      panic_on_lexer_drop: Rc::new(Cell::new(false)),
+    };
+    let mut input = Input::<ArmedLexer<'_>, ArmedCtx<'_>>::with_state_and_context(
+      &src,
+      state,
+      InputContext::new(
+        Verbose::new(),
+        DefaultCache::<'_, ArmedLexer<'_>>::default(),
+      ),
+    );
+    let mut inp = input.as_ref();
+    let base = inp.scanner_trip_snapshot();
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match op {
+      0 => {
+        let _ = inp.next();
+      }
+      1 => {
+        let _ = inp.peek_with_emitter_terminal::<U2>();
+      }
+      _ => {
+        let _ = inp.sync_to(|_| false, || None);
+      }
+    }));
+    CLONE_BOMB.with(|b| b.set(0));
+    assert!(
+      caught.is_err(),
+      "armed offset clone must unwind for op {op}"
+    );
+    assert!(
+      inp.scanner_tripped_during_attempt(base),
+      "scanner_trips must be incremented BEFORE offset clone unwind for op {op}"
+    );
+  }
+
+  // 2. `Lexer::drop` armed to panic after `with_state` observes `latched() == true`: BOTH
+  // `scanner_trips` AND `poison_boundary` (`at_scanner_stop()`) are already published before the
+  // lexer drops.
+  CLONE_BOMB.with(|b| b.set(0));
+  let drop_bomb = Rc::new(Cell::new(true));
+  let mut drop_input = Input::<ArmedLexer<'_>, ArmedCtx<'_>>::with_state_and_context(
+    &src,
+    ArmedState {
+      arm_next_clone_bomb: false,
+      panic_on_lexer_drop: drop_bomb,
+    },
+    InputContext::new(
+      Verbose::new(),
+      DefaultCache::<'_, ArmedLexer<'_>>::default(),
+    ),
+  );
+  {
+    let mut inp = drop_input.as_ref();
+    let base = inp.scanner_trip_snapshot();
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+      let _ = inp.next();
+    }));
+    assert!(caught.is_err(), "armed lexer drop must unwind");
+    assert!(
+      inp.scanner_tripped_during_attempt(base),
+      "scanner_trips must be published before lexer drop"
+    );
+    assert!(
+      inp.at_scanner_stop(),
+      "poison_boundary must be published before lexer drop"
+    );
+  }
 }
 
 // ── A logos error that COINCIDES with a state trip (#267) ────────────────

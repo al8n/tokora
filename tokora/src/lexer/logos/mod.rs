@@ -300,10 +300,17 @@ macro_rules! bail {
               }
             }
           }
-          // Untouched: no item was scanned, so there is no post-scan state to rank against, and
-          // nothing to capture for. A value a no-item scan left in the state stays there and is
-          // taken by the next call's pre-scan take, which is where it can no longer reach an item.
-          None => None,
+          // No item was scanned, so there is no span to report against and no probe to capture.
+          // A `logos` callback can still mutate `extras` and return `Skip` on trailing input
+          // before reaching EOF; checking `State::check` here latches `poisoned` so callers that
+          // observe `latched()` after exhaustion agree with checked reconstruction. For
+          // `Extras = ()`, `State::check` is constant `Ok(())` and folds away completely.
+          None => {
+            if State::check(&self.inner.extras).is_err() {
+              self.poisoned = true;
+            }
+            None
+          }
         }
       }
 

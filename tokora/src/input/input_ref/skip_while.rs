@@ -524,7 +524,10 @@ where
         }
         // The committed pair, read from one value, with the stream provably drained: exactly
         // where the scanner's frontier resume would land.
-        lexing = Some(self.resume_for_scan());
+        let Some(resume) = self.resume_for_scan() else {
+          return Ok(());
+        };
+        lexing = Some(resume);
       }
       let resume = lexing.as_mut().expect("the lexer is built just above");
       // `scan_with` centralizes the poison latch, the dedup watermark, the partial-input frontier

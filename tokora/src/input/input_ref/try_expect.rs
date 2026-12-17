@@ -386,7 +386,13 @@ where
           .into(),
       );
     }
-    let mut resume = self.resume_for_scan();
+    let Some(mut resume) = self.resume_for_scan() else {
+      return Err(
+        UnexpectedEot::eot_of(self.span().end())
+          .into_terminal()
+          .into(),
+      );
+    };
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => {
         if pred(tok.as_ref()) {
@@ -494,7 +500,9 @@ where
     if self.refusal_already_on_record(&AtCursor) || self.reached_boundary(self.offset()) {
       return Ok(CloseStatus::Tripped);
     }
-    let mut resume = self.resume_for_scan();
+    let Some(mut resume) = self.resume_for_scan() else {
+      return Ok(CloseStatus::Tripped);
+    };
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => {
         if pred(tok.as_ref()) {
@@ -861,7 +869,9 @@ where
       return Ok(None);
     }
 
-    let mut resume = self.resume_for_scan();
+    let Some(mut resume) = self.resume_for_scan() else {
+      return Ok(None);
+    };
 
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => match pred(tok.as_ref()) {
@@ -909,7 +919,9 @@ where
       return Ok(None);
     }
 
-    let mut resume = self.resume_for_scan();
+    let Some(mut resume) = self.resume_for_scan() else {
+      return Ok(None);
+    };
 
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => {
@@ -959,7 +971,9 @@ where
       return Ok(None);
     }
 
-    let mut resume = self.resume_for_scan();
+    let Some(mut resume) = self.resume_for_scan() else {
+      return Ok(None);
+    };
 
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => {
@@ -1012,7 +1026,13 @@ where
           .into(),
       );
     }
-    let mut resume = self.resume_for_scan();
+    let Some(mut resume) = self.resume_for_scan() else {
+      return Err(
+        UnexpectedEot::eot_of(self.span().end())
+          .into_terminal()
+          .into(),
+      );
+    };
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => match pred(tok.as_ref()) {
         Some(output) => {

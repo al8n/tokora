@@ -543,9 +543,13 @@ pub(crate) enum StateLatch {
   Unlatched = 0,
   /// Produced by a live lexer whose [`Lexer::latched`] returned `true`.
   Latched = 1,
-  /// Entered from outside the input layer (constructor, `set_state`, `state_mut`, or a
-  /// pre-populated cache entry); resume once through checked [`Lexer::with_state`].
+  /// Entered from a pre-populated cache entry ([`CachedToken::new`]) rather than a live lexer;
+  /// resume once through checked [`Lexer::with_state`].
   Unknown = 2,
+  /// Entered as the initial external state of a lexer regime (`Input::with_state_and_context`,
+  /// `set_state`, or `state_mut`); resume once through checked [`Lexer::with_state`] and persist
+  /// the derived latch across rollbacks to that regime.
+  UnknownRegime = 3,
 }
 
 impl StateLatch {
@@ -559,10 +563,16 @@ impl StateLatch {
     }
   }
 
-  /// Returns `true` when the latch has not yet been derived from a live lexer.
+  /// Returns `true` when the latch has already been derived from a live lexer.
   #[inline(always)]
-  pub(crate) const fn is_unknown(self) -> bool {
-    matches!(self, Self::Unknown)
+  pub(crate) const fn is_known(self) -> bool {
+    matches!(self, Self::Unlatched | Self::Latched)
+  }
+
+  /// Returns `true` when this slot holds a regime's unresolved initial external state.
+  #[inline(always)]
+  pub(crate) const fn is_unknown_regime(self) -> bool {
+    matches!(self, Self::UnknownRegime)
   }
 
   /// Decodes a raw `u8` representation back into a [`StateLatch`].
@@ -572,7 +582,8 @@ impl StateLatch {
     match v {
       0 => Self::Unlatched,
       1 => Self::Latched,
-      _ => Self::Unknown,
+      2 => Self::Unknown,
+      _ => Self::UnknownRegime,
     }
   }
 }

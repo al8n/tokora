@@ -2218,11 +2218,16 @@ fn trip_census_every_publisher_declares_its_window() {
     // caller-implemented call this predicate makes, and it answers with `Token::Error` — a
     // consumer type bounded `Clone + Debug` and nothing more, so it may carry a destructor.
     ("latch_if_limit_tripped", &[("lexer.check(", true)]),
-    // An already-latched lexer reaching the single lexing site (e.g. a pre-tripped state injected
-    // through `with_state_and_context`, `set_state`, or `state_mut`): `Lexer::latched` answers a
-    // plain `bool`, and the trip count lands on the very next statement with nothing consumer-
-    // controlled between them before the boundary memo is derived out of line.
-    ("lex_within_boundary", &[("lexer.latched(", false)]),
+    // An already-latched lexer reaching or exhausting the single lexing site (`lex_within_boundary`
+    // pre-lex and post-EOF trailing-skip trip): shared cold publication half whose first statement
+    // is `count_scanner_trip()`, followed by `install_latched_boundary(frontier)`.
+    ("publish_latched_stop", &[]),
+    // Scanner-side resume short-circuiting a known or newly-derived latched state before `bump`
+    // and offset cloning: the trip count lands on the very next statement after matching
+    // `ResumeStep::Latched`, before any latch persistence, boundary derivation, or lexer drop.
+    ("resume_for_scan", &[("ResumeStep::Latched", false)]),
+    // Frontier-resume twin of `resume_for_scan` for the shared scanner (`skip_until`).
+    ("resume_at_frontier", &[("ResumeStep::Latched", false)]),
     // The THIRD publisher, and the one that publishes furthest from the lexer: the per-driver
     // gate's cold half. Its decision is a conjunction of three crate-owned cells — the probe bit
     // (read by its `#[inline(always)]` caller), the ceiling, and whether a boundary is latched —
