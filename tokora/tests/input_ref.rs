@@ -950,3 +950,168 @@ fn rewind_with_empty_remaining_input() {
   let r: Result<i64, _> = Parser::with_context(ctx()).apply(parse).parse_str("42");
   assert_eq!(r.unwrap(), 42);
 }
+
+// ── spanning / span_since / slice_since after failed scan ───────────────────
+
+#[test]
+fn spanning_clamps_to_empty_span_after_failed_sync_through_over_cached_front() {
+  use tokora::{SimpleSpan, cache::PeekedTokenExt as _};
+
+  fn parse<'inp>(
+    inp: &mut InputRef<'inp, '_, TestLexer<'inp>, IgnoredContext<'inp>>,
+  ) -> Result<SimpleSpan, ()> {
+    {
+      let peeked = inp.peek_one()?.expect("peek caches a@1..2");
+      assert_eq!(*peeked.token(), Token::Ident);
+      assert_eq!(*peeked.span(), SimpleSpan::new(1, 2));
+    }
+    assert_eq!(*inp.cursor().as_inner(), 1);
+    assert_eq!(*inp.span().end_ref(), 0);
+
+    let (span, matched) = inp.spanning(|inp| inp.sync_through(|_| false, || None))?;
+    assert!(matched.is_none());
+    assert_eq!(*inp.cursor().as_inner(), 0);
+    assert_eq!(*inp.span().end_ref(), 0);
+
+    let next = inp.next()?.expect("a@1..2 remains unconsumed");
+    assert_eq!(*next.data(), Token::Ident);
+    assert_eq!(*next.span_ref(), SimpleSpan::new(1, 2));
+
+    Ok(span)
+  }
+
+  let span = ignored_parser!().apply(parse).parse_str(" a").unwrap();
+  assert_eq!(span, SimpleSpan::new(1, 1));
+}
+
+#[test]
+fn spanning_after_peek_reports_consumed_span_when_closure_consumes() {
+  use tokora::{SimpleSpan, cache::PeekedTokenExt as _};
+
+  fn sync_consuming<'inp>(
+    inp: &mut InputRef<'inp, '_, TestLexer<'inp>, IgnoredContext<'inp>>,
+  ) -> Result<SimpleSpan, ()> {
+    {
+      let peeked = inp.peek_one()?.expect("peek caches a@1..2");
+      assert_eq!(*peeked.token(), Token::Ident);
+      assert_eq!(*peeked.span(), SimpleSpan::new(1, 2));
+    }
+    assert_eq!(*inp.cursor().as_inner(), 1);
+
+    let (span, matched) =
+      inp.spanning(|inp| inp.sync_through(|t| matches!(t.data(), Token::Ident), || None))?;
+    let tok = matched.expect("sync_through consumes a@1..2");
+    assert_eq!(*tok.data(), Token::Ident);
+    assert_eq!(*tok.span_ref(), SimpleSpan::new(1, 2));
+    assert_eq!(*inp.cursor().as_inner(), 2);
+
+    Ok(span)
+  }
+
+  let span = ignored_parser!()
+    .apply(sync_consuming)
+    .parse_str(" a")
+    .unwrap();
+  assert_eq!(span, SimpleSpan::new(1, 2));
+
+  fn next_consuming<'inp>(
+    inp: &mut InputRef<'inp, '_, TestLexer<'inp>, IgnoredContext<'inp>>,
+  ) -> Result<SimpleSpan, ()> {
+    assert!(inp.peek_one()?.is_some());
+    let (span, tok) = inp.spanning(InputRef::next)?;
+    let tok = tok.expect("next consumes a@1..2");
+    assert_eq!(*tok.data(), Token::Ident);
+    assert_eq!(*tok.span_ref(), SimpleSpan::new(1, 2));
+    Ok(span)
+  }
+
+  let span = ignored_parser!()
+    .apply(next_consuming)
+    .parse_str(" a b")
+    .unwrap();
+  assert_eq!(span, SimpleSpan::new(1, 2));
+}
+
+#[test]
+fn lookahead_span_and_slice_captures_clamp_after_failed_sync_through() {
+  use tokora::{ParseInput as _, SimpleSpan, slice::Sliced, span::Located};
+
+  fn failed_sync<'inp>(
+    inp: &mut InputRef<'inp, '_, TestLexer<'inp>, IgnoredContext<'inp>>,
+  ) -> Result<Option<Spanned<Token, SimpleSpan>>, ()> {
+    inp.sync_through(|_| false, || None)
+  }
+
+  fn direct_since<'inp>(
+    inp: &mut InputRef<'inp, '_, TestLexer<'inp>, IgnoredContext<'inp>>,
+  ) -> Result<(SimpleSpan, Option<&'inp str>), ()> {
+    assert!(inp.peek_one()?.is_some());
+    let start = *inp.cursor();
+    assert!(failed_sync(inp)?.is_none());
+    assert_eq!(*inp.cursor().as_inner(), 0);
+    Ok((inp.span_since(&start), inp.slice_since(&start)))
+  }
+
+  let (span, slice) = ignored_parser!()
+    .apply(direct_since)
+    .parse_str(" a")
+    .unwrap();
+  assert_eq!(span, SimpleSpan::new(1, 1));
+  assert_eq!(slice, Some(""));
+
+  fn via_spanned<'inp>(
+    inp: &mut InputRef<'inp, '_, TestLexer<'inp>, IgnoredContext<'inp>>,
+  ) -> Result<Spanned<Option<Spanned<Token, SimpleSpan>>, SimpleSpan>, ()> {
+    assert!(inp.peek_one()?.is_some());
+    failed_sync.spanned().parse_input(inp)
+  }
+
+  let spanned = ignored_parser!()
+    .apply(via_spanned)
+    .parse_str(" a")
+    .unwrap();
+  assert_eq!(spanned, Spanned::new(SimpleSpan::new(1, 1), None));
+
+  fn via_sliced<'inp>(
+    inp: &mut InputRef<'inp, '_, TestLexer<'inp>, IgnoredContext<'inp>>,
+  ) -> Result<Sliced<Option<Spanned<Token, SimpleSpan>>, &'inp str>, ()> {
+    assert!(inp.peek_one()?.is_some());
+    failed_sync.sliced().parse_input(inp)
+  }
+
+  let sliced = ignored_parser!().apply(via_sliced).parse_str(" a").unwrap();
+  assert_eq!(sliced, Sliced::new("", None));
+
+  fn via_located<'inp>(
+    inp: &mut InputRef<'inp, '_, TestLexer<'inp>, IgnoredContext<'inp>>,
+  ) -> Result<Located<Option<Spanned<Token, SimpleSpan>>, SimpleSpan, &'inp str>, ()> {
+    assert!(inp.peek_one()?.is_some());
+    failed_sync.located().parse_input(inp)
+  }
+
+  let located = ignored_parser!()
+    .apply(via_located)
+    .parse_str(" a")
+    .unwrap();
+  assert_eq!(located, Located::new("", SimpleSpan::new(1, 1), None));
+
+  type BlackholeContext<'inp> = ParserContext<'inp, TestLexer<'inp>, Ignored, ()>;
+
+  fn over_parked_front<'inp>(
+    inp: &mut InputRef<'inp, '_, TestLexer<'inp>, BlackholeContext<'inp>>,
+  ) -> Result<SimpleSpan, ()> {
+    assert!(inp.try_expect(|_| false)?.is_none());
+    assert_eq!(*inp.cursor().as_inner(), 1);
+    assert_eq!(*inp.span().end_ref(), 0);
+    let (span, matched) = inp.spanning(|inp| inp.sync_through(|_| false, || None))?;
+    assert!(matched.is_none());
+    assert_eq!(*inp.cursor().as_inner(), 0);
+    Ok(span)
+  }
+
+  let parked_span = Parser::with_context(BlackholeContext::new(Ignored::default()))
+    .apply(over_parked_front)
+    .parse_str(" a")
+    .unwrap();
+  assert_eq!(parked_span, SimpleSpan::new(1, 1));
+}
