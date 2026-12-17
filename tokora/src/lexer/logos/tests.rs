@@ -1381,6 +1381,7 @@ fn input_ref_pre_tripped_state_is_terminal_under_complete_and_partial() {
     ));
     let (peeked, terminal, _) = inp.peek_with_emitter_terminal::<U2>().unwrap();
     assert!(peeked.is_empty());
+    drop(peeked);
     assert!(terminal, "terminal-aware peek must report terminal stop");
     assert!(
       inp
@@ -1442,6 +1443,7 @@ fn input_ref_pre_tripped_state_is_terminal_under_complete_and_partial() {
       let mut inp = input_peek.as_ref();
       let (peeked, terminal, _) = inp.peek_with_emitter_terminal::<U2>().unwrap();
       assert!(peeked.is_empty());
+      drop(peeked);
       assert!(terminal);
       assert!(inp.at_scanner_stop());
     }
@@ -2972,7 +2974,10 @@ fn latched_resume_publishes_scanner_trip_before_offset_clone_or_drop_unwind() {
     }
   }
 
-  type ArmedCtx<'a> = (Verbose<ArmedErr>, DefaultCache<'a, ArmedLexer<'a>>);
+  type ArmedCtx<'a> = (
+    Verbose<ArmedErr, ArmedSpan>,
+    DefaultCache<'a, ArmedLexer<'a>>,
+  );
   let src = ArmedSrc("aa");
 
   // 1. `Offset::clone` armed inside `latched()` to panic on the very next clone (during
@@ -3722,4 +3727,271 @@ fn a_probe_restored_with_the_state_cannot_release_an_item_out_of_a_growing_buffe
     std::vec![TriviaKind::Float],
     "one byte more and the committed integer was never an integer"
   );
+}
+
+#[test]
+fn latched_tail_invariant_blocks_further_lexing_across_peek_look_ahead_and_consume() {
+  use core::{cell::Cell, convert::Infallible};
+  use std::rc::Rc;
+
+  use crate::{
+    Lexer, ReadFrontier, SimpleSpan, Token,
+    cache::DefaultCache,
+    emitter::Verbose,
+    input::{Input, InputContext},
+    utils::typenum::{U1, U2},
+  };
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+  struct SingleKind;
+
+  impl core::fmt::Display for SingleKind {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+      f.write_str("single")
+    }
+  }
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+  struct SingleTok(u8);
+
+  impl Token<'_> for SingleTok {
+    type Kind = SingleKind;
+    type Error = Infallible;
+
+    fn kind(&self) -> Self::Kind {
+      SingleKind
+    }
+
+    fn is_trivia(&self) -> bool {
+      false
+    }
+  }
+
+  #[derive(Debug, Clone)]
+  struct LatchState {
+    lex_calls: Rc<Cell<usize>>,
+    latched: bool,
+  }
+
+  impl crate::state::State for LatchState {
+    type Error = Infallible;
+    const MAY_FAIL: bool = true;
+
+    fn check(&self) -> Result<(), Self::Error> {
+      Ok(())
+    }
+  }
+
+  struct LatchOnFirstLexer<'a> {
+    src: &'a str,
+    start: usize,
+    end: usize,
+    latched: bool,
+    state: LatchState,
+  }
+
+  impl<'a> Lexer<'a> for LatchOnFirstLexer<'a> {
+    type State = LatchState;
+    type Source = str;
+    type Token = SingleTok;
+    type Span = SimpleSpan;
+    type Offset = usize;
+
+    const CAN_LATCH: bool = true;
+
+    fn new(src: &'a str) -> Self {
+      Self::with_state(
+        src,
+        LatchState {
+          lex_calls: Rc::new(Cell::new(0)),
+          latched: false,
+        },
+      )
+    }
+
+    fn with_state(src: &'a str, state: LatchState) -> Self {
+      let latched = state.latched;
+      Self {
+        src,
+        start: 0,
+        end: 0,
+        latched,
+        state,
+      }
+    }
+
+    fn latched(&self) -> bool {
+      self.latched
+    }
+
+    fn with_state_latched(src: &'a str, state: LatchState, latched: bool) -> Self {
+      Self {
+        src,
+        start: 0,
+        end: 0,
+        latched,
+        state,
+      }
+    }
+
+    fn check(&self) -> Result<(), Infallible> {
+      Ok(())
+    }
+
+    fn state(&self) -> &LatchState {
+      &self.state
+    }
+
+    fn state_mut(&mut self) -> &mut LatchState {
+      &mut self.state
+    }
+
+    fn into_state(self) -> LatchState {
+      self.state
+    }
+
+    fn source(&self) -> &'a str {
+      self.src
+    }
+
+    fn span(&self) -> SimpleSpan {
+      SimpleSpan::new(self.start, self.end)
+    }
+
+    fn slice(&self) -> &'a str {
+      &self.src[self.start..self.end]
+    }
+
+    fn lex(&mut self) -> Option<Result<SingleTok, Infallible>> {
+      self.state.lex_calls.set(self.state.lex_calls.get() + 1);
+      if self.latched || self.end >= self.src.len() {
+        return None;
+      }
+      self.start = self.end;
+      self.end += 1;
+      self.latched = true;
+      self.state.latched = true;
+      Some(Ok(SingleTok(self.src.as_bytes()[self.start])))
+    }
+
+    fn read_frontier(&self) -> ReadFrontier<usize> {
+      ReadFrontier::SpanEnd
+    }
+
+    fn bump(&mut self, n: &usize) {
+      self.end += *n;
+    }
+  }
+
+  type LatchCtx<'a> = (Verbose<Infallible>, DefaultCache<'a, LatchOnFirstLexer<'a>>);
+
+  // 1. `peek::<U2>()` caches tok1 (which latches), consults the tail latch before lexing a second
+  // token, reports `terminal == true`, and keeps `lex_calls == 1` across repeated peeks,
+  // `look_ahead` rollback, and consuming `tok1` followed by `next()` / `next_or_stop()`.
+  let calls = Rc::new(Cell::new(0));
+  let mut input = Input::<LatchOnFirstLexer<'_>, LatchCtx<'_>>::with_state_and_context(
+    "abc",
+    LatchState {
+      lex_calls: Rc::clone(&calls),
+      latched: false,
+    },
+    InputContext::new(
+      Verbose::new(),
+      DefaultCache::<'_, LatchOnFirstLexer<'_>>::default(),
+    ),
+  );
+  {
+    let mut inp = input.as_ref();
+    let (peeked, terminal, _) = inp.peek_with_emitter_terminal::<U2>().unwrap();
+    assert_eq!(peeked.len(), 1);
+    assert_eq!(*peeked.front().unwrap().data(), SingleTok(b'a'));
+    drop(peeked);
+    assert!(terminal, "latched tail must mark the short peek terminal");
+    assert_eq!(calls.get(), 1, "must not call lex() past a latched tail");
+
+    // Second peek must serve the cached latched token without lexing again.
+    let (peeked, terminal, _) = inp.peek_with_emitter_terminal::<U2>().unwrap();
+    assert_eq!(peeked.len(), 1);
+    drop(peeked);
+    assert!(terminal);
+    assert_eq!(calls.get(), 1);
+
+    // `look_ahead` draining `tok1` and rolling back must preserve both `tok1` and its latched tail.
+    let seen = inp.look_ahead(|inp| {
+      let tok = inp.next().unwrap().expect("tok1 inside look_ahead");
+      assert_eq!(*tok.data(), SingleTok(b'a'));
+      assert!(
+        inp.next().unwrap().is_none(),
+        "must stop after latched tok1 inside look_ahead"
+      );
+      tok.into_data()
+    });
+    assert_eq!(seen, SingleTok(b'a'));
+    assert_eq!(calls.get(), 1, "look_ahead must not lex past latched tail");
+
+    let (peeked, terminal, _) = inp.peek_with_emitter_terminal::<U2>().unwrap();
+    assert_eq!(peeked.len(), 1);
+    drop(peeked);
+    assert!(terminal);
+    assert_eq!(calls.get(), 1);
+
+    // Consuming `tok1` transfers the tail latch onto the committed state.
+    let tok = inp.next().unwrap().expect("tok1");
+    assert_eq!(*tok.data(), SingleTok(b'a'));
+    assert!(
+      inp.lexer().latched(),
+      "inp.lexer() must observe latched state"
+    );
+    assert!(inp.next().unwrap().is_none());
+    assert!(inp.next_or_stop().unwrap_err().is_terminal());
+    assert_eq!(
+      calls.get(),
+      1,
+      "must never lex again after consuming latched tail"
+    );
+  }
+
+  // 2. `peek::<U1>()` populates only the latched tail (no boundary installed yet); consuming `tok1`
+  // transfers `tail_latch` to `state_latch`, so the next read stops with zero further `lex()` calls.
+  let calls = Rc::new(Cell::new(0));
+  let mut input = Input::<LatchOnFirstLexer<'_>, LatchCtx<'_>>::with_state_and_context(
+    "abc",
+    LatchState {
+      lex_calls: Rc::clone(&calls),
+      latched: false,
+    },
+    InputContext::new(
+      Verbose::new(),
+      DefaultCache::<'_, LatchOnFirstLexer<'_>>::default(),
+    ),
+  );
+  {
+    let mut inp = input.as_ref();
+    let peeked = inp.peek::<U1>().unwrap();
+    assert_eq!(peeked.len(), 1);
+    drop(peeked);
+    assert_eq!(calls.get(), 1);
+    assert!(
+      !inp.at_scanner_stop(),
+      "U1 peek stopped on count, not boundary"
+    );
+    assert!(
+      inp.lexer().latched(),
+      "tail latch must make inp.lexer() latched"
+    );
+
+    let tok = inp.next().unwrap().expect("tok1");
+    assert_eq!(*tok.data(), SingleTok(b'a'));
+    assert!(
+      inp.lexer().latched(),
+      "transferred state latch must remain latched"
+    );
+    assert!(inp.next_or_stop().unwrap_err().is_terminal());
+    assert!(inp.at_scanner_stop());
+    assert_eq!(
+      calls.get(),
+      1,
+      "transferred latch must stop without lexing again"
+    );
+  }
 }

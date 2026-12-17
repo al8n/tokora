@@ -1,6 +1,6 @@
 use core::marker::PhantomData;
 
-use super::{Cursor, Lexer, StateSlot};
+use super::{Cursor, Lexer, StopGate};
 
 /// A saved position in the token stream, together with everything needed to resume
 /// from it: the cursor, the last-consumed span, the lexer state, the emitter's
@@ -87,7 +87,7 @@ pub struct Checkpoint<'a, 'closure, L: Lexer<'a>> {
   /// than the cursor's offset) ensures that the lexer position is placed *before*
   /// any cached tokens, so they can be re-lexed after a restore.
   pub(crate) span: L::Span,
-  pub(crate) state: StateSlot<L::State>,
+  pub(crate) state: L::State,
   /// The emitter's emission mark at save time (see
   /// [`Emitter::checkpoint`](crate::emitter::Emitter::checkpoint)). Restoring
   /// replays it into [`Emitter::rewind`](crate::emitter::Emitter::rewind) so an
@@ -124,7 +124,7 @@ pub struct Checkpoint<'a, 'closure, L: Lexer<'a>> {
   /// diagnostic predates the saved emitter mark, so it survives the emitter rewind and
   /// the restored frontier stays paired with it; a saved `None` re-lexes and re-trips
   /// if the limit is reached again.
-  pub(crate) poison_boundary: Option<L::Offset>,
+  pub(crate) poison_boundary: StopGate<L::Offset>,
   /// The **regime generation** at save time (see [`Input::regime`](crate::input::Input)).
   ///
   /// In the same restore group as the boundary above and the `state` field, and for one reason: a
@@ -166,11 +166,11 @@ impl<'a, 'closure, L: Lexer<'a>> Checkpoint<'a, 'closure, L> {
   pub(super) const fn new(
     cursor: Cursor<'a, 'closure, L>,
     span: L::Span,
-    state: StateSlot<L::State>,
+    state: L::State,
     emitter_checkpoint: u64,
     emitted_error_end: L::Offset,
     front_reported_end: Option<L::Offset>,
-    poison_boundary: Option<L::Offset>,
+    poison_boundary: StopGate<L::Offset>,
     regime: u64,
     cache_pushes: u64,
     #[cfg(all(
@@ -220,6 +220,6 @@ impl<'a, 'closure, L: Lexer<'a>> Checkpoint<'a, 'closure, L> {
   /// generation the checkpoint saved — the same untracked-surgery hole, taken through the
   /// `unstable-raw` door instead of the ordinary one.
   pub fn state(&self) -> L::State {
-    self.state.state.clone()
+    self.state.clone()
   }
 }

@@ -102,7 +102,7 @@ macro_rules! bail {
       /// failed, it keeps failing until the state is reset.
       #[inline(always)]
       fn into_lexer(self) -> Self::Lexer {
-        let poisoned = State::check(&self.extras).is_err();
+        let poisoned = <L::Extras as State>::MAY_FAIL && State::check(&self.extras).is_err();
         LogosLexer {
           inner: self,
           probe: None,
@@ -151,6 +151,7 @@ macro_rules! bail {
       type Token = T;
       type Span = SimpleSpan;
       type Offset = usize;
+      const CAN_LATCH: bool = <Self::State as State>::MAY_FAIL;
 
       #[inline(always)]
       fn new(src: &'inp Self::Source) -> Self {
@@ -178,7 +179,7 @@ macro_rules! bail {
       /// Returns whether this [`LogosLexer`] has latched on a limit error.
       #[inline(always)]
       fn latched(&self) -> bool {
-        self.poisoned
+        Self::CAN_LATCH && self.poisoned
       }
 
       /// Constructs a [`LogosLexer`] over `src` with an initial `state` and an already-known
@@ -191,7 +192,7 @@ macro_rules! bail {
         LogosLexer {
           inner: $lib::Lexer::with_extras(src, state),
           probe: None,
-          poisoned: latched,
+          poisoned: Self::CAN_LATCH && latched,
           _marker: PhantomData,
         }
       }
@@ -253,7 +254,7 @@ macro_rules! bail {
       {
         // Once a limit error has been reported, latch: report EOF forever so an
         // error-recovery caller cannot be made to scan the whole input.
-        if self.poisoned {
+        if Self::CAN_LATCH && self.poisoned {
           return None;
         }
         // Drop any value carried in on a restored state, so nothing predating this lexer can be
@@ -292,21 +293,25 @@ macro_rules! bail {
             // or not the value is ultimately accepted — the provenance check in `read_frontier`
             // decides that, and it decides it about an item that exists.
             self.probe = self.inner.extras.take_probe();
-            match self.check() {
-              Ok(()) => Some(scanned.map(T::from_logos).map_err(Into::into)),
-              Err(e) => {
-                self.poisoned = true;
-                Some(Err(e))
+            if Self::CAN_LATCH {
+              match self.check() {
+                Ok(()) => Some(scanned.map(T::from_logos).map_err(Into::into)),
+                Err(e) => {
+                  self.poisoned = true;
+                  Some(Err(e))
+                }
               }
+            } else {
+              Some(scanned.map(T::from_logos).map_err(Into::into))
             }
           }
           // No item was scanned, so there is no span to report against and no probe to capture.
           // A `logos` callback can still mutate `extras` and return `Skip` on trailing input
           // before reaching EOF; checking `State::check` here latches `poisoned` so callers that
-          // observe `latched()` after exhaustion agree with checked reconstruction. For
-          // `Extras = ()`, `State::check` is constant `Ok(())` and folds away completely.
+          // observe `latched()` after exhaustion agree with checked reconstruction. When
+          // `Self::CAN_LATCH` is `false` (such as `Extras = ()`), the check folds away completely.
           None => {
-            if State::check(&self.inner.extras).is_err() {
+            if Self::CAN_LATCH && State::check(&self.inner.extras).is_err() {
               self.poisoned = true;
             }
             None

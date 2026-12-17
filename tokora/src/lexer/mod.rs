@@ -642,6 +642,22 @@ pub trait Lexer<'inp>: 'inp {
   /// wall (`Sink::new`) that consumes it.
   const SURFACES_TRIVIA: bool = <Self::Token as Token<'inp>>::SURFACES_TRIVIA;
 
+  /// Whether any instance of this lexer can ever report `true` from [`latched`](Self::latched).
+  ///
+  /// Defaults to `true` so every lexer is conservatively treated as able to latch unless it opts
+  /// out. Setting this to `false` promises that [`latched`](Self::latched) returns `false` on
+  /// every reachable instance (so [`with_state_latched`](Self::with_state_latched) never receives
+  /// a latched state), allowing the input driver to compile away latch tracking and checks on the
+  /// hot path. `LogosLexer` derives this from `<Self::State as State>::MAY_FAIL`.
+  ///
+  /// # Contract
+  ///
+  /// Declaring `CAN_LATCH = false` for a lexer whose [`latched`](Self::latched) can return `true`
+  /// is a logic error: the driver may skip latch checks and keep scanning past a tripped limit,
+  /// though it never causes undefined behavior or memory unsafety. The `conformance` kit verifies
+  /// this contract.
+  const CAN_LATCH: bool = true;
+
   /// Lexes the input source and returns a tokenizer.
   fn new(src: &'inp Self::Source) -> Self;
 

@@ -62,6 +62,8 @@ where
   Scanned {
     /// The probed closer, carried out of the scan by value.
     carried: CachedTokenOf<'inp, L>,
+    /// Whether the lexer that scanned the closer reported `latched() == true`.
+    latched: bool,
     /// The committed offset at probe time.
     ///
     /// The payload's contract is **temporal**: it is valid only while the committed cursor
@@ -315,9 +317,10 @@ where
 
     // pop from cache if matching
     Ok(self.take_front_if(|t| pred(t.token().copied())).map(|tok| {
-      let (lexed, state, latch) = tok.into_parts();
+      let latch = self.take_front_latch();
+      let (lexed, state) = tok.into_components();
       let (span, tok) = lexed.into_components();
-      self.commit_token(&tok, &span, StateSlot::new(state, latch));
+      self.commit_token(&tok, &span, state, CommitLatch::FromRetained(latch));
 
       Spanned::new(span, tok)
     }))
@@ -368,50 +371,74 @@ where
       // A cached token is a REAL token (the cache never holds errors): a decline
       // against it is definite absence — identical to `try_expect`'s cache arm.
       return Ok(self.take_front_if(|t| pred(t.token().copied())).map(|tok| {
-        let (lexed, state, latch) = tok.into_parts();
+        let latch = self.take_front_latch();
+        let (lexed, state) = tok.into_components();
         let (span, tok) = lexed.into_components();
-        self.commit_token(&tok, &span, StateSlot::new(state, latch));
+        self.commit_token(&tok, &span, state, CommitLatch::FromRetained(latch));
         Spanned::new(span, tok)
       }));
     }
     // E4: a terminal stop is not proof of absence — surface the committed form's end-of-input
     // error, marked terminal so recovery re-raises it. Two of them: a budget refusal already on
     // record, asked first because it costs no consumer code and publishes in front of the prologue
-    // (`InputRef::refusal_already_on_record`), then an already-latched poison boundary at the
-    // cursor.
-    if self.refusal_already_on_record(&AtCursor) || self.reached_boundary(self.offset()) {
+    // (`InputRef::refusal_already_on_record`), then the folded stop gate.
+    if self.refusal_already_on_record(&AtCursor) {
       return Err(
         UnexpectedEot::eot_of(self.span().end())
           .into_terminal()
           .into(),
       );
     }
-    let Some(mut resume) = self.resume_for_scan() else {
-      return Err(
-        UnexpectedEot::eot_of(self.span().end())
-          .into_terminal()
-          .into(),
-      );
+    let mut resume = if !L::CAN_LATCH {
+      if self.reached_boundary(self.offset()) {
+        return Err(
+          UnexpectedEot::eot_of(self.span().end())
+            .into_terminal()
+            .into(),
+        );
+      }
+      self.resume()
+    } else if self.poison_boundary.is_clear() {
+      self.resume()
+    } else {
+      if self.reached_boundary(self.offset()) {
+        return Err(
+          UnexpectedEot::eot_of(self.span().end())
+            .into_terminal()
+            .into(),
+        );
+      }
+      match self.resume_cold() {
+        Some(resume) => resume,
+        None => {
+          return Err(
+            UnexpectedEot::eot_of(self.span().end())
+              .into_terminal()
+              .into(),
+          );
+        }
+      }
     };
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => {
         if pred(tok.as_ref()) {
           let lexer = resume.into_lexer();
-          let latched = lexer.latched();
+          let latched = L::CAN_LATCH && lexer.latched();
           self.commit_token(
             tok.data(),
             tok.span_ref(),
-            StateSlot::from_latched(lexer.into_state(), latched),
+            lexer.into_state(),
+            CommitLatch::FromScan(latched),
           );
           Ok(Some(tok))
         } else {
+          let latched = L::CAN_LATCH && resume.lexer().latched();
           let (span, tok) = tok.into_components();
-          let ct = CachedToken::with_latch(
-            Spanned::new(span, tok),
-            resume.lexer().state().clone(),
-            resume.lexer().latched(),
-          );
+          let ct = CachedToken::new(Spanned::new(span, tok), resume.lexer().state().clone());
           self.hold_front(ct, Origin::Lexer);
+          if latched {
+            self.set_tail_latch_cold(StateLatch::Latched);
+          }
           Ok(None) // E1: definite absence — the token stays at the cache front.
         }
       }
@@ -497,11 +524,24 @@ where
     }
     // A budget refusal already on record, or a latched poison boundary at the cursor: either is a
     // terminal stop, not proof of absence — mirrors `try_expect_or_stop`'s E4.
-    if self.refusal_already_on_record(&AtCursor) || self.reached_boundary(self.offset()) {
+    if self.refusal_already_on_record(&AtCursor) {
       return Ok(CloseStatus::Tripped);
     }
-    let Some(mut resume) = self.resume_for_scan() else {
-      return Ok(CloseStatus::Tripped);
+    let mut resume = if !L::CAN_LATCH {
+      if self.reached_boundary(self.offset()) {
+        return Ok(CloseStatus::Tripped);
+      }
+      self.resume()
+    } else if self.poison_boundary.is_clear() {
+      self.resume()
+    } else {
+      if self.reached_boundary(self.offset()) {
+        return Ok(CloseStatus::Tripped);
+      }
+      match self.resume_cold() {
+        Some(resume) => resume,
+        None => return Ok(CloseStatus::Tripped),
+      }
     };
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => {
@@ -518,13 +558,10 @@ where
           #[cfg(debug_assertions)]
           let probed_at = self.span.end_ref().clone();
           let lexer = resume.into_lexer();
-          let latched = lexer.latched();
+          let latched = L::CAN_LATCH && lexer.latched();
           Ok(CloseStatus::Close(ClosePayload::Scanned {
-            carried: CachedToken::with_latch(
-              Spanned::new(span, token),
-              lexer.into_state(),
-              latched,
-            ),
+            carried: CachedToken::new(Spanned::new(span, token), lexer.into_state()),
+            latched,
             #[cfg(debug_assertions)]
             probed_at,
           }))
@@ -532,13 +569,13 @@ where
           // Not the closer. It goes back to the front of the stream, where the next read finds
           // it: the cache front, or the parked slot under a cache that holds nothing. The answer
           // carries no copy of it.
+          let latched = L::CAN_LATCH && resume.lexer().latched();
           let (span, token) = tok.into_components();
-          let ct = CachedToken::with_latch(
-            Spanned::new(span, token),
-            resume.lexer().state().clone(),
-            resume.lexer().latched(),
-          );
+          let ct = CachedToken::new(Spanned::new(span, token), resume.lexer().state().clone());
           self.hold_front(ct, Origin::Lexer);
+          if latched {
+            self.set_tail_latch_cold(StateLatch::Latched);
+          }
           Ok(CloseStatus::WrongToken(self.close_miss()))
         }
       }
@@ -614,15 +651,23 @@ where
     &mut self,
     payload: ClosePayload<'inp, L>,
   ) -> Spanned<L::Token, L::Span> {
-    let carried = match payload {
+    let (carried, latch) = match payload {
       ClosePayload::Scanned {
         carried,
+        latched,
         #[cfg(debug_assertions)]
         probed_at,
       } => {
         #[cfg(debug_assertions)]
         self.assert_probe_still_current(&probed_at, COMMIT_PROBED_MOVED);
-        carried
+        (
+          carried,
+          if L::CAN_LATCH {
+            StateLatch::from_bool(latched)
+          } else {
+            StateLatch::Unlatched
+          },
+        )
       }
       // The probe left the closer at the front of the stream; take it at the commit point (never
       // a re-lex — a retained token is a fully lexed token).
@@ -632,14 +677,16 @@ where
       } => {
         #[cfg(debug_assertions)]
         self.assert_probe_still_current(&probed_at, COMMIT_PROBED_MOVED);
-        self
+        let tok = self
           .take_front()
-          .expect("commit_probed(AtFront): the probed closer is still at the front")
+          .expect("commit_probed(AtFront): the probed closer is still at the front");
+        let latch = self.take_front_latch();
+        (tok, latch)
       }
     };
-    let (lexed, state, latch) = carried.into_parts();
+    let (lexed, state) = carried.into_components();
     let (span, tok) = lexed.into_components();
-    self.commit_token(&tok, &span, StateSlot::new(state, latch));
+    self.commit_token(&tok, &span, state, CommitLatch::FromRetained(latch));
     Spanned::new(span, tok)
   }
 
@@ -730,9 +777,10 @@ where
           None => false,
         })
         .map(|tok| {
-          let (lexed, state, latch) = tok.into_parts();
+          let latch = self.take_front_latch();
+          let (lexed, state) = tok.into_components();
           let (span, tok) = lexed.into_components();
-          self.commit_token(&tok, &span, StateSlot::new(state, latch));
+          self.commit_token(&tok, &span, state, CommitLatch::FromRetained(latch));
           (output.unwrap(), Spanned::new(span, tok))
         }),
     )
@@ -790,9 +838,10 @@ where
           None => false,
         })
         .map(|tok| {
-          let (lexed, state, latch) = tok.into_parts();
+          let latch = self.take_front_latch();
+          let (lexed, state) = tok.into_components();
           let (span, tok) = lexed.into_components();
-          self.commit_token(&tok, &span, StateSlot::new(state, latch));
+          self.commit_token(&tok, &span, state, CommitLatch::FromRetained(latch));
           (output.unwrap(), Spanned::new(span, tok))
         }),
     )
@@ -833,9 +882,10 @@ where
       }
       None => false,
     }) {
-      let (lexed, state, latch) = tok.into_parts();
+      let latch = self.take_front_latch();
+      let (lexed, state) = tok.into_components();
       let (span, tok) = lexed.into_components();
-      self.commit_token(&tok, &span, StateSlot::new(state, latch));
+      self.commit_token(&tok, &span, state, CommitLatch::FromRetained(latch));
 
       return match output {
         Some(res) => res.map(|o| Some((o, Spanned::new(span, tok)))),
@@ -865,35 +915,49 @@ where
     // frontier, stop without rebuilding a lexer, mirroring the short-circuit in
     // `next()`; strictly before it, lexing proceeds (replaying a drained prefix). A
     // scan that finds no matching token yields `Ok(None)`, the poisoned outcome too.
-    if self.refusal_already_on_record(&AtCursor) || self.reached_boundary(self.offset()) {
+    if self.refusal_already_on_record(&AtCursor) {
       return Ok(None);
     }
 
-    let Some(mut resume) = self.resume_for_scan() else {
-      return Ok(None);
+    let mut resume = if !L::CAN_LATCH {
+      if self.reached_boundary(self.offset()) {
+        return Ok(None);
+      }
+      self.resume()
+    } else if self.poison_boundary.is_clear() {
+      self.resume()
+    } else {
+      if self.reached_boundary(self.offset()) {
+        return Ok(None);
+      }
+      match self.resume_cold() {
+        Some(resume) => resume,
+        None => return Ok(None),
+      }
     };
 
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => match pred(tok.as_ref()) {
         Some(output) => {
           let lexer = resume.into_lexer();
-          let latched = lexer.latched();
+          let latched = L::CAN_LATCH && lexer.latched();
           self.commit_token(
             tok.data(),
             tok.span_ref(),
-            StateSlot::from_latched(lexer.into_state(), latched),
+            lexer.into_state(),
+            CommitLatch::FromScan(latched),
           );
           output.map(|o| Some((o, tok)))
         }
         None => {
+          let latched = L::CAN_LATCH && resume.lexer().latched();
           let (span, tok) = tok.into_components();
           // put back the token into cache as it was peeked
-          let ct = CachedToken::with_latch(
-            Spanned::new(span, tok),
-            resume.lexer().state().clone(),
-            resume.lexer().latched(),
-          );
+          let ct = CachedToken::new(Spanned::new(span, tok), resume.lexer().state().clone());
           self.hold_front(ct, Origin::Lexer);
+          if latched {
+            self.set_tail_latch_cold(StateLatch::Latched);
+          }
           Ok(None)
         }
       },
@@ -915,34 +979,48 @@ where
     // frontier, stop without rebuilding a lexer, mirroring the short-circuit in
     // `next()`; strictly before it, lexing proceeds (replaying a drained prefix). A
     // scan that finds no matching token yields `Ok(None)`, the poisoned outcome too.
-    if self.refusal_already_on_record(&AtCursor) || self.reached_boundary(self.offset()) {
+    if self.refusal_already_on_record(&AtCursor) {
       return Ok(None);
     }
 
-    let Some(mut resume) = self.resume_for_scan() else {
-      return Ok(None);
+    let mut resume = if !L::CAN_LATCH {
+      if self.reached_boundary(self.offset()) {
+        return Ok(None);
+      }
+      self.resume()
+    } else if self.poison_boundary.is_clear() {
+      self.resume()
+    } else {
+      if self.reached_boundary(self.offset()) {
+        return Ok(None);
+      }
+      match self.resume_cold() {
+        Some(resume) => resume,
+        None => return Ok(None),
+      }
     };
 
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => {
         if pred(tok.as_ref()) {
           let lexer = resume.into_lexer();
-          let latched = lexer.latched();
+          let latched = L::CAN_LATCH && lexer.latched();
           self.commit_token(
             tok.data(),
             tok.span_ref(),
-            StateSlot::from_latched(lexer.into_state(), latched),
+            lexer.into_state(),
+            CommitLatch::FromScan(latched),
           );
           Ok(Some(tok))
         } else {
+          let latched = L::CAN_LATCH && resume.lexer().latched();
           let (span, tok) = tok.into_components();
           // put back the token into cache as it was peeked
-          let ct = CachedToken::with_latch(
-            Spanned::new(span, tok),
-            resume.lexer().state().clone(),
-            resume.lexer().latched(),
-          );
+          let ct = CachedToken::new(Spanned::new(span, tok), resume.lexer().state().clone());
           self.hold_front(ct, Origin::Lexer);
+          if latched {
+            self.set_tail_latch_cold(StateLatch::Latched);
+          }
           Ok(None)
         }
       }
@@ -967,34 +1045,48 @@ where
     // frontier, stop without rebuilding a lexer, mirroring the short-circuit in
     // `next()`; strictly before it, lexing proceeds (replaying a drained prefix). A
     // scan that finds no matching token yields `Ok(None)`, the poisoned outcome too.
-    if self.refusal_already_on_record(&AtCursor) || self.reached_boundary(self.offset()) {
+    if self.refusal_already_on_record(&AtCursor) {
       return Ok(None);
     }
 
-    let Some(mut resume) = self.resume_for_scan() else {
-      return Ok(None);
+    let mut resume = if !L::CAN_LATCH {
+      if self.reached_boundary(self.offset()) {
+        return Ok(None);
+      }
+      self.resume()
+    } else if self.poison_boundary.is_clear() {
+      self.resume()
+    } else {
+      if self.reached_boundary(self.offset()) {
+        return Ok(None);
+      }
+      match self.resume_cold() {
+        Some(resume) => resume,
+        None => return Ok(None),
+      }
     };
 
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => {
         if let Some(out) = pred(tok.as_ref()) {
           let lexer = resume.into_lexer();
-          let latched = lexer.latched();
+          let latched = L::CAN_LATCH && lexer.latched();
           self.commit_token(
             tok.data(),
             tok.span_ref(),
-            StateSlot::from_latched(lexer.into_state(), latched),
+            lexer.into_state(),
+            CommitLatch::FromScan(latched),
           );
           Ok(Some((out, tok)))
         } else {
+          let latched = L::CAN_LATCH && resume.lexer().latched();
           let (span, tok) = tok.into_components();
           // put back the token into cache as it was peeked
-          let ct = CachedToken::with_latch(
-            Spanned::new(span, tok),
-            resume.lexer().state().clone(),
-            resume.lexer().latched(),
-          );
+          let ct = CachedToken::new(Spanned::new(span, tok), resume.lexer().state().clone());
           self.hold_front(ct, Origin::Lexer);
+          if latched {
+            self.set_tail_latch_cold(StateLatch::Latched);
+          }
           Ok(None)
         }
       }
@@ -1017,42 +1109,66 @@ where
     F: FnMut(Spanned<&L::Token, &L::Span>) -> Option<O>,
     <Ctx::Emitter as Emitter<'inp, L, Lang>>::Error: From<UnexpectedEot<L::Offset, Lang>>,
   {
-    // A budget refusal already on record, or an already-latched poison boundary at the cursor:
-    // either is a terminal stop, not proof of absence — mirrors `try_expect_or_stop`'s E4.
-    if self.refusal_already_on_record(&AtCursor) || self.reached_boundary(self.offset()) {
+    // A budget refusal already on record, or the folded stop gate: either is a terminal stop,
+    // not proof of absence — mirrors `try_expect_or_stop`'s E4.
+    if self.refusal_already_on_record(&AtCursor) {
       return Err(
         UnexpectedEot::eot_of(self.span().end())
           .into_terminal()
           .into(),
       );
     }
-    let Some(mut resume) = self.resume_for_scan() else {
-      return Err(
-        UnexpectedEot::eot_of(self.span().end())
-          .into_terminal()
-          .into(),
-      );
+    let mut resume = if !L::CAN_LATCH {
+      if self.reached_boundary(self.offset()) {
+        return Err(
+          UnexpectedEot::eot_of(self.span().end())
+            .into_terminal()
+            .into(),
+        );
+      }
+      self.resume()
+    } else if self.poison_boundary.is_clear() {
+      self.resume()
+    } else {
+      if self.reached_boundary(self.offset()) {
+        return Err(
+          UnexpectedEot::eot_of(self.span().end())
+            .into_terminal()
+            .into(),
+        );
+      }
+      match self.resume_cold() {
+        Some(resume) => resume,
+        None => {
+          return Err(
+            UnexpectedEot::eot_of(self.span().end())
+              .into_terminal()
+              .into(),
+          );
+        }
+      }
     };
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => match pred(tok.as_ref()) {
         Some(output) => {
           let lexer = resume.into_lexer();
-          let latched = lexer.latched();
+          let latched = L::CAN_LATCH && lexer.latched();
           self.commit_token(
             tok.data(),
             tok.span_ref(),
-            StateSlot::from_latched(lexer.into_state(), latched),
+            lexer.into_state(),
+            CommitLatch::FromScan(latched),
           );
           Ok(Some((output, tok)))
         }
         None => {
+          let latched = L::CAN_LATCH && resume.lexer().latched();
           let (span, t) = tok.into_components();
-          let ct = CachedToken::with_latch(
-            Spanned::new(span, t),
-            resume.lexer().state().clone(),
-            resume.lexer().latched(),
-          );
+          let ct = CachedToken::new(Spanned::new(span, t), resume.lexer().state().clone());
           self.hold_front(ct, Origin::Lexer);
+          if latched {
+            self.set_tail_latch_cold(StateLatch::Latched);
+          }
           Ok(None) // definite absence — the token stays at the cache front.
         }
       },

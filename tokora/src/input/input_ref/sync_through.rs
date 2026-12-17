@@ -126,7 +126,7 @@ where
     // Same window, same reason: the rewind cursor is caller code too, and it is cloned here so
     // that `restore_entry` — which runs with a mark outstanding — performs none.
     let rewind_to = self.span.end_ref().clone();
-    let latch = self.latch_snapshot();
+    let latch = self.stop_gate_snapshot();
     let snapshot = ThroughEntry::new(
       self.span.clone(),
       self.state.clone(),
@@ -228,7 +228,7 @@ where
     // Same window, same reason: the rewind cursor is caller code too, and it is cloned here so
     // that `restore_entry` — which runs with a mark outstanding — performs none.
     let rewind_to = self.span.end_ref().clone();
-    let latch = self.latch_snapshot();
+    let latch = self.stop_gate_snapshot();
     let snapshot = ThroughEntry::new(
       self.span.clone(),
       self.state.clone(),

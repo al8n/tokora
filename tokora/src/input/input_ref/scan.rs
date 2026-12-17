@@ -104,6 +104,7 @@ where
 {
   tok: CachedTokenOf<'inp, L>,
   origin: Origin,
+  latch: StateLatch,
 }
 
 /// The pre-call snapshot a rewinding end-of-input arm restores. Captured *before* the scan runs so
@@ -112,7 +113,7 @@ where
 /// cache the loop drained (see [`sync_through`](InputRef::sync_through)).
 pub(super) struct ThroughEntry<Span, State, Offset> {
   span: Span,
-  state: StateSlot<State>,
+  state: State,
   mark: u64,
   error_end: Offset,
   /// The position a rewind resumes from, cloned at capture rather than read back at restore.
@@ -130,7 +131,7 @@ pub(super) struct ThroughEntry<Span, State, Offset> {
   /// here it runs BEFORE the emitter mark is taken, where the only thing an unwind discards is a
   /// half-built snapshot that owes nothing to anyone.
   rewind_to: Offset,
-  /// The poison latch as it stood at entry.
+  /// The stop gate (poison latch plus state/tail latches) as it stood at entry.
   ///
   /// The fifth fact. A limit trip latches the boundary inside `classify` **before** its diagnostic
   /// is emitted, so an unwind out of the diagnostic path — or out of any caller code after the
@@ -138,7 +139,7 @@ pub(super) struct ThroughEntry<Span, State, Offset> {
   /// Restoring span, state, watermark and mark and leaving that standing poisons the input at a
   /// position nothing committed ever reached, with no diagnostic to show for it. `Checkpoint`
   /// carries it too.
-  poison_boundary: Option<Offset>,
+  poison_boundary: StopGate<Offset>,
 }
 
 impl<Span, State, Offset> ThroughEntry<Span, State, Offset> {
@@ -154,9 +155,7 @@ impl<Span, State, Offset> ThroughEntry<Span, State, Offset> {
   /// reaching through five borrows.
   #[inline(always)]
   #[allow(clippy::type_complexity)]
-  pub(super) fn into_components(
-    self,
-  ) -> (Span, StateSlot<State>, u64, Offset, Offset, Option<Offset>) {
+  pub(super) fn into_components(self) -> (Span, State, u64, Offset, Offset, StopGate<Offset>) {
     (
       self.span,
       self.state,
@@ -171,11 +170,11 @@ impl<Span, State, Offset> ThroughEntry<Span, State, Offset> {
   #[inline(always)]
   pub(super) const fn new(
     span: Span,
-    state: StateSlot<State>,
+    state: State,
     mark: u64,
     error_end: Offset,
     rewind_to: Offset,
-    poison_boundary: Option<Offset>,
+    poison_boundary: StopGate<Offset>,
   ) -> Self {
     Self {
       span,
@@ -740,7 +739,15 @@ where
     // skipped frontier.
     let span = lexer.span();
     let state = lexer.into_state();
-    ir.commit_position(span.into(), StateSlot::from_latched(state, latched));
+    ir.commit_position(
+      span.into(),
+      state,
+      if L::CAN_LATCH {
+        StateLatch::from_bool(latched)
+      } else {
+        StateLatch::Unlatched
+      },
+    );
   }
 
   #[inline(always)]
@@ -797,8 +804,13 @@ where
     // `consume_cached_one`'s body over the same carrier — and it is the same two lines whether the
     // token was popped off the cache or lexed a moment ago, because a `CachedToken` carries the
     // post-token state either way.
-    let (tok, state, latch) = stopper.tok.into_parts();
-    ir.commit_token(tok.data(), tok.span_ref(), StateSlot::new(state, latch));
+    let (tok, state) = stopper.tok.into_components();
+    ir.commit_token(
+      tok.data(),
+      tok.span_ref(),
+      state,
+      CommitLatch::FromRetained(stopper.latch),
+    );
     Some(tok)
   }
 
@@ -1114,7 +1126,7 @@ where
       let rewind_to = self.span.end_ref().clone();
       let span = self.span.clone();
       let state = self.state.clone();
-      let latch = self.latch_snapshot();
+      let latch = self.stop_gate_snapshot();
       Some(ThroughEntry::new(
         span,
         state,
@@ -1148,6 +1160,7 @@ where
     scope.frontier = Some(AtFrontier::new(
       scope.ir.span.clone(),
       scope.ir.state.clone(),
+      scope.ir.poison_boundary.latch().state(),
     ));
 
     loop {
@@ -1156,15 +1169,20 @@ where
       // already counted by the peek that cached it; one taken out of the parked slot never was,
       // so putting it back is a genuinely new entry for a cache that now has room.
       let fetched = if Self::can_park() && scope.ir.has_front_parked() {
+        let tok = scope.ir.take_front_parked().expect("probed just above");
+        let latch = scope.ir.take_front_latch();
         Fetched {
-          tok: scope.ir.take_front_parked().expect("probed just above"),
+          tok,
           origin: Origin::Parked,
+          latch,
         }
       } else if let Some(tok) = scope.ir.take_front() {
         // Reached with the parked slot provably empty, so this is the cache pop.
+        let latch = scope.ir.take_front_latch();
         Fetched {
           tok,
           origin: Origin::Cache,
+          latch,
         }
       } else {
         if lexing.is_none() {
@@ -1178,15 +1196,18 @@ where
             .refusal_already_on_record(scope.frontier.as_ref().expect("live"));
           let at = scope.live_frontier().span.end_ref().clone();
           // A sticky limit trip latches a poison boundary, and an already-latched frontier state
-          // short-circuits inside `resume_at_frontier`: once the lex position cannot advance,
+          // short-circuits inside `resume_at_frontier_cold`: once the lex position cannot advance,
           // commit what the loop already skipped — real progress — and yield the exhausted
           // outcome without running a scan loop.
           let resume = if refused || scope.ir.reached_boundary(&at) {
             None
           } else {
-            scope
-              .ir
-              .resume_at_frontier(scope.frontier.as_mut().expect("live"))
+            let frontier = scope.frontier.as_mut().expect("live");
+            if !L::CAN_LATCH || matches!(frontier.latch, StateLatch::Unlatched) {
+              Some(scope.ir.resume_at_frontier(frontier))
+            } else {
+              scope.ir.resume_at_frontier_cold(frontier)
+            }
           };
           let Some(resume) = resume else {
             // Take-then-record, adjacent: see `take_frontier`.
@@ -1209,12 +1230,13 @@ where
           .scan_with(resume.parts_mut(), scope.frontier.as_ref().expect("live"));
         match scanned {
           Ok(Scan::Token(tok)) => Fetched {
-            tok: CachedToken::with_latch(
-              tok,
-              resume.lexer().state().clone(),
-              resume.lexer().latched(),
-            ),
+            tok: CachedToken::new(tok, resume.lexer().state().clone()),
             origin: Origin::Lexer,
+            latch: if L::CAN_LATCH {
+              StateLatch::from_bool(resume.lexer().latched())
+            } else {
+              StateLatch::Unlatched
+            },
           },
           Ok(Scan::Tripped) => {
             // Commit the skipped prefix at the durable frontier — the end of the last skipped
@@ -1239,7 +1261,7 @@ where
             // frontier): for committing modes (`!M::HOLDS_ENTRY`), an unwind here runs
             // `ScanScope::drop`'s keep arm and commits the skipped frontier. Rewinding modes
             // (`M::HOLDS_ENTRY`) never need the latch on EOF and skip the callback completely.
-            let latched = if !M::HOLDS_ENTRY {
+            let latched = if L::CAN_LATCH && !M::HOLDS_ENTRY {
               lexer.latched()
             } else {
               false
@@ -1352,7 +1374,7 @@ where
     M: ScanMode<'inp, L, Ctx, Lang, Cmpl>,
     Exp: FnMut() -> Option<Expected<'inp, <L::Token as Token<'inp>>::Kind>>,
   {
-    let (spanned, state, latch) = skipped.tok.into_parts();
+    let (spanned, state) = skipped.tok.into_components();
     let (span, tok) = spanned.into_components();
 
     // THE ADOPT IS THIS BODY'S FIRST ACT, and that ordering is the whole of its unwind safety.
@@ -1371,7 +1393,7 @@ where
     // drop committed the previous frontier with a consumed token accounted for nowhere.
     //
     // Adopting stays a SINGLE call site: the census locks the skip settle to one.
-    let replaced = frontier.adopt(span, StateSlot::new(state, latch));
+    let replaced = frontier.adopt(span, state, skipped.latch);
 
     // The skip settle observed: a skipped token flows to the committed-token side channel exactly
     // like a consume settle — and BEFORE the report's verdict, so a fatal rejection propagates
@@ -1400,7 +1422,11 @@ where
   /// [`hold_front`](Self::hold_front); this keeps the scanner-facing name.
   #[inline(always)]
   fn unconsume(&mut self, fetched: Fetched<'inp, L>) {
-    let Fetched { tok, origin } = fetched;
+    let Fetched { tok, origin, latch } = fetched;
+    let set_tail = self.needs_tail_latch(latch);
     self.hold_front(tok, origin);
+    if set_tail {
+      self.set_tail_latch_cold(latch);
+    }
   }
 }

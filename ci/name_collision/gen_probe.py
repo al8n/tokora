@@ -578,19 +578,23 @@ TRAITS = {
     # the call is made, and an `InputRef` never hands its lexer out.
     "Lexer": {
         "recvr": "lexer_value()",
-        # `Lexer::with_state_latched` takes no receiver, so it is a `trait_assoc_fn` row over the
-        # same `PLexer<'static>` subject. Turbofish is required because the template emits
-        # `{ty}::{name}()`.
+        # `Lexer::with_state_latched` (`trait_assoc_fn`) and `Lexer::CAN_LATCH`
+        # (`trait_assoc_const`) take no receiver, so both resolve over the same `PLexer<'static>`
+        # subject. Turbofish is required because the templates emit `{ty}::{name}()` /
+        # `{ty}::{name}`.
         "self_ty": "PLexer::<'static>",
         "scope": None,
         "fixture": LEXER_SUBJECT_FIXTURE,
     },
-    # `State`'s subject is `()`, and that is tokora's own implementor rather than a stand-in:
-    # `impl State for ()` is in `state/mod.rs`, and it is what a `logos` vocabulary with no
-    # `extras` actually uses — `Tok` above declares none, so `PLexer::State` IS `()`.
+    # `State`'s receiver subject is `()`, and that is tokora's own implementor rather than a
+    # stand-in: `impl State for ()` is in `state/mod.rs`, and it is what a `logos` vocabulary with
+    # no `extras` actually uses — `Tok` above declares none, so `PLexer::State` IS `()`.
+    # `State::MAY_FAIL` is a `trait_assoc_const` resolved by path (`{ty}::{name}`), where `()` is
+    # not valid path syntax, so `self_ty` names tokora's own `RecursionLimiter`, which implements
+    # `State` on both base and head.
     "State": {
         "recvr": "()",
-        "self_ty": None,
+        "self_ty": "tokora::state::RecursionLimiter",
         "scope": "use tokora::state::State;",
         "fixture": None,
     },

@@ -5790,7 +5790,7 @@ fn run_cell(cell: &MatrixCell, entry: Entry, prefill: usize) -> Obs {
 
   let span = *inp.span();
   let tokens = inp.state().tokens();
-  let poison = *inp.poison_boundary;
+  let poison = inp.poison_boundary.boundary().copied();
   let cursor = *inp.cursor().as_inner();
   let watermark = *inp.emitted_error_end;
   let offset = *inp.offset();
@@ -5810,7 +5810,7 @@ fn run_cell(cell: &MatrixCell, entry: Entry, prefill: usize) -> Obs {
   }
   let replay_log = inp.emitter().log[sync_mark..].to_vec();
   let watermark_drained = *inp.emitted_error_end;
-  let poison_drained = *inp.poison_boundary;
+  let poison_drained = inp.poison_boundary.boundary().copied();
 
   Obs {
     ret,

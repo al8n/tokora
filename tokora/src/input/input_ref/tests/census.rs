@@ -413,13 +413,13 @@ fn settle_census_nothing_fallible_once_a_restore_has_begun() {
     // a marker that only knew the explicit form went blind the moment the lint was obeyed.
     "self.poison_boundary.replace(",
     // …and the same write again, through the sealed staged stop: the installer lives in
-    // `staged_trip.rs`, where the receiver is the `&mut Option<O>` it was handed and the marker
+    // `staged_trip.rs`, where the receiver is the `&mut StopGate<O>` it was handed and the marker
     // above matches nothing. Both halves are listed — the call site in `publish_scanner_trip`,
     // which is where the window is, and the installer itself, which is the only expression in the
     // crate that writes the latch. A marker that follows the spelling and not the write goes blind
     // whenever the write moves.
     "staged.install(",
-    "latch.replace(",
+    "latch.replace_boundary(",
     // The trip COUNT, listed the day the publication grew two named halves. It was invisible here
     // while `publish_scanner_trip` held both writes — the body matched on `staged.install(` and
     // the count came along for the ride — and splitting the pair would have dropped it off this
@@ -2222,12 +2222,10 @@ fn trip_census_every_publisher_declares_its_window() {
     // pre-lex and post-EOF trailing-skip trip): shared cold publication half whose first statement
     // is `count_scanner_trip()`, followed by `install_latched_boundary(frontier)`.
     ("publish_latched_stop", &[]),
-    // Scanner-side resume short-circuiting a known or newly-derived latched state before `bump`
-    // and offset cloning: the trip count lands on the very next statement after matching
-    // `ResumeStep::Latched`, before any latch persistence, boundary derivation, or lexer drop.
-    ("resume_for_scan", &[("ResumeStep::Latched", false)]),
-    // Frontier-resume twin of `resume_for_scan` for the shared scanner (`skip_until`).
-    ("resume_at_frontier", &[("ResumeStep::Latched", false)]),
+    // Cold checked-resume path resolving an unknown latch via `Lexer::with_state`: when the
+    // constructed lexer reports `latched() == true`, the trip count lands on the very next
+    // statement before any latch persistence, boundary derivation, or lexer drop.
+    ("resume_checked", &[("if lexer.latched()", false)]),
     // The THIRD publisher, and the one that publishes furthest from the lexer: the per-driver
     // gate's cold half. Its decision is a conjunction of three crate-owned cells — the probe bit
     // (read by its `#[inline(always)]` caller), the ceiling, and whether a boundary is latched —
@@ -2483,8 +2481,8 @@ fn front_census_one_front_surface() {
   // look-ahead: `look_ahead`'s gated copy of the parked token at entry, and
   // `install_look_ahead`'s re-park of that copy after the rollback, an `Option::replace` reached
   // only when a token was copied.
-  // It gained one more in `record_derived_latch`'s cold parked arm so an unknown latch derived on
-  // a parked token is persisted in place.
+  // It gained one more in `active_carrier_state`'s cold parked arm shared by `lexer_cold` and
+  // `resume_cold` so reading the active carrier walks cache back -> parked front -> committed state.
   let pending: &[(&str, usize)] = &[("mod.rs", 22), ("peek/mod.rs", 4)];
   for (name, want) in pending {
     let got = count(source(name), "self.pending");

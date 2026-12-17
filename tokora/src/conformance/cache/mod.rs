@@ -757,13 +757,8 @@ where
       let Some(res) = lexer.lex() else { break };
       let span = lexer.span();
       let state = lexer.state().clone();
-      let latched = lexer.latched();
       if let Ok(tok) = res {
-        out.push(CachedToken::with_latch(
-          Spanned::new(span, tok),
-          state,
-          latched,
-        ));
+        out.push(CachedToken::new(Spanned::new(span, tok), state));
       }
     }
     out

@@ -12,8 +12,14 @@ where
   #[inline(always)]
   pub fn consume_cached_one(&mut self) -> Option<Spanned<L::Token, L::Span>> {
     let tok = self.take_front()?;
-    let (tok, extras, latch) = tok.into_parts();
-    self.commit_token(tok.data(), tok.span_ref(), StateSlot::new(extras, latch));
+    let latch = self.take_front_latch();
+    let (tok, extras) = tok.into_components();
+    self.commit_token(
+      tok.data(),
+      tok.span_ref(),
+      extras,
+      CommitLatch::FromRetained(latch),
+    );
     Some(tok)
   }
 
@@ -30,8 +36,14 @@ where
     let mut last = None;
     // pop from cache if not matching
     while let Some(tok) = self.take_front_if(|t| !f(t)) {
-      let (tok, state, latch) = tok.into_parts();
-      self.commit_token(tok.data(), tok.span_ref(), StateSlot::new(state, latch));
+      let latch = self.take_front_latch();
+      let (tok, state) = tok.into_components();
+      self.commit_token(
+        tok.data(),
+        tok.span_ref(),
+        state,
+        CommitLatch::FromRetained(latch),
+      );
       last = Some(tok);
     }
 

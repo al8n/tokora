@@ -28,6 +28,8 @@
 //! without going through a stop at all. That residual is the census's (`TRIP_CENSUS` in
 //! `tests/census.rs`), not the type system's.
 
+use super::super::StopGate;
+
 /// A terminal scanner stop whose one fallible step is already taken: the boundary write, decided
 /// and not yet performed.
 ///
@@ -70,17 +72,17 @@ impl<O: Ord> StagedTrip<O> {
   /// Installs the staged frontier into `latch`, and hands back the boundary it displaced.
   ///
   /// **Nothing in this body can unwind.** The comparison is already decided — that is what the
-  /// type says — and what is left is at most one `Option::replace`, which *is* `mem::replace`: a
-  /// move, not an assignment. `*latch = Some(..)` would drop the displaced value **before**
-  /// installing the new one, putting caller `Drop` code inside the publication; the displaced
-  /// value is returned instead, and `#[must_use]` makes the caller name it.
+  /// type says — and what is left is at most one `StopGate::replace_boundary`, which *is*
+  /// `mem::replace`: a move, not an assignment. Dropping the displaced value in place would put
+  /// caller `Drop` code inside the publication; the displaced value is returned instead, and
+  /// `#[must_use]` makes the caller name it.
   #[must_use = "drop the displaced boundary AFTER the publication: dropping it here puts caller \
                 code between the two writes that record a terminal stop"]
   #[inline(always)]
-  pub(super) fn install(self, latch: &mut Option<O>) -> Option<O> {
+  pub(super) fn install(self, latch: &mut StopGate<O>) -> Option<O> {
     match self.0 {
       Clamped::Keep => None,
-      Clamped::Lower(boundary) => latch.replace(boundary),
+      Clamped::Lower(boundary) => latch.replace_boundary(boundary),
     }
   }
 }

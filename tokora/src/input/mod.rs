@@ -551,105 +551,187 @@ impl<E, C> InputContext<E, C> {
   }
 }
 
-/// The crate-private input layer under [`InputRef`]: a lexer over one source, advanced token by
-/// token on demand.
+/// Packed 2-bit pair of [`StateLatch`] values: bits `0..2` carry the committed `state` latch and
+/// bits `2..4` carry the newest retained token's (`tail`) latch.
 ///
-/// `Input` owns what a parse reads and what it can rewind: the source, the lexer state, the
-/// current span, the token cache, and the emitter and recursion/token budgets its
-/// [`ParseContext`] supplies. Parsers never hold it; they are handed an [`InputRef`], which
-/// borrows it mutably for the handle's whole life. Tokens come from any [`Lexer`] — the bundled
-/// Logos adapter is one implementation — and none of this depends on another parsing library.
+/// Stored as a plain byte with no interior mutability, so `Input` and `InputRef` stay `Send + Sync`
+/// uniformly across all targets. Because `InputRef` stops lexing as soon as a lexer latches, at
+/// most the newest retained token (the tail: `cache.back()`, or `pending` when `cache` is empty)
+/// can ever be latched — `CachedToken` needs no latch field.
 ///
-/// # Zero-Copy Design
+/// Invariant A: whenever no retained token exists (`!has_front()`), `tail() == StateLatch::Unlatched`.
+/// Thus [`LatchBits::CLEAR`] (`0`) means both `state` and `tail` are `StateLatch::Unlatched`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LatchBits(u8);
+
+impl LatchBits {
+  pub(crate) const CLEAR: Self = Self(0);
+  const UNKNOWN_REGIME_ONLY: Self = Self(StateLatch::UnknownRegime as u8);
+  const UNKNOWN_REGIME_WITH_TAIL: Self =
+    Self((StateLatch::UnknownRegime as u8) | ((StateLatch::Unknown as u8) << 2));
+
+  /// Packs a `(state, tail)` latch pair into one byte.
+  #[inline(always)]
+  pub(crate) const fn from_pair(state: StateLatch, tail: StateLatch) -> Self {
+    Self((state as u8) | ((tail as u8) << 2))
+  }
+
+  /// Returns the committed `state` latch.
+  #[inline(always)]
+  pub(crate) const fn state(self) -> StateLatch {
+    StateLatch::from_bits(self.0 & 0b11)
+  }
+
+  /// Returns the retained `tail` latch.
+  #[inline(always)]
+  pub(crate) const fn tail(self) -> StateLatch {
+    StateLatch::from_bits((self.0 >> 2) & 0b11)
+  }
+
+  /// Returns `true` when the retained `tail` latch is [`StateLatch::Unlatched`].
+  #[inline(always)]
+  pub(crate) const fn is_tail_unlatched(self) -> bool {
+    (self.0 & 0b1100) == 0
+  }
+
+  /// Returns a copy with the committed `state` latch replaced.
+  #[inline(always)]
+  pub(crate) const fn with_state(self, state: StateLatch) -> Self {
+    Self((self.0 & !0b11) | (state as u8))
+  }
+
+  /// Returns a copy with the retained `tail` latch replaced.
+  #[inline(always)]
+  pub(crate) const fn with_tail(self, tail: StateLatch) -> Self {
+    Self((self.0 & !0b1100) | ((tail as u8) << 2))
+  }
+}
+
+/// Sticky terminal frontier packed alongside the committed `state` and retained `tail` latches.
 ///
-/// `Input` doesn't copy the source: it holds a reference to it and calls the lexer on demand as
-/// the parser consumes tokens, keeping only the tokens the cache retains.
-///
-/// # State Management
-///
-/// The lexer's state, [`Lexer::State`], is held by value in `Input` and handed to a fresh lexer
-/// each time one is built to resume lexing at an offset. `State` requires `Clone`, and the state
-/// is cloned: when a [`Checkpoint`] is saved; when a lexed token enters the cache, which records
-/// the state the lexer was in after it; and when [`InputRef::state`] hands a copy to the caller.
-/// Keep a state cheap to clone: put heavy data behind a handle (such as an `Arc`) inside it. A
-/// state whose `Clone` shares interior mutability, rather than copying it, breaks the `Lexer`
-/// determinism contract.
-///
-/// # Type Parameters
-///
-/// - `'inp`: the lifetime of the source the lexer reads.
-/// - `L`: the [`Lexer`], which fixes the source, token, span, offset and state types.
-/// - `Ctx`: the [`ParseContext`] whose emitter and cache this input is bound to; the declared
-///   default is [`DefaultCache`].
-/// - `Lang`: the language marker the context's emitter and cache are keyed on; defaults to `()`.
-/// - `Cmpl`: the [`Completeness`] typestate, [`Complete`] (the default) or [`Partial`].
-/// A lexer [`State`](crate::state::State) paired with the latch of the lexer that produced it.
-///
-/// Stored as a plain [`StateLatch`] with no interior mutability, so `Input` and `InputRef` stay
-/// `Send + Sync` uniformly across all targets (including targets without 8-bit atomics). Bundling
-/// the two into one value keeps every position replace (`core::mem::replace(self.state, ..)`),
-/// checkpoint save/restore, frontier adopt and scan rewind atomic between the state and its latch.
+/// Packs into the same 16 bytes as `Option<usize>` on 64-bit targets (the discriminant and
+/// [`LatchBits`] share the tag word beside `at: Off`), adding zero bytes to `Input`, `InputRef`,
+/// and `Checkpoint`, and folding the unpoisoned/unlatched hot-path test into a single
+/// [`is_clear`](Self::is_clear) check.
 #[derive(Clone)]
-pub(crate) struct StateSlot<S> {
-  pub(crate) state: S,
-  latch: StateLatch,
+pub(crate) enum StopGate<Off> {
+  /// No poison boundary is latched.
+  Open(LatchBits),
+  /// A sticky limit-error boundary is latched at `at`.
+  Boundary { at: Off, latch: LatchBits },
 }
 
-impl<S: core::fmt::Debug> core::fmt::Debug for StateSlot<S> {
+impl<Off> StopGate<Off> {
+  /// Initial gate for a newly constructed [`Input`].
   #[inline(always)]
-  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    self.state.fmt(f)
-  }
-}
-
-impl<S> StateSlot<S> {
-  /// Pairs `state` with an explicit `latch`.
-  #[inline(always)]
-  pub(crate) const fn new(state: S, latch: StateLatch) -> Self {
-    Self { state, latch }
-  }
-
-  /// Pairs `state` with the latch reported by a live lexer's [`Lexer::latched`](crate::Lexer::latched).
-  #[inline(always)]
-  pub(crate) const fn from_latched(state: S, latched: bool) -> Self {
-    Self {
-      state,
-      latch: StateLatch::from_bool(latched),
+  pub(crate) const fn initial(can_latch: bool, has_resident: bool) -> Self {
+    if !can_latch {
+      Self::Open(LatchBits::CLEAR)
+    } else if has_resident {
+      Self::Open(LatchBits::UNKNOWN_REGIME_WITH_TAIL)
+    } else {
+      Self::Open(LatchBits::UNKNOWN_REGIME_ONLY)
     }
   }
 
-  /// Wraps a regime's initial external `state` whose latch is not yet known (checked once on
-  /// first mutable resume and preserved across rollbacks to that regime).
+  /// Fresh open gate installed by a state re-key (`set_state` / `state_mut`): drops any poison
+  /// boundary, clears the tail latch (the retained stream is cleared), and marks the new regime
+  /// state unknown when `can_latch` is true.
   #[inline(always)]
-  pub(crate) const fn unknown_regime(state: S) -> Self {
-    Self {
-      state,
-      latch: StateLatch::UnknownRegime,
+  pub(crate) const fn rekeyed(can_latch: bool) -> Self {
+    if can_latch {
+      Self::Open(LatchBits::UNKNOWN_REGIME_ONLY)
+    } else {
+      Self::Open(LatchBits::CLEAR)
     }
   }
 
-  /// Reads the recorded latch.
+  /// `true` iff no poison boundary is latched and both `state` and `tail` latches are
+  /// [`StateLatch::Unlatched`].
   #[inline(always)]
-  pub(crate) const fn latch(&self) -> StateLatch {
-    self.latch
+  pub(crate) const fn is_clear(&self) -> bool {
+    matches!(self, Self::Open(LatchBits::CLEAR))
   }
 
-  /// Consumes the slot and returns its state and recorded latch.
+  /// Returns whether a sticky poison boundary is latched.
   #[inline(always)]
-  pub(crate) fn into_parts(self) -> (S, StateLatch) {
-    (self.state, self.latch)
+  pub(crate) const fn has_boundary(&self) -> bool {
+    matches!(self, Self::Boundary { .. })
   }
 
-  /// Records a derived latch for this state.
+  /// Returns a reference to the latched poison boundary, if any.
   #[inline(always)]
-  pub(crate) fn set_latch(&mut self, latch: StateLatch) {
-    self.latch = latch;
+  pub(crate) const fn boundary(&self) -> Option<&Off> {
+    match self {
+      Self::Open(_) => None,
+      Self::Boundary { at, .. } => Some(at),
+    }
   }
 
-  /// Resets the latch to [`StateLatch::UnknownRegime`] after external state surgery.
+  /// Returns a cloned copy of the latched poison boundary, if any.
   #[inline(always)]
-  pub(crate) fn clear_latch(&mut self) {
-    self.latch = StateLatch::UnknownRegime;
+  pub(crate) fn boundary_cloned(&self) -> Option<Off>
+  where
+    Off: Clone,
+  {
+    match self {
+      Self::Open(_) => None,
+      Self::Boundary { at, .. } => Some(at.clone()),
+    }
+  }
+
+  /// Consumes the gate and returns its latched poison boundary, if any, without dropping it.
+  #[inline(always)]
+  pub(crate) fn into_boundary(self) -> Option<Off> {
+    match self {
+      Self::Open(_) => None,
+      Self::Boundary { at, .. } => Some(at),
+    }
+  }
+
+  /// Installs `boundary` while preserving the recorded [`LatchBits`], handing back any previously
+  /// latched boundary without dropping it in place.
+  #[inline(always)]
+  pub(crate) fn replace_boundary(&mut self, boundary: Off) -> Option<Off> {
+    let latch = self.latch();
+    core::mem::replace(
+      self,
+      Self::Boundary {
+        at: boundary,
+        latch,
+      },
+    )
+    .into_boundary()
+  }
+
+  /// Returns the recorded [`LatchBits`].
+  #[inline(always)]
+  pub(crate) const fn latch(&self) -> LatchBits {
+    match self {
+      Self::Open(latch) | Self::Boundary { latch, .. } => *latch,
+    }
+  }
+
+  /// Replaces both latch bits while keeping any poison boundary intact.
+  #[inline(always)]
+  pub(crate) fn set_latch(&mut self, new: LatchBits) {
+    match self {
+      Self::Open(latch) | Self::Boundary { latch, .. } => *latch = new,
+    }
+  }
+
+  /// Updates the committed `state` latch while keeping the boundary and `tail` latch intact.
+  #[inline(always)]
+  pub(crate) fn set_state_latch(&mut self, state: StateLatch) {
+    let updated = self.latch().with_state(state);
+    self.set_latch(updated);
+  }
+
+  /// Updates the retained `tail` latch while keeping the boundary and `state` latch intact.
+  #[inline(always)]
+  pub(crate) fn set_tail_latch(&mut self, tail: StateLatch) {
+    let updated = self.latch().with_tail(tail);
+    self.set_latch(updated);
   }
 }
 
@@ -666,7 +748,7 @@ pub(crate) struct RegimeAllocator {
   active_regime: u64,
   active_latch: StateLatch,
   #[cfg(any(feature = "std", feature = "alloc"))]
-  archived: std::vec::Vec<(u64, StateLatch)>,
+  archived: Option<std::boxed::Box<std::vec::Vec<(u64, StateLatch)>>>,
   #[cfg(not(any(feature = "std", feature = "alloc")))]
   archived: [(u64, StateLatch); 4],
   #[cfg(not(any(feature = "std", feature = "alloc")))]
@@ -681,7 +763,7 @@ impl RegimeAllocator {
       active_regime: 0,
       active_latch: StateLatch::UnknownRegime,
       #[cfg(any(feature = "std", feature = "alloc"))]
-      archived: std::vec::Vec::new(),
+      archived: None,
       #[cfg(not(any(feature = "std", feature = "alloc")))]
       archived: [(REGIME_EXHAUSTED, StateLatch::UnknownRegime); 4],
       #[cfg(not(any(feature = "std", feature = "alloc")))]
@@ -698,11 +780,29 @@ impl RegimeAllocator {
       && self.active_regime != REGIME_EXHAUSTED
       && self
         .archived
-        .last()
+        .as_deref()
+        .and_then(|v| v.last())
         .is_none_or(|(r, _)| *r != self.active_regime)
     {
-      self.archived.reserve(1);
+      self.reserve_archive_cold();
     }
+  }
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[cold]
+  #[inline(never)]
+  fn reserve_archive_cold(&mut self) {
+    let archived = self
+      .archived
+      .get_or_insert_with(|| std::boxed::Box::new(std::vec::Vec::new()));
+    archived.reserve(1);
+  }
+
+  /// Allocates the next regime id without touching latch archives (used when `!L::CAN_LATCH`).
+  #[inline(always)]
+  pub(crate) fn allocate_plain(&mut self) -> u64 {
+    self.seq = self.seq.saturating_add(1);
+    self.seq
   }
 
   /// Allocates the next regime id (saturating at [`REGIME_EXHAUSTED`]), archiving the outgoing
@@ -713,15 +813,17 @@ impl RegimeAllocator {
     #[cfg(any(feature = "std", feature = "alloc"))]
     {
       if !keep_archived {
-        self.archived.clear();
+        if let Some(archived) = self.archived.as_deref_mut() {
+          archived.clear();
+        }
       } else if current_latch.is_known()
         && self.active_regime != REGIME_EXHAUSTED
-        && self
-          .archived
+        && let Some(archived) = self.archived.as_deref_mut()
+        && archived
           .last()
           .is_none_or(|(r, _)| *r != self.active_regime)
       {
-        self.archived.push((self.active_regime, current_latch));
+        archived.push((self.active_regime, current_latch));
       }
     }
     #[cfg(not(any(feature = "std", feature = "alloc")))]
@@ -755,36 +857,39 @@ impl RegimeAllocator {
     }
   }
 
-  /// Reconciles a restored `slot` at `regime` against any already-derived initial latch for that
+  /// Reconciles a restored `latch` at `regime` against any already-derived initial latch for that
   /// exact regime, and aligns the active-regime tracker with `regime`.
   ///
   /// Runs pure integer/byte operations with zero caller code, zero allocations, and zero drops,
   /// so it is safe inside infallible restore phases (`restore_unchecked` Phase 2 and
   /// `restore_entry`).
   #[inline(always)]
-  pub(crate) fn reconcile_restored<S>(&mut self, regime: u64, slot: &mut StateSlot<S>) {
+  pub(crate) fn reconcile_restored(&mut self, regime: u64, latch: &mut StateLatch) {
     if same_regime(regime, self.active_regime) {
-      if slot.latch().is_unknown_regime() && self.active_latch.is_known() {
-        slot.set_latch(self.active_latch);
+      if latch.is_unknown_regime() && self.active_latch.is_known() {
+        *latch = self.active_latch;
       }
       return;
     }
-    self.reconcile_restored_cold(regime, slot);
+    self.reconcile_restored_cold(regime, latch);
   }
 
   #[cold]
   #[inline(never)]
-  fn reconcile_restored_cold<S>(&mut self, regime: u64, slot: &mut StateSlot<S>) {
+  fn reconcile_restored_cold(&mut self, regime: u64, latch: &mut StateLatch) {
     let known = {
       #[cfg(any(feature = "std", feature = "alloc"))]
       {
-        while self.archived.last().is_some_and(|(r, _)| *r > regime) {
-          self.archived.pop();
+        if let Some(archived) = self.archived.as_deref_mut() {
+          while archived.last().is_some_and(|(r, _)| *r > regime) {
+            archived.pop();
+          }
+          archived
+            .last()
+            .and_then(|(r, resolved)| same_regime(*r, regime).then_some(*resolved))
+        } else {
+          None
         }
-        self
-          .archived
-          .last()
-          .and_then(|(r, latch)| same_regime(*r, regime).then_some(*latch))
       }
       #[cfg(not(any(feature = "std", feature = "alloc")))]
       {
@@ -802,10 +907,10 @@ impl RegimeAllocator {
     };
     self.active_regime = regime;
     match known {
-      Some(latch) => {
-        self.active_latch = latch;
-        if slot.latch().is_unknown_regime() {
-          slot.set_latch(latch);
+      Some(resolved) => {
+        self.active_latch = resolved;
+        if latch.is_unknown_regime() {
+          *latch = resolved;
         }
       }
       None => {
@@ -822,6 +927,38 @@ impl RegimeAllocator {
   }
 }
 
+/// The crate-private input layer under [`InputRef`]: a lexer over one source, advanced token by
+/// token on demand.
+///
+/// `Input` owns what a parse reads and what it can rewind: the source, the lexer state, the
+/// current span, the token cache, and the emitter and recursion/token budgets its
+/// [`ParseContext`] supplies. Parsers never hold it; they are handed an [`InputRef`], which
+/// borrows it mutably for the handle's whole life. Tokens come from any [`Lexer`] — the bundled
+/// Logos adapter is one implementation — and none of this depends on another parsing library.
+///
+/// # Zero-Copy Design
+///
+/// `Input` doesn't copy the source: it holds a reference to it and calls the lexer on demand as
+/// the parser consumes tokens, keeping only the tokens the cache retains.
+///
+/// # State Management
+///
+/// The lexer's state, [`Lexer::State`], is held by value in `Input` and handed to a fresh lexer
+/// each time one is built to resume lexing at an offset. `State` requires `Clone`, and the state
+/// is cloned: when a [`Checkpoint`] is saved; when a lexed token enters the cache, which records
+/// the state the lexer was in after it; and when [`InputRef::state`] hands a copy to the caller.
+/// Keep a state cheap to clone: put heavy data behind a handle (such as an `Arc`) inside it. A
+/// state whose `Clone` shares interior mutability, rather than copying it, breaks the `Lexer`
+/// determinism contract.
+///
+/// # Type Parameters
+///
+/// - `'inp`: the lifetime of the source the lexer reads.
+/// - `L`: the [`Lexer`], which fixes the source, token, span, offset and state types.
+/// - `Ctx`: the [`ParseContext`] whose emitter and cache this input is bound to; the declared
+///   default is [`DefaultCache`].
+/// - `Lang`: the language marker the context's emitter and cache are keyed on; defaults to `()`.
+/// - `Cmpl`: the [`Completeness`] typestate, [`Complete`] (the default) or [`Partial`].
 pub(crate) struct Input<'inp, L, Ctx = DefaultCache<'inp, L>, Lang: ?Sized = (), Cmpl = Complete>
 where
   L: Lexer<'inp>,
@@ -829,7 +966,7 @@ where
   Cmpl: Completeness,
 {
   input: &'inp L::Source,
-  state: StateSlot<L::State>,
+  state: L::State,
   span: L::Span,
   cache: Ctx::Cache,
   /// The **parked front token**: one lexed-but-unconsumed token that the configurable cache
@@ -1006,7 +1143,7 @@ where
   /// to end exactly on a chunk boundary still emits its diagnostic and still latches here. See
   /// [the law](crate::input#terminal-beats-incomplete-and-they-never-substitute) for why the ranking
   /// is total, and what an attacker could do without it.
-  poison_boundary: Option<L::Offset>,
+  poison_boundary: StopGate<L::Offset>,
   /// The identity of the **lexer regime** installed now — a generation stamped on every state
   /// surgery, and the third determinism input made comparable.
   ///
@@ -1473,7 +1610,7 @@ where
 
     Self {
       input,
-      state: StateSlot::unknown_regime(state),
+      state,
       span: L::Span::new(L::Offset::default(), L::Offset::default()),
       cache,
       pending: None,
@@ -1483,7 +1620,7 @@ where
       finality: Cmpl::initial(),
       emitted_error_end: L::Offset::default(),
       front_reported_end: None,
-      poison_boundary: None,
+      poison_boundary: StopGate::initial(L::CAN_LATCH, resident > 0),
       // Generation zero: the regime the caller handed in, before any surgery has replaced it.
       regime: 0,
       // …and the allocator agrees with it, so the first surgery hands out 1.

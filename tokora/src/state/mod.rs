@@ -120,6 +120,22 @@ pub trait State: core::fmt::Debug + Clone {
   /// The error type of the state.
   type Error: Clone;
 
+  /// Whether [`check`](Self::check) can ever return `Err`.
+  ///
+  /// Defaults to `true` so every state is conservatively treated as fallible unless it opts out.
+  /// Setting this to `false` promises that [`check`](Self::check) returns `Ok(())` for every
+  /// reachable value of `Self`, allowing lexer adapters (such as `LogosLexer`, which forwards this
+  /// into [`Lexer::CAN_LATCH`](crate::Lexer::CAN_LATCH)) and the input driver to elide limit-latch
+  /// checks and bookkeeping at compile time.
+  ///
+  /// # Contract
+  ///
+  /// Declaring `MAY_FAIL = false` for a state whose [`check`](Self::check) can return `Err` is a
+  /// logic error: lexing may continue past a failed state check instead of latching and stopping,
+  /// though it never causes undefined behavior or memory unsafety. The `conformance` kit verifies
+  /// this contract.
+  const MAY_FAIL: bool = true;
+
   /// Checks the state for errors.
   ///
   /// Not to be confused with [`Check::check`](crate::parse::Check::check) (the parser-side value
@@ -217,6 +233,7 @@ pub trait State: core::fmt::Debug + Clone {
 
 impl State for () {
   type Error = ();
+  const MAY_FAIL: bool = false;
 
   #[inline(always)]
   fn check(&self) -> Result<(), Self::Error> {
@@ -226,6 +243,7 @@ impl State for () {
 
 impl State for Infallible {
   type Error = Infallible;
+  const MAY_FAIL: bool = false;
 
   #[inline(always)]
   fn check(&self) -> Result<(), Self::Error> {

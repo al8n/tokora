@@ -125,14 +125,14 @@
 //! | Cell | Owner | Class | What restore does |
 //! |---|---|---|---|
 //! | `input` (the source slice) | `Input` | — (immutable borrow, fixed for the input's life) | nothing |
-//! | `state` (the lexer regime and its latch) | `Input` | ground truth | overwrite from the checkpoint |
+//! | `state` (the lexer regime) | `Input` | ground truth | overwrite from the checkpoint |
 //! | `span` (last-consumed) | `Input` | ground truth | overwrite from the checkpoint |
 //! | `cache` (the token cache) | `Input` | ground truth | the input layer rewinds the front against the restored cursor through `Cache::pop_front`/`Cache::clear`, then drops the post-save tail through `Cache::pop_back`, sized by the count below. A look-ahead's own rollback is followed by one more write: `InputRef::install_look_ahead` swaps back in the copy `InputRef::look_ahead` took at entry, which the restored count already describes, so nothing is pushed or lexed |
 //! | `pending` (the parked front token) | `Input` | ground truth | **clear** it — a parked token is not a cache entry and is uncounted, so it is dropped rather than replayed and the region re-lexes it back under the `Lexer` determinism contract. After a look-ahead's own rollback, `InputRef::install_look_ahead` re-parks the copy `InputRef::look_ahead` took at entry, under the park id it wore then |
 //! | `emitter` (the emission log) | `Input` (owned; borrowed through `InputRef`) | ground truth | truncate to the saved mark |
 //! | `emitted_error_end` (dedup watermark) | `Input` | lineage memo | pure-copy the saved value |
 //! | `front_reported_end` (front-report watermark) | `Input` | lineage memo | pure-copy the saved value — beside the emitter rewind, so the witness and the report it names move as one |
-//! | `poison_boundary` (sticky terminal frontier) | `Input` | lineage memo | pure-copy the saved value |
+//! | `poison_boundary` (sticky terminal frontier and state/tail latches) | `Input` | lineage memo | pure-copy the saved value, reconciling an unresolved regime state latch against `regime_seq` and clearing the tail latch whenever no cached token survives (a look-ahead's `InputRef::install_look_ahead` then restores the entry tail latch beside its copied window) |
 //! | `regime_seq` (the id source and per-regime initial-latch memo) | `Input` | monotone session fact + keyed memo | **never rewinds the counter** — a restored source would reissue a name, and two regimes sharing one name is exactly what an id must not allow; restore reconciles a restored unresolved regime slot against any already-derived initial latch keyed to that regime id |
 //! | `regime` (the installed lexer regime's name) | `Input` | lineage memo | pure-copy the saved value — a restore that puts a `State` back puts its name back with it, which is what lets a reader compare two regimes that `State`'s own bounds cannot |
 //! | [`cache_pushes`](Lineage::cache_pushes) | `Lineage` | lineage memo | pure-copy the saved value — the copy is what makes nested restores compose; see below |

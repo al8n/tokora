@@ -423,10 +423,15 @@ where
 
     // Otherwise, lex additional tokens to fill the request. `lex_within_boundary`
     // stops the fill at the durable frontier during a replay, so an overflow peek
-    // after a restore re-caches only the reproducible prefix. If the resumed state
-    // is already latched, `resume_for_scan` publishes the terminal witness immediately
-    // and returns `None`.
-    if let Some(mut resume) = self.resume_for_scan() {
+    // after a restore re-caches only the reproducible prefix. When `L::CAN_LATCH` and
+    // `!self.poison_boundary.is_clear()`, `resume_cold` resolves or short-circuits a
+    // latched carrier before lexing.
+    let resume = if !L::CAN_LATCH || self.poison_boundary.is_clear() {
+      Some(self.resume())
+    } else {
+      self.resume_cold()
+    };
+    if let Some(mut resume) = resume {
       // The lex position runs the fill loop as a BY-VALUE local (see `scan_with` for why: the opaque
       // per-token lexer call would otherwise force it to memory on every iteration); the slot is
       // written back after the loop. The two `?`-returns inside the loop skip that write-back, which
@@ -502,11 +507,15 @@ where
                 }
               }
               Verdict::Token(tok) => {
-                let cached = CachedToken::with_latch(tok, lexer.state().clone(), lexer.latched());
+                let latched = L::CAN_LATCH && lexer.latched();
+                let cached = CachedToken::new(tok, lexer.state().clone());
 
                 // Try to cache the token; if cache is full, stage it for the output buffer
                 match self.cache_append(cached) {
                   Ok(()) => {
+                    if latched {
+                      self.set_tail_latch_cold(StateLatch::Latched);
+                    }
                     in_cache += 1;
                   }
                   Err(ct) => {

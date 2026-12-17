@@ -6945,3 +6945,272 @@ fn requiring_relocation_over_a_source_that_cannot_answer_is_unanswerable_not_unm
     .run_refill(&honest)
     .require_every_cut_relocated();
 }
+
+// ── Static capability promises (`State::MAY_FAIL`, `Lexer::CAN_LATCH`) & `with_state_latched` ──
+
+/// State that declares `MAY_FAIL = false` while `check()` returns `Err` once tripped.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct LyingMayFailState {
+  tripped: bool,
+}
+
+impl crate::state::State for LyingMayFailState {
+  type Error = ();
+  const MAY_FAIL: bool = false;
+
+  fn check(&self) -> Result<(), Self::Error> {
+    if self.tripped { Err(()) } else { Ok(()) }
+  }
+}
+
+struct LyingMayFailLexer<'a> {
+  src: &'a str,
+  start: usize,
+  end: usize,
+  state: LyingMayFailState,
+}
+
+impl<'a> Lexer<'a> for LyingMayFailLexer<'a> {
+  type State = LyingMayFailState;
+  type Source = str;
+  type Token = PTok;
+  type Span = SimpleSpan;
+  type Offset = usize;
+
+  fn new(src: &'a str) -> Self {
+    Self::with_state(src, LyingMayFailState::default())
+  }
+  fn with_state(src: &'a str, state: LyingMayFailState) -> Self {
+    Self {
+      src,
+      start: 0,
+      end: 0,
+      state,
+    }
+  }
+  fn check(&self) -> Result<(), Infallible> {
+    Ok(())
+  }
+  fn state(&self) -> &LyingMayFailState {
+    &self.state
+  }
+  fn state_mut(&mut self) -> &mut LyingMayFailState {
+    &mut self.state
+  }
+  fn into_state(self) -> LyingMayFailState {
+    self.state
+  }
+  fn source(&self) -> &'a str {
+    self.src
+  }
+  fn span(&self) -> SimpleSpan {
+    SimpleSpan::new(self.start, self.end)
+  }
+  fn slice(&self) -> &'a str {
+    &self.src[self.start..self.end]
+  }
+  fn lex(&mut self) -> Option<Result<PTok, Infallible>> {
+    self.start = self.end;
+    if self.start >= self.src.len() {
+      return None;
+    }
+    self.end = boundary_after(self.src, self.start);
+    self.state.tripped = true;
+    Some(Ok(PTok))
+  }
+  fn read_frontier(&self) -> crate::ReadFrontier<usize> {
+    crate::ReadFrontier::SpanEnd
+  }
+  fn bump(&mut self, n: &usize) {
+    self.end += *n;
+  }
+}
+
+#[test]
+#[should_panic(expected = "state-may-fail")]
+fn lying_may_fail_false_is_caught() {
+  Harness::<LyingMayFailLexer<'_>>::new("abc").run();
+}
+
+/// Lexer that declares `CAN_LATCH = false` while `latched()` returns `true` after the first token.
+struct LyingCanLatchLexer<'a> {
+  src: &'a str,
+  start: usize,
+  end: usize,
+  latched: bool,
+  state: (),
+}
+
+impl<'a> Lexer<'a> for LyingCanLatchLexer<'a> {
+  type State = ();
+  type Source = str;
+  type Token = PTok;
+  type Span = SimpleSpan;
+  type Offset = usize;
+
+  const CAN_LATCH: bool = false;
+
+  fn new(src: &'a str) -> Self {
+    Self::with_state(src, ())
+  }
+  fn with_state(src: &'a str, state: ()) -> Self {
+    Self {
+      src,
+      start: 0,
+      end: 0,
+      latched: false,
+      state,
+    }
+  }
+  fn latched(&self) -> bool {
+    self.latched
+  }
+  fn check(&self) -> Result<(), Infallible> {
+    Ok(())
+  }
+  fn state(&self) -> &() {
+    &self.state
+  }
+  fn state_mut(&mut self) -> &mut () {
+    &mut self.state
+  }
+  fn into_state(self) {}
+  fn source(&self) -> &'a str {
+    self.src
+  }
+  fn span(&self) -> SimpleSpan {
+    SimpleSpan::new(self.start, self.end)
+  }
+  fn slice(&self) -> &'a str {
+    &self.src[self.start..self.end]
+  }
+  fn lex(&mut self) -> Option<Result<PTok, Infallible>> {
+    if self.latched {
+      return None;
+    }
+    self.start = self.end;
+    if self.start >= self.src.len() {
+      return None;
+    }
+    self.end = boundary_after(self.src, self.start);
+    self.latched = true;
+    Some(Ok(PTok))
+  }
+  fn read_frontier(&self) -> crate::ReadFrontier<usize> {
+    crate::ReadFrontier::SpanEnd
+  }
+  fn bump(&mut self, n: &usize) {
+    self.end += *n;
+  }
+}
+
+#[test]
+#[should_panic(expected = "lexer-can-latch")]
+fn lying_can_latch_false_is_caught() {
+  Harness::<LyingCanLatchLexer<'_>>::new("abc").run();
+}
+
+/// Honest fallible state (`MAY_FAIL = true`), paired with a lexer whose `with_state` stays latched
+/// while its `with_state_latched` ignores the `latched` flag and keeps scanning.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct HonestTripState {
+  tripped: bool,
+}
+
+impl crate::state::State for HonestTripState {
+  type Error = ();
+  const MAY_FAIL: bool = true;
+
+  fn check(&self) -> Result<(), Self::Error> {
+    if self.tripped { Err(()) } else { Ok(()) }
+  }
+}
+
+struct DivergentLatchedResumeLexer<'a> {
+  src: &'a str,
+  start: usize,
+  end: usize,
+  latched: bool,
+  state: HonestTripState,
+}
+
+impl<'a> Lexer<'a> for DivergentLatchedResumeLexer<'a> {
+  type State = HonestTripState;
+  type Source = str;
+  type Token = PTok;
+  type Span = SimpleSpan;
+  type Offset = usize;
+
+  fn new(src: &'a str) -> Self {
+    Self::with_state(src, HonestTripState::default())
+  }
+  fn with_state(src: &'a str, state: HonestTripState) -> Self {
+    let latched = state.tripped;
+    Self {
+      src,
+      start: 0,
+      end: 0,
+      latched,
+      state,
+    }
+  }
+  fn latched(&self) -> bool {
+    self.latched
+  }
+  fn with_state_latched(src: &'a str, state: HonestTripState, _latched: bool) -> Self {
+    // Defect under test: ignores `latched == true` and restarts unlatched.
+    Self {
+      src,
+      start: 0,
+      end: 0,
+      latched: false,
+      state,
+    }
+  }
+  fn check(&self) -> Result<(), Infallible> {
+    Ok(())
+  }
+  fn state(&self) -> &HonestTripState {
+    &self.state
+  }
+  fn state_mut(&mut self) -> &mut HonestTripState {
+    &mut self.state
+  }
+  fn into_state(self) -> HonestTripState {
+    self.state
+  }
+  fn source(&self) -> &'a str {
+    self.src
+  }
+  fn span(&self) -> SimpleSpan {
+    SimpleSpan::new(self.start, self.end)
+  }
+  fn slice(&self) -> &'a str {
+    &self.src[self.start..self.end]
+  }
+  fn lex(&mut self) -> Option<Result<PTok, Infallible>> {
+    if self.latched {
+      return None;
+    }
+    self.start = self.end;
+    if self.start >= self.src.len() {
+      return None;
+    }
+    self.end = boundary_after(self.src, self.start);
+    self.state.tripped = true;
+    self.latched = true;
+    Some(Ok(PTok))
+  }
+  fn read_frontier(&self) -> crate::ReadFrontier<usize> {
+    crate::ReadFrontier::SpanEnd
+  }
+  fn bump(&mut self, n: &usize) {
+    self.end += *n;
+  }
+}
+
+#[test]
+#[should_panic(expected = "state-resume-latched")]
+fn divergent_with_state_latched_is_caught() {
+  Harness::<DivergentLatchedResumeLexer<'_>>::new("abc").run();
+}
