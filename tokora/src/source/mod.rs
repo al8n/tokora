@@ -44,7 +44,7 @@ use crate::Slice;
 /// - an **unsized** backing (`str`, `[u8]`, `BStr`) *is* the data, so a different address is a
 ///   different source — proof;
 /// - a **sized** backing addresses a *variable*, not the bytes. That covers the owned handles
-///   (`bytes::Bytes`, `HipStr`, the `smol_bytes` family) **and the reference forms** — for
+///   (`bytes::Bytes`, `HipStr`, the `packvec` types) **and the reference forms** — for
 ///   `L::Source = &str` an ordinary `let r2 = r1;` puts the copy at a different address while
 ///   both name the same buffer. A different address proves nothing.
 ///

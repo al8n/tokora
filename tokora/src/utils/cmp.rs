@@ -20,7 +20,7 @@
 /// - `Bytes` ↔ `str`/`[u8]` (with `bytes` feature)
 /// - `HipStr`/`HipByt` (with `hipstr` feature)
 /// - `BStr` ↔ `str`/`[u8]`/`BStr` (with `bstr` feature)
-/// - the `smol_bytes` family (with `smol-bytes` feature)
+/// - `packvec`'s byte and UTF-8 vectors, for every budget (with `packvec` feature)
 ///
 /// All comparisons work in both directions (`A` equivalent to `B` and `B` equivalent to `A`).
 ///

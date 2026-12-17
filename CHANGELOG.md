@@ -320,6 +320,18 @@ method by name.
   they are recorded because `cargo semver-checks` reports both changes, as `enum_variant_added` and
   `enum_no_repr_variant_discriminant_changed`.
 
+- **The smol-bytes 0.1 and 0.2 integrations are removed: the `smol-bytes`, `smol-bytes_0_1` and
+  `smol-bytes_0_2` features, and with them the `Source`, `Slice`, `CstText`, `Equivalent`,
+  `ToEquivalent` and `IntoEquivalent` impls on `shared::Bytes`, `compact::Bytes`, `Utf8Bytes` and
+  `compact::Utf8Bytes`** (#402). packvec replaces them (see [below](#unreleased-added)). A manifest that
+  names one of the three features fails to resolve until it is changed to `packvec`, and a crate
+  that parses a smol-bytes source moves to `packvec::Vec<u8, S>` or `packvec::Utf8Vec<S>`.
+
+  | smol-bytes | packvec |
+  |---|---|
+  | `shared::Bytes`, `compact::Bytes` | `Vec<u8, S>`, for the budget `S` that suits it: `Bytes` at the default, `BytesN<N>`, or `U0` for no inline bytes |
+  | `Utf8Bytes`, `compact::Utf8Bytes` | `Utf8Vec<S>`: `Utf8Bytes` at the default, `Utf8BytesN<N>` |
+
 <a id="unreleased-added"></a>
 
 ### Added
@@ -414,6 +426,18 @@ method by name.
   `RecursionLimitExceeded` to report. It is `const`, and it can take the call of a `with_depth` of
   your own: see
   [above](#unreleased-source-breaking-additions-that-can-change-behaviour-with-no-diagnostic-at-the-call-site).
+- **packvec 0.1: the `packvec_0_1` feature, with `packvec` as its alias** (#402). The byte vector
+  `packvec::Vec<u8, S>` and its UTF-8 twin `packvec::Utf8Vec<S>` implement `Source`, `Slice`,
+  `CstText` (with `rowan`) and `Equivalent`, generic over every inline budget `S`, so one impl set
+  covers what smol-bytes' `shared` and `compact` types did. A slice keeps its budget. Two
+  `Equivalent` operands may differ in budget, since the bytes decide. `ToEquivalent` and
+  `IntoEquivalent` copy a borrowed input, so they are implemented for the budgets that are
+  `packvec::SharedSize`, which take an input of any length and never panic for lack of capacity;
+  a one-word budget such as `Utf8BytesN<8>` has no such impl. The feature turns on the dependency
+  alone: tokora's `std` and `alloc` forward to packvec's, each weakly, and shared storage, which
+  `SharedSize` needs, comes with either tier. packvec builds on a target without atomic
+  compare-and-swap, so CI checks `alloc,bstr_1,packvec_0_1` on `thumbv6m-none-eabi`, where no
+  budget is `SharedSize` and the two conversions have no impl.
 
 ### Fixed
 

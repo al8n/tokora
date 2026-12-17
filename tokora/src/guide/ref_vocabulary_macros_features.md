@@ -584,17 +584,20 @@ each gate to the section that documents it.
 | `bytes` / `bytes_1` | `&[u8]` / `Bytes` source | `bytes_1` → `dep:bytes_1` | needs atomic CAS |
 | `bstr` / `bstr_1` | `BStr` byte-string source | `bstr_1` → `dep:bstr_1` | no_std **+ allocator**, CAS-free |
 | `hipstr` / `hipstr_0_8` | `HipStr` / `HipByt` source | `hipstr_0_8` → `dep:hipstr_0_8` | needs atomic CAS |
-| `smol-bytes` / `smol-bytes_0_1` / `smol-bytes_0_2` | the smol-bytes source (`smol-bytes` aliases the newest, 0.2) | `smol-bytes_0_1` → `dep:smol-bytes_0_1` (smol-bytes ≥ 0.1.2), `smol-bytes_0_2` → `dep:smol-bytes_0_2`, each with the dep's `alloc` feature | needs atomic CAS |
+| `packvec` / `packvec_0_1` | `Vec<u8, S>` and `Utf8Vec<S>` source, for every budget `S` | `packvec_0_1` → `dep:packvec_0_1`; `std` and `alloc` forward to packvec's own, weakly | builds without atomic CAS (shared storage needs it) |
 
-"Needs atomic CAS" is a property of the dependency, not of tokora: `bytes`, `hipstr` and
-`smol-bytes` all reach a refcounted buffer through `Arc`-shaped sharing whose `fetch_add` /
+"Needs atomic CAS" is a property of the dependency, not of tokora: `bytes` and `hipstr`
+reach a refcounted buffer through `Arc`-shaped sharing whose `fetch_add` /
 compare-and-swap has no lowering on targets without atomic CAS. They therefore fail to build
 on a target like `thumbv6m-none-eabi`, whatever tokora does.
 
-`bstr` is the CAS-free choice: it is a byte-string *view*, so it adds no shared ownership on
-top of the allocator. That is pinned rather than asserted — CI compiles
-`--target thumbv6m-none-eabi --no-default-features --features alloc,bstr_1` on every run. The
-CAS-needing three are documented here rather than pinned as expected-failures, because an
+`bstr` is a CAS-free choice: it is a byte-string *view*, so it adds no shared ownership on
+top of the allocator. `packvec` is the other: on a target without atomic CAS it builds without
+shared storage, and a handle holds only what fits inline or a static borrow, so its copying
+conversions (`ToEquivalent` and `IntoEquivalent`, which need a `SharedSize` budget) have no impl.
+That is pinned rather than asserted — CI compiles
+`--target thumbv6m-none-eabi --no-default-features --features alloc,bstr_1,packvec_0_1` on every
+run. The CAS-needing two are documented here rather than pinned as expected-failures, because an
 expected-failure cell would go green for the wrong reason the day an upstream crate gained a
 CAS-free fallback.
 

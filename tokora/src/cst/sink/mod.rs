@@ -555,7 +555,7 @@ fn bump_witness(next: &core::sync::atomic::AtomicUsize) -> usize {
 /// [`Source::REFERENT_IS_BYTES`](crate::Source::REFERENT_IS_BYTES) says an unequal reference
 /// *proves* an unequal source — the `?Sized` backings (`str`, `[u8]`, `BStr`), which every
 /// lexer in this crate declares. For an **owned-handle** backing (`bytes::Bytes`, `HipStr`,
-/// the `smol_bytes` family) the reference addresses a variable rather than the bytes, so two
+/// the `packvec` types) the reference addresses a variable rather than the bytes, so two
 /// clones of one buffer are two addresses and an inequality proves nothing; refusing them
 /// would turn a correct program into a panic. Those backings keep the door open, unchanged
 /// from before, and a third party closes it for their own by overriding one `const`. And a
