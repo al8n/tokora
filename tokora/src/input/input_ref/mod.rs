@@ -5643,9 +5643,25 @@ where
   /// All of it is written `if Cmpl::PARTIAL && …`; on a [`Complete`](crate::input::Complete)
   /// input `Cmpl::PARTIAL` is a `false` constant, so the whole block is eliminated at
   /// monomorphization and this compiles to the pre-typestate scanner byte for byte.
+  #[inline]
+  fn scan_with<Fr>(
+    &mut self,
+    parts: ResumeParts<'_, L, L::Offset>,
+    frontier: &Fr,
+  ) -> Result<Scan<'inp, L>, <Ctx::Emitter as Emitter<'inp, L, Lang>>::Error>
+  where
+    Fr: Frontier<'inp, L>,
+    Cmpl: SurfaceIncomplete<'inp, L, Ctx, Lang>,
+  {
+    self.scan_with_inline(parts, frontier)
+  }
+
+  /// Forced-inline inner body of [`scan_with`](Self::scan_with), called directly only by outlined
+  /// cache-miss helpers (such as `try_expect_on_input`) so callers of `scan_with` keep normal
+  /// `#[inline]` heuristics without growing recursive parser frames.
   #[cfg_attr(not(tokora_unoptimized), inline(always))]
   #[cfg_attr(tokora_unoptimized, inline)]
-  fn scan_with<Fr>(
+  fn scan_with_inline<Fr>(
     &mut self,
     parts: ResumeParts<'_, L, L::Offset>,
     frontier: &Fr,
