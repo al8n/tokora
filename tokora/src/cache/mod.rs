@@ -574,18 +574,6 @@ impl StateLatch {
   pub(crate) const fn is_unknown_regime(self) -> bool {
     matches!(self, Self::UnknownRegime)
   }
-
-  /// Decodes a raw `u8` representation back into a [`StateLatch`].
-  #[cfg(target_has_atomic = "8")]
-  #[inline(always)]
-  pub(crate) const fn from_u8(v: u8) -> Self {
-    match v {
-      0 => Self::Unlatched,
-      1 => Self::Latched,
-      2 => Self::Unknown,
-      _ => Self::UnknownRegime,
-    }
-  }
 }
 
 /// A cached token with its associated state.

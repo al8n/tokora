@@ -1696,12 +1696,13 @@ fn input_ref_shared_lexer_and_prefilled_unknown_cache_check_once() {
     }
   }
 
-  // 1. Shared `&self` `InputRef::lexer()` persists the derived latch on targets with 8-bit atomics
-  // so repeated `inp.lexer()` calls and the subsequent mutable scan check `with_state` once.
+  // 1. Shared `&self` `InputRef::lexer()` records nothing on an unresolved external state (so it
+  // checks via `with_state` on each call until a `&mut` path resolves the latch); once a `&mut`
+  // scan resolves it, subsequent `lexer()` calls use `with_state_latched`.
   type CntCtx<'a> = (Verbose<Err0>, DefaultCache<'a, CntLexer<'a>>);
   let st = CntState::new();
   let mut input = Input::<CntLexer<'_>, CntCtx<'_>>::with_state_and_context(
-    "aa",
+    "aaa",
     st.clone(),
     InputContext::new(Verbose::new(), DefaultCache::<'_, CntLexer<'_>>::default()),
   );
@@ -1709,24 +1710,31 @@ fn input_ref_shared_lexer_and_prefilled_unknown_cache_check_once() {
     let mut inp = input.as_ref();
     let _ = inp.lexer();
     let _ = inp.lexer();
-    let _ = inp.lexer();
-    #[cfg(target_has_atomic = "8")]
-    {
-      assert_eq!(
-        st.checked.get(),
-        1,
-        "shared lexer() checks external state once"
-      );
-      assert_eq!(st.fast.get(), 2);
-    }
-    assert!(inp.next().unwrap().is_some());
-    #[cfg(target_has_atomic = "8")]
-    {
-      assert_eq!(st.checked.get(), 1);
-      assert_eq!(st.fast.get(), 3);
-    }
+    assert_eq!(
+      st.checked.get(),
+      2,
+      "shared lexer() records nothing on an unresolved external state"
+    );
+    assert_eq!(st.fast.get(), 0);
 
-    // Repeated non-matching `sync_through` calls after `set_state` also check `with_state` once.
+    assert!(inp.next().unwrap().is_some());
+    assert_eq!(
+      st.checked.get(),
+      3,
+      "first &mut scan resolves the external state once"
+    );
+    assert_eq!(st.fast.get(), 0);
+
+    let _ = inp.lexer();
+    let _ = inp.lexer();
+    assert_eq!(st.checked.get(), 3);
+    assert_eq!(
+      st.fast.get(),
+      2,
+      "after &mut resolution, shared lexer() uses with_state_latched"
+    );
+
+    // Repeated non-matching `sync_through` calls after `set_state` check `with_state` once.
     inp.set_state(st.clone());
     st.checked.set(0);
     st.fast.set(0);
@@ -2387,8 +2395,9 @@ fn checkpoint_rollback_preserves_derived_regime_latch_and_isolates_regimes() {
 
   type TrackedCtx<'a> = (Verbose<CkpErr>, DefaultCache<'a, TrackedLexer<'a>>);
 
-  // 1. Repeated `look_ahead(|i| i.lexer())` and `look_ahead(|i| i.next())` followed by committed
-  // `next()` check the external state ONCE (rollback never restores `UnknownRegime` over it).
+  // 1. Repeated `look_ahead(|i| i.next())` (mutable scan inside rollback) followed by
+  // `look_ahead(|i| i.lexer())`, `inp.lexer()`, and committed `next()` check the external state
+  // ONCE (rollback preserves the latch derived by the first `&mut` path).
   let st = TrackedState::new(false);
   let mut input = Input::<TrackedLexer<'_>, TrackedCtx<'_>>::with_state_and_context(
     "!a",
@@ -2401,21 +2410,23 @@ fn checkpoint_rollback_preserves_derived_regime_latch_and_isolates_regimes() {
   {
     let mut inp = input.as_ref();
     for _ in 0..3 {
+      let tok = inp.look_ahead(|i| i.next().unwrap().unwrap().into_data().0);
+      assert_eq!(tok, CkpKind::Latching);
+    }
+    for _ in 0..2 {
       let latched = inp.look_ahead(|i| i.lexer().latched());
       assert!(!latched);
     }
-    let tok = inp.look_ahead(|i| i.next().unwrap().unwrap().into_data().0);
-    assert_eq!(tok, CkpKind::Latching);
+    assert!(!inp.lexer().latched());
     assert_eq!(
       inp.next().unwrap().unwrap().into_data().0,
       CkpKind::Latching
     );
   }
-  #[cfg(target_has_atomic = "8")]
   assert_eq!(
     st.checked.get(),
     1,
-    "look_ahead rollback must preserve the derived latch from the first checked resume"
+    "look_ahead rollback must preserve the derived latch from the first &mut checked resume"
   );
 
   // 2. Multi-regime isolation: regime 0 (`Unlatched`) -> save cp0 -> consume `!` (post-token
@@ -2488,15 +2499,210 @@ fn checkpoint_rollback_preserves_derived_regime_latch_and_isolates_regimes() {
     assert_eq!(st_trip.checked.get(), 1);
 
     inp.restore(cp0);
-    let latched = inp.look_ahead(|i| i.lexer().latched());
-    assert!(
-      !latched,
+    let tok = inp.look_ahead(|i| i.next().unwrap().unwrap().into_data().0);
+    assert_eq!(
+      tok,
+      CkpKind::Normal,
       "unresolved regime 0 must not inherit regime 1's Latched"
     );
+    assert!(!inp.lexer().latched());
     assert_eq!(inp.next().unwrap().unwrap().into_data().0, CkpKind::Normal);
-    #[cfg(target_has_atomic = "8")]
     assert_eq!(st_unres.checked.get(), 1);
   }
+}
+
+#[test]
+fn state_mut_then_lexer_and_mutable_scan_follow_ruling_3() {
+  use core::cell::Cell;
+  use std::rc::Rc;
+
+  use crate::{
+    cache::DefaultCache,
+    emitter::Verbose,
+    error::{UnexpectedEot, UnexpectedToken},
+    input::{Input, InputContext},
+    state::State,
+  };
+
+  #[derive(Debug, Clone, PartialEq)]
+  struct CheckTrippedErr;
+
+  #[derive(Debug, Default, Clone)]
+  struct CountingCheckExtras {
+    tripped: bool,
+    checks: Rc<Cell<usize>>,
+  }
+
+  impl CountingCheckExtras {
+    fn new(tripped: bool, checks: Rc<Cell<usize>>) -> Self {
+      Self { tripped, checks }
+    }
+  }
+
+  impl State for CountingCheckExtras {
+    type Error = CheckTrippedErr;
+
+    fn check(&self) -> Result<(), CheckTrippedErr> {
+      self.checks.set(self.checks.get() + 1);
+      if self.tripped {
+        Err(CheckTrippedErr)
+      } else {
+        Ok(())
+      }
+    }
+  }
+
+  #[derive(Debug, Clone, PartialEq)]
+  enum CheckErr {
+    Lex,
+    Tripped,
+    Unexpected,
+    Eot,
+  }
+
+  impl From<()> for CheckErr {
+    fn from(_: ()) -> Self {
+      Self::Lex
+    }
+  }
+
+  impl From<CheckTrippedErr> for CheckErr {
+    fn from(_: CheckTrippedErr) -> Self {
+      Self::Tripped
+    }
+  }
+
+  impl<'a, T, K: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, K, S, Lang>> for CheckErr {
+    fn from(_: UnexpectedToken<'a, T, K, S, Lang>) -> Self {
+      Self::Unexpected
+    }
+  }
+
+  impl<O, Lang: ?Sized> From<UnexpectedEot<O, Lang>> for CheckErr {
+    fn from(_: UnexpectedEot<O, Lang>) -> Self {
+      Self::Eot
+    }
+  }
+
+  #[derive(Debug, Clone, PartialEq, logos::Logos)]
+  #[logos(crate = logos, extras = CountingCheckExtras)]
+  enum CheckTok {
+    #[token("a")]
+    A,
+  }
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+  struct CheckKind;
+
+  impl core::fmt::Display for CheckKind {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+      f.write_str("a")
+    }
+  }
+
+  impl core::fmt::Display for CheckTok {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+      f.write_str("a")
+    }
+  }
+
+  impl TokenTrait<'_> for CheckTok {
+    type Kind = CheckKind;
+    type Error = CheckErr;
+    const SCAN_LOOKAHEAD: crate::ScanLookahead = crate::ScanLookahead::WithinSpan;
+
+    fn kind(&self) -> CheckKind {
+      CheckKind
+    }
+
+    fn is_trivia(&self) -> bool {
+      false
+    }
+  }
+
+  type CheckLexer<'a> = super::LogosLexer<'a, CheckTok>;
+  type CheckCtx<'a> = (Verbose<CheckErr>, DefaultCache<'a, CheckLexer<'a>>);
+
+  let checks = Rc::new(Cell::new(0));
+  let mut input = Input::<CheckLexer<'_>, CheckCtx<'_>>::with_state_and_context(
+    "aaa",
+    CountingCheckExtras::new(false, checks.clone()),
+    InputContext::new(
+      Verbose::new(),
+      DefaultCache::<'_, CheckLexer<'_>>::default(),
+    ),
+  );
+  let mut inp = input.as_ref();
+
+  // 1. `state_mut` to a tripped state, then `lexer()` twice: both are latched and yield `None`
+  // without scanning, checking through `with_state` on each `&self` call while unresolved.
+  *inp.state_mut() = CountingCheckExtras::new(true, checks.clone());
+  checks.set(0);
+  let mut l1 = inp.lexer();
+  assert!(l1.latched());
+  assert_eq!(l1.lex(), None);
+  let mut l2 = inp.lexer();
+  assert!(l2.latched());
+  assert_eq!(l2.lex(), None);
+  assert_eq!(
+    checks.get(),
+    2,
+    "unresolved state_mut checks once per &self lexer() call until a &mut path resolves it"
+  );
+
+  // 2. `state_mut` to a valid state, then `lexer()`: it is unlatched and lexes tokens.
+  *inp.state_mut() = CountingCheckExtras::new(false, checks.clone());
+  checks.set(0);
+  let mut valid_lex = inp.lexer();
+  assert!(!valid_lex.latched());
+  assert_eq!(valid_lex.lex(), Some(Ok(CheckTok::A)));
+
+  // 3a. `state_mut` to a valid state, then a scan through `&mut` (`next`), then `lexer()` twice:
+  // both `lexer()` calls use the recorded `Unlatched` latch with zero `State::check()` calls.
+  *inp.state_mut() = CountingCheckExtras::new(false, checks.clone());
+  checks.set(0);
+  assert_eq!(inp.next().unwrap().unwrap().into_data(), CheckTok::A);
+  assert_eq!(
+    checks.get(),
+    2,
+    "one check in with_state on first &mut resume + one post-scan check in lex()"
+  );
+  checks.set(0);
+  let mut after_valid_1 = inp.lexer();
+  let mut after_valid_2 = inp.lexer();
+  assert!(!after_valid_1.latched());
+  assert!(!after_valid_2.latched());
+  assert_eq!(
+    checks.get(),
+    0,
+    "after &mut resolution, lexer() uses with_state_latched without re-running State::check"
+  );
+  assert_eq!(after_valid_1.lex(), Some(Ok(CheckTok::A)));
+  assert_eq!(after_valid_2.lex(), Some(Ok(CheckTok::A)));
+
+  // 3b. `state_mut` to a tripped state, then a scan through `&mut` (`next`), then `lexer()` twice:
+  // both `lexer()` calls use the recorded `Latched` latch with zero `State::check()` calls.
+  *inp.state_mut() = CountingCheckExtras::new(true, checks.clone());
+  checks.set(0);
+  assert_eq!(inp.next().unwrap(), None);
+  assert!(inp.at_scanner_stop());
+  assert_eq!(
+    checks.get(),
+    1,
+    "first &mut scan resolves tripped external state once"
+  );
+  checks.set(0);
+  let mut after_trip_1 = inp.lexer();
+  let mut after_trip_2 = inp.lexer();
+  assert!(after_trip_1.latched());
+  assert!(after_trip_2.latched());
+  assert_eq!(after_trip_1.lex(), None);
+  assert_eq!(after_trip_2.lex(), None);
+  assert_eq!(
+    checks.get(),
+    0,
+    "after &mut resolution of a tripped state, lexer() uses recorded Latched with zero checks"
+  );
 }
 
 #[cfg(feature = "std")]

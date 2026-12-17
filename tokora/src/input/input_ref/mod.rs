@@ -856,6 +856,13 @@ where
     doc = " rollback, and a `StackedTransaction` savepoint taken before the surgery all roll back"
   )]
   /// across it cleanly.
+  /// # Unknown latch until the next mutable operation
+  ///
+  /// Because the caller may freely mutate the returned `&mut L::State` after this call returns,
+  /// the state's latch is marked unknown. The first `&mut` scanning or resume operation resolves
+  /// it once through checked [`Lexer::with_state`] and records the latch for subsequent resumes.
+  /// Until then, calling [`lexer`](Self::lexer) (`&self`) checks the state via
+  /// [`Lexer::with_state`] on each call.
   #[inline(always)]
   pub fn state_mut(&mut self) -> &mut L::State {
     self.rekey_offset_facts();
@@ -2291,29 +2298,23 @@ where
   /// `k + 1` under the state from before token 1, a by-value [`Lexer::State`] limiter
   /// under-counts by the whole retained run, and the same grammar over the same input parses
   /// differently depending on how deep the caller peeked.
+  /// # Latch checks through `&self`
+  ///
+  /// When the resumed state already carries a recorded latch (from a prior `&mut` scan or resume),
+  /// this builds the lexer through [`Lexer::with_state_latched`] without re-checking the state.
+  /// When the latch is unknown — for example immediately after construction,
+  /// [`set_state`](Self::set_state), or [`state_mut`](Self::state_mut) — `lexer` takes `&self` and
+  /// records nothing, so it checks the state via [`Lexer::with_state`] on each call until a `&mut`
+  /// operation resolves and records the latch.
   #[inline(always)]
   pub fn lexer(&self) -> L
   where
     L::State: Clone,
   {
-    let (step, unknown) = self.resume(false);
+    let (step, _) = self.resume(false);
     let ResumeStep::Ready { resume, .. } = step else {
       unreachable!("shared resume never short-circuits latched states");
     };
-    match unknown {
-      Some(UnknownSource::StateRegime) => {
-        let derived = StateLatch::from_bool(resume.lexer().latched());
-        self.state.set_shared_latch(derived);
-        self
-          .regime_seq
-          .record_resolved_shared(*self.regime, derived);
-      }
-      Some(UnknownSource::State) => {
-        let derived = StateLatch::from_bool(resume.lexer().latched());
-        self.state.set_shared_latch(derived);
-      }
-      _ => {}
-    }
     resume.into_lexer()
   }
 
@@ -2480,7 +2481,7 @@ where
   where
     L::State: Clone,
   {
-    let step = if matches!(frontier.state.latch_mut(), StateLatch::Latched) {
+    let step = if matches!(frontier.state.latch(), StateLatch::Latched) {
       ResumeStep::already_latched()
     } else {
       self.resume_from(frontier.state.clone(), frontier.span.end_ref(), true)

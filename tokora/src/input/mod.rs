@@ -583,99 +583,16 @@ impl<E, C> InputContext<E, C> {
 ///   default is [`DefaultCache`].
 /// - `Lang`: the language marker the context's emitter and cache are keyed on; defaults to `()`.
 /// - `Cmpl`: the [`Completeness`] typestate, [`Complete`] (the default) or [`Partial`].
-/// Interior-mutable 1-byte cell holding a [`StateLatch`] while preserving `Send + Sync` and
-/// `no_std` portability (including targets without 8-bit atomics).
-///
-/// Mutable paths use `get_mut` / `into_inner` (plain non-atomic byte access); the shared
-/// [`InputRef::lexer`] accessor uses relaxed atomic loads/stores on targets with 8-bit atomics
-/// so an external [`StateLatch::Unknown`] state is checked once even through `&self`.
-#[cfg(target_has_atomic = "8")]
-pub(crate) struct LatchCell(core::sync::atomic::AtomicU8);
-
-#[cfg(not(target_has_atomic = "8"))]
-pub(crate) struct LatchCell(StateLatch);
-
-#[cfg(target_has_atomic = "8")]
-impl LatchCell {
-  #[inline(always)]
-  const fn new(latch: StateLatch) -> Self {
-    Self(core::sync::atomic::AtomicU8::new(latch as u8))
-  }
-
-  #[inline(always)]
-  fn get(&self) -> StateLatch {
-    StateLatch::from_u8(self.0.load(core::sync::atomic::Ordering::Relaxed))
-  }
-
-  #[inline(always)]
-  fn get_mut_value(&mut self) -> StateLatch {
-    StateLatch::from_u8(*self.0.get_mut())
-  }
-
-  #[inline(always)]
-  fn into_inner(self) -> StateLatch {
-    StateLatch::from_u8(self.0.into_inner())
-  }
-
-  #[inline(always)]
-  fn set(&mut self, latch: StateLatch) {
-    *self.0.get_mut() = latch as u8;
-  }
-
-  #[inline(always)]
-  fn set_shared(&self, latch: StateLatch) {
-    self
-      .0
-      .store(latch as u8, core::sync::atomic::Ordering::Relaxed);
-  }
-}
-
-#[cfg(not(target_has_atomic = "8"))]
-impl LatchCell {
-  #[inline(always)]
-  const fn new(latch: StateLatch) -> Self {
-    Self(latch)
-  }
-
-  #[inline(always)]
-  const fn get(&self) -> StateLatch {
-    self.0
-  }
-
-  #[inline(always)]
-  const fn get_mut_value(&mut self) -> StateLatch {
-    self.0
-  }
-
-  #[inline(always)]
-  const fn into_inner(self) -> StateLatch {
-    self.0
-  }
-
-  #[inline(always)]
-  fn set(&mut self, latch: StateLatch) {
-    self.0 = latch;
-  }
-
-  #[inline(always)]
-  fn set_shared(&self, _latch: StateLatch) {}
-}
-
-impl Clone for LatchCell {
-  #[inline(always)]
-  fn clone(&self) -> Self {
-    Self::new(self.get())
-  }
-}
-
 /// A lexer [`State`](crate::state::State) paired with the latch of the lexer that produced it.
 ///
-/// Bundling the two into one value keeps every position replace (`core::mem::replace(self.state, ..)`),
+/// Stored as a plain [`StateLatch`] with no interior mutability, so `Input` and `InputRef` stay
+/// `Send + Sync` uniformly across all targets (including targets without 8-bit atomics). Bundling
+/// the two into one value keeps every position replace (`core::mem::replace(self.state, ..)`),
 /// checkpoint save/restore, frontier adopt and scan rewind atomic between the state and its latch.
 #[derive(Clone)]
 pub(crate) struct StateSlot<S> {
   pub(crate) state: S,
-  latch: LatchCell,
+  latch: StateLatch,
 }
 
 impl<S: core::fmt::Debug> core::fmt::Debug for StateSlot<S> {
@@ -689,10 +606,7 @@ impl<S> StateSlot<S> {
   /// Pairs `state` with an explicit `latch`.
   #[inline(always)]
   pub(crate) const fn new(state: S, latch: StateLatch) -> Self {
-    Self {
-      state,
-      latch: LatchCell::new(latch),
-    }
+    Self { state, latch }
   }
 
   /// Pairs `state` with the latch reported by a live lexer's [`Lexer::latched`](crate::Lexer::latched).
@@ -700,54 +614,42 @@ impl<S> StateSlot<S> {
   pub(crate) const fn from_latched(state: S, latched: bool) -> Self {
     Self {
       state,
-      latch: LatchCell::new(StateLatch::from_bool(latched)),
+      latch: StateLatch::from_bool(latched),
     }
   }
 
   /// Wraps a regime's initial external `state` whose latch is not yet known (checked once on
-  /// first resume and preserved across rollbacks to that regime).
+  /// first mutable resume and preserved across rollbacks to that regime).
   #[inline(always)]
   pub(crate) const fn unknown_regime(state: S) -> Self {
     Self {
       state,
-      latch: LatchCell::new(StateLatch::UnknownRegime),
+      latch: StateLatch::UnknownRegime,
     }
   }
 
-  /// Reads the recorded latch through a shared reference.
+  /// Reads the recorded latch.
   #[inline(always)]
-  pub(crate) fn latch(&self) -> StateLatch {
-    self.latch.get()
+  pub(crate) const fn latch(&self) -> StateLatch {
+    self.latch
   }
 
-  /// Reads the recorded latch through an exclusive reference without atomic traffic.
-  #[inline(always)]
-  pub(crate) fn latch_mut(&mut self) -> StateLatch {
-    self.latch.get_mut_value()
-  }
-
-  /// Consumes the slot and returns its state and recorded latch without atomic traffic.
+  /// Consumes the slot and returns its state and recorded latch.
   #[inline(always)]
   pub(crate) fn into_parts(self) -> (S, StateLatch) {
-    (self.state, self.latch.into_inner())
+    (self.state, self.latch)
   }
 
   /// Records a derived latch for this state.
   #[inline(always)]
   pub(crate) fn set_latch(&mut self, latch: StateLatch) {
-    self.latch.set(latch);
-  }
-
-  /// Records a derived latch through a shared reference (relaxed atomic store where supported).
-  #[inline(always)]
-  pub(crate) fn set_shared_latch(&self, latch: StateLatch) {
-    self.latch.set_shared(latch);
+    self.latch = latch;
   }
 
   /// Resets the latch to [`StateLatch::UnknownRegime`] after external state surgery.
   #[inline(always)]
   pub(crate) fn clear_latch(&mut self) {
-    self.latch.set(StateLatch::UnknownRegime);
+    self.latch = StateLatch::UnknownRegime;
   }
 }
 
@@ -755,14 +657,14 @@ impl<S> StateSlot<S> {
 /// any older checkpoint-live regimes left behind by `set_state` / `state_mut`).
 ///
 /// Kept outside the rollback set beside the regime counter: a regime's initial external state is
-/// fixed at entry (`Input::with_state_and_context`, `set_state`, or `state_mut`), so once checked
-/// [`Lexer::with_state`] derives its latch, that verdict is a deterministic fact about that regime
-/// id and survives checkpoint/scan rollbacks without leaking across different regimes or later
-/// post-token states.
+/// fixed at entry (`Input::with_state_and_context`, `set_state`, or `state_mut`), so once a
+/// `&mut` resume derives its latch via checked [`Lexer::with_state`], that verdict is a
+/// deterministic fact about that regime id and survives checkpoint/scan rollbacks without leaking
+/// across different regimes or later post-token states.
 pub(crate) struct RegimeAllocator {
   seq: u64,
   active_regime: u64,
-  active_latch: LatchCell,
+  active_latch: StateLatch,
   #[cfg(any(feature = "std", feature = "alloc"))]
   archived: std::vec::Vec<(u64, StateLatch)>,
   #[cfg(not(any(feature = "std", feature = "alloc")))]
@@ -777,7 +679,7 @@ impl RegimeAllocator {
     Self {
       seq: 0,
       active_regime: 0,
-      active_latch: LatchCell::new(StateLatch::UnknownRegime),
+      active_latch: StateLatch::UnknownRegime,
       #[cfg(any(feature = "std", feature = "alloc"))]
       archived: std::vec::Vec::new(),
       #[cfg(not(any(feature = "std", feature = "alloc")))]
@@ -792,7 +694,7 @@ impl RegimeAllocator {
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[inline(always)]
   pub(crate) fn reserve_archive(&mut self) {
-    if self.active_latch.get_mut_value().is_known()
+    if self.active_latch.is_known()
       && self.active_regime != REGIME_EXHAUSTED
       && self
         .archived
@@ -807,7 +709,7 @@ impl RegimeAllocator {
   /// regime's resolved initial latch when older checkpoints may still restore it.
   #[inline(always)]
   pub(crate) fn allocate(&mut self, keep_archived: bool) -> u64 {
-    let current_latch = self.active_latch.get_mut_value();
+    let current_latch = self.active_latch;
     #[cfg(any(feature = "std", feature = "alloc"))]
     {
       if !keep_archived {
@@ -841,7 +743,7 @@ impl RegimeAllocator {
     }
     self.seq = self.seq.saturating_add(1);
     self.active_regime = self.seq;
-    self.active_latch.set(StateLatch::UnknownRegime);
+    self.active_latch = StateLatch::UnknownRegime;
     self.seq
   }
 
@@ -849,16 +751,7 @@ impl RegimeAllocator {
   #[inline(always)]
   pub(crate) fn record_resolved(&mut self, regime: u64, latch: StateLatch) {
     if same_regime(regime, self.active_regime) {
-      self.active_latch.set(latch);
-    }
-  }
-
-  /// Records the derived initial latch of `regime` through a shared borrow (relaxed atomic store
-  /// on targets with 8-bit atomics).
-  #[inline(always)]
-  pub(crate) fn record_resolved_shared(&self, regime: u64, latch: StateLatch) {
-    if same_regime(regime, self.active_regime) {
-      self.active_latch.set_shared(latch);
+      self.active_latch = latch;
     }
   }
 
@@ -871,11 +764,8 @@ impl RegimeAllocator {
   #[inline(always)]
   pub(crate) fn reconcile_restored<S>(&mut self, regime: u64, slot: &mut StateSlot<S>) {
     if same_regime(regime, self.active_regime) {
-      if slot.latch_mut().is_unknown_regime() {
-        let known = self.active_latch.get_mut_value();
-        if known.is_known() {
-          slot.set_latch(known);
-        }
+      if slot.latch().is_unknown_regime() && self.active_latch.is_known() {
+        slot.set_latch(self.active_latch);
       }
       return;
     }
@@ -913,13 +803,13 @@ impl RegimeAllocator {
     self.active_regime = regime;
     match known {
       Some(latch) => {
-        self.active_latch.set(latch);
-        if slot.latch_mut().is_unknown_regime() {
+        self.active_latch = latch;
+        if slot.latch().is_unknown_regime() {
           slot.set_latch(latch);
         }
       }
       None => {
-        self.active_latch.set(StateLatch::UnknownRegime);
+        self.active_latch = StateLatch::UnknownRegime;
       }
     }
   }
