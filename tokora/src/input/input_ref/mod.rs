@@ -5581,7 +5581,133 @@ where
       }
     }
   }
+}
 
+/// Expands the single shared scanner loop body into an `InputRef` method carrying the caller's
+/// chosen inline attribute so `!L::CAN_LATCH` keeps normal `#[inline]` heuristics while
+/// `L::CAN_LATCH` can force-inline under optimization without duplicating the loop.
+macro_rules! scan_with_impl {
+  (
+    $(#[$attr:meta])*
+    fn $name:ident for <$inp:lifetime, $L:ident, $Ctx:ident, $Lang:ident, $Cmpl:ident>
+  ) => {
+    $(#[$attr])*
+    fn $name<Fr>(
+      &mut self,
+      lexer: &mut $L,
+      at_slot: &mut $L::Offset,
+      frontier: &Fr,
+    ) -> Result<Scan<$inp, $L>, <$Ctx::Emitter as Emitter<$inp, $L, $Lang>>::Error>
+    where
+      Fr: Frontier<$inp, $L>,
+      $Cmpl: SurfaceIncomplete<$inp, $L, $Ctx, $Lang>,
+    {
+      // The lex position runs the loop as a BY-VALUE local: the per-token `Lexer::lex` call is
+      // opaque and reached through a pointer into the `Resume` allocation, so a position living in
+      // that same allocation must be spilled and kept coherent around every call. A separate local
+      // is provably unaliased by the call and stays in a register; the slot is written back once,
+      // at the block's single exit below.
+      let mut lex_at = at_slot.clone();
+      let result = 'scan: {
+        loop {
+          // The item is classified INSIDE the arm that produced it. Binding it out of this match
+          // and classifying after the join is the same program and not the same code: the binding
+          // materialises the payload into a local at the join, and this function then carries +72
+          // `str` and +33 `mov.16b` — an extra per-token copy of the lexed item — for +3.4 % on
+          // the whole parse. The three exits below are the same three in the same order; only the
+          // nesting changed, and nothing may be hoisted back out of the `Item` arm.
+          match self.lex_within_boundary(lexer, &mut lex_at, frontier) {
+            LexStep::Item(item) => match self.classify(lexer, frontier, item) {
+              Verdict::Token(tok) => break 'scan Ok(Scan::Token(tok)),
+              // A terminal trip: the poison boundary is already latched, so even the fatal exit
+              // below keeps it. Emit the diagnostic and stop — this arm runs whether or not the
+              // tripping token sits on the frontier, which is the whole of the law.
+              Verdict::Trip(err) => {
+                break 'scan match self.emit_lexer_error_deduped(err) {
+                  Ok(()) => Ok(Scan::Tripped),
+                  Err(e) => Err(self.settle_fatal(lexer, e)),
+                };
+              }
+              Verdict::Error(err) => match self.emit_lexer_error_deduped(err) {
+                Ok(()) => {
+                  // Non-limit error: skip over it and keep scanning for a token. The frontier does
+                  // NOT move — an error is not a token. `lex_at` already carries the scan past it,
+                  // and the token this loop goes on to find carries the post-error lexer state, so
+                  // the position is threaded by the same two things that thread it everywhere
+                  // else. Settling the error behind the frontier would put its span into
+                  // `self.span` — which every other path in this crate reserves for the last
+                  // consumed TOKEN — and, worse, would make that span depend on WHO crossed the
+                  // error: a scan crosses it and would move; a *peek* that lexed the same region
+                  // into the cache never can. See `AtFrontier`.
+                }
+                Err(e) => break 'scan Err(self.settle_fatal(lexer, e)),
+              },
+              // The holdback, reached only by a non-terminal item (see `classify`). A scan stops
+              // at its first token, so only lexer errors came before this item, and the run that
+              // reached it began where the scan did: `at_slot` still holds that start, since it is
+              // written back only below. Remembered there, so the next lex from the same place is
+              // answered without lexing the item again.
+              Verdict::Withheld(at) => {
+                self.remember_withheld(at_slot.clone(), at.clone());
+                break 'scan Err($Cmpl::surface_incomplete(at));
+              }
+            },
+            // Boundary already reached, or the lexer is exhausted: fall through to the
+            // end-of-input handling below, which decides which of the two it was.
+            LexStep::Stop => break,
+            // The token budget refused to authorize the step, so the lexer was never called.
+            // `lex_within_boundary` has already counted the scanner trip and latched the boundary,
+            // so this takes the identical exit a `Trip` whose diagnostic the emitter accepted
+            // takes — there is simply no diagnostic to offer first, and no item it could describe.
+            LexStep::Exhausted => break 'scan Ok(Scan::Tripped),
+            // The withheld-head memo answered: the exit the `Withheld` arm above takes, at the
+            // offset it reported — the source length, which the memo's key has just matched.
+            LexStep::Withheld => break 'scan Err($Cmpl::surface_incomplete(self.input.len())),
+          }
+        }
+
+        // Non-final EOF (rule 3): the lexer is exhausted, but in partial non-final mode more input
+        // may still arrive, so this is not genuine end of input — surface Incomplete. A
+        // poison-boundary trip is exempt: it is a terminal limit outcome (re-lexing the same prefix
+        // re-trips), so it stands as `Eof` — the same precedence `classify` applies to an item,
+        // applied to exhaustion. Const-gated, so `Complete` never reaches this and yields `Eof` as
+        // before.
+        if $Cmpl::PARTIAL && !self.is_final() && !self.reached_boundary(&lex_at) {
+          // Report where the LEXER stopped, not where the last item it handed back ended. A driver
+          // reads this offset to decide how much of its buffer was consumed, and the lexer's
+          // position is that fact: the lex position only advances on an item, so every byte the
+          // lexer SKIPS before exhaustion (trailing whitespace, a comment tail) would otherwise go
+          // unreported — `"foo "` claiming 3 while the lexer stands at 4, `"   "` claiming 0 while
+          // it stands at 3. `SyncTo::on_eof` already treats `lexer.span()` as the lexer's end for
+          // exactly this reason (it commits there).
+          //
+          // The trait now SPECIFIES the post-exhaustion span — well-formed, ending at the lexer's
+          // final position, within `[last item end, source len]` — and the conformance kit checks
+          // it. The floor and the clamp stay as DEFENCE IN DEPTH against a non-conforming lexer,
+          // not as the specification: the floor keeps one that reports a stale span from
+          // *retracting* the frontier below the items it actually yielded, and the clamp keeps one
+          // that over-reports from handing a refill driver an offset past its own buffer (the same
+          // clamp `set_span` applies).
+          let frontier = lexer.span().end().max(lex_at.clone()).min(self.input.len());
+          break 'scan Err($Cmpl::surface_incomplete(frontier));
+        }
+
+        Ok(Scan::Eof)
+      };
+      // The one write-back: `Resume.at` observes the loop's final position on every exit path.
+      *at_slot = lex_at;
+      result
+    }
+  };
+}
+
+impl<'inp, L, Ctx, Lang: ?Sized, Cmpl> InputRef<'inp, '_, L, Ctx, Lang, Cmpl>
+where
+  L: Lexer<'inp>,
+  L::State: Clone,
+  Ctx: ParseContext<'inp, L, Lang>,
+  Cmpl: Completeness,
+{
   /// Runs the shared scanner loop: lex within the poison boundary and handle
   /// every lexer error in one place — latch the durable frontier on a limit
   /// trip, deduplicate-and-emit the diagnostic, and take the identical fatal
@@ -5621,7 +5747,7 @@ where
   /// All of it is written `if Cmpl::PARTIAL && …`; on a [`Complete`](crate::input::Complete)
   /// input `Cmpl::PARTIAL` is a `false` constant, so the whole block is eliminated at
   /// monomorphization and this compiles to the pre-typestate scanner byte for byte.
-  #[inline]
+  #[inline(always)]
   fn scan_with<Fr>(
     &mut self,
     parts: ResumeParts<'_, L, L::Offset>,
@@ -5631,102 +5757,23 @@ where
     Fr: Frontier<'inp, L>,
     Cmpl: SurfaceIncomplete<'inp, L, Ctx, Lang>,
   {
-    // The lex position runs the loop as a BY-VALUE local: the per-token `Lexer::lex` call is
-    // opaque and reached through a pointer into the `Resume` allocation, so a position living in
-    // that same allocation must be spilled and kept coherent around every call. A separate local
-    // is provably unaliased by the call and stays in a register; the slot is written back once, at
-    // the block's single exit below.
     let ResumeParts { lexer, at: at_slot } = parts;
-    let mut lex_at = at_slot.clone();
-    let result = 'scan: {
-      loop {
-        // The item is classified INSIDE the arm that produced it. Binding it out of this match and
-        // classifying after the join is the same program and not the same code: the binding
-        // materialises the payload into a local at the join, and this function then carries +72
-        // `str` and +33 `mov.16b` — an extra per-token copy of the lexed item — for +3.4 % on the
-        // whole parse. The three exits below are the same three in the same order; only the
-        // nesting changed, and nothing may be hoisted back out of the `Item` arm.
-        match self.lex_within_boundary(lexer, &mut lex_at, frontier) {
-          LexStep::Item(item) => match self.classify(lexer, frontier, item) {
-            Verdict::Token(tok) => break 'scan Ok(Scan::Token(tok)),
-            // A terminal trip: the poison boundary is already latched, so even the fatal exit
-            // below keeps it. Emit the diagnostic and stop — this arm runs whether or not the
-            // tripping token sits on the frontier, which is the whole of the law.
-            Verdict::Trip(err) => {
-              break 'scan match self.emit_lexer_error_deduped(err) {
-                Ok(()) => Ok(Scan::Tripped),
-                Err(e) => Err(self.settle_fatal(lexer, e)),
-              };
-            }
-            Verdict::Error(err) => match self.emit_lexer_error_deduped(err) {
-              Ok(()) => {
-                // Non-limit error: skip over it and keep scanning for a token. The frontier does
-                // NOT move — an error is not a token. `lex_at` already carries the scan past it,
-                // and the token this loop goes on to find carries the post-error lexer state, so
-                // the position is threaded by the same two things that thread it everywhere else.
-                // Settling the error behind the frontier would put its span into `self.span` —
-                // which every other path in this crate reserves for the last consumed TOKEN — and,
-                // worse, would make that span depend on WHO crossed the error: a scan crosses it
-                // and would move; a *peek* that lexed the same region into the cache never can.
-                // See `AtFrontier`.
-              }
-              Err(e) => break 'scan Err(self.settle_fatal(lexer, e)),
-            },
-            // The holdback, reached only by a non-terminal item (see `classify`). A scan stops at
-            // its first token, so only lexer errors came before this item, and the run that
-            // reached it began where the scan did: `at_slot` still holds that start, since it is
-            // written back only below. Remembered there, so the next lex from the same place is
-            // answered without lexing the item again.
-            Verdict::Withheld(at) => {
-              self.remember_withheld(at_slot.clone(), at.clone());
-              break 'scan Err(Cmpl::surface_incomplete(at));
-            }
-          },
-          // Boundary already reached, or the lexer is exhausted: fall through to the
-          // end-of-input handling below, which decides which of the two it was.
-          LexStep::Stop => break,
-          // The token budget refused to authorize the step, so the lexer was never called.
-          // `lex_within_boundary` has already counted the scanner trip and latched the boundary,
-          // so this takes the identical exit a `Trip` whose diagnostic the emitter accepted takes
-          // — there is simply no diagnostic to offer first, and no item it could describe.
-          LexStep::Exhausted => break 'scan Ok(Scan::Tripped),
-          // The withheld-head memo answered: the exit the `Withheld` arm above takes, at the
-          // offset it reported — the source length, which the memo's key has just matched.
-          LexStep::Withheld => break 'scan Err(Cmpl::surface_incomplete(self.input.len())),
-        }
-      }
+    if L::CAN_LATCH {
+      self.scan_with_latched(lexer, at_slot, frontier)
+    } else {
+      self.scan_with_unlatched(lexer, at_slot, frontier)
+    }
+  }
 
-      // Non-final EOF (rule 3): the lexer is exhausted, but in partial non-final mode more input
-      // may still arrive, so this is not genuine end of input — surface Incomplete. A
-      // poison-boundary trip is exempt: it is a terminal limit outcome (re-lexing the same prefix
-      // re-trips), so it stands as `Eof` — the same precedence `classify` applies to an item,
-      // applied to exhaustion. Const-gated, so `Complete` never reaches this and yields `Eof` as
-      // before.
-      if Cmpl::PARTIAL && !self.is_final() && !self.reached_boundary(&lex_at) {
-        // Report where the LEXER stopped, not where the last item it handed back ended. A driver
-        // reads this offset to decide how much of its buffer was consumed, and the lexer's
-        // position is that fact: the lex position only advances on an item, so every byte the
-        // lexer SKIPS before exhaustion (trailing whitespace, a comment tail) would otherwise go
-        // unreported — `"foo "` claiming 3 while the lexer stands at 4, `"   "` claiming 0 while
-        // it stands at 3. `SyncTo::on_eof` already treats `lexer.span()` as the lexer's end for
-        // exactly this reason (it commits there).
-        //
-        // The trait now SPECIFIES the post-exhaustion span — well-formed, ending at the lexer's
-        // final position, within `[last item end, source len]` — and the conformance kit checks
-        // it. The floor and the clamp stay as DEFENCE IN DEPTH against a non-conforming lexer,
-        // not as the specification: the floor keeps one that reports a stale span from
-        // *retracting* the frontier below the items it actually yielded, and the clamp keeps one
-        // that over-reports from handing a refill driver an offset past its own buffer (the same
-        // clamp `set_span` applies).
-        let frontier = lexer.span().end().max(lex_at.clone()).min(self.input.len());
-        break 'scan Err(Cmpl::surface_incomplete(frontier));
-      }
+  scan_with_impl! {
+    #[inline]
+    fn scan_with_unlatched for <'inp, L, Ctx, Lang, Cmpl>
+  }
 
-      Ok(Scan::Eof)
-    };
-    // The one write-back: `Resume.at` observes the loop's final position on every exit path.
-    *at_slot = lex_at;
-    result
+  scan_with_impl! {
+    #[cfg_attr(not(tokora_unoptimized), inline(always))]
+    #[cfg_attr(tokora_unoptimized, inline)]
+    fn scan_with_latched for <'inp, L, Ctx, Lang, Cmpl>
   }
 }
 
