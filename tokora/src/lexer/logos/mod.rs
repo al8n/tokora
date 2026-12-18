@@ -10,6 +10,14 @@ macro_rules! bail {
 
     use super::super::{IntoLexer, Lexer, ReadFrontier, ScanLookahead, Source, State, Token};
 
+    /// Out-of-line post-EOF state check so `LogosLexer::lex` keeps its `Some` hot path free of a
+    /// second inline `State::check` and never takes `&mut self.poisoned`.
+    #[cold]
+    #[inline(never)]
+    fn state_check_failed<S: State>(state: &S) -> bool {
+      State::check(state).is_err()
+    }
+
     /// A trait for token types that can be created from `logos::Logos` types.
     pub trait FromLogos<'inp>: Token<'inp> {
       /// The type which implements `logos::Logos`.
@@ -274,36 +282,40 @@ macro_rules! bail {
         // stale value in place for the adapter to accept — see `State::take_probe`.
         self.probe = None;
         let _ = self.inner.extras.take_probe();
-        // ONE post-scan check across both `Some` (`Ok`/`Err`) and `None`. A logos callback may
-        // mutate `extras` and still return `Err` (or `Skip` on trailing input before EOF), so
-        // checking once after `next()` covers all three without duplicating `State::check`:
-        // - on `Some`, a failing state check outranks any raw logos error and latches `poisoned`;
-        // - on `None`, a failing state check from trailing skipped input still latches `poisoned`
-        //   so `latched()` agrees with checked reconstruction;
-        // - when `Self::CAN_LATCH` is `false` (e.g. `Extras = ()`), the check folds away.
-        let next = self.inner.next();
-        if Self::CAN_LATCH
-          && let Err(e) = State::check(&self.inner.extras)
-        {
-          self.poisoned = true;
-          return match next {
-            Some(_) => {
-              self.probe = self.inner.extras.take_probe();
-              Some(Err(e.into()))
-            }
-            None => None,
-          };
-        }
-        match next {
+        match self.inner.next() {
+          // ONE post-scan check on `Some`, outside the `Ok`/`Err` split. A logos callback may
+          // mutate `extras` and still return `Err` for the same matched item, so a failed state
+          // check outranks any raw logos error and latches `poisoned`. Matching `self.inner.next()`
+          // directly avoids keeping the returned `Option<Result<..>>` live across `State::check`.
           Some(scanned) => {
             // Capture what THIS call recorded, before anything else can run. Taking is what the
             // channel's one accessor does, so the state is left empty for the next scan whether
             // or not the value is ultimately accepted — the provenance check in `read_frontier`
             // decides that, and it decides it about an item that exists.
             self.probe = self.inner.extras.take_probe();
-            Some(scanned.map(T::from_logos).map_err(Into::into))
+            if Self::CAN_LATCH {
+              match self.check() {
+                Ok(()) => Some(scanned.map(T::from_logos).map_err(Into::into)),
+                Err(e) => {
+                  self.poisoned = true;
+                  Some(Err(e))
+                }
+              }
+            } else {
+              Some(scanned.map(T::from_logos).map_err(Into::into))
+            }
           }
-          None => None,
+          // No item was scanned, so there is no span to report against and no probe to capture.
+          // A `logos` callback can still mutate `extras` and return `Skip` on trailing input
+          // before reaching EOF; checking out of line here latches `poisoned` so `latched()`
+          // agrees with checked reconstruction without duplicating `State::check` on the hot
+          // `Some` arm or taking `&mut self.poisoned`.
+          None => {
+            if Self::CAN_LATCH && state_check_failed(&self.inner.extras) {
+              self.poisoned = true;
+            }
+            None
+          }
         }
       }
 
