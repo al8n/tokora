@@ -7184,7 +7184,9 @@ impl<'a> Lexer<'a> for DefaultCanLatchTrippingLexer<'a> {
 #[test]
 #[should_panic(expected = "lexer-can-latch")]
 fn default_can_latch_with_latched_true_is_caught() {
-  assert!(!<DefaultCanLatchTrippingLexer<'_> as Lexer<'_>>::CAN_LATCH);
+  const {
+    assert!(!<DefaultCanLatchTrippingLexer<'static> as Lexer<'static>>::CAN_LATCH);
+  }
   Harness::<DefaultCanLatchTrippingLexer<'_>>::new("abc").run();
 }
 
@@ -7297,10 +7299,12 @@ fn divergent_with_state_latched_is_caught() {
 
 #[test]
 fn budgeted_forwards_can_latch() {
-  assert!(!<TileLexer<'_> as Lexer<'_>>::CAN_LATCH);
-  assert!(!<super::Budgeted<TileLexer<'_>, ()> as Lexer<'_>>::CAN_LATCH);
-  assert!(<DivergentLatchedResumeLexer<'_> as Lexer<'_>>::CAN_LATCH);
-  assert!(
-    <super::Budgeted<DivergentLatchedResumeLexer<'_>, HonestTripState> as Lexer<'_>>::CAN_LATCH
-  );
+  const {
+    assert!(!<TileLexer<'static> as Lexer<'static>>::CAN_LATCH);
+    assert!(!<super::Budgeted<TileLexer<'static>, ()> as Lexer<'static>>::CAN_LATCH);
+    assert!(<DivergentLatchedResumeLexer<'static> as Lexer<'static>>::CAN_LATCH);
+    assert!(
+      <super::Budgeted<DivergentLatchedResumeLexer<'static>, HonestTripState> as Lexer<'static>>::CAN_LATCH
+    );
+  }
 }

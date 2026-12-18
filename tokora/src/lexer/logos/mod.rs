@@ -108,7 +108,7 @@ macro_rules! bail {
       /// [`lex`](Lexer::lex) yields `None` at once without scanning past a prior trip.
       /// This relies on [`State::check`] being monotone (see [`Lexer::check`]): once
       /// failed, it keeps failing until the state is reset.
-      #[inline]
+      #[inline(always)]
       fn into_lexer(self) -> Self::Lexer {
         let poisoned = <L::Extras as State>::MAY_FAIL && state_check_failed(&self.extras);
         LogosLexer {
@@ -179,7 +179,7 @@ macro_rules! bail {
       /// [`Lexer::check`]): once a limit trips, `check` keeps failing until the state
       /// is reset, so a lexer rebuilt from a tripped state reproduces the latched
       /// suffix while one rebuilt from a reset state lexes again.
-      #[inline]
+      #[inline(always)]
       fn with_state(src: &'inp Self::Source, state: Self::State) -> Self {
         $lib::Lexer::with_extras(src, state).into_lexer()
       }

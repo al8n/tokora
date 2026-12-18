@@ -389,9 +389,11 @@ type NestLexer<'a> = super::LogosLexer<'a, NestTok>;
 
 #[test]
 fn logos_lexer_can_latch_tracks_state_may_fail() {
-  assert!(!<TestLexer<'_> as Lexer<'_>>::CAN_LATCH);
-  assert!(<LimitedLexer<'_> as Lexer<'_>>::CAN_LATCH);
-  assert!(<NestLexer<'_> as Lexer<'_>>::CAN_LATCH);
+  const {
+    assert!(!<TestLexer<'static> as Lexer<'static>>::CAN_LATCH);
+    assert!(<LimitedLexer<'static> as Lexer<'static>>::CAN_LATCH);
+    assert!(<NestLexer<'static> as Lexer<'static>>::CAN_LATCH);
+  }
 }
 
 const NEST_LIMIT: usize = 24;

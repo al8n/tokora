@@ -77,7 +77,9 @@ fn fuzz_deep_run() {
 fn script_lexer_declares_can_latch_and_tracks_trip() {
   use crate::Lexer as _;
 
-  assert!(<fixtures::ScriptLexer<'_> as crate::Lexer<'_>>::CAN_LATCH);
+  const {
+    assert!(<fixtures::ScriptLexer<'static> as crate::Lexer<'static>>::CAN_LATCH);
+  }
 
   let mut lexer = fixtures::ScriptLexer::with_state(b"ab", fixtures::ScriptState::with_limit(1));
   assert!(!lexer.latched());

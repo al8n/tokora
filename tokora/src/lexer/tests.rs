@@ -142,5 +142,7 @@ fn lexed_unwrap_ref() {
 
 #[test]
 fn lexer_can_latch_defaults_to_false() {
-  assert!(!<DummyLexer as Lexer<'_>>::CAN_LATCH);
+  const {
+    assert!(!<DummyLexer as Lexer<'static>>::CAN_LATCH);
+  }
 }
