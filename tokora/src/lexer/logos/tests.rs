@@ -387,6 +387,13 @@ impl TokenTrait<'_> for NestTok {
 
 type NestLexer<'a> = super::LogosLexer<'a, NestTok>;
 
+#[test]
+fn logos_lexer_can_latch_tracks_state_may_fail() {
+  assert!(!<TestLexer<'_> as Lexer<'_>>::CAN_LATCH);
+  assert!(<LimitedLexer<'_> as Lexer<'_>>::CAN_LATCH);
+  assert!(<NestLexer<'_> as Lexer<'_>>::CAN_LATCH);
+}
+
 const NEST_LIMIT: usize = 24;
 // 25 opening parentheses followed by an unread closer: the 25th `(` exceeds depth 24.
 const NEST_WITNESS: &str = "((((((((((((((((((((((((()";
@@ -972,6 +979,8 @@ fn input_ref_uses_with_state_once_for_external_state_and_carries_latch_through_a
     type Token = MockTok;
     type Span = SimpleSpan;
     type Offset = usize;
+
+    const CAN_LATCH: bool = true;
 
     fn new(src: &'a str) -> Self {
       Self {
@@ -1619,6 +1628,8 @@ fn input_ref_shared_lexer_and_prefilled_unknown_cache_check_once() {
     type Span = SimpleSpan;
     type Offset = usize;
 
+    const CAN_LATCH: bool = true;
+
     fn new(src: &'a str) -> Self {
       Self {
         src,
@@ -1873,6 +1884,8 @@ fn sync_to_eof_latched_panic_commits_skipped_frontier() {
     type Token = PTok;
     type Span = SimpleSpan;
     type Offset = usize;
+
+    const CAN_LATCH: bool = true;
 
     fn new(src: &'a str) -> Self {
       Self::with_state(src, PanicAt(0))
@@ -2314,6 +2327,8 @@ fn checkpoint_rollback_preserves_derived_regime_latch_and_isolates_regimes() {
     type Token = CkpTok;
     type Span = SimpleSpan;
     type Offset = usize;
+
+    const CAN_LATCH: bool = true;
 
     fn new(src: &'a str) -> Self {
       Self::with_state(src, TrackedState::new(false))
@@ -2915,6 +2930,8 @@ fn latched_resume_publishes_scanner_trip_before_offset_clone_or_drop_unwind() {
     type Token = ArmedTok;
     type Span = ArmedSpan;
     type Offset = ArmedOffset;
+
+    const CAN_LATCH: bool = true;
 
     fn new(src: &'a ArmedSrc<'a>) -> Self {
       Self::with_state(

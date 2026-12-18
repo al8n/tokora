@@ -216,6 +216,8 @@ impl<'a> Lexer<'a> for ScriptLexer<'a> {
   type Span = SimpleSpan;
   type Offset = usize;
 
+  const CAN_LATCH: bool = true;
+
   #[inline]
   fn new(src: &'a [u8]) -> Self {
     Self {

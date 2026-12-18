@@ -644,19 +644,27 @@ pub trait Lexer<'inp>: 'inp {
 
   /// Whether any instance of this lexer can ever report `true` from [`latched`](Self::latched).
   ///
-  /// Defaults to `true` so every lexer is conservatively treated as able to latch unless it opts
-  /// out. Setting this to `false` promises that [`latched`](Self::latched) returns `false` on
-  /// every reachable instance (so [`with_state_latched`](Self::with_state_latched) never receives
-  /// a latched state), allowing the input driver to compile away latch tracking and checks on the
-  /// hot path. `LogosLexer` derives this from `<Self::State as State>::MAY_FAIL`.
+  /// Defaults to `false`, matching [`latched`](Self::latched)'s default of `false`, so lexers
+  /// that do not latch pay zero latch-tracking overhead on the input driver's hot path.
+  /// `LogosLexer` derives this from `<Self::State as State>::MAY_FAIL`.
   ///
   /// # Contract
   ///
-  /// Declaring `CAN_LATCH = false` for a lexer whose [`latched`](Self::latched) can return `true`
-  /// is a logic error: the driver may skip latch checks and keep scanning past a tripped limit,
-  /// though it never causes undefined behavior or memory unsafety. The `conformance` kit verifies
-  /// this contract.
-  const CAN_LATCH: bool = true;
+  /// This constant is paired with [`latched`](Self::latched) and
+  /// [`with_state_latched`](Self::with_state_latched):
+  ///
+  /// - Any lexer whose [`latched`](Self::latched) can return `true` **must** override this to
+  ///   `const CAN_LATCH: bool = true;`.
+  /// - Any wrapper or adapter that forwards [`latched`](Self::latched) or
+  ///   [`with_state_latched`](Self::with_state_latched) to an inner lexer **must** forward
+  ///   `const CAN_LATCH: bool = Inner::CAN_LATCH;` (or `true` if the wrapper introduces a latch
+  ///   of its own).
+  ///
+  /// Leaving `CAN_LATCH = false` (by default or explicitly) for a lexer whose
+  /// [`latched`](Self::latched) can return `true` is a logic error: the driver compiles away
+  /// latch checks and may keep scanning past a tripped limit, though it never causes undefined
+  /// behavior or memory unsafety. The `conformance` kit verifies this pairing (`lexer-can-latch`).
+  const CAN_LATCH: bool = false;
 
   /// Lexes the input source and returns a tokenizer.
   fn new(src: &'inp Self::Source) -> Self;
@@ -676,6 +684,10 @@ pub trait Lexer<'inp>: 'inp {
   /// and repeated calls must agree. The default is `false` for lexers that carry no latch
   /// separate from [`State`](Self::State); `LogosLexer` returns its limit-error latch.
   ///
+  /// Any implementation whose `latched` can return `true` **must** also set
+  /// [`CAN_LATCH`](Self::CAN_LATCH) to `true` (and any forwarding wrapper must forward
+  /// `CAN_LATCH` alongside `latched`), otherwise the input driver elides latch checks.
+  ///
   /// The input layer reads this once beside the state a live lexer produced and passes the
   /// recorded bit back through [`with_state_latched`](Self::with_state_latched) on resume,
   /// avoiding redundant [`State::check`] probes on hot paths.
@@ -690,7 +702,9 @@ pub trait Lexer<'inp>: 'inp {
   /// # Contract
   ///
   /// Passing `latched == state.check().is_err()` must behave identically to
-  /// [`with_state`](Self::with_state) for both passing and failing states.
+  /// [`with_state`](Self::with_state) for both passing and failing states. Any wrapper that
+  /// forwards this method must also forward [`CAN_LATCH`](Self::CAN_LATCH) and
+  /// [`latched`](Self::latched).
   ///
   /// The default ignores `latched` and delegates to [`with_state`](Self::with_state), preserving
   /// existing behavior for lexers that do not separate latch derivation from state inspection.

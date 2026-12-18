@@ -139,3 +139,8 @@ fn lexed_unwrap_ref() {
   let lexed = Lexed::<'_, DummyToken>::Error(());
   assert_eq!(lexed.unwrap_error_ref(), &());
 }
+
+#[test]
+fn lexer_can_latch_defaults_to_false() {
+  assert!(!<DummyLexer as Lexer<'_>>::CAN_LATCH);
+}

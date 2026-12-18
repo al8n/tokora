@@ -7110,6 +7110,84 @@ fn lying_can_latch_false_is_caught() {
   Harness::<LyingCanLatchLexer<'_>>::new("abc").run();
 }
 
+/// Lexer that inherits the default `CAN_LATCH = false` while overriding `latched()` to return
+/// `true` after the first token.
+struct DefaultCanLatchTrippingLexer<'a> {
+  src: &'a str,
+  start: usize,
+  end: usize,
+  latched: bool,
+  state: (),
+}
+
+impl<'a> Lexer<'a> for DefaultCanLatchTrippingLexer<'a> {
+  type State = ();
+  type Source = str;
+  type Token = PTok;
+  type Span = SimpleSpan;
+  type Offset = usize;
+
+  fn new(src: &'a str) -> Self {
+    Self::with_state(src, ())
+  }
+  fn with_state(src: &'a str, state: ()) -> Self {
+    Self {
+      src,
+      start: 0,
+      end: 0,
+      latched: false,
+      state,
+    }
+  }
+  fn latched(&self) -> bool {
+    self.latched
+  }
+  fn check(&self) -> Result<(), Infallible> {
+    Ok(())
+  }
+  fn state(&self) -> &() {
+    &self.state
+  }
+  fn state_mut(&mut self) -> &mut () {
+    &mut self.state
+  }
+  fn into_state(self) {}
+  fn source(&self) -> &'a str {
+    self.src
+  }
+  fn span(&self) -> SimpleSpan {
+    SimpleSpan::new(self.start, self.end)
+  }
+  fn slice(&self) -> &'a str {
+    &self.src[self.start..self.end]
+  }
+  fn lex(&mut self) -> Option<Result<PTok, Infallible>> {
+    if self.latched {
+      return None;
+    }
+    self.start = self.end;
+    if self.start >= self.src.len() {
+      return None;
+    }
+    self.end = boundary_after(self.src, self.start);
+    self.latched = true;
+    Some(Ok(PTok))
+  }
+  fn read_frontier(&self) -> crate::ReadFrontier<usize> {
+    crate::ReadFrontier::SpanEnd
+  }
+  fn bump(&mut self, n: &usize) {
+    self.end += *n;
+  }
+}
+
+#[test]
+#[should_panic(expected = "lexer-can-latch")]
+fn default_can_latch_with_latched_true_is_caught() {
+  assert!(!<DefaultCanLatchTrippingLexer<'_> as Lexer<'_>>::CAN_LATCH);
+  Harness::<DefaultCanLatchTrippingLexer<'_>>::new("abc").run();
+}
+
 /// Honest fallible state (`MAY_FAIL = true`), paired with a lexer whose `with_state` stays latched
 /// while its `with_state_latched` ignores the `latched` flag and keeps scanning.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -7140,6 +7218,8 @@ impl<'a> Lexer<'a> for DivergentLatchedResumeLexer<'a> {
   type Token = PTok;
   type Span = SimpleSpan;
   type Offset = usize;
+
+  const CAN_LATCH: bool = true;
 
   fn new(src: &'a str) -> Self {
     Self::with_state(src, HonestTripState::default())
@@ -7213,4 +7293,14 @@ impl<'a> Lexer<'a> for DivergentLatchedResumeLexer<'a> {
 #[should_panic(expected = "state-resume-latched")]
 fn divergent_with_state_latched_is_caught() {
   Harness::<DivergentLatchedResumeLexer<'_>>::new("abc").run();
+}
+
+#[test]
+fn budgeted_forwards_can_latch() {
+  assert!(!<TileLexer<'_> as Lexer<'_>>::CAN_LATCH);
+  assert!(!<super::Budgeted<TileLexer<'_>, ()> as Lexer<'_>>::CAN_LATCH);
+  assert!(<DivergentLatchedResumeLexer<'_> as Lexer<'_>>::CAN_LATCH);
+  assert!(
+    <super::Budgeted<DivergentLatchedResumeLexer<'_>, HonestTripState> as Lexer<'_>>::CAN_LATCH
+  );
 }

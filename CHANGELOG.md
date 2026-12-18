@@ -338,6 +338,14 @@ method by name.
   | `shared::Bytes`, `compact::Bytes` | `Vec<u8, S>`, for the budget `S` that suits it: `Bytes` at the default, `BytesN<N>`, or `U0` for no inline bytes |
   | `Utf8Bytes`, `compact::Utf8Bytes` | `Utf8Vec<S>`: `Utf8Bytes` at the default, `Utf8BytesN<N>` |
 
+- **`Lexer::CAN_LATCH` defaults to `false` and is paired with `Lexer::latched` (#398).** A hand-written
+  `Lexer` that does not override `CAN_LATCH` now declares that it never latches, allowing the input
+  driver to compile away latch tracking on its hot path. Any custom `Lexer` whose `latched()` can
+  return `true` must set `const CAN_LATCH: bool = true;`, and any wrapper or adapter that forwards
+  `latched()` or `with_state_latched()` must forward `const CAN_LATCH: bool = Inner::CAN_LATCH;`
+  (or `true` if it introduces its own latch). `LogosLexer` derives `CAN_LATCH` from
+  `<Self::State as State>::MAY_FAIL`, and the `conformance` kit catches any mismatch (`lexer-can-latch`).
+
 <a id="unreleased-added"></a>
 
 ### Added
@@ -449,14 +457,17 @@ method by name.
   resumes without repeating `State::check` on every token and compile away latch tracking when a
   lexer cannot latch. `State::MAY_FAIL` defaults to `true` (`()` and `Infallible` set `false`;
   `RecursionLimiter`, `TokenLimiter`, and `Limiter` set `true`). `Lexer::CAN_LATCH` defaults to
-  `true` (`LogosLexer` forwards `<Self::State as State>::MAY_FAIL`). `latched(&self) -> bool`
-  defaults to `false` (`LogosLexer` returns its limit latch); `with_state_latched(src, state,
-  latched)` defaults to `with_state(src, state)` (`LogosLexer` installs `latched` directly without
-  running `State::check` when `MAY_FAIL` is `true`, with the contract that `latched ==
-  state.check().is_err()` behaves identically to `with_state`). Delegating `conformance::Tallied`
-  and `conformance::Budgeted` forward all four, and the `conformance` kit verifies `MAY_FAIL`,
-  `CAN_LATCH`, and `with_state_latched` suffix equivalence. Each name fails loudly (`E0034`) against
-  a conflicting extension item: see
+  `false` (`LogosLexer` forwards `<Self::State as State>::MAY_FAIL`; custom lexers whose
+  `latched()` can return `true` must set `CAN_LATCH = true`, and wrappers forwarding `latched` or
+  `with_state_latched` must forward `CAN_LATCH`: see
+  [Changed (breaking)](#unreleased-changed-breaking)). `latched(&self) -> bool` defaults to `false`
+  (`LogosLexer` returns its limit latch); `with_state_latched(src, state, latched)` defaults to
+  `with_state(src, state)` (`LogosLexer` installs `latched` directly without running `State::check`
+  when `MAY_FAIL` is `true`, with the contract that `latched == state.check().is_err()` behaves
+  identically to `with_state`). Delegating `conformance::Tallied` and `conformance::Budgeted`
+  forward all four, and the `conformance` kit verifies `MAY_FAIL`, `CAN_LATCH`, and
+  `with_state_latched` suffix equivalence. Each name fails loudly (`E0034`) against a conflicting
+  extension item: see
   [above](#unreleased-source-breaking-additions-that-fail-loudly).
 
 ### Fixed

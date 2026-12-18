@@ -3705,7 +3705,7 @@ where
   if !L::CAN_LATCH && lexer.latched() {
     panic!(
       "tokora conformance [input #{idx} lexer-can-latch] {at}: `Lexer::CAN_LATCH` is false, yet \
-       `latched()` returned `true` for state {:?}; leave `CAN_LATCH = true` whenever \
+       `latched()` returned `true` for state {:?}; set `const CAN_LATCH: bool = true;` whenever \
        `Lexer::latched` can return `true`",
       lexer.state()
     );

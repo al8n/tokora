@@ -10,8 +10,8 @@ macro_rules! bail {
 
     use super::super::{IntoLexer, Lexer, ReadFrontier, ScanLookahead, Source, State, Token};
 
-    /// Out-of-line post-EOF state check so `LogosLexer::lex` keeps its `Some` hot path free of a
-    /// second inline `State::check` and never takes `&mut self.poisoned`.
+    /// Out-of-line state check so `IntoLexer::into_lexer` and `LogosLexer::lex` keep their hot
+    /// paths free of an inline `State::check` call and `lex` never takes `&mut self.poisoned`.
     #[cold]
     #[inline(never)]
     fn state_check_failed<S: State>(state: &S) -> bool {
@@ -108,9 +108,9 @@ macro_rules! bail {
       /// [`lex`](Lexer::lex) yields `None` at once without scanning past a prior trip.
       /// This relies on [`State::check`] being monotone (see [`Lexer::check`]): once
       /// failed, it keeps failing until the state is reset.
-      #[inline(always)]
+      #[inline]
       fn into_lexer(self) -> Self::Lexer {
-        let poisoned = <L::Extras as State>::MAY_FAIL && State::check(&self.extras).is_err();
+        let poisoned = <L::Extras as State>::MAY_FAIL && state_check_failed(&self.extras);
         LogosLexer {
           inner: self,
           probe: None,
@@ -179,7 +179,7 @@ macro_rules! bail {
       /// [`Lexer::check`]): once a limit trips, `check` keeps failing until the state
       /// is reset, so a lexer rebuilt from a tripped state reproduces the latched
       /// suffix while one rebuilt from a reset state lexes again.
-      #[inline(always)]
+      #[inline]
       fn with_state(src: &'inp Self::Source, state: Self::State) -> Self {
         $lib::Lexer::with_extras(src, state).into_lexer()
       }
