@@ -1173,7 +1173,7 @@ where
         };
         return Some(match D {
           PUSH_MANY_STATE_SWAP => Self::with_state(&over, resident.state.clone()),
-          _ => Self::with_token(&over, resident.token.data.clone()),
+          _ => Self::with_token(&over, resident.data.clone()),
         });
       }
       refused
@@ -1432,7 +1432,7 @@ where
           let served = if D == OWNED_PEEK_STATE_SKEW {
             Self::with_state(tok, front.state.clone())
           } else {
-            Self::with_token(tok, front.token.data.clone())
+            Self::with_token(tok, front.data.clone())
           };
           buf.push_back(Maybe::Owned(served));
         }
@@ -1473,7 +1473,7 @@ where
       let served = if D == PEEK_ONE_STATE_SKEW {
         Self::with_state(front, back.state.clone())
       } else {
-        Self::with_token(front, back.token.data.clone())
+        Self::with_token(front, back.data.clone())
       };
       return Some(Maybe::Owned(served));
     }
@@ -1633,7 +1633,7 @@ where
   /// A clone of `entry` carrying `token` instead of its own — the span and the state untouched.
   fn with_token(entry: &CachedTokenOf<'a, L>, token: L::Token) -> CachedTokenOf<'a, L> {
     let mut out = entry.clone();
-    out.token.data = token;
+    out.data = token;
     out
   }
 
@@ -1644,10 +1644,7 @@ where
     own: &'s CachedTokenOf<'a, L>,
     state_from: &'s CachedTokenOf<'a, L>,
   ) -> CachedTokenRefOf<'s, 'a, L> {
-    CachedToken::new(
-      Spanned::new(&own.token.span, &own.token.data),
-      &state_from.state,
-    )
+    CachedToken::new(Spanned::new(&own.span, &own.data), &state_from.state)
   }
 
   /// [`ref_with_foreign_state`](Self::ref_with_foreign_state) on the other half: `own`'s span and
@@ -1656,10 +1653,7 @@ where
     own: &'s CachedTokenOf<'a, L>,
     token_from: &'s CachedTokenOf<'a, L>,
   ) -> CachedTokenRefOf<'s, 'a, L> {
-    CachedToken::new(
-      Spanned::new(&own.token.span, &token_from.token.data),
-      &own.state,
-    )
+    CachedToken::new(Spanned::new(&own.span, &token_from.data), &own.state)
   }
 
   /// The two edge cells' shared body: the entry at one end of the queue, handed back with its
@@ -1705,7 +1699,7 @@ where
     };
     match D {
       POP_STATE_SKEW => Some(Self::with_state(&tok, neighbour.state.clone())),
-      POP_TOKEN_SKEW => Some(Self::with_token(&tok, neighbour.token.data.clone())),
+      POP_TOKEN_SKEW => Some(Self::with_token(&tok, neighbour.data.clone())),
       _ => Some(tok),
     }
   }
@@ -1727,7 +1721,7 @@ where
     {
       return match D {
         REFUSAL_STATE_SWAP => Self::with_state(&tok, resident.state.clone()),
-        _ => Self::with_token(&tok, resident.token.data.clone()),
+        _ => Self::with_token(&tok, resident.data.clone()),
       };
     }
     tok

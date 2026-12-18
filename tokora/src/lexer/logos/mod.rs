@@ -10,6 +10,14 @@ macro_rules! bail {
 
     use super::super::{IntoLexer, Lexer, ReadFrontier, ScanLookahead, Source, State, Token};
 
+    /// Out-of-line state check so `IntoLexer::into_lexer` and `LogosLexer::lex` keep their hot
+    /// paths free of an inline `State::check` call and `lex` never takes `&mut self.poisoned`.
+    #[cold]
+    #[inline(never)]
+    fn state_check_failed<S: State>(state: &S) -> bool {
+      State::check(state).is_err()
+    }
+
     /// A trait for token types that can be created from `logos::Logos` types.
     pub trait FromLogos<'inp>: Token<'inp> {
       /// The type which implements `logos::Logos`.
@@ -56,8 +64,18 @@ macro_rules! bail {
     /// is exhausted (the latch performs no further scanning).
     ///
     /// Mutating the state through [`state_mut`](Lexer::state_mut) (e.g. resetting the
-    /// limiter) does **not** clear the latch: poisoning is sticky for the lifetime of the
-    /// lexer instance. A fresh lexer must be constructed to lex again.
+    /// limiter) does **not** clear the latch on the live instance: poisoning is sticky for
+    /// the lifetime of that instance. Every checked state constructor —
+    /// [`with_state`](Lexer::with_state) and [`IntoLexer::into_lexer`] — starts already
+    /// latched when that state already fails [`State::check`], so [`lex`](Lexer::lex)
+    /// yields `None` at once without scanning or re-reporting the trip. That keeps a
+    /// rebuilt lexer faithful to the tripped suffix under the monotone [`State::check`]
+    /// contract ([`Lexer::check`]). When the caller already knows the latch from an earlier
+    /// instance's [`latched`](Lexer::latched) — as the input layer does on resume —
+    /// [`with_state_latched`](Lexer::with_state_latched) installs it directly without
+    /// re-running [`State::check`]. To lex again after a trip, reset the state so
+    /// [`State::check`] succeeds and construct a fresh lexer; [`new`](Lexer::new), with its
+    /// fresh default state, starts unlatched.
     pub struct LogosLexer<'inp, T: FromLogos<'inp>> {
       inner: $lib::Lexer<'inp, T::Logos>,
       /// What the scan that produced the item now in [`span`](Lexer::span) recorded, taken out
@@ -84,12 +102,19 @@ macro_rules! bail {
     {
       type Lexer = LogosLexer<'inp, T>;
 
+      /// Wraps a `logos` lexer into a [`LogosLexer`].
+      ///
+      /// Starts already latched when `self.extras` already fails [`State::check`], so
+      /// [`lex`](Lexer::lex) yields `None` at once without scanning past a prior trip.
+      /// This relies on [`State::check`] being monotone (see [`Lexer::check`]): once
+      /// failed, it keeps failing until the state is reset.
       #[inline(always)]
       fn into_lexer(self) -> Self::Lexer {
+        let poisoned = <L::Extras as State>::MAY_FAIL && state_check_failed(&self.extras);
         LogosLexer {
           inner: self,
           probe: None,
-          poisoned: false,
+          poisoned,
           _marker: PhantomData,
         }
       }
@@ -134,15 +159,50 @@ macro_rules! bail {
       type Token = T;
       type Span = SimpleSpan;
       type Offset = usize;
+      const CAN_LATCH: bool = <Self::State as State>::MAY_FAIL;
 
       #[inline(always)]
       fn new(src: &'inp Self::Source) -> Self {
-        $lib::Lexer::new(src).into_lexer()
+        LogosLexer {
+          inner: $lib::Lexer::new(src),
+          probe: None,
+          poisoned: false,
+          _marker: PhantomData,
+        }
       }
 
+      /// Constructs a [`LogosLexer`] over `src` with an initial `state`.
+      ///
+      /// If `state` already fails [`State::check`], the lexer starts latched and
+      /// [`lex`](Lexer::lex) yields `None` at once without scanning or re-reporting
+      /// the trip. This relies on [`State::check`] being monotone (see
+      /// [`Lexer::check`]): once a limit trips, `check` keeps failing until the state
+      /// is reset, so a lexer rebuilt from a tripped state reproduces the latched
+      /// suffix while one rebuilt from a reset state lexes again.
       #[inline(always)]
       fn with_state(src: &'inp Self::Source, state: Self::State) -> Self {
         $lib::Lexer::with_extras(src, state).into_lexer()
+      }
+
+      /// Returns whether this [`LogosLexer`] has latched on a limit error.
+      #[inline(always)]
+      fn latched(&self) -> bool {
+        Self::CAN_LATCH && self.poisoned
+      }
+
+      /// Constructs a [`LogosLexer`] over `src` with an initial `state` and an already-known
+      /// `latched` bit, without running [`State::check`].
+      ///
+      /// Passing `latched == state.check().is_err()` produces the identical lexer state as
+      /// [`with_state`](Lexer::with_state) without repeating the state check on every resume.
+      #[inline(always)]
+      fn with_state_latched(src: &'inp Self::Source, state: Self::State, latched: bool) -> Self {
+        LogosLexer {
+          inner: $lib::Lexer::with_extras(src, state),
+          probe: None,
+          poisoned: Self::CAN_LATCH && latched,
+          _marker: PhantomData,
+        }
       }
 
       #[inline(always)]
@@ -202,7 +262,7 @@ macro_rules! bail {
       {
         // Once a limit error has been reported, latch: report EOF forever so an
         // error-recovery caller cannot be made to scan the whole input.
-        if self.poisoned {
+        if Self::CAN_LATCH && self.poisoned {
           return None;
         }
         // Drop any value carried in on a restored state, so nothing predating this lexer can be
@@ -223,36 +283,39 @@ macro_rules! bail {
         self.probe = None;
         let _ = self.inner.extras.take_probe();
         match self.inner.next() {
-          // ONE post-scan check, outside the `Ok`/`Err` split. A logos callback may mutate
-          // `extras` and *still* return `Err` for the same matched item, so an item that arrives
-          // as a lexer error is a completed scan exactly as a token is. Asking `check` only on
-          // the token arm treats it as if nothing had been scanned: a limit trip that coincides
-          // with a lexer error is then reported as the raw lexer error, latches nothing, and a
-          // recovery loop keeps scanning past the configured limit.
-          //
-          // The check therefore also *ranks* the two. A tripped state outranks the raw lexer
-          // error it arrived with, for the reason it outranks everything else: the tally is
-          // monotone and no further input can clear it, while a lexer error is a fact about one
-          // item. That is the same precedence the input layer applies one level up, where a
-          // tripped limit outranks an incomplete frontier.
+          // ONE post-scan check on `Some`, outside the `Ok`/`Err` split. A logos callback may
+          // mutate `extras` and still return `Err` for the same matched item, so a failed state
+          // check outranks any raw logos error and latches `poisoned`. Matching `self.inner.next()`
+          // directly avoids keeping the returned `Option<Result<..>>` live across `State::check`.
           Some(scanned) => {
             // Capture what THIS call recorded, before anything else can run. Taking is what the
             // channel's one accessor does, so the state is left empty for the next scan whether
             // or not the value is ultimately accepted — the provenance check in `read_frontier`
             // decides that, and it decides it about an item that exists.
             self.probe = self.inner.extras.take_probe();
-            match self.check() {
-              Ok(()) => Some(scanned.map(T::from_logos).map_err(Into::into)),
-              Err(e) => {
-                self.poisoned = true;
-                Some(Err(e))
+            if Self::CAN_LATCH {
+              match self.check() {
+                Ok(()) => Some(scanned.map(T::from_logos).map_err(Into::into)),
+                Err(e) => {
+                  self.poisoned = true;
+                  Some(Err(e))
+                }
               }
+            } else {
+              Some(scanned.map(T::from_logos).map_err(Into::into))
             }
           }
-          // Untouched: no item was scanned, so there is no post-scan state to rank against, and
-          // nothing to capture for. A value a no-item scan left in the state stays there and is
-          // taken by the next call's pre-scan take, which is where it can no longer reach an item.
-          None => None,
+          // No item was scanned, so there is no span to report against and no probe to capture.
+          // A `logos` callback can still mutate `extras` and return `Skip` on trailing input
+          // before reaching EOF; checking out of line here latches `poisoned` so `latched()`
+          // agrees with checked reconstruction without duplicating `State::check` on the hot
+          // `Some` arm or taking `&mut self.poisoned`.
+          None => {
+            if Self::CAN_LATCH && state_check_failed(&self.inner.extras) {
+              self.poisoned = true;
+            }
+            None
+          }
         }
       }
 

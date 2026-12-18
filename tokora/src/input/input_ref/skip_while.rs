@@ -434,7 +434,7 @@ where
     // answer is carried in rather than asked twice.
     let mut head_answered_skip = false;
     if let Some(front) = self.front() {
-      if !pred(front.token) {
+      if !pred(front.token().copied()) {
         return Ok(());
       }
       head_answered_skip = true;
@@ -488,7 +488,7 @@ where
   {
     // ── Phase 1: the resident run — each token judged, and consumed, where it lies ──
     while let Some(front) = self.front() {
-      if !pred(front.token) {
+      if !pred(front.token().copied()) {
         // The stop. The token was never taken out, so "an unconsumed token lives at the front of
         // the stream" holds by having done nothing to it: no pop, no push-back, no push history.
         return Ok(());
@@ -500,7 +500,7 @@ where
       // scope FOR THIS PHASE: there is no window here in which a token is out of the stream and
       // unaccounted for, so this loop has nothing for a `Drop` to repair. Phase 2 does — see
       // `LexedFront` — and the claim is deliberately not made for the method as a whole.
-      let clamped = self.clamped_span(front.token.span.into());
+      let clamped = self.clamped_span(front.span.into());
       // ── nothing fallible from here to the publish ──
       drop(self.commit_front(clamped));
     }
@@ -519,11 +519,18 @@ where
         // frontier; once the lex position has reached it there is no token left to scan. Every
         // token this call skipped is already committed — that commit is the scanner's `commit_at`
         // here — so either stop leaves nothing to settle and the call simply stops.
-        if self.refusal_already_on_record(&AtCursor) || self.reached_boundary(self.span.end_ref()) {
+        if self.refusal_already_on_record(&AtCursor) {
           return Ok(());
         }
         // The committed pair, read from one value, with the stream provably drained: exactly
         // where the scanner's frontier resume would land.
+        if !L::CAN_LATCH {
+          if self.reached_boundary(self.span.end_ref()) {
+            return Ok(());
+          }
+        } else if !self.poison_boundary.is_clear() && !self.resolve_resume_gate_cold() {
+          return Ok(());
+        }
         lexing = Some(self.resume());
       }
       let resume = lexing.as_mut().expect("the lexer is built just above");
@@ -542,11 +549,12 @@ where
           // precisely what the guard below owes an unwind. Cloning after the predicate, as this
           // did, made the guard unbuildable at the moment it is needed.
           let state = resume.lexer().state().clone();
+          let latched = L::CAN_LATCH && resume.lexer().latched();
           // The one window this route has: a token OUTSIDE the stream with caller code running
           // over it. `LexedFront` owns it across `pred`, so a predicate that unwinds leaves it
           // PARKED rather than dropped — the scan scope's `TokenSlot::Held` arm, narrowed to the
           // single call that needs it and confined to the phase that already pays for a lex.
-          let mut lexed = LexedFront::new(self, CachedToken::new(tok, state));
+          let mut lexed = LexedFront::new(self, CachedToken::new(tok, state), latched);
           if !pred(lexed.token()) {
             // The stop, on a token this loop lexed: put it back where an unconsumed token lives.
             // The guard performs it as it goes out of scope, so this exit and the unwind edge are
@@ -581,8 +589,17 @@ where
           // unwind* on `skip_while`; pinned — as deliberate, not as parity — by
           // `the_two_completeness_routes_are_pinned_apart_on_an_interrupted_eof_settle`.
           let span = lexer.span();
+          let latched = L::CAN_LATCH && lexer.latched();
           let state = lexer.into_state();
-          self.commit_position(span.into(), state);
+          self.commit_position(
+            span.into(),
+            state,
+            if L::CAN_LATCH {
+              StateLatch::from_bool(latched)
+            } else {
+              StateLatch::Unlatched
+            },
+          );
           return Ok(());
         }
         // A fatal rejection of a crossed lexer error's diagnostic: `settle_fatal` already
@@ -691,6 +708,7 @@ where
   /// to the settle — which both performs the accept and disarms the put-back, so the two cannot
   /// drift apart.
   tok: Option<CachedTokenOf<'inp, L>>,
+  latched: bool,
 }
 
 impl<'g, 'inp, 'closure, L, Ctx, Lang: ?Sized, Cmpl>
@@ -707,8 +725,13 @@ where
   fn new(
     ir: &'g mut InputRef<'inp, 'closure, L, Ctx, Lang, Cmpl>,
     tok: CachedTokenOf<'inp, L>,
+    latched: bool,
   ) -> Self {
-    Self { ir, tok: Some(tok) }
+    Self {
+      ir,
+      tok: Some(tok),
+      latched,
+    }
   }
 
   /// The token, borrowed, for the one site that evaluates the predicate — the scanner's
@@ -735,7 +758,12 @@ where
       .take()
       .expect("one settle per lexed token")
       .into_components();
-    self.ir.commit_token(tok.data(), tok.span_ref(), state);
+    self.ir.commit_token(
+      tok.data(),
+      tok.span_ref(),
+      state,
+      CommitLatch::Scan(self.latched),
+    );
   }
 }
 
@@ -751,6 +779,9 @@ where
     // predicate that unwound — perform the identical one.
     if let Some(tok) = self.tok.take() {
       self.ir.hold_front(tok, Origin::Lexer);
+      if L::CAN_LATCH && self.latched {
+        self.ir.set_tail_latch_cold(StateLatch::Latched);
+      }
     }
   }
 }

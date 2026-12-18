@@ -104,6 +104,7 @@ where
 {
   tok: CachedTokenOf<'inp, L>,
   origin: Origin,
+  latch: StateLatch,
 }
 
 /// The pre-call snapshot a rewinding end-of-input arm restores. Captured *before* the scan runs so
@@ -130,7 +131,7 @@ pub(super) struct ThroughEntry<Span, State, Offset> {
   /// here it runs BEFORE the emitter mark is taken, where the only thing an unwind discards is a
   /// half-built snapshot that owes nothing to anyone.
   rewind_to: Offset,
-  /// The poison latch as it stood at entry.
+  /// The stop gate (poison latch plus state/tail latches) as it stood at entry.
   ///
   /// The fifth fact. A limit trip latches the boundary inside `classify` **before** its diagnostic
   /// is emitted, so an unwind out of the diagnostic path — or out of any caller code after the
@@ -138,7 +139,7 @@ pub(super) struct ThroughEntry<Span, State, Offset> {
   /// Restoring span, state, watermark and mark and leaving that standing poisons the input at a
   /// position nothing committed ever reached, with no diagnostic to show for it. `Checkpoint`
   /// carries it too.
-  poison_boundary: Option<Offset>,
+  poison_boundary: StopGate<Offset>,
 }
 
 impl<Span, State, Offset> ThroughEntry<Span, State, Offset> {
@@ -154,7 +155,7 @@ impl<Span, State, Offset> ThroughEntry<Span, State, Offset> {
   /// reaching through five borrows.
   #[inline(always)]
   #[allow(clippy::type_complexity)]
-  pub(super) fn into_components(self) -> (Span, State, u64, Offset, Offset, Option<Offset>) {
+  pub(super) fn into_components(self) -> (Span, State, u64, Offset, Offset, StopGate<Offset>) {
     (
       self.span,
       self.state,
@@ -173,7 +174,7 @@ impl<Span, State, Offset> ThroughEntry<Span, State, Offset> {
     mark: u64,
     error_end: Offset,
     rewind_to: Offset,
-    poison_boundary: Option<Offset>,
+    poison_boundary: StopGate<Offset>,
   ) -> Self {
     Self {
       span,
@@ -255,9 +256,14 @@ where
   const COMMITS_FRONTIER_ON_STOP: bool;
 
   /// Settle the input at end of input (nothing stopped the scan). The committing modes commit at
-  /// the lexer's end; the rewinding ones restore span, lexer state, dedup watermark, and emissions
-  /// from `snapshot`.
-  fn on_eof(ir: &mut InputRef<'inp, '_, L, Ctx, Lang, Cmpl>, lexer: L, snapshot: Self::Snapshot);
+  /// the lexer's end using the `latched` bit captured while the scan scope was still armed; the
+  /// rewinding ones restore span, lexer state, dedup watermark, and emissions from `snapshot`.
+  fn on_eof(
+    ir: &mut InputRef<'inp, '_, L, Ctx, Lang, Cmpl>,
+    lexer: L,
+    latched: bool,
+    snapshot: Self::Snapshot,
+  );
 
   /// RELEASE_CENSUS — settle the pre-call snapshot on an exit that **keeps** the scan's
   /// progress (a stop, a trip, a boundary drain, either fatal propagation): the snapshot will
@@ -718,15 +724,30 @@ where
   const COMMITS_FRONTIER_ON_STOP: bool = true;
 
   #[inline(always)]
-  fn on_eof(ir: &mut InputRef<'inp, '_, L, Ctx, Lang, Cmpl>, lexer: L, _snapshot: ()) {
+  fn on_eof(
+    ir: &mut InputRef<'inp, '_, L, Ctx, Lang, Cmpl>,
+    lexer: L,
+    latched: bool,
+    _snapshot: (),
+  ) {
     // Nothing stopped the scan: commit the whole skipped run at the lexer's end. `sync_to` reports
     // as it goes and keeps that progress, so end of input is not a rewinding failure here.
     // BOTH operands are caller code, and both are evaluated before either half of the position is
     // written. Reading the span, writing it, and only then running `into_state` left the span at
-    // the lexer's end paired with the entry state when `into_state` unwound.
+    // the lexer's end paired with the entry state when `into_state` unwound. `latched` was already
+    // captured while `ScanScope` was armed so a panicking `Lexer::latched` still commits the
+    // skipped frontier.
     let span = lexer.span();
     let state = lexer.into_state();
-    ir.commit_position(span.into(), state);
+    ir.commit_position(
+      span.into(),
+      state,
+      if L::CAN_LATCH {
+        StateLatch::from_bool(latched)
+      } else {
+        StateLatch::Unlatched
+      },
+    );
   }
 
   #[inline(always)]
@@ -784,7 +805,12 @@ where
     // token was popped off the cache or lexed a moment ago, because a `CachedToken` carries the
     // post-token state either way.
     let (tok, state) = stopper.tok.into_components();
-    ir.commit_token(tok.data(), tok.span_ref(), state);
+    ir.commit_token(
+      tok.data(),
+      tok.span_ref(),
+      state,
+      CommitLatch::State(stopper.latch),
+    );
     Some(tok)
   }
 
@@ -796,6 +822,7 @@ where
   fn on_eof(
     ir: &mut InputRef<'inp, '_, L, Ctx, Lang, Cmpl>,
     _lexer: L,
+    _latched: bool,
     snapshot: ThroughEntry<L::Span, L::State, L::Offset>,
   ) {
     // No match reached the end of input: this path commits no progress, so it rewinds the FULL
@@ -875,9 +902,14 @@ where
     <SyncTo as ScanMode<'inp, L, Ctx, Lang, Cmpl>>::COMMITS_FRONTIER_ON_STOP;
 
   #[inline(always)]
-  fn on_eof(ir: &mut InputRef<'inp, '_, L, Ctx, Lang, Cmpl>, lexer: L, snapshot: Self::Snapshot) {
+  fn on_eof(
+    ir: &mut InputRef<'inp, '_, L, Ctx, Lang, Cmpl>,
+    lexer: L,
+    latched: bool,
+    snapshot: Self::Snapshot,
+  ) {
     // A failed balanced sync leaves no trace, exactly as `sync_through`'s no-match exit.
-    <SyncThrough as ScanMode<'inp, L, Ctx, Lang, Cmpl>>::on_eof(ir, lexer, snapshot)
+    <SyncThrough as ScanMode<'inp, L, Ctx, Lang, Cmpl>>::on_eof(ir, lexer, latched, snapshot)
   }
 
   #[inline(always)]
@@ -946,10 +978,15 @@ where
     <SyncTo as ScanMode<'inp, L, Ctx, Lang, Cmpl>>::COMMITS_FRONTIER_ON_STOP;
 
   #[inline(always)]
-  fn on_eof(ir: &mut InputRef<'inp, '_, L, Ctx, Lang, Cmpl>, lexer: L, snapshot: ()) {
+  fn on_eof(
+    ir: &mut InputRef<'inp, '_, L, Ctx, Lang, Cmpl>,
+    lexer: L,
+    latched: bool,
+    snapshot: (),
+  ) {
     // Everything from the cursor to the end of input matched, and was skipped: keep that progress,
     // at the lexer's end.
-    <SyncTo as ScanMode<'inp, L, Ctx, Lang, Cmpl>>::on_eof(ir, lexer, snapshot)
+    <SyncTo as ScanMode<'inp, L, Ctx, Lang, Cmpl>>::on_eof(ir, lexer, latched, snapshot)
   }
 
   #[inline(always)]
@@ -1089,7 +1126,7 @@ where
       let rewind_to = self.span.end_ref().clone();
       let span = self.span.clone();
       let state = self.state.clone();
-      let latch = self.latch_snapshot();
+      let latch = self.stop_gate_snapshot();
       Some(ThroughEntry::new(
         span,
         state,
@@ -1123,6 +1160,7 @@ where
     scope.frontier = Some(AtFrontier::new(
       scope.ir.span.clone(),
       scope.ir.state.clone(),
+      scope.ir.poison_boundary.latch().state(),
     ));
 
     loop {
@@ -1131,15 +1169,20 @@ where
       // already counted by the peek that cached it; one taken out of the parked slot never was,
       // so putting it back is a genuinely new entry for a cache that now has room.
       let fetched = if Self::can_park() && scope.ir.has_front_parked() {
+        let tok = scope.ir.take_front_parked().expect("probed just above");
+        let latch = scope.ir.take_front_latch();
         Fetched {
-          tok: scope.ir.take_front_parked().expect("probed just above"),
+          tok,
           origin: Origin::Parked,
+          latch,
         }
       } else if let Some(tok) = scope.ir.take_front() {
         // Reached with the parked slot provably empty, so this is the cache pop.
+        let latch = scope.ir.take_front_latch();
         Fetched {
           tok,
           origin: Origin::Cache,
+          latch,
         }
       } else {
         if lexing.is_none() {
@@ -1152,11 +1195,19 @@ where
             .ir
             .refusal_already_on_record(scope.frontier.as_ref().expect("live"));
           let at = scope.live_frontier().span.end_ref().clone();
-          // A sticky limit trip latches a poison boundary: once the lex position has reached the
-          // durable frontier there is no token left to scan. Commit what the loop already
-          // skipped — real progress — and yield the exhausted outcome without rebuilding a lexer.
-          // The refusal above takes the same exit for the same reason.
-          if refused || scope.ir.reached_boundary(&at) {
+          // A sticky limit trip latches a poison boundary, and an already-latched frontier state
+          // short-circuits inside `resolve_frontier_gate_cold`: once the lex position cannot
+          // advance, commit what the loop already skipped — real progress — and yield the
+          // exhausted outcome without running a scan loop.
+          let blocked = if refused || scope.ir.reached_boundary(&at) {
+            true
+          } else {
+            let frontier = scope.frontier.as_mut().expect("live");
+            L::CAN_LATCH
+              && !matches!(frontier.latch, StateLatch::Unlatched)
+              && !scope.ir.resolve_frontier_gate_cold(frontier)
+          };
+          if blocked {
             // Take-then-record, adjacent: see `take_frontier`.
             let frontier = scope.take_frontier();
             scope.ir.commit_at(frontier);
@@ -1166,11 +1217,7 @@ where
             scope.keep_entry();
             return Ok(Scanned::Exhausted);
           }
-          lexing = Some(
-            scope
-              .ir
-              .resume_at_frontier(scope.frontier.as_ref().expect("live")),
-          );
+          lexing = Some(scope.ir.resume_at_frontier(scope.live_frontier()));
         }
         let resume = lexing.as_mut().expect("the lexer is built just above");
         // `scan_with` centralizes the poison latch, the dedup watermark, the partial-input
@@ -1183,6 +1230,11 @@ where
           Ok(Scan::Token(tok)) => Fetched {
             tok: CachedToken::new(tok, resume.lexer().state().clone()),
             origin: Origin::Lexer,
+            latch: if L::CAN_LATCH {
+              StateLatch::from_bool(resume.lexer().latched())
+            } else {
+              StateLatch::Unlatched
+            },
           },
           Ok(Scan::Tripped) => {
             // Commit the skipped prefix at the durable frontier — the end of the last skipped
@@ -1203,8 +1255,17 @@ where
               .take()
               .expect("the lexer is built just above")
               .into_lexer();
+            // Capture `Lexer::latched` while `scope` is still armed (holding its snapshot and
+            // frontier): for committing modes (`!M::HOLDS_ENTRY`), an unwind here runs
+            // `ScanScope::drop`'s keep arm and commits the skipped frontier. Rewinding modes
+            // (`M::HOLDS_ENTRY`) never need the latch on EOF and skip the callback completely.
+            let latched = if L::CAN_LATCH && !M::HOLDS_ENTRY {
+              lexer.latched()
+            } else {
+              false
+            };
             let snapshot = scope.disarm();
-            M::on_eof(scope.ir, lexer, snapshot);
+            M::on_eof(scope.ir, lexer, latched, snapshot);
             scope.settled();
             scope.keep_entry();
             return Ok(Scanned::Exhausted);
@@ -1330,7 +1391,7 @@ where
     // drop committed the previous frontier with a consumed token accounted for nowhere.
     //
     // Adopting stays a SINGLE call site: the census locks the skip settle to one.
-    let replaced = frontier.adopt(span, state);
+    let replaced = frontier.adopt(span, state, skipped.latch);
 
     // The skip settle observed: a skipped token flows to the committed-token side channel exactly
     // like a consume settle — and BEFORE the report's verdict, so a fatal rejection propagates
@@ -1359,7 +1420,11 @@ where
   /// [`hold_front`](Self::hold_front); this keeps the scanner-facing name.
   #[inline(always)]
   fn unconsume(&mut self, fetched: Fetched<'inp, L>) {
-    let Fetched { tok, origin } = fetched;
+    let Fetched { tok, origin, latch } = fetched;
+    let set_tail = self.needs_tail_latch(latch);
     self.hold_front(tok, origin);
+    if set_tail {
+      self.set_tail_latch_cold(latch);
+    }
   }
 }

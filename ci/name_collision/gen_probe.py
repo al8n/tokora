@@ -578,18 +578,23 @@ TRAITS = {
     # the call is made, and an `InputRef` never hands its lexer out.
     "Lexer": {
         "recvr": "lexer_value()",
-        # `Lexer` declares no receiver-less item, so a `trait_assoc_fn` row cannot arise and
-        # filling `self_ty` in "just in case" is how a probe ends up riding a guess.
-        "self_ty": None,
+        # `Lexer::with_state_latched` (`trait_assoc_fn`) and `Lexer::CAN_LATCH`
+        # (`trait_assoc_const`) take no receiver, so both resolve over the same `PLexer<'static>`
+        # subject. Turbofish is required because the templates emit `{ty}::{name}()` /
+        # `{ty}::{name}`.
+        "self_ty": "PLexer::<'static>",
         "scope": None,
         "fixture": LEXER_SUBJECT_FIXTURE,
     },
-    # `State`'s subject is `()`, and that is tokora's own implementor rather than a stand-in:
-    # `impl State for ()` is in `state/mod.rs`, and it is what a `logos` vocabulary with no
-    # `extras` actually uses — `Tok` above declares none, so `PLexer::State` IS `()`.
+    # `State`'s receiver subject is `()`, and that is tokora's own implementor rather than a
+    # stand-in: `impl State for ()` is in `state/mod.rs`, and it is what a `logos` vocabulary with
+    # no `extras` actually uses — `Tok` above declares none, so `PLexer::State` IS `()`.
+    # `State::MAY_FAIL` is a `trait_assoc_const` resolved by path (`{ty}::{name}`), where `()` is
+    # not valid path syntax, so `self_ty` names tokora's own `RecursionLimiter`, which implements
+    # `State` on both base and head.
     "State": {
         "recvr": "()",
-        "self_ty": None,
+        "self_ty": "tokora::state::RecursionLimiter",
         "scope": "use tokora::state::State;",
         "fixture": None,
     },
@@ -2402,6 +2407,9 @@ def trait_method(name, owner, spelling):
         # subject `()`. `probed_to`, which `probe` was itself a rename of, is an INHERENT method
         # on `Probe`: a different template and a different row.
         "read_frontier": "",
+        # #398's limit-latch query: `&self`, zero arguments beyond the receiver, on `PLexer<'static>`
+        # (same empty-argument `&self` shape as `read_frontier`).
+        "latched": "",
         "take_probe": "",
         # tokora#265's `TrackerExt` (five) and `RecursionTrackerExt` (one). Every one of the
         # six takes `&mut self` and NO further argument — read each signature in

@@ -10,7 +10,9 @@ use mayber::{Maybe, MaybeRef};
 
 use crate::{
   ParseContext, Token,
-  cache::{CachedToken, CachedTokenOf, CachedTokenRefOf, MaybeRefCachedTokenOf, Peeked},
+  cache::{
+    CachedToken, CachedTokenOf, CachedTokenRefOf, MaybeRefCachedTokenOf, Peeked, StateLatch,
+  },
   emitter::{Emitter, EmitterView},
   error::{UnexpectedEot, UnexpectedToken},
   parse::{Window, try_parse::input::ParseAttempt},
@@ -19,8 +21,8 @@ use crate::{
 };
 
 use super::{
-  Checkpoint, Complete, Completeness, Cursor, Lexer, Lineage, ReadFrontier, Source, Span,
-  SurfaceIncomplete,
+  Checkpoint, Complete, Completeness, Cursor, LatchBits, Lexer, Lineage, ReadFrontier,
+  RegimeAllocator, Source, Span, StopGate, SurfaceIncomplete,
 };
 use crate::{cache::Cache, lexer::Lexed};
 
@@ -324,13 +326,14 @@ where
   /// The front-report watermark, borrowed from the owning [`Input`](super::Input) — see that
   /// field for the invariant and the three writers that keep it inductive.
   pub(super) front_reported_end: &'closure mut Option<L::Offset>,
-  pub(super) poison_boundary: &'closure mut Option<L::Offset>,
+  pub(super) poison_boundary: &'closure mut StopGate<L::Offset>,
   /// The regime generation — see [`Input::regime`](super::Input). Borrowed beside the boundary it
   /// shares a restore group with.
   pub(super) regime: &'closure mut u64,
-  /// The regime-id allocator — see [`Input::regime_seq`](super::Input). Monotone, outside the
-  /// rollback set, and the only source `install_rekey` reads.
-  pub(super) regime_seq: &'closure mut u64,
+  /// The regime-id allocator and per-regime initial-latch memo — see
+  /// [`Input::regime_seq`](super::Input). Monotone counter outside the rollback set, paired with
+  /// the resolved initial latch of live regimes so rollbacks do not lose a derived latch.
+  pub(super) regime_seq: &'closure mut RegimeAllocator,
   /// The **recursion budget**, borrowed from the owning [`Input`](super::Input) — see that field
   /// for why it is outside the rollback set. Read through [`recursion`](Self::recursion); its
   /// only writer is the [`Descent`] guard [`descend`](Self::descend) hands out.
@@ -562,7 +565,14 @@ where
   /// body unwinds part-way.
   #[inline]
   fn restore_entry(&mut self, entry: scan::ThroughEntry<L::Span, L::State, L::Offset>) {
-    let (span, state, mark, error_end, rewind_to, poison_boundary) = entry.into_components();
+    let (span, state, mark, error_end, rewind_to, mut poison_boundary) = entry.into_components();
+    if L::CAN_LATCH {
+      let mut state_latch = poison_boundary.latch().state();
+      self
+        .regime_seq
+        .reconcile_restored(*self.regime, &mut state_latch);
+      poison_boundary.set_latch(LatchBits::from_pair(state_latch, StateLatch::Unlatched));
+    }
     // The position goes in first and the values it replaced come back out, so their drops — caller
     // code — happen after the REST of the restore rather than in the middle of it. Interrupted
     // there, this function would otherwise return a restored position paired with a stale dedup
@@ -627,6 +637,9 @@ where
   pub(super) fn unwind_clear_stream(&mut self) {
     *self.pending = None;
     self.cache_mut().clear();
+    if L::CAN_LATCH {
+      self.poison_boundary.set_tail_latch(StateLatch::Unlatched);
+    }
   }
 
   /// FRONT_CENSUS — takes the front token only if `pred` accepts it; a decline leaves it exactly
@@ -852,6 +865,13 @@ where
     doc = " rollback, and a `StackedTransaction` savepoint taken before the surgery all roll back"
   )]
   /// across it cleanly.
+  /// # Unknown latch until the next mutable operation
+  ///
+  /// Because the caller may freely mutate the returned `&mut L::State` after this call returns,
+  /// the state's latch is marked unknown. The first `&mut` scanning or resume operation resolves
+  /// it once through checked [`Lexer::with_state`] and records the latch for subsequent resumes.
+  /// Until then, calling [`lexer`](Self::lexer) (`&self`) checks the state via
+  /// [`Lexer::with_state`] on each call.
   #[inline(always)]
   pub fn state_mut(&mut self) -> &mut L::State {
     self.rekey_offset_facts();
@@ -978,7 +998,11 @@ where
   /// a re-key, because the clears in `install_rekey` empty the parked slot and the cache that
   /// `cursor()` would otherwise report from.
   #[inline(always)]
-  fn rekey_committed(&self) -> L::Offset {
+  fn rekey_committed(&mut self) -> L::Offset {
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    if L::CAN_LATCH && self.session.lineage.live_len() > 0 {
+      self.regime_seq.reserve_archive();
+    }
     self.span.end_ref().clone()
   }
 
@@ -1024,15 +1048,28 @@ where
     // sentinel is excluded from equality at the reading — so exhaustion forces "changed", never
     // "same". Saturating INTO an ordinary value would do the opposite and answer `Stalled` across
     // a re-key, which is the false stop.
-    *self.regime_seq = self.regime_seq.saturating_add(1);
-    *self.regime = *self.regime_seq;
+    if L::CAN_LATCH {
+      let keep_archived = {
+        #[cfg(any(feature = "std", feature = "alloc"))]
+        {
+          self.session.lineage.live_len() > 0
+        }
+        #[cfg(not(any(feature = "std", feature = "alloc")))]
+        {
+          true
+        }
+      };
+      *self.regime = self.regime_seq.allocate(keep_archived);
+    } else {
+      *self.regime = self.regime_seq.allocate_plain();
+    }
     let settled = (
       core::mem::replace(self.emitted_error_end, committed),
       // The front-report watermark dies with the regime that lexed its subject. Taken HERE,
       // before the cache clear, because that clear is caller code: an unwind through it leaves
       // the watermark already disarmed, so a later close-miss arm EMITS. Noisy, never silent.
       self.front_reported_end.take(),
-      self.poison_boundary.take(),
+      core::mem::replace(self.poison_boundary, StopGate::rekeyed(L::CAN_LATCH)).into_boundary(),
       self.pending.take(),
     );
     self.cache_mut().clear();
@@ -1098,7 +1135,7 @@ where
     let Some(front) = self.front() else {
       return Ok(false);
     };
-    let report = make(front.token.cloned());
+    let report = make(front.token().copied().cloned());
     let front_end = report.span_ref().end_ref().clone();
     self.emit_unexpected_front(report, front_end)?;
     Ok(true)
@@ -1172,7 +1209,7 @@ where
   /// dead code under `--tests` with leaner feature combinations.
   #[cfg(all(test, feature = "logos_0_16", feature = "std"))]
   pub(super) fn is_poisoned(&self) -> bool {
-    self.poison_boundary.is_some()
+    self.poison_boundary.has_boundary()
   }
 
   /// Returns `true` if `pos` — the offset a scan would lex its next token at — has
@@ -1181,7 +1218,7 @@ where
   /// before it, lexing proceeds normally.
   #[inline(always)]
   fn reached_boundary(&self, pos: &L::Offset) -> bool {
-    matches!(self.poison_boundary.as_ref(), Some(b) if pos >= b)
+    matches!(self.poison_boundary.boundary(), Some(b) if pos >= b)
   }
 
   /// Returns whether a terminal scanner stop sits at or past the **lex offset** (the back of the
@@ -1404,6 +1441,12 @@ where
   /// Taken once per driver attempt (not per element), so it costs one offset clone per collection.
   #[inline(always)]
   pub(crate) fn latch_snapshot(&self) -> Option<L::Offset> {
+    self.poison_boundary.boundary_cloned()
+  }
+
+  /// Snapshots the full [`StopGate`] (poison boundary plus state/tail latches) for rewinding scans.
+  #[inline(always)]
+  pub(super) fn stop_gate_snapshot(&self) -> StopGate<L::Offset> {
     self.poison_boundary.clone()
   }
 
@@ -1428,7 +1471,7 @@ where
   /// gates.
   #[inline(always)]
   pub(crate) fn latched_during_attempt(&self, since: &Option<L::Offset>) -> bool {
-    self.poison_boundary.is_some() && *self.poison_boundary != *since
+    self.poison_boundary.has_boundary() && self.poison_boundary.boundary() != since.as_ref()
   }
 
   /// The **token budget** this parse's lexer produces items against: the ceiling, and what has
@@ -1562,8 +1605,23 @@ where
   where
     Fr: Frontier<'inp, L>,
   {
-    if self.reached_boundary(lex_at) {
-      return LexStep::Stop;
+    if !L::CAN_LATCH {
+      if self.reached_boundary(lex_at) {
+        return LexStep::Stop;
+      }
+    } else if !self.poison_boundary.is_clear() || lexer.latched() {
+      // Structural invariant: the single lexing path consults the retained tail latch (via
+      // `check_latched_stop_cold`) before `lexer.lex()` so no new token is ever lexed past a
+      // latched tail, while short-circuiting without double-counting when a poison boundary is
+      // already reached at `lex_at`. Keeping `reached_boundary` inline here avoids passing
+      // `lex_at` into a cold call (keeping `lex_at` unaliased in a register) and avoids cloning
+      // `lex_at` ahead of `count_scanner_trip` when no boundary is latched.
+      if self.reached_boundary(lex_at) {
+        return LexStep::Stop;
+      }
+      if self.check_latched_stop_cold(lexer.latched(), frontier) {
+        return LexStep::Exhausted;
+      }
     }
     // The withheld-head memo: below the boundary probe, above the budget preflight. See the
     // section above.
@@ -1595,8 +1653,17 @@ where
     // the measurement. Nothing here may be lifted out of the arm.
     match lexer.lex() {
       // The lexer is exhausted. Nothing was produced, so nothing is charged — the budget's unit is
-      // the item, and this step has none.
-      None => LexStep::Stop,
+      // the item, and this step has none. If a trailing skipped callback tripped `lexer` before
+      // yielding `None`, publish the terminal stop immediately so neither `Partial` non-final nor
+      // an EOF commit mistakes the trip for ordinary exhaustion.
+      None => {
+        if L::CAN_LATCH && lexer.latched() {
+          self.publish_latched_stop(frontier);
+          LexStep::Exhausted
+        } else {
+          LexStep::Stop
+        }
+      }
       Some(produced) => {
         // CHARGE, and only now: an item exists, and the preflight above authorized exactly this
         // one.
@@ -1624,6 +1691,55 @@ where
         LexStep::Item(lexed)
       }
     }
+  }
+
+  /// Cold half of [`lex_within_boundary`](Self::lex_within_boundary)'s latch check when
+  /// `L::CAN_LATCH` and no poison boundary was reached at `lex_at`.
+  ///
+  /// Consults the retained `tail` latch **first** so no new token is ever lexed past a latched
+  /// tail, then `lexer_latched`, publishing a terminal stop and returning `true` when either is
+  /// latched.
+  #[cold]
+  #[inline(never)]
+  fn check_latched_stop_cold<Fr>(&mut self, lexer_latched: bool, frontier: &Fr) -> bool
+  where
+    Fr: Frontier<'inp, L>,
+  {
+    if matches!(self.poison_boundary.latch().tail(), StateLatch::Latched) || lexer_latched {
+      self.publish_latched_stop(frontier);
+      return true;
+    }
+    false
+  }
+
+  /// The cold publication half for an already-latched lexer reaching or finishing a scan step:
+  /// counts the scanner trip first with zero consumer code in front of it, then derives and
+  /// installs the poison boundary memo.
+  ///
+  /// Returns `()` rather than [`LexStep`] for the codegen reason [`MetCeiling`] records: the
+  /// widening to [`LexStep::Exhausted`] stays on the cold arm of `lex_within_boundary` so the hot
+  /// path never reserves a hidden out-pointer for `LexStep`.
+  #[cold]
+  #[inline(never)]
+  fn publish_latched_stop<Fr>(&mut self, frontier: &Fr)
+  where
+    Fr: Frontier<'inp, L>,
+  {
+    self.count_scanner_trip();
+    self.install_latched_boundary(frontier);
+  }
+
+  /// Derives and installs the poison boundary memo after a latched scanner trip has already been
+  /// counted on `scanner_trips`.
+  #[cold]
+  #[inline(never)]
+  fn install_latched_boundary<Fr>(&mut self, frontier: &Fr)
+  where
+    Fr: Frontier<'inp, L>,
+  {
+    let stop = self.stage_scanner_trip(frontier.boundary(self.offset()));
+    let displaced = self.install_scanner_boundary(stop);
+    drop(displaced);
   }
 
   /// The cold half of [`lex_within_boundary`](Self::lex_within_boundary): the ceiling is met, and
@@ -1782,40 +1898,39 @@ where
     // STEP 3 — the one-shot, run only where the answer is not already on record. STEP 0 took the
     // already-spent entry, which is what bounds the work at one lexer call for the life of the
     // `Input`.
-    let Some(produced) = lexer.lex() else {
-      // The remaining bytes hold no item: the lexer skipped them. An end of input — so the staged
-      // stop is DISCARDED rather than published, and the probe is not latched either. See above
-      // for why that half is deliberately not one-shot.
-      return MetCeiling::Stop;
+    let produced = match lexer.lex() {
+      Some(produced) => {
+        // ── the refusal is DECIDED: an item exists and the ceiling refuses it ──
+        //
+        // Publish the probe latch here before the shared stop publication below. Nothing
+        // consumer-controlled may appear between the lexer call and the end of the publication.
+        self.token_budget.latch_limit_probe();
+        Some(produced)
+      }
+      // A trailing skipped callback tripped the lexer's own state while the one-shot probe ran:
+      // publish the staged stop without latching the token-budget probe (no item was refused by
+      // the ceiling).
+      None if L::CAN_LATCH && lexer.latched() => None,
+      // The remaining bytes hold no item: the lexer skipped them cleanly. An end of input — so
+      // the staged stop is DISCARDED rather than published, and the probe is not latched either.
+      None => return MetCeiling::Stop,
     };
-    // ── the refusal is DECIDED: an item exists and the ceiling refuses it ──
-    //
-    // Publish all three durable facts here, and nothing consumer-controlled may appear between
-    // this comment and the end of the publication. What runs is a `bool` store, a `u64`
-    // increment and one `mem::replace`; the boundary's derivation and clamp are already done, and
-    // the refused item does not exist yet.
-    //
-    // That ordering is why the probe calls `Lexer::lex` directly. `Lexed::lex_spanned`'s second
-    // half is `Lexer::span` — caller code between the item's production and the latch — and an
-    // unwind there would leave the probe unspent with the lexer already advanced: 4 / 16 / 256
-    // retries funding 4 / 16 / 256 `Lexer::lex` calls at a ceiling of zero
-    // (`a_panicking_lexer_span_cannot_un_latch_the_one_shot_probe`). The item is built after every
-    // write, so its `span` unwind cannot defer the stop either.
-    self.token_budget.latch_limit_probe();
     let displaced = self.publish_scanner_trip(stop);
     // Every durable fact is published, so consumer code may run again. The displaced boundary's
-    // destructor goes first, then the refused item — which is materialised only now, and dies
-    // where it stands: it cannot be yielded (it is the `max + 1`-th item) and it cannot be
-    // reported (a refusal has no diagnostic channel), so `Lexer::span`, the `Lexed` conversion and
-    // the three consumer destructors under `Spanned<Lexed<L::Token>, L::Span>` all run against a
-    // refusal that is already whole. The `drop`s are named rather than left to end of scope
-    // because what makes this correct is that nothing durable comes after them, and a named drop
-    // is what a later edit has to step over.
+    // destructor goes first, then the refused item (when the ceiling refused one) — which is
+    // materialised only now, and dies where it stands: it cannot be yielded (it is the `max + 1`-th
+    // item) and it cannot be reported (a refusal has no diagnostic channel), so `Lexer::span`, the
+    // `Lexed` conversion and the three consumer destructors under
+    // `Spanned<Lexed<L::Token>, L::Span>` all run against a refusal that is already whole. The
+    // `drop`s are named rather than left to end of scope because what makes this correct is that
+    // nothing durable comes after them, and a named drop is what a later edit has to step over.
     drop(displaced);
-    drop(Spanned::new(
-      lexer.span(),
-      Lexed::<L::Token>::from(produced),
-    ));
+    if let Some(produced) = produced {
+      drop(Spanned::new(
+        lexer.span(),
+        Lexed::<L::Token>::from(produced),
+      ));
+    }
     MetCeiling::Exhausted
   }
 
@@ -1975,7 +2090,7 @@ where
   where
     Fr: Frontier<'inp, L>,
   {
-    if !self.token_budget.is_exhausted() || self.poison_boundary.is_some() {
+    if !self.token_budget.is_exhausted() || self.poison_boundary.has_boundary() {
       return false;
     }
     // The witness. A `u64` increment, and the driver's front-drain is the only consumer step
@@ -2069,7 +2184,7 @@ where
   /// "only staging makes one" had to become a compiler fact instead of a claim in a doc comment.
   #[inline(always)]
   fn stage_scanner_trip(&self, boundary: L::Offset) -> StagedTrip<L::Offset> {
-    StagedTrip::stage(self.poison_boundary.as_ref(), boundary)
+    StagedTrip::stage(self.poison_boundary.boundary(), boundary)
   }
 
   /// The **infallible half**: publishes a staged stop — counts it on the session and installs the
@@ -2237,20 +2352,93 @@ where
   /// `k + 1` under the state from before token 1, a by-value [`Lexer::State`] limiter
   /// under-counts by the whole retained run, and the same grammar over the same input parses
   /// differently depending on how deep the caller peeked.
+  /// # Latch checks through `&self`
+  ///
+  /// When the resumed state already carries a recorded latch (from a prior `&mut` scan or resume),
+  /// this builds the lexer through [`Lexer::with_state_latched`] without re-checking the state.
+  /// When the latch is unknown — for example immediately after construction,
+  /// [`set_state`](Self::set_state), or [`state_mut`](Self::state_mut) — `lexer` takes `&self` and
+  /// records nothing, so it checks the state via [`Lexer::with_state`] on each call until a `&mut`
+  /// operation resolves and records the latch.
   #[inline(always)]
   pub fn lexer(&self) -> L
   where
     L::State: Clone,
   {
-    self.resume().into_lexer()
+    if !L::CAN_LATCH || self.poison_boundary.is_clear() {
+      return self.resume().into_lexer();
+    }
+    self.lexer_cold()
   }
 
-  /// The lookahead-frontier resume: [`lexer`](Self::lexer) plus the offset it was bumped to, as
-  /// one value.
+  /// Cold path of [`lexer`](Self::lexer) when `L::CAN_LATCH` and the stop gate carries a non-clear
+  /// latch or poison boundary. `&self` records nothing, so an unknown latch is resolved via checked
+  /// [`Lexer::with_state`] on each call until a `&mut` operation records it.
+  #[cold]
+  #[inline(never)]
+  fn lexer_cold(&self) -> L
+  where
+    L::State: Clone,
+  {
+    let (state, has_retained) = self.active_carrier_state();
+    let latch = if has_retained {
+      self.poison_boundary.latch().tail()
+    } else {
+      self.poison_boundary.latch().state()
+    };
+    let mut lexer = match latch {
+      StateLatch::Unlatched => self.build_latched_lexer(state, false),
+      StateLatch::Latched => self.build_latched_lexer(state, true),
+      StateLatch::Unknown | StateLatch::UnknownRegime => self.build_checked_lexer(state),
+    };
+    lexer.bump(self.offset());
+    lexer
+  }
+
+  /// Cold helper reading the active resume carrier's state and whether a retained token supplied
+  /// it, in the exact order [`resume`](Self::resume) and [`offset`](Self::offset) walk:
+  /// cache back -> parked front -> committed state.
+  /// FRONT_CENSUS — the one cold parked reader shared by `lexer_cold` and
+  /// `resolve_resume_gate_cold`.
+  #[cold]
+  #[inline(never)]
+  fn active_carrier_state(&self) -> (L::State, bool)
+  where
+    L::State: Clone,
+  {
+    if let Some(back) = self.cache().back() {
+      return (back.state.clone(), true);
+    }
+    if Self::can_park()
+      && let Some(parked) = self.pending.as_ref()
+    {
+      return (parked.state.clone(), true);
+    }
+    (self.state.clone(), false)
+  }
+
+  /// RESUME_CENSUS — the single checked lexer constructor in the input layer.
+  #[cold]
+  #[inline(never)]
+  fn build_checked_lexer(&self, state: L::State) -> L {
+    L::with_state(self.input, state)
+  }
+
+  /// RESUME_CENSUS — the single unchecked-latch lexer constructor in the input layer.
+  #[inline(always)]
+  fn build_latched_lexer(&self, state: L::State, latched: bool) -> L {
+    L::with_state_latched(self.input, state, latched)
+  }
+
+  /// Hot lookahead-frontier resume: builds a fresh unlatched lexer (constant `false`) from the
+  /// newest retained token or the committed state, returning [`Resume`] directly.
   ///
   /// Each arm reads **both** halves of the pair from a single carrier, which is what makes the
   /// pairing impossible to get wrong; the three-way match is the same one — in the same order —
-  /// that [`offset`](Self::offset) walks, so the two always agree by construction.
+  /// that [`offset`](Self::offset) walks, so the two always agree by construction. Callers reach
+  /// this only when `!L::CAN_LATCH` or the active carrier's latch is known `Unlatched` (via
+  /// `self.poison_boundary.is_clear()` or after [`resolve_resume_gate_cold`](Self::resolve_resume_gate_cold)
+  /// returns `true`).
   /// RESUME_CENSUS — one of exactly two `Resume` constructors.
   #[inline(always)]
   fn resume(&self) -> Resume<L, L::Offset>
@@ -2259,7 +2447,7 @@ where
   {
     match self.cache().back() {
       // The newest retained token: its post-token state, at its end. One value, both facts.
-      Some(back) => self.resume_from(back.state.clone(), back.token.span.end_ref()),
+      Some(back) => self.resume_from(back.state.clone(), back.span.end_ref()),
       None => {
         if Self::can_park() && self.pending.is_some() {
           // Nothing cached, but a token is parked at the front: it is then the newest retained
@@ -2281,11 +2469,75 @@ where
     L::State: Clone,
   {
     let parked = self.pending.as_ref().expect("checked by the caller");
-    self.resume_from(parked.state.clone(), parked.token.span.end_ref())
+    self.resume_from(parked.state.clone(), parked.span.end_ref())
   }
 
-  /// The scan's resume: an [`AtFrontier`] is already the bundled (span, state) pair a scan
-  /// threads, so this reads both halves from it. RESUME_CENSUS — the second of two.
+  /// Returns `true` when the stop gate blocks a fresh cursor resume (either a poison boundary is
+  /// reached at `self.offset()`, or under `L::CAN_LATCH` a non-clear gate resolves to a terminal
+  /// stop).
+  #[inline(always)]
+  fn resume_gate_blocked(&mut self) -> bool
+  where
+    L::State: Clone,
+  {
+    if !L::CAN_LATCH {
+      self.reached_boundary(self.offset())
+    } else {
+      !self.poison_boundary.is_clear() && !self.resolve_resume_gate_cold()
+    }
+  }
+
+  /// Cold gate before hot [`resume`](Self::resume) when `L::CAN_LATCH` and
+  /// `!self.poison_boundary.is_clear()`.
+  ///
+  /// Returns `true` when lexing may proceed through hot [`resume`](Self::resume) (after resolving
+  /// any unknown latch to `StateLatch::Unlatched`), or `false` when a poison boundary is already
+  /// reached at `self.offset()` or the active carrier is latched (in which case any owed terminal
+  /// stop has already been published).
+  ///
+  /// Returns a single `bool` rather than `Option<Resume<L, L::Offset>>` for the codegen reason
+  /// [`MetCeiling`] records: returning `Option<Resume>` from an out-of-line cold helper forces a
+  /// hidden out-pointer (`sret`) in every hot scan driver, preventing SROA on `Resume` and
+  /// defeating constant-folding of the hot unlatched `with_state_latched(..., false)` path.
+  #[cold]
+  #[inline(never)]
+  fn resolve_resume_gate_cold(&mut self) -> bool
+  where
+    L::State: Clone,
+  {
+    if self.reached_boundary(self.offset()) {
+      return false;
+    }
+    let has_retained = self.has_front();
+    let latch = if has_retained {
+      self.poison_boundary.latch().tail()
+    } else {
+      self.poison_boundary.latch().state()
+    };
+    match latch {
+      StateLatch::Unlatched => true,
+      StateLatch::Latched => {
+        self.publish_latched_stop(&AtCursor);
+        false
+      }
+      StateLatch::Unknown | StateLatch::UnknownRegime => {
+        let target = if has_retained {
+          LatchTarget::Tail
+        } else if latch.is_unknown_regime() {
+          LatchTarget::StateRegime
+        } else {
+          LatchTarget::State
+        };
+        let (state, _) = self.active_carrier_state();
+        self.resolve_unknown_cold(state, &AtCursor, target, None)
+      }
+    }
+  }
+
+  /// Hot scan resume: an [`AtFrontier`] is already the bundled `(span, state)` carrier a scan
+  /// threads, so when `!L::CAN_LATCH` or `frontier.latch == Unlatched` this builds an unlatched
+  /// lexer (constant `false`) and returns [`Resume`] directly.
+  /// RESUME_CENSUS — the second of two.
   #[inline(always)]
   fn resume_at_frontier<P>(
     &self,
@@ -2297,16 +2549,230 @@ where
     self.resume_from(frontier.state.clone(), frontier.span.end_ref())
   }
 
-  /// Shared body: build a fresh lexer under `state`, bump it to `at`, and keep `at` as the lex
-  /// position. Private to the two constructors above (RESUME_CENSUS), which is what keeps the
-  /// (state, offset) pair from being assembled anywhere else.
+  /// Cold frontier gate before hot [`resume_at_frontier`](Self::resume_at_frontier) when
+  /// `L::CAN_LATCH` and `frontier.latch != Unlatched`.
+  ///
+  /// Returns `true` when lexing may proceed through [`resume_at_frontier`](Self::resume_at_frontier),
+  /// or `false` after publishing a terminal stop for a latched frontier state.
+  #[cold]
+  #[inline(never)]
+  fn resolve_frontier_gate_cold<P: EofPollPolicy>(
+    &mut self,
+    frontier: &mut AtFrontier<L::Span, L::State, P>,
+  ) -> bool
+  where
+    L::State: Clone,
+  {
+    match frontier.latch {
+      StateLatch::Unlatched => true,
+      StateLatch::Latched => {
+        self.publish_latched_stop(frontier);
+        false
+      }
+      StateLatch::Unknown | StateLatch::UnknownRegime => {
+        let target = if frontier.latch.is_unknown_regime() {
+          LatchTarget::FrontierRegime
+        } else {
+          LatchTarget::FrontierOnly
+        };
+        let AtFrontier {
+          span, state, latch, ..
+        } = frontier;
+        let span_frontier = AtSpanEnd::<_, P> {
+          span,
+          _poll: PhantomData,
+        };
+        let cloned_state = state.clone();
+        self.resolve_unknown_cold(cloned_state, &span_frontier, target, Some(latch))
+      }
+    }
+  }
+
+  /// Shared cold resolution path for an unresolved latch (`Unknown` or `UnknownRegime`): constructs
+  /// via checked [`Lexer::with_state`], counts the terminal scanner trip immediately if latched
+  /// (with zero consumer code or drops in between), persists the derived latch, and returns `true`
+  /// only when unlatched so the caller proceeds through the straight-line hot resume.
+  #[cold]
+  #[inline(never)]
+  fn resolve_unknown_cold<Fr>(
+    &mut self,
+    state: L::State,
+    frontier: &Fr,
+    target: LatchTarget,
+    frontier_latch: Option<&mut StateLatch>,
+  ) -> bool
+  where
+    Fr: Frontier<'inp, L>,
+  {
+    let lexer = self.build_checked_lexer(state);
+    if lexer.latched() {
+      self.count_scanner_trip();
+      self.finish_latched_resume(frontier, target, frontier_latch, lexer);
+      return false;
+    }
+    self.record_resolved_latch(target, frontier_latch, StateLatch::Unlatched);
+    drop(lexer);
+    true
+  }
+
+  /// Cold cleanup after [`resolve_unknown_cold`](Self::resolve_unknown_cold) has already counted
+  /// the terminal scanner trip: persists the newly derived latch, installs the poison boundary
+  /// memo, and drops the constructed lexer last.
+  #[cold]
+  #[inline(never)]
+  fn finish_latched_resume<Fr>(
+    &mut self,
+    frontier: &Fr,
+    target: LatchTarget,
+    frontier_latch: Option<&mut StateLatch>,
+    lexer: L,
+  ) where
+    Fr: Frontier<'inp, L>,
+  {
+    self.record_resolved_latch(target, frontier_latch, StateLatch::Latched);
+    self.install_latched_boundary(frontier);
+    drop(lexer);
+  }
+
+  /// Persists a latch derived by [`resolve_unknown_cold`](Self::resolve_unknown_cold) onto its
+  /// carrier (and the regime memo when resolving a regime's initial external state).
+  #[inline(always)]
+  fn record_resolved_latch(
+    &mut self,
+    target: LatchTarget,
+    frontier_latch: Option<&mut StateLatch>,
+    derived: StateLatch,
+  ) {
+    match target {
+      LatchTarget::StateRegime => {
+        self.poison_boundary.set_state_latch(derived);
+        self.regime_seq.record_resolved(*self.regime, derived);
+      }
+      LatchTarget::State => self.poison_boundary.set_state_latch(derived),
+      LatchTarget::Tail => self.poison_boundary.set_tail_latch(derived),
+      LatchTarget::FrontierRegime => {
+        if let Some(latch) = frontier_latch {
+          *latch = derived;
+        }
+        self.poison_boundary.set_state_latch(derived);
+        self.regime_seq.record_resolved(*self.regime, derived);
+      }
+      LatchTarget::FrontierOnly => {
+        if let Some(latch) = frontier_latch {
+          *latch = derived;
+        }
+      }
+    }
+  }
+
+  /// Shared hot body: build a fresh unlatched lexer under `state` (constant `false`), bump it to
+  /// `at`, and keep `at` as the lex position. Private to the two constructors above
+  /// (RESUME_CENSUS), which is what keeps the (state, offset) pair from being assembled anywhere
+  /// else.
   #[inline(always)]
   fn resume_from(&self, state: L::State, at: &L::Offset) -> Resume<L, L::Offset> {
-    let mut lexer = L::with_state(self.input, state);
+    let mut lexer = self.build_latched_lexer(state, false);
     lexer.bump(at);
     Resume {
       lexer,
       at: at.clone(),
+    }
+  }
+
+  /// Applies the committed `state` latch for a settled token without touching memory on the common
+  /// unlatched path.
+  #[inline(always)]
+  fn apply_commit_latch(&mut self, latch: CommitLatch) {
+    if !L::CAN_LATCH {
+      return;
+    }
+    match latch {
+      CommitLatch::Scan(latched) => {
+        debug_assert!(
+          matches!(self.poison_boundary.latch().state(), StateLatch::Unlatched),
+          "Scan runs only after a resume proved the committed state unlatched"
+        );
+        if latched {
+          self.set_state_latch_cold(StateLatch::Latched);
+        }
+      }
+      CommitLatch::Front(Some(latch)) => {
+        self.set_state_latch_cold(latch);
+      }
+      CommitLatch::Front(None) => {}
+      CommitLatch::State(latch) => {
+        self.set_state_latch_if_needed(latch);
+      }
+    }
+  }
+
+  /// Updates the committed `state` latch only when `L::CAN_LATCH` and the stop gate is non-clear
+  /// or `latch` is non-`Unlatched`, keeping the common clear-gate + `Unlatched` path to a
+  /// read-only check with zero memory stores.
+  #[inline(always)]
+  fn set_state_latch_if_needed(&mut self, latch: StateLatch) {
+    if L::CAN_LATCH && (!self.poison_boundary.is_clear() || !matches!(latch, StateLatch::Unlatched))
+    {
+      self.set_state_latch_cold(latch);
+    }
+  }
+
+  #[cold]
+  #[inline(never)]
+  fn set_state_latch_cold(&mut self, latch: StateLatch) {
+    if self.poison_boundary.latch().state() != latch {
+      self.poison_boundary.set_state_latch(latch);
+    }
+  }
+
+  #[cold]
+  #[inline(never)]
+  fn set_tail_latch_cold(&mut self, latch: StateLatch) {
+    self.poison_boundary.set_tail_latch(latch);
+  }
+
+  /// Returns whether putting a token with `latch` back at the front of the stream makes it the
+  /// sole (and therefore tail) retained token with a non-`Unlatched` latch.
+  #[inline(always)]
+  fn needs_tail_latch(&self, latch: StateLatch) -> bool {
+    L::CAN_LATCH && !matches!(latch, StateLatch::Unlatched) && !self.has_front()
+  }
+
+  /// Extracts the [`StateLatch`] of the token just removed from the front of the stream only when
+  /// the stop gate is non-clear, returning `None` on the common clear path so the commit settle
+  /// skips any second gate check.
+  #[inline(always)]
+  fn take_front_latch_if_non_clear(&mut self) -> Option<StateLatch> {
+    if !L::CAN_LATCH || self.poison_boundary.is_clear() {
+      return None;
+    }
+    Some(self.take_front_latch_cold())
+  }
+
+  /// Extracts the [`StateLatch`] of the token just removed from the front of the stream,
+  /// maintaining Invariant A (`!has_front() => tail_latch == Unlatched`).
+  #[inline(always)]
+  fn take_front_latch(&mut self) -> StateLatch {
+    if !L::CAN_LATCH || self.poison_boundary.is_clear() {
+      return StateLatch::Unlatched;
+    }
+    self.take_front_latch_cold()
+  }
+
+  #[cold]
+  #[inline(never)]
+  fn take_front_latch_cold(&mut self) -> StateLatch {
+    let tail = self.poison_boundary.latch().tail();
+    if matches!(tail, StateLatch::Unlatched) {
+      return StateLatch::Unlatched;
+    }
+    if !self.has_front() {
+      self.poison_boundary.set_tail_latch(StateLatch::Unlatched);
+      tail
+    } else if matches!(tail, StateLatch::Unknown) {
+      StateLatch::Unknown
+    } else {
+      StateLatch::Unlatched
     }
   }
 
@@ -2350,8 +2816,10 @@ where
   /// that proves why: it reads `lexer.span()` and `lexer.into_state()`, and running the second
   /// between the writes left `span = (11, 11)` paired with the entry state.
   #[inline(always)]
-  fn commit_position(&mut self, span: MaybeRef<'_, L::Span>, state: L::State) {
-    drop(self.replace_position(span, state));
+  fn commit_position(&mut self, span: MaybeRef<'_, L::Span>, state: L::State, latch: StateLatch) {
+    let replaced = self.replace_position(span, state);
+    self.set_state_latch_if_needed(latch);
+    drop(replaced);
   }
 
   /// SETTLE_CENSUS — the position write itself, handing back the pair it replaced.
@@ -2432,7 +2900,7 @@ where
   /// afterwards. Both reach the side channel through the one infallible half, so the emitter hook
   /// still has a single home.
   #[inline(always)]
-  fn commit_token(&mut self, tok: &L::Token, span: &L::Span, state: L::State) {
+  fn commit_token(&mut self, tok: &L::Token, span: &L::Span, state: L::State, latch: CommitLatch) {
     // The state travels WITH the span. Leaving it to the caller to write on the next line, at
     // sixteen call sites, would let a caller that forgot publish half a position: a committed span
     // paired with the lexer state of somewhere else. Taking it here makes that unrepresentable
@@ -2443,7 +2911,7 @@ where
     // `install_position`: a caller that removes the token from the stream itself needs the
     // fallible half to run BEFORE the removal, and calls `commit_front` instead.
     let (clamped, spare) = self.clamped_span(span.into());
-    self.settle_committed_token(clamped, spare, tok, span, state);
+    self.settle_committed_token(clamped, spare, tok, span, state, latch);
   }
 
   /// SETTLE_CENSUS — the **infallible half** of a token settle: install the already-clamped
@@ -2478,8 +2946,10 @@ where
     tok: &L::Token,
     span: &L::Span,
     state: L::State,
+    latch: CommitLatch,
   ) {
     let replaced = self.install_position(clamped, spare, state);
+    self.apply_commit_latch(latch);
     // The settle observed: the one home of the committed-token side channel on the
     // consume surface (SETTLE_CENSUS locks the emitter-hook sites too).
     self.session.emitter.commit_token(tok, span);
@@ -2517,7 +2987,15 @@ where
       .take_front()
       .expect("the caller clamped a token it read at the front a moment ago")
       .into_components();
-    self.settle_committed_token(span, spare, tok.data(), tok.span_ref(), state);
+    let latch = self.take_front_latch_if_non_clear();
+    self.settle_committed_token(
+      span,
+      spare,
+      tok.data(),
+      tok.span_ref(),
+      state,
+      CommitLatch::Front(latch),
+    );
     tok
   }
 
@@ -2530,8 +3008,10 @@ where
   /// the position a scan leaves behind is a function of the tokens it skipped and nothing else.
   #[inline(always)]
   fn commit_at<P>(&mut self, frontier: AtFrontier<L::Span, L::State, P>) {
-    let AtFrontier { span, state, .. } = frontier;
-    self.commit_position(span.into(), state);
+    let AtFrontier {
+      span, state, latch, ..
+    } = frontier;
+    self.commit_position(span.into(), state, latch);
   }
 }
 
@@ -2933,6 +3413,11 @@ where
     } else {
       None
     };
+    let tail_latch = if L::CAN_LATCH {
+      self.poison_boundary.latch().tail()
+    } else {
+      StateLatch::Unlatched
+    };
     debug_assert!(
       cache.len() == self.cache().len() && cache.front_span() == self.cache().front_span(),
       "a `Cache` whose `Clone` did not copy the queue: the copy holds {} entries from {:?}, the \
@@ -2949,7 +3434,7 @@ where
       .saturating_sub(self.token_budget.look_ahead_spent());
     let mut settle = LookAheadSettle {
       input: self,
-      window: Some((cache, parked, memo)),
+      window: Some((cache, parked, memo, tail_latch)),
       kept,
       armed: false,
     };
@@ -2999,6 +3484,7 @@ where
     cache: Ctx::Cache,
     parked: Option<ParkedCopy<'inp, L>>,
     memo: Option<super::WithheldHead<L::Offset>>,
+    tail_latch: StateLatch,
     kept: usize,
   ) {
     let displaced_cache = core::mem::replace(self.cache, cache);
@@ -3020,6 +3506,9 @@ where
     } else {
       memo
     };
+    if L::CAN_LATCH {
+      self.poison_boundary.set_tail_latch(tail_latch);
+    }
     self.token_budget.settle_look_ahead(kept);
     // The one drop site, with the settle whole: the displaced cache's `Drop`, and its entries',
     // are caller code, and so are a displaced memo's offsets.
@@ -4020,7 +4509,7 @@ where
     if Self::can_park()
       && let Some(parked) = self.pending.as_ref()
     {
-      return Cursor::from_ref(parked.token.span.start_ref());
+      return Cursor::from_ref(parked.span.start_ref());
     }
     Cursor::from_ref(
       self
@@ -4129,7 +4618,7 @@ where
         if Self::can_park()
           && let Some(parked) = self.pending.as_ref()
         {
-          return parked.token.span.end_ref();
+          return parked.span.end_ref();
         }
         self.span.end_ref()
       }
@@ -4515,6 +5004,29 @@ where
     }
   }
 
+  /// Cold Phase-2 helper for [`restore_unchecked`](Self::restore_unchecked) when `L::CAN_LATCH`
+  /// and either `poison_boundary` is non-clear or `regime` differs from the active regime.
+  ///
+  /// Runs pure integer/byte operations with zero caller code, zero allocations, and zero drops,
+  /// preserving Phase-2 infallibility.
+  #[cold]
+  #[inline(never)]
+  fn reconcile_restored_gate_cold(
+    &mut self,
+    regime: u64,
+    cache_retained: bool,
+    poison_boundary: &mut StopGate<L::Offset>,
+  ) {
+    let mut state_latch = poison_boundary.latch().state();
+    self.regime_seq.reconcile_restored(regime, &mut state_latch);
+    let tail_latch = if cache_retained {
+      poison_boundary.latch().tail()
+    } else {
+      StateLatch::Unlatched
+    };
+    poison_boundary.set_latch(LatchBits::from_pair(state_latch, tail_latch));
+  }
+
   #[inline(always)]
   pub(crate) fn restore_unchecked(&mut self, checkpoint: Checkpoint<'inp, '_, L>) {
     // SETTLE_CENSUS — the rollback in two phases, because staging every dying value is not
@@ -4545,7 +5057,7 @@ where
       emitter_checkpoint,
       emitted_error_end,
       front_reported_end,
-      poison_boundary,
+      mut poison_boundary,
       regime,
       cache_pushes,
       ..
@@ -4583,6 +5095,7 @@ where
     for _ in 0..survivors {
       self.cache.pop_back();
     }
+    let cache_retained = L::CAN_LATCH && !poison_boundary.is_clear() && !self.cache.is_empty();
 
     // ── CENSUS_PHASE_BOUNDARY — the restore. No caller code below this line except
     // `Emitter::rewind`.
@@ -4602,6 +5115,9 @@ where
     self.live_pop_through(ckp_id);
     self.emitter().rewind(&cursor, emitter_checkpoint);
     self.session.lineage.restore_cache_pushes(cache_pushes);
+    if L::CAN_LATCH && (!poison_boundary.is_clear() || !self.regime_seq.is_active(regime)) {
+      self.reconcile_restored_gate_cold(regime, cache_retained, &mut poison_boundary);
+    }
     let displaced_facts = (
       core::mem::replace(self.emitted_error_end, emitted_error_end),
       // Restored in the same no-caller-code block as the emitter rewind above: the watermark and
@@ -4704,29 +5220,33 @@ where
     Cmpl: SurfaceIncomplete<'inp, L, Ctx, Lang>,
   {
     if let Some(cached_token) = self.take_front() {
+      let latch = self.take_front_latch_if_non_clear();
       let (spanned_lexed, extras) = cached_token.into_components();
       let (span, lexed) = spanned_lexed.into_components();
-      self.commit_token(&lexed, &span, extras);
+      self.commit_token(&lexed, &span, extras, CommitLatch::Front(latch));
       return Ok(Some(Spanned::new(span, lexed)));
     }
 
     // Two terminal short-circuits, and the DURABLE one is asked first because it costs no consumer
     // code: a budget that has already refused an item owes this entry a stop, and
     // `refusal_already_on_record` publishes it in front of the prologue below rather than behind it
-    // (see there). Second, the positional memo: a sticky limit trip latches a poison boundary, so
-    // once the cache is drained and the cursor has reached the durable frontier, stop without
-    // rebuilding a lexer or rescanning the tripping token. Strictly before it, `next()` re-lexes
-    // (e.g. to replay a drained prefix after a restore).
-    if self.refusal_already_on_record(&AtCursor) || self.reached_boundary(self.offset()) {
+    // (see there). Second, the folded stop gate: when `L::CAN_LATCH` and `is_clear()` holds, no
+    // boundary is latched and the state is known unlatched so the hot `resume()` runs directly.
+    // `next()` commits no progress before a poisoned or exhausted outcome, so it latches at the
+    // cursor and yields `None` on both a trip and end of input.
+    if self.refusal_already_on_record(&AtCursor) || self.resume_gate_blocked() {
       return Ok(None);
     }
-
-    // `next()` commits no progress before a poisoned or exhausted outcome, so it
-    // latches at the cursor and yields `None` on both a trip and end of input.
     let mut resume = self.resume();
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => {
-        self.commit_token(tok.data(), tok.span_ref(), resume.into_lexer().into_state());
+        let latched = L::CAN_LATCH && resume.lexer().latched();
+        self.commit_token(
+          tok.data(),
+          tok.span_ref(),
+          resume.into_lexer().into_state(),
+          CommitLatch::Scan(latched),
+        );
         Ok(Some(tok))
       }
       Scan::Tripped | Scan::Eof => Ok(None),
@@ -4780,30 +5300,34 @@ where
     if let Some(cached_token) = self.take_front() {
       // A retained token is a REAL token (nothing at the front is ever an error): never terminal —
       // the identical fast path `next` takes.
+      let latch = self.take_front_latch_if_non_clear();
       let (spanned_lexed, extras) = cached_token.into_components();
       let (span, lexed) = spanned_lexed.into_components();
-      self.commit_token(&lexed, &span, extras);
+      self.commit_token(&lexed, &span, extras, CommitLatch::Front(latch));
       return Ok(Some(Spanned::new(span, lexed)));
     }
 
-    // The durable refusal first (see `refusal_already_on_record`), then the positional memo: a
+    // The durable refusal first (see `refusal_already_on_record`), then the folded stop gate: a
     // sticky limit trip latches a poison boundary at the cursor. Either way it is a terminal stop,
     // not genuine end of input, so surface the terminal-marked end-of-input error where `next`
     // returns a plain `None`. Mirrors `try_expect_or_stop`'s E4.
-    if self.refusal_already_on_record(&AtCursor) || self.reached_boundary(self.offset()) {
+    if self.refusal_already_on_record(&AtCursor) || self.resume_gate_blocked() {
       return Err(
         UnexpectedEot::eot_of(self.span().end())
           .into_terminal()
           .into(),
       );
     }
-
-    // `next` commits no progress before a poisoned or exhausted outcome, so it latches at the cursor
-    // (`AtCursor`); the exhaustion is classified on the cold arms below.
     let mut resume = self.resume();
     match self.scan_with(resume.parts_mut(), &AtCursor)? {
       Scan::Token(tok) => {
-        self.commit_token(tok.data(), tok.span_ref(), resume.into_lexer().into_state());
+        let latched = L::CAN_LATCH && resume.lexer().latched();
+        self.commit_token(
+          tok.data(),
+          tok.span_ref(),
+          resume.into_lexer().into_state(),
+          CommitLatch::Scan(latched),
+        );
         Ok(Some(tok))
       }
       // A fresh trip whose diagnostic a recovering emitter accepted (a fatal emitter's rejection
@@ -4950,7 +5474,12 @@ where
     // Both halves computed before either is written, as everywhere else on this surface.
     let span = lexer.span();
     let state = lexer.state().clone();
-    self.commit_position(span.into(), state);
+    let latch = if L::CAN_LATCH {
+      StateLatch::from_bool(lexer.latched())
+    } else {
+      StateLatch::Unlatched
+    };
+    self.commit_position(span.into(), state, latch);
     e
   }
 
@@ -5052,7 +5581,15 @@ where
       }
     }
   }
+}
 
+impl<'inp, L, Ctx, Lang: ?Sized, Cmpl> InputRef<'inp, '_, L, Ctx, Lang, Cmpl>
+where
+  L: Lexer<'inp>,
+  L::State: Clone,
+  Ctx: ParseContext<'inp, L, Lang>,
+  Cmpl: Completeness,
+{
   /// Runs the shared scanner loop: lex within the poison boundary and handle
   /// every lexer error in one place — latch the durable frontier on a limit
   /// trip, deduplicate-and-emit the diagnostic, and take the identical fatal
@@ -5092,7 +5629,8 @@ where
   /// All of it is written `if Cmpl::PARTIAL && …`; on a [`Complete`](crate::input::Complete)
   /// input `Cmpl::PARTIAL` is a `false` constant, so the whole block is eliminated at
   /// monomorphization and this compiles to the pre-typestate scanner byte for byte.
-  #[inline]
+  #[cfg_attr(not(tokora_unoptimized), inline(always))]
+  #[cfg_attr(tokora_unoptimized, inline)]
   fn scan_with<Fr>(
     &mut self,
     parts: ResumeParts<'_, L, L::Offset>,
@@ -5105,17 +5643,17 @@ where
     // The lex position runs the loop as a BY-VALUE local: the per-token `Lexer::lex` call is
     // opaque and reached through a pointer into the `Resume` allocation, so a position living in
     // that same allocation must be spilled and kept coherent around every call. A separate local
-    // is provably unaliased by the call and stays in a register; the slot is written back once, at
-    // the block's single exit below.
+    // is provably unaliased by the call and stays in a register; the slot is written back once,
+    // at the block's single exit below.
     let ResumeParts { lexer, at: at_slot } = parts;
     let mut lex_at = at_slot.clone();
     let result = 'scan: {
       loop {
-        // The item is classified INSIDE the arm that produced it. Binding it out of this match and
-        // classifying after the join is the same program and not the same code: the binding
+        // The item is classified INSIDE the arm that produced it. Binding it out of this match
+        // and classifying after the join is the same program and not the same code: the binding
         // materialises the payload into a local at the join, and this function then carries +72
-        // `str` and +33 `mov.16b` — an extra per-token copy of the lexed item — for +3.4 % on the
-        // whole parse. The three exits below are the same three in the same order; only the
+        // `str` and +33 `mov.16b` — an extra per-token copy of the lexed item — for +3.4 % on
+        // the whole parse. The three exits below are the same three in the same order; only the
         // nesting changed, and nothing may be hoisted back out of the `Item` arm.
         match self.lex_within_boundary(lexer, &mut lex_at, frontier) {
           LexStep::Item(item) => match self.classify(lexer, frontier, item) {
@@ -5134,17 +5672,17 @@ where
                 // Non-limit error: skip over it and keep scanning for a token. The frontier does
                 // NOT move — an error is not a token. `lex_at` already carries the scan past it,
                 // and the token this loop goes on to find carries the post-error lexer state, so
-                // the position is threaded by the same two things that thread it everywhere else.
-                // Settling the error behind the frontier would put its span into `self.span` —
-                // which every other path in this crate reserves for the last consumed TOKEN — and,
-                // worse, would make that span depend on WHO crossed the error: a scan crosses it
-                // and would move; a *peek* that lexed the same region into the cache never can.
-                // See `AtFrontier`.
+                // the position is threaded by the same two things that thread it everywhere
+                // else. Settling the error behind the frontier would put its span into
+                // `self.span` — which every other path in this crate reserves for the last
+                // consumed TOKEN — and, worse, would make that span depend on WHO crossed the
+                // error: a scan crosses it and would move; a *peek* that lexed the same region
+                // into the cache never can. See `AtFrontier`.
               }
               Err(e) => break 'scan Err(self.settle_fatal(lexer, e)),
             },
-            // The holdback, reached only by a non-terminal item (see `classify`). A scan stops at
-            // its first token, so only lexer errors came before this item, and the run that
+            // The holdback, reached only by a non-terminal item (see `classify`). A scan stops
+            // at its first token, so only lexer errors came before this item, and the run that
             // reached it began where the scan did: `at_slot` still holds that start, since it is
             // written back only below. Remembered there, so the next lex from the same place is
             // answered without lexing the item again.
@@ -5158,8 +5696,8 @@ where
           LexStep::Stop => break,
           // The token budget refused to authorize the step, so the lexer was never called.
           // `lex_within_boundary` has already counted the scanner trip and latched the boundary,
-          // so this takes the identical exit a `Trip` whose diagnostic the emitter accepted takes
-          // — there is simply no diagnostic to offer first, and no item it could describe.
+          // so this takes the identical exit a `Trip` whose diagnostic the emitter accepted
+          // takes — there is simply no diagnostic to offer first, and no item it could describe.
           LexStep::Exhausted => break 'scan Ok(Scan::Tripped),
           // The withheld-head memo answered: the exit the `Withheld` arm above takes, at the
           // offset it reported — the source length, which the memo's key has just matched.
@@ -5215,12 +5753,14 @@ where
   Cmpl: Completeness,
 {
   input: &'s mut InputRef<'inp, 'closure, L, Ctx, Lang, Cmpl>,
-  /// The cache, the parked token's copy and the withheld-head memo, as the look-ahead found them.
-  /// `Some` until the settle takes them; dropped with the guard when it does not.
+  /// The cache, the parked token's copy, the withheld-head memo, and the retained tail latch, as
+  /// the look-ahead found them. `Some` until the settle takes them; dropped with the guard when it
+  /// does not.
   window: Option<(
     Ctx::Cache,
     Option<ParkedCopy<'inp, L>>,
     Option<super::WithheldHead<L::Offset>>,
+    StateLatch,
   )>,
   /// `spent() - look_ahead_spent()` when the look-ahead began, the value the settle restores.
   kept: usize,
@@ -5248,10 +5788,10 @@ where
     if !self.armed {
       return;
     }
-    if let Some((cache, parked, memo)) = self.window.take() {
+    if let Some((cache, parked, memo, tail_latch)) = self.window.take() {
       self
         .input
-        .install_look_ahead(cache, parked, memo, self.kept);
+        .install_look_ahead(cache, parked, memo, tail_latch, self.kept);
     }
   }
 }
@@ -5321,6 +5861,48 @@ where
   /// Built only under `Cmpl::PARTIAL`, so a [`Complete`](crate::input::Complete) input never
   /// constructs it and the arm compiles away.
   Withheld(L::Offset),
+}
+
+/// Where [`InputRef::resolve_unknown_cold`] writes back a newly derived latch.
+#[derive(Clone, Copy)]
+enum LatchTarget {
+  /// Committed `self.state` entered as the initial external state of `self.regime`.
+  StateRegime,
+  /// Committed `self.state` entered from an unchecked retained token (pre-populated cache).
+  State,
+  /// Newest retained token (`cache.back()` or `pending`).
+  Tail,
+  /// An [`AtFrontier`] carrying an unresolved entry state of `self.regime`.
+  FrontierRegime,
+  /// An [`AtFrontier`] carrying an unchecked non-regime token state.
+  FrontierOnly,
+}
+
+/// How a token settle updates the committed `state` latch.
+#[derive(Clone, Copy)]
+enum CommitLatch {
+  /// Freshly lexed by a live lexer whose `latched()` returned the carried `bool`.
+  Scan(bool),
+  /// Taken from a retained front token (`None` when the stop gate was already clear).
+  Front(Option<StateLatch>),
+  /// Carried explicitly as a [`StateLatch`] (from `scan` or `ClosePayload::Scanned`).
+  State(StateLatch),
+}
+
+/// Borrowed [`Frontier`] over a span reference, used by [`InputRef::resolve_frontier_gate_cold`]
+/// so `frontier.latch` can be updated before boundary installation and before `lexer` drops.
+struct AtSpanEnd<'a, S, P> {
+  span: &'a S,
+  _poll: PhantomData<P>,
+}
+
+impl<'inp, L: Lexer<'inp>, P: EofPollPolicy> Frontier<'inp, L> for AtSpanEnd<'_, L::Span, P> {
+  const POLL_AT_END: bool = P::POLL;
+
+  #[inline(always)]
+  fn boundary(&self, _cursor: &L::Offset) -> L::Offset {
+    self.span.end_ref().clone()
+  }
 }
 
 /// What [`InputRef::settle_met_ceiling`] decided, in **one byte**.
@@ -5508,16 +6090,18 @@ impl<'inp, L: Lexer<'inp>> Frontier<'inp, L> for AtCursorPollEof {
 struct AtFrontier<S, St, P = SkipEofPoll> {
   span: S,
   state: St,
+  latch: StateLatch,
   _poll: core::marker::PhantomData<P>,
 }
 
 impl<S, St, P> AtFrontier<S, St, P> {
-  /// Creates a frontier starting at the scan's entry span and lexer state.
+  /// Creates a frontier starting at the scan's entry span, lexer state, and state latch.
   #[inline(always)]
-  const fn new(span: S, state: St) -> Self {
+  const fn new(span: S, state: St, latch: StateLatch) -> Self {
     Self {
       span,
       state,
+      latch,
       _poll: core::marker::PhantomData,
     }
   }
@@ -5531,7 +6115,7 @@ impl<S, St, P> AtFrontier<S, St, P> {
   /// why a crossed lexer error is not among them.
   #[inline(always)]
   #[must_use = "drop the replaced pair AFTER the settle's notification: dropping it here puts                 caller code between adopting the token and telling the observer about it"]
-  fn adopt(&mut self, span: S, state: St) -> (S, St) {
+  fn adopt(&mut self, span: S, state: St, latch: StateLatch) -> (S, St) {
     // `self.span = span; self.state = state;` is a TEARING pair, and the reason is not obvious
     // enough to leave implicit: an assignment installs its new value and *then* drops the value it
     // replaced, so the replaced SPAN's `Drop` — caller code — runs between the two writes. If it
@@ -5545,6 +6129,7 @@ impl<S, St, P> AtFrontier<S, St, P> {
     // The replaced pair is HANDED BACK rather than dropped here, for the same reason
     // `InputRef::replace_position` hands its own back: these drops are caller code, and the
     // caller has a notification to make between adopting the token and letting them go.
+    self.latch = latch;
     (
       core::mem::replace(&mut self.span, span),
       core::mem::replace(&mut self.state, state),

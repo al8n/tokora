@@ -216,6 +216,8 @@ impl<'a> Lexer<'a> for ScriptLexer<'a> {
   type Span = SimpleSpan;
   type Offset = usize;
 
+  const CAN_LATCH: bool = true;
+
   #[inline]
   fn new(src: &'a [u8]) -> Self {
     Self {
@@ -234,6 +236,11 @@ impl<'a> Lexer<'a> for ScriptLexer<'a> {
       end: 0,
       state,
     }
+  }
+
+  #[inline]
+  fn latched(&self) -> bool {
+    self.state.tripped()
   }
 
   #[inline]

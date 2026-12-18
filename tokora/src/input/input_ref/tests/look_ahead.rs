@@ -991,7 +991,7 @@ fn a_re_key_inside_a_look_ahead_is_undone_and_the_head_comes_back_from_the_copy(
   let mut inp = input.as_ref();
   let _ = inp.peek_one().unwrap();
   let before = window(&inp);
-  let (regime, seq) = (*inp.regime, *inp.regime_seq);
+  let (regime, seq) = (*inp.regime, inp.regime_seq.seq());
   let peeked = inp.look_ahead(|inp| {
     inp.set_state(LaState { mode: 1 });
     let _ = inp.peek_one().unwrap();
@@ -1009,7 +1009,11 @@ fn a_re_key_inside_a_look_ahead_is_undone_and_the_head_comes_back_from_the_copy(
     "inside, the head was lexed again under the new regime"
   );
   assert_eq!(*inp.regime, regime, "the regime is restored");
-  assert_eq!(*inp.regime_seq, seq + 1, "the id source stays advanced");
+  assert_eq!(
+    inp.regime_seq.seq(),
+    seq + 1,
+    "the id source stays advanced"
+  );
   assert_eq!(window(&inp), before, "the window is the entry regime's");
 
   let lexes = la_lexes();

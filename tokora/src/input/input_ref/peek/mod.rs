@@ -423,116 +423,126 @@ where
 
     // Otherwise, lex additional tokens to fill the request. `lex_within_boundary`
     // stops the fill at the durable frontier during a replay, so an overflow peek
-    // after a restore re-caches only the reproducible prefix.
-    let mut resume = self.resume();
-    // The lex position runs the fill loop as a BY-VALUE local (see `scan_with` for why: the opaque
-    // per-token lexer call would otherwise force it to memory on every iteration); the slot is
-    // written back after the loop. The two `?`-returns inside the loop skip that write-back, which
-    // is sound because `resume` is function-local and dies with them.
-    let ResumeParts { lexer, at: at_slot } = resume.parts_mut();
-    let mut lex_at = at_slot.clone();
-    while want > 0 {
-      // The single lexing site, shared with the scanner: the token budget is asked HERE, in front
-      // of `Lexer::lex`, so an exhausted ceiling funds no fill step at all. `AtCursor` is the
-      // peek's frontier for the refusal exactly as it is for a trip.
-      //
-      // The item is classified INSIDE the arm that produced it, for the same reason `scan_with`
-      // does: a binding that outlives this match materialises the payload into a local at the
-      // join, and the copy is charged per token. The three exits are unchanged in kind and in
-      // order; only the nesting is.
-      match self.lex_within_boundary(lexer, &mut lex_at, &AtCursor) {
-        LexStep::Item(item) => {
-          // The one classifier ([`InputRef::classify`]), shared with the scanner: a terminal trip
-          // is probed and LATCHED before the frontier holdback can withhold anything, so a peek
-          // can no more disguise a limit trip as "more input may help" than a consume can.
-          // `AtCursor` is the peek's frontier — a peek commits no progress, so a trip latches at
-          // the cursor, which during a fill is the end of the newest RETAINED token (the staged
-          // overflow is not durable; see the truncation below).
-          match self.classify(lexer, &AtCursor, item) {
-            // Frontier holdback (partial, non-final), reached only by a NON-terminal item: it may
-            // extend with more input, so it must never enter the cache — a later `next()` serves
-            // cached tokens without re-lexing, which would bypass the scan-path holdback — nor be
-            // emitted. Stop filling and withhold it; the peek returns a short window, and the
-            // Incomplete surfaces when a consume path reaches the frontier via `scan_with`. This
-            // preserves the invariant that the cache never holds a frontier token in this mode.
-            // Const-gated: `Complete::PARTIAL` is `false`, so `classify` never builds this verdict
-            // on the complete path and the arm is eliminated at monomorphization.
-            //
-            // The verdict is remembered at the start of the run that reached it, so that consume
-            // — and any later fill — is answered without lexing the item again or charging for it
-            // again. That start is the end of the newest token this fill produced: a staged token
-            // is newer than every cached one, and with nothing staged `offset()` is the newest
-            // retained token's end, which is also where the fill began lexing if it produced none.
-            Verdict::Withheld(at) => {
-              use crate::cache::PeekedTokenExt as _;
-              let from = match buf.back() {
-                Some(newest) if staged > 0 => newest.span().end_ref().clone(),
-                _ => self.offset().clone(),
-              };
-              self.remember_withheld(from, at);
-              break;
-            }
-            Verdict::Trip(err) => {
-              // A limit trip is sticky, and `classify` has already latched the durable frontier —
-              // so this (possibly fatal) emit cannot lose it: the failing return below carries the
-              // latch into every later operation.
-              if let Err(err) = self.emit_lexer_error_deduped(err) {
-                // Unstage before propagating. Nothing but the staged tokens has been pushed yet,
-                // so `buf` holds exactly `buf_len + staged` entries and truncating to `buf_len`
-                // drops each staged token exactly once (the deque owns them) and hands the
-                // caller's buffer back byte-for-byte as it arrived — the same observable a
-                // separate staging buffer would produce.
-                buf.truncate(buf_len);
-                return Err(err);
+    // after a restore re-caches only the reproducible prefix. When `L::CAN_LATCH` and
+    // `!self.poison_boundary.is_clear()`, `resolve_resume_gate_cold` resolves or
+    // short-circuits a latched carrier before lexing.
+    if L::CAN_LATCH && !self.poison_boundary.is_clear() && !self.resolve_resume_gate_cold() {
+      tripped = true;
+    } else {
+      let mut resume = self.resume();
+      // The lex position runs the fill loop as a BY-VALUE local (see `scan_with` for why: the opaque
+      // per-token lexer call would otherwise force it to memory on every iteration); the slot is
+      // written back after the loop. The two `?`-returns inside the loop skip that write-back, which
+      // is sound because `resume` is function-local and dies with them.
+      let ResumeParts { lexer, at: at_slot } = resume.parts_mut();
+      let mut lex_at = at_slot.clone();
+      while want > 0 {
+        // The single lexing site, shared with the scanner: the token budget is asked HERE, in front
+        // of `Lexer::lex`, so an exhausted ceiling funds no fill step at all. `AtCursor` is the
+        // peek's frontier for the refusal exactly as it is for a trip.
+        //
+        // The item is classified INSIDE the arm that produced it, for the same reason `scan_with`
+        // does: a binding that outlives this match materialises the payload into a local at the
+        // join, and the copy is charged per token. The three exits are unchanged in kind and in
+        // order; only the nesting is.
+        match self.lex_within_boundary(lexer, &mut lex_at, &AtCursor) {
+          LexStep::Item(item) => {
+            // The one classifier ([`InputRef::classify`]), shared with the scanner: a terminal trip
+            // is probed and LATCHED before the frontier holdback can withhold anything, so a peek
+            // can no more disguise a limit trip as "more input may help" than a consume can.
+            // `AtCursor` is the peek's frontier — a peek commits no progress, so a trip latches at
+            // the cursor, which during a fill is the end of the newest RETAINED token (the staged
+            // overflow is not durable; see the truncation below).
+            match self.classify(lexer, &AtCursor, item) {
+              // Frontier holdback (partial, non-final), reached only by a NON-terminal item: it may
+              // extend with more input, so it must never enter the cache — a later `next()` serves
+              // cached tokens without re-lexing, which would bypass the scan-path holdback — nor be
+              // emitted. Stop filling and withhold it; the peek returns a short window, and the
+              // Incomplete surfaces when a consume path reaches the frontier via `scan_with`. This
+              // preserves the invariant that the cache never holds a frontier token in this mode.
+              // Const-gated: `Complete::PARTIAL` is `false`, so `classify` never builds this verdict
+              // on the complete path and the arm is eliminated at monomorphization.
+              //
+              // The verdict is remembered at the start of the run that reached it, so that consume
+              // — and any later fill — is answered without lexing the item again or charging for it
+              // again. That start is the end of the newest token this fill produced: a staged token
+              // is newer than every cached one, and with nothing staged `offset()` is the newest
+              // retained token's end, which is also where the fill began lexing if it produced none.
+              Verdict::Withheld(at) => {
+                use crate::cache::PeekedTokenExt as _;
+                let from = match buf.back() {
+                  Some(newest) if staged > 0 => newest.span().end_ref().clone(),
+                  _ => self.offset().clone(),
+                };
+                self.remember_withheld(from, at);
+                break;
               }
-              tripped = true;
-              break;
-            }
-            Verdict::Error(err) => {
-              // Emit immediately regardless of cache fullness so an error in the
-              // overflow region is never silently dropped. The dedup mark keeps a
-              // later consume that re-lexes this region from reporting it twice.
-              if let Err(err) = self.emit_lexer_error_deduped(err) {
-                // Unstage before propagating; see the `Trip` arm for why `buf_len` is the exact
-                // pre-fill length here.
-                buf.truncate(buf_len);
-                return Err(err);
+              Verdict::Trip(err) => {
+                // A limit trip is sticky, and `classify` has already latched the durable frontier —
+                // so this (possibly fatal) emit cannot lose it: the failing return below carries the
+                // latch into every later operation.
+                if let Err(err) = self.emit_lexer_error_deduped(err) {
+                  // Unstage before propagating. Nothing but the staged tokens has been pushed yet,
+                  // so `buf` holds exactly `buf_len + staged` entries and truncating to `buf_len`
+                  // drops each staged token exactly once (the deque owns them) and hands the
+                  // caller's buffer back byte-for-byte as it arrived — the same observable a
+                  // separate staging buffer would produce.
+                  buf.truncate(buf_len);
+                  return Err(err);
+                }
+                tripped = true;
+                break;
               }
-            }
-            Verdict::Token(tok) => {
-              let cached = CachedToken::new(tok, lexer.state().clone());
+              Verdict::Error(err) => {
+                // Emit immediately regardless of cache fullness so an error in the
+                // overflow region is never silently dropped. The dedup mark keeps a
+                // later consume that re-lexes this region from reporting it twice.
+                if let Err(err) = self.emit_lexer_error_deduped(err) {
+                  // Unstage before propagating; see the `Trip` arm for why `buf_len` is the exact
+                  // pre-fill length here.
+                  buf.truncate(buf_len);
+                  return Err(err);
+                }
+              }
+              Verdict::Token(tok) => {
+                let latched = L::CAN_LATCH && lexer.latched();
+                let cached = CachedToken::new(tok, lexer.state().clone());
 
-              // Try to cache the token; if cache is full, stage it for the output buffer
-              match self.cache_append(cached) {
-                Ok(()) => {
-                  in_cache += 1;
+                // Try to cache the token; if cache is full, stage it for the output buffer
+                match self.cache_append(cached) {
+                  Ok(()) => {
+                    if latched {
+                      self.set_tail_latch_cold(StateLatch::Latched);
+                    }
+                    in_cache += 1;
+                  }
+                  Err(ct) => {
+                    // Cache full: stage the overflow token at the tail of the output buffer.
+                    stage_overflow::<_, W::CAPACITY>(buf, Maybe::Owned(ct));
+                    staged += 1;
+                  }
                 }
-                Err(ct) => {
-                  // Cache full: stage the overflow token at the tail of the output buffer.
-                  stage_overflow::<_, W::CAPACITY>(buf, Maybe::Owned(ct));
-                  staged += 1;
-                }
+                want -= 1;
               }
-              want -= 1;
             }
           }
-        }
-        // Boundary already reached, or the lexer is exhausted: the fill simply stops short.
-        LexStep::Stop => break,
-        // The withheld-head memo answered for lexing from here: the fill stops short exactly as
-        // at the `Withheld` arm above, without lexing the item or charging for it.
-        LexStep::Withheld => break,
-        // The token budget refused to authorize the step, so no lexer ran.
-        // `lex_within_boundary` has already latched the boundary and counted the trip, so this is
-        // the `Trip` arm minus the emit — there is no diagnostic, and the truncation below is the
-        // same durability rule either way.
-        LexStep::Exhausted => {
-          tripped = true;
-          break;
+          // Boundary already reached, or the lexer is exhausted: the fill simply stops short.
+          LexStep::Stop => break,
+          // The withheld-head memo answered for lexing from here: the fill stops short exactly as
+          // at the `Withheld` arm above, without lexing the item or charging for it.
+          LexStep::Withheld => break,
+          // The token budget refused to authorize the step, so no lexer ran.
+          // `lex_within_boundary` has already latched the boundary and counted the trip, so this is
+          // the `Trip` arm minus the emit — there is no diagnostic, and the truncation below is the
+          // same durability rule either way.
+          LexStep::Exhausted => {
+            tripped = true;
+            break;
+          }
         }
       }
+      *at_slot = lex_at;
     }
-    *at_slot = lex_at;
 
     if tripped {
       // The fill was cut short by a fresh trip: report it terminal so a decision-window
@@ -1006,7 +1016,7 @@ where
     // ── The resident head, read in place (see the section above) ──
     if let Some(front) = self.front() {
       trace_event!(self, "peek");
-      return Ok(Some(f(front.token)));
+      return Ok(Some(f(front.token().copied())));
     }
     // Hoisted before the fill: the committed span does not move under a pure peek, and
     // the window borrow (`peeked` ties to `&mut self`) must not overlap the read.

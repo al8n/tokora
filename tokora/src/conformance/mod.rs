@@ -35,7 +35,9 @@
 //! 2. **State-resume faithfulness** — for *every* position `k`, capturing the lexer
 //!    [`State`](crate::state::State) there and resuming with
 //!    `L::with_state(src, saved)` + [`bump`](crate::Lexer::bump) to `k`'s offset
-//!    reproduces the original suffix from `k`. This is the prefix-replay assumption
+//!    reproduces the original suffix from `k`, and resuming with
+//!    `L::with_state_latched(src, saved, saved.check().is_err())` + [`bump`](crate::Lexer::bump)
+//!    reproduces the identical suffix. This is the prefix-replay assumption
 //!    verbatim (position is threaded via `bump`, not encoded in `State`).
 //! 3. **Monotone progress** — span starts are non-decreasing, every item's span is
 //!    nonempty (`start < end`), and the run terminates within a generous multiple of
@@ -56,6 +58,10 @@
 //!    on every call within an item's window, and asking does not move the lexer. The *value* it
 //!    reports is checked by the partial tier below, not here; this checks only that it is a read
 //!    rather than a scan.
+//! 8. **Static capability promises** — when [`State::MAY_FAIL`](crate::state::State::MAY_FAIL) is
+//!    `false`, [`State::check`](crate::state::State::check) must return `Ok(())` on every reached
+//!    state; when [`Lexer::CAN_LATCH`] is `false`,
+//!    [`Lexer::latched`] must return `false` on every reached instance.
 //!
 //! **Integration tier** — driving an `Input` session through the machinery itself over
 //! a fixed set of named, deterministic save/peek/drain/restore schedules
@@ -2137,6 +2143,7 @@ where
   S: crate::state::State,
 {
   type Error = S::Error;
+  const MAY_FAIL: bool = S::MAY_FAIL;
 
   fn check(&self) -> Result<(), Self::Error> {
     self.inner.check()
@@ -2273,6 +2280,7 @@ where
   type Offset = L::Offset;
 
   const SURFACES_TRIVIA: bool = L::SURFACES_TRIVIA;
+  const CAN_LATCH: bool = L::CAN_LATCH;
 
   /// The one constructor with no channel for the shared tally, so it mints **no capacity**: the
   /// tally it builds is already spent and the first attempt refuses. The kit never takes this
@@ -2291,6 +2299,15 @@ where
 
   fn with_state(src: &'inp Self::Source, state: Self::State) -> Self {
     let inner = L::with_state(src, state.inner.clone());
+    Self::wrap(inner, state)
+  }
+
+  fn latched(&self) -> bool {
+    self.inner.latched()
+  }
+
+  fn with_state_latched(src: &'inp Self::Source, state: Self::State, latched: bool) -> Self {
+    let inner = L::with_state_latched(src, state.inner.clone(), latched);
     Self::wrap(inner, state)
   }
 
@@ -3642,15 +3659,69 @@ where
   }
 }
 
+/// Location label for [`assert_static_contracts`], formatted only when a check fails so the
+/// passing path allocates nothing.
+#[derive(Clone, Copy)]
+enum ContractAt<'a> {
+  Initial,
+  Position(usize),
+  Exhausted,
+  ResumeInitial(&'a str, usize),
+  ResumeBumped(&'a str, usize),
+  ResumePosition(&'a str, usize, usize),
+  ResumeExhausted(&'a str, usize),
+}
+
+impl core::fmt::Display for ContractAt<'_> {
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    match *self {
+      Self::Initial => f.write_str("initial"),
+      Self::Position(pos) => write!(f, "position {pos}"),
+      Self::Exhausted => f.write_str("after exhaustion"),
+      Self::ResumeInitial(op, k) => write!(f, "{op} resume-from k={k} (initial)"),
+      Self::ResumeBumped(op, k) => write!(f, "{op} resume-from k={k} (after bump)"),
+      Self::ResumePosition(op, k, pos) => write!(f, "{op} resume-from k={k}, position {pos}"),
+      Self::ResumeExhausted(op, k) => write!(f, "{op} resume-from k={k} (after exhaustion)"),
+    }
+  }
+}
+
+/// Checks the static capability promises [`State::MAY_FAIL`](crate::state::State::MAY_FAIL) and
+/// [`Lexer::CAN_LATCH`] against a live lexer instance.
+fn assert_static_contracts<'inp, L>(idx: usize, at: ContractAt<'_>, lexer: &L)
+where
+  L: Lexer<'inp>,
+{
+  if !<L::State as crate::state::State>::MAY_FAIL
+    && crate::state::State::check(lexer.state()).is_err()
+  {
+    panic!(
+      "tokora conformance [input #{idx} state-may-fail] {at}: `State::MAY_FAIL` is false, yet \
+       `state().check()` returned `Err` for state {:?}; leave `MAY_FAIL = true` whenever \
+       `State::check` can fail",
+      lexer.state()
+    );
+  }
+  if !L::CAN_LATCH && lexer.latched() {
+    panic!(
+      "tokora conformance [input #{idx} lexer-can-latch] {at}: `Lexer::CAN_LATCH` is false, yet \
+       `latched()` returned `true` for state {:?}; set `const CAN_LATCH: bool = true;` whenever \
+       `Lexer::latched` can return `true`",
+      lexer.state()
+    );
+  }
+}
+
 /// Runs `L::new(src)` to exhaustion, enforcing the always-on trait-tier invariants
 /// inline (monotone progress, nonempty + in-bounds spans, span/slice coherence, the
-/// anti-hang budget) and returning the captured items.
+/// anti-hang budget, and static capability promises) and returning the captured items.
 fn lex_run<'inp, L>(idx: usize, src: &'inp L::Source, budget: usize) -> Vec<Item<'inp, L>>
 where
   L: Lexer<'inp>,
 {
   let src_len = src.len();
   let mut lexer = L::new(src);
+  assert_static_contracts::<L>(idx, ContractAt::Initial, &lexer);
   let mut out: Vec<Item<'inp, L>> = Vec::new();
   let mut prev_start: Option<L::Offset> = None;
 
@@ -3662,12 +3733,13 @@ where
       );
     }
     let Some(res) = lexer.lex() else { break };
+    let pos = out.len();
+    assert_static_contracts::<L>(idx, ContractAt::Position(pos), &lexer);
     let span = lexer.span();
     let slice = lexer.slice();
     let state = lexer.state().clone();
     let start = span.start_ref().clone();
     let end = span.end_ref().clone();
-    let pos = out.len();
 
     // 3. Nonempty span.
     if end <= start {
@@ -3768,6 +3840,7 @@ where
     });
   }
 
+  assert_static_contracts::<L>(idx, ContractAt::Exhausted, &lexer);
   out
 }
 
@@ -3902,8 +3975,95 @@ where
   }
 }
 
+/// Drives one resumed lexer instance (`with_state` or `with_state_latched`), enforcing static
+/// capability promises and asserting it reproduces `suffix` item-for-item.
+fn check_resume_variant<'inp, L>(
+  idx: usize,
+  k: usize,
+  op: &str,
+  mut resumed: L,
+  offset: &L::Offset,
+  suffix: &[Item<'inp, L>],
+  budget: usize,
+) where
+  L: Lexer<'inp>,
+  L::Token: PartialEq,
+  <L::Token as Token<'inp>>::Error: PartialEq,
+{
+  assert_static_contracts::<L>(idx, ContractAt::ResumeInitial(op, k), &resumed);
+  resumed.bump(offset);
+  assert_static_contracts::<L>(idx, ContractAt::ResumeBumped(op, k), &resumed);
+
+  // Collected and then ranked, rather than compared item-by-item as it is produced. The
+  // streaming shape settled the verdict at the first position that differed, which is the same
+  // ordering defect `assert_run_eq` carried: an inconclusive difference at position 0 buried a
+  // decisive item-count difference the suffix comparison had already established. The cost is
+  // paid only on a failure path — a run that would have stopped early now lexes on to
+  // exhaustion, under the SAME budget the passing path is already bounded by, and holds the
+  // suffix it produced for the length of one `k`.
+  let mut observed: Vec<Item<'inp, L>> = Vec::new();
+  loop {
+    if observed.len() > budget {
+      panic!(
+        "tokora conformance [input #{idx} {op}] resume-from k={k}: produced more than the budget of {budget} items without exhausting"
+      );
+    }
+    let Some(res) = resumed.lex() else { break };
+    let pos = observed.len();
+    assert_static_contracts::<L>(idx, ContractAt::ResumePosition(op, k, pos), &resumed);
+    let span = resumed.span();
+    let slice = resumed.slice();
+    let end = span.end_ref().clone();
+    observed.push(Item::<L> {
+      item: res,
+      span,
+      slice,
+      end,
+      state: resumed.state().clone(),
+    });
+  }
+  assert_static_contracts::<L>(idx, ContractAt::ResumeExhausted(op, k), &resumed);
+
+  let produced = observed.len();
+  match diverge(suffix, &observed, produced != suffix.len(), |a, b| {
+    a.compare(b)
+  }) {
+    None => {}
+    Some(Divergence::At(i, decided)) => {
+      // The same guard `assert_run_eq` carries, for the same reason and under the same "only
+      // after a failed comparison, and only about the comparison that failed" rule. See
+      // `refuse_non_reflexive`.
+      let at = format!("resume-from k={k}, position {i}");
+      refuse_decided(
+        idx,
+        op,
+        &at,
+        &decided,
+        &suffix[i].describe(),
+        &observed[i].describe(),
+      );
+      panic!(
+        "tokora conformance [input #{idx} {op}] resume-from k={k}, position {i}: resumed item diverges from the original suffix: expected {}, got {}",
+        suffix[i].describe(),
+        observed[i].describe()
+      );
+    }
+    // One cardinality difference, reported from the side it fell on so both wordings survive.
+    Some(Divergence::Count) if produced > suffix.len() => panic!(
+      "tokora conformance [input #{idx} {op}] resume-from k={k}, position {}: resume produced MORE items than the original suffix ({} remaining)",
+      suffix.len(),
+      suffix.len()
+    ),
+    Some(Divergence::Count) => panic!(
+      "tokora conformance [input #{idx} {op}] resume-from k={k}: resume produced FEWER items than the original suffix: expected {}, got {produced}",
+      suffix.len()
+    ),
+  }
+}
+
 /// Check 2: for every position `k`, resuming from the captured (state, offset) pair via
-/// `with_state` + `bump` reproduces the original suffix from `k`.
+/// `with_state` + `bump` AND via `with_state_latched(src, state, state.check().is_err())` + `bump`
+/// reproduces the original suffix from `k`.
 fn check_resume<'inp, L>(
   idx: usize,
   src: &'inp L::Source,
@@ -3922,73 +4082,22 @@ fn check_resume<'inp, L>(
     } else {
       (reference[k - 1].state.clone(), reference[k - 1].end.clone())
     };
-
-    let mut resumed = L::with_state(src, state);
-    resumed.bump(&offset);
-
-    // Collected and then ranked, rather than compared item-by-item as it is produced. The
-    // streaming shape settled the verdict at the first position that differed, which is the same
-    // ordering defect `assert_run_eq` carried: an inconclusive difference at position 0 buried a
-    // decisive item-count difference the suffix comparison had already established. The cost is
-    // paid only on a failure path — a run that would have stopped early now lexes on to
-    // exhaustion, under the SAME budget the passing path is already bounded by, and holds the
-    // suffix it produced for the length of one `k`.
-    let mut observed: Vec<Item<'inp, L>> = Vec::new();
-    loop {
-      if observed.len() > budget {
-        panic!(
-          "tokora conformance [input #{idx} state-resume] resume-from k={k}: produced more than the budget of {budget} items without exhausting"
-        );
-      }
-      let Some(res) = resumed.lex() else { break };
-      let span = resumed.span();
-      let slice = resumed.slice();
-      let end = span.end_ref().clone();
-      observed.push(Item::<L> {
-        item: res,
-        span,
-        slice,
-        end,
-        state: resumed.state().clone(),
-      });
-    }
-
     let suffix = &reference[k..];
-    let produced = observed.len();
-    match diverge(suffix, &observed, produced != suffix.len(), |a, b| {
-      a.compare(b)
-    }) {
-      None => {}
-      Some(Divergence::At(i, decided)) => {
-        // The same guard `assert_run_eq` carries, for the same reason and under the same "only
-        // after a failed comparison, and only about the comparison that failed" rule. See
-        // `refuse_non_reflexive`.
-        let at = format!("resume-from k={k}, position {i}");
-        refuse_decided(
-          idx,
-          "state-resume",
-          &at,
-          &decided,
-          &suffix[i].describe(),
-          &observed[i].describe(),
-        );
-        panic!(
-          "tokora conformance [input #{idx} state-resume] resume-from k={k}, position {i}: resumed item diverges from the original suffix: expected {}, got {}",
-          suffix[i].describe(),
-          observed[i].describe()
-        );
-      }
-      // One cardinality difference, reported from the side it fell on so both wordings survive.
-      Some(Divergence::Count) if produced > suffix.len() => panic!(
-        "tokora conformance [input #{idx} state-resume] resume-from k={k}, position {}: resume produced MORE items than the original suffix ({} remaining)",
-        suffix.len(),
-        suffix.len()
-      ),
-      Some(Divergence::Count) => panic!(
-        "tokora conformance [input #{idx} state-resume] resume-from k={k}: resume produced FEWER items than the original suffix: expected {}, got {produced}",
-        suffix.len()
-      ),
-    }
+
+    let resumed = L::with_state(src, state.clone());
+    check_resume_variant::<L>(idx, k, "state-resume", resumed, &offset, suffix, budget);
+
+    let latched = crate::state::State::check(&state).is_err();
+    let resumed_latched = L::with_state_latched(src, state, latched);
+    check_resume_variant::<L>(
+      idx,
+      k,
+      "state-resume-latched",
+      resumed_latched,
+      &offset,
+      suffix,
+      budget,
+    );
   }
 }
 

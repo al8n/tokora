@@ -1599,6 +1599,7 @@ impl RecursionLimiter {
 
 impl State for RecursionLimiter {
   type Error = RecursionLimitExceeded;
+  const MAY_FAIL: bool = true;
 
   #[inline(always)]
   fn check(&self) -> Result<(), Self::Error> {

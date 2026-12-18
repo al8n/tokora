@@ -72,3 +72,24 @@ fn fuzz_deep_run() {
      the figure the margin against `cst::MAX_TREE_DEPTH` is argued from."
   );
 }
+
+#[test]
+fn script_lexer_declares_can_latch_and_tracks_trip() {
+  use crate::Lexer as _;
+
+  const {
+    assert!(<fixtures::ScriptLexer<'static> as crate::Lexer<'static>>::CAN_LATCH);
+  }
+
+  let mut lexer = fixtures::ScriptLexer::with_state(b"ab", fixtures::ScriptState::with_limit(1));
+  assert!(!lexer.latched());
+  assert!(lexer.lex().expect("first token").is_ok());
+  assert!(!lexer.latched());
+  assert!(lexer.lex().expect("tripping token").is_err());
+  assert!(lexer.latched());
+  assert!(lexer.lex().is_none());
+
+  let mut rebuilt = fixtures::ScriptLexer::with_state(b"ab", lexer.into_state());
+  assert!(rebuilt.latched());
+  assert!(rebuilt.lex().is_none());
+}

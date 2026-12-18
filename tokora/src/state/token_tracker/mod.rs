@@ -354,6 +354,7 @@ impl TokenLimiter {
 
 impl State for TokenLimiter {
   type Error = TokenLimitExceeded;
+  const MAY_FAIL: bool = true;
 
   #[inline(always)]
   fn check(&self) -> Result<(), Self::Error> {

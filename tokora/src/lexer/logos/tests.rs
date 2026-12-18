@@ -301,6 +301,2785 @@ fn logos_lexer_latch_inherited_by_lex_spanned() {
   );
 }
 
+// ── Resuming across a limit trip (#398) ──────────────────────────────────
+
+use crate::state::{RecursionLimitExceeded, RecursionLimiter};
+
+#[derive(Debug, Clone, PartialEq)]
+enum NestErr {
+  Lex,
+  Limit(RecursionLimitExceeded),
+}
+
+impl From<()> for NestErr {
+  fn from(_: ()) -> Self {
+    NestErr::Lex
+  }
+}
+
+impl From<RecursionLimitExceeded> for NestErr {
+  fn from(e: RecursionLimitExceeded) -> Self {
+    NestErr::Limit(e)
+  }
+}
+
+impl<'a, T, Kind: Clone, S, Lang: ?Sized> From<crate::error::UnexpectedToken<'a, T, Kind, S, Lang>>
+  for NestErr
+{
+  fn from(_: crate::error::UnexpectedToken<'a, T, Kind, S, Lang>) -> Self {
+    NestErr::Lex
+  }
+}
+
+impl<O, Lang: ?Sized> From<crate::error::UnexpectedEot<O, Lang>> for NestErr {
+  fn from(_: crate::error::UnexpectedEot<O, Lang>) -> Self {
+    NestErr::Lex
+  }
+}
+
+#[derive(Debug, Clone, PartialEq, logos::Logos)]
+#[logos(crate = logos, extras = RecursionLimiter)]
+enum NestTok {
+  #[token("(", |lex| { lex.extras.increase(); })]
+  LParen,
+  #[token(")", |lex| { lex.extras.decrease(); })]
+  RParen,
+}
+
+impl core::fmt::Display for NestTok {
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    write!(f, "{}", self.kind())
+  }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum NestKind {
+  LParen,
+  RParen,
+}
+
+impl core::fmt::Display for NestKind {
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    f.write_str(match self {
+      NestKind::LParen => "(",
+      NestKind::RParen => ")",
+    })
+  }
+}
+
+impl TokenTrait<'_> for NestTok {
+  type Kind = NestKind;
+  type Error = NestErr;
+
+  const SCAN_LOOKAHEAD: crate::ScanLookahead = crate::ScanLookahead::WithinSpan;
+
+  fn kind(&self) -> NestKind {
+    match self {
+      NestTok::LParen => NestKind::LParen,
+      NestTok::RParen => NestKind::RParen,
+    }
+  }
+
+  fn is_trivia(&self) -> bool {
+    false
+  }
+}
+
+type NestLexer<'a> = super::LogosLexer<'a, NestTok>;
+
+#[test]
+fn logos_lexer_can_latch_tracks_state_may_fail() {
+  const {
+    assert!(!<TestLexer<'static> as Lexer<'static>>::CAN_LATCH);
+    assert!(<LimitedLexer<'static> as Lexer<'static>>::CAN_LATCH);
+    assert!(<NestLexer<'static> as Lexer<'static>>::CAN_LATCH);
+  }
+}
+
+const NEST_LIMIT: usize = 24;
+// 25 opening parentheses followed by an unread closer: the 25th `(` exceeds depth 24.
+const NEST_WITNESS: &str = "((((((((((((((((((((((((()";
+
+#[test]
+fn logos_lexer_with_state_stays_latched_at_unread_closer_after_depth_trip() {
+  use super::super::IntoLexer;
+  use crate::logos::Logos;
+
+  assert_eq!(NEST_WITNESS.len(), NEST_LIMIT + 2);
+  assert_eq!(NEST_WITNESS.as_bytes()[NEST_LIMIT + 1], b')');
+
+  let mut lexer =
+    NestLexer::with_state(NEST_WITNESS, RecursionLimiter::with_limitation(NEST_LIMIT));
+  for _ in 0..NEST_LIMIT {
+    assert_eq!(lexer.lex(), Some(Ok(NestTok::LParen)));
+  }
+
+  // 25th `(` pushes depth to 25 (> 24), reports the limit error once, and latches.
+  match lexer.lex() {
+    Some(Err(NestErr::Limit(e))) => {
+      assert_eq!(e.depth(), NEST_LIMIT + 1);
+      assert_eq!(e.limitation(), NEST_LIMIT);
+    }
+    other => panic!("expected recursion limit error on 25th `(`, got {other:?}"),
+  }
+  let tripped_end = lexer.span().end();
+  assert_eq!(tripped_end, NEST_LIMIT + 1);
+  let tripped_state = *lexer.state();
+  assert_eq!(tripped_state.depth(), NEST_LIMIT + 1);
+  assert!(lexer.lex().is_none(), "original instance is latched");
+
+  // Rebuilding at the unread `)` must stay latched instead of lowering depth back to 24
+  // and yielding the closer.
+  let mut rebuilt = NestLexer::with_state(NEST_WITNESS, tripped_state);
+  rebuilt.bump(&tripped_end);
+  for _ in 0..3 {
+    assert_eq!(
+      rebuilt.lex(),
+      None,
+      "rebuilt lexer must stay latched at the unread `)`"
+    );
+  }
+  assert_eq!(
+    rebuilt.state().depth(),
+    NEST_LIMIT + 1,
+    "the unread `)` callback must not run"
+  );
+  let mut bumped_raw = NestTok::lexer_with_extras(NEST_WITNESS, tripped_state);
+  bumped_raw.bump(tripped_end);
+  let raw_span = bumped_raw.span();
+  assert_eq!(
+    (rebuilt.span().start(), rebuilt.span().end()),
+    (raw_span.start, raw_span.end),
+    "latched rebuilt lexer delegates span() to the bumped inner logos::Lexer without scanning"
+  );
+  assert_eq!(rebuilt.span().end(), tripped_end);
+  assert!(rebuilt.span().start() <= rebuilt.span().end());
+
+  // `IntoLexer::into_lexer` receives a pre-tripped state and must start latched too.
+  let mut raw = NestTok::lexer_with_extras(NEST_WITNESS, tripped_state);
+  raw.bump(tripped_end);
+  let mut via_into: NestLexer<'_> = raw.into_lexer();
+  for _ in 0..3 {
+    assert_eq!(
+      via_into.lex(),
+      None,
+      "into_lexer must start latched for a tripped state"
+    );
+  }
+  assert_eq!(via_into.state().depth(), NEST_LIMIT + 1);
+}
+
+#[test]
+fn logos_lexer_with_state_stays_latched_after_token_limiter_trip() {
+  use super::super::IntoLexer;
+  use crate::logos::Logos;
+
+  let src = "1 2 3 4 5";
+  let mut lexer = LimitedLexer::with_state(src, TokenLimiter::with_limitation(2));
+
+  assert_eq!(lexer.lex(), Some(Ok(LimitedTok::Num)));
+  assert_eq!(lexer.lex(), Some(Ok(LimitedTok::Num)));
+  assert!(matches!(lexer.lex(), Some(Err(LimitErr::Limit(_)))));
+  let tripped_end = lexer.span().end();
+  assert_eq!(tripped_end, 5);
+  let tripped_state = *lexer.state();
+  assert_eq!(tripped_state.tokens(), 3);
+  assert_eq!(lexer.lex(), None);
+
+  let mut rebuilt = LimitedLexer::with_state(src, tripped_state);
+  rebuilt.bump(&tripped_end);
+  for _ in 0..3 {
+    assert_eq!(
+      rebuilt.lex(),
+      None,
+      "rebuilt lexer must yield None rather than scanning or re-reporting the trip"
+    );
+  }
+  assert_eq!(rebuilt.state().tokens(), 3);
+
+  let mut raw = LimitedTok::lexer_with_extras(src, tripped_state);
+  raw.bump(tripped_end);
+  let mut via_into: LimitedLexer<'_> = raw.into_lexer();
+  for _ in 0..3 {
+    assert_eq!(via_into.lex(), None);
+  }
+  assert_eq!(via_into.state().tokens(), 3);
+}
+
+#[test]
+fn logos_lexer_reset_through_state_mut_stays_latched_live_but_rebuilt_lexes_again() {
+  // TokenLimiter: resetting through `state_mut` does not unlatch the live instance,
+  // while rebuilding from the reset state lexes the remaining input.
+  let src = "1 2 3 4 5";
+  let mut lexer = LimitedLexer::with_state(src, TokenLimiter::with_limitation(2));
+  assert_eq!(lexer.lex(), Some(Ok(LimitedTok::Num)));
+  assert_eq!(lexer.lex(), Some(Ok(LimitedTok::Num)));
+  assert!(matches!(lexer.lex(), Some(Err(LimitErr::Limit(_)))));
+  let tripped_end = lexer.span().end();
+
+  *lexer.state_mut() = TokenLimiter::with_limitation(5);
+  assert!(lexer.check().is_ok());
+  assert_eq!(
+    lexer.lex(),
+    None,
+    "live instance stays latched even after state_mut resets the limiter"
+  );
+  assert_eq!(lexer.state().tokens(), 0);
+
+  let mut rebuilt = LimitedLexer::with_state(src, lexer.into_state());
+  rebuilt.bump(&tripped_end);
+  assert_eq!(rebuilt.lex(), Some(Ok(LimitedTok::Num)));
+  assert_eq!(rebuilt.slice(), "4");
+  assert_eq!(rebuilt.lex(), Some(Ok(LimitedTok::Num)));
+  assert_eq!(rebuilt.slice(), "5");
+  assert_eq!(rebuilt.lex(), None);
+  assert_eq!(rebuilt.state().tokens(), 2);
+
+  // RecursionLimiter: lowering depth back within the limit through `state_mut` keeps
+  // the live instance latched, while rebuilding from the reset state lexes the `)`.
+  let mut nest = NestLexer::with_state(NEST_WITNESS, RecursionLimiter::with_limitation(NEST_LIMIT));
+  for _ in 0..NEST_LIMIT {
+    assert_eq!(nest.lex(), Some(Ok(NestTok::LParen)));
+  }
+  assert!(matches!(nest.lex(), Some(Err(NestErr::Limit(_)))));
+  let nest_end = nest.span().end();
+
+  nest.state_mut().decrease();
+  assert!(nest.check().is_ok());
+  assert_eq!(nest.lex(), None, "live instance stays latched");
+  assert_eq!(nest.state().depth(), NEST_LIMIT);
+
+  let mut rebuilt_nest = NestLexer::with_state(NEST_WITNESS, nest.into_state());
+  rebuilt_nest.bump(&nest_end);
+  assert_eq!(rebuilt_nest.lex(), Some(Ok(NestTok::RParen)));
+  assert_eq!(rebuilt_nest.state().depth(), NEST_LIMIT - 1);
+  assert_eq!(rebuilt_nest.lex(), None);
+}
+
+#[test]
+fn logos_lexer_pre_trip_state_still_lexes_on_as_before() {
+  // TokenLimiter: a state captured before the trip still lexes through the remaining
+  // valid tokens, reports the trip once, and then latches.
+  let src = "1 2 3 4 5";
+  let mut lexer = LimitedLexer::with_state(src, TokenLimiter::with_limitation(2));
+
+  assert_eq!(lexer.lex(), Some(Ok(LimitedTok::Num)));
+  let after_one_state = *lexer.state();
+  let after_one_end = lexer.span().end();
+
+  assert_eq!(lexer.lex(), Some(Ok(LimitedTok::Num)));
+  let before_trip_state = *lexer.state();
+  let before_trip_end = lexer.span().end();
+
+  assert!(matches!(lexer.lex(), Some(Err(LimitErr::Limit(_)))));
+  assert_eq!(lexer.lex(), None);
+
+  let mut from_one = LimitedLexer::with_state(src, after_one_state);
+  from_one.bump(&after_one_end);
+  assert_eq!(from_one.lex(), Some(Ok(LimitedTok::Num)));
+  assert_eq!(from_one.slice(), "2");
+  assert!(matches!(from_one.lex(), Some(Err(LimitErr::Limit(_)))));
+  assert_eq!(from_one.lex(), None);
+  assert_eq!(from_one.state().tokens(), 3);
+
+  let mut from_two = LimitedLexer::with_state(src, before_trip_state);
+  from_two.bump(&before_trip_end);
+  assert!(matches!(from_two.lex(), Some(Err(LimitErr::Limit(_)))));
+  assert_eq!(from_two.lex(), None);
+  assert_eq!(from_two.state().tokens(), 3);
+
+  // RecursionLimiter: a state captured at depth 24 (before the 25th `(`) still lexes
+  // the 25th `(`, trips once, and latches before the `)`.
+  let mut nest = NestLexer::with_state(NEST_WITNESS, RecursionLimiter::with_limitation(NEST_LIMIT));
+  for _ in 0..NEST_LIMIT {
+    assert_eq!(nest.lex(), Some(Ok(NestTok::LParen)));
+  }
+  let pre_trip_state = *nest.state();
+  let pre_trip_end = nest.span().end();
+  assert!(matches!(nest.lex(), Some(Err(NestErr::Limit(_)))));
+  assert_eq!(nest.lex(), None);
+
+  let mut rebuilt = NestLexer::with_state(NEST_WITNESS, pre_trip_state);
+  rebuilt.bump(&pre_trip_end);
+  assert!(matches!(rebuilt.lex(), Some(Err(NestErr::Limit(_)))));
+  assert_eq!(rebuilt.lex(), None);
+  assert_eq!(rebuilt.state().depth(), NEST_LIMIT + 1);
+}
+
+#[test]
+fn logos_lexer_with_state_latched_matches_with_state_contract() {
+  use crate::state::State;
+
+  // Fresh `new` starts unlatched.
+  let fresh = NestLexer::new(NEST_WITNESS);
+  assert!(!fresh.latched());
+
+  // Passing and failing RecursionLimiter states: `with_state_latched(src, s, s.check().is_err())`
+  // matches `with_state(src, s)` in latched flag, token stream, span and final state.
+  let passing_depth = RecursionLimiter::with_limitation(NEST_LIMIT).with_depth(NEST_LIMIT);
+  assert!(passing_depth.check().is_ok());
+  let mut checked_pass = NestLexer::with_state(NEST_WITNESS, passing_depth);
+  let mut latched_pass =
+    NestLexer::with_state_latched(NEST_WITNESS, passing_depth, passing_depth.check().is_err());
+  checked_pass.bump(&NEST_LIMIT);
+  latched_pass.bump(&NEST_LIMIT);
+  assert_eq!(checked_pass.latched(), latched_pass.latched());
+  assert!(!latched_pass.latched());
+  assert_eq!(checked_pass.lex(), latched_pass.lex());
+  assert_eq!(checked_pass.latched(), latched_pass.latched());
+  assert!(latched_pass.latched());
+  assert_eq!(checked_pass.lex(), latched_pass.lex());
+  assert_eq!(checked_pass.span(), latched_pass.span());
+  assert_eq!(checked_pass.state(), latched_pass.state());
+
+  // Live instance stays latched even after `state_mut` resets depth back within limit.
+  latched_pass.state_mut().decrease();
+  assert!(latched_pass.check().is_ok());
+  assert!(latched_pass.latched());
+  assert_eq!(latched_pass.lex(), None);
+
+  let failing_depth = RecursionLimiter::with_limitation(NEST_LIMIT).with_depth(NEST_LIMIT + 1);
+  assert!(failing_depth.check().is_err());
+  let mut checked_fail = NestLexer::with_state(NEST_WITNESS, failing_depth);
+  let mut latched_fail =
+    NestLexer::with_state_latched(NEST_WITNESS, failing_depth, failing_depth.check().is_err());
+  let at_closer = NEST_LIMIT + 1;
+  checked_fail.bump(&at_closer);
+  latched_fail.bump(&at_closer);
+  assert_eq!(checked_fail.latched(), latched_fail.latched());
+  assert!(latched_fail.latched());
+  for _ in 0..3 {
+    assert_eq!(checked_fail.lex(), None);
+    assert_eq!(latched_fail.lex(), None);
+  }
+  assert_eq!(checked_fail.span(), latched_fail.span());
+  assert_eq!(checked_fail.state(), latched_fail.state());
+
+  // Same contract check for TokenLimiter.
+  let src = "1 2 3 4";
+  let passing_tok = TokenLimiter::with_limitation(2);
+  let mut c_ok = LimitedLexer::with_state(src, passing_tok);
+  let mut l_ok = LimitedLexer::with_state_latched(src, passing_tok, passing_tok.check().is_err());
+  assert!(!l_ok.latched());
+  for _ in 0..4 {
+    assert_eq!(c_ok.lex(), l_ok.lex());
+    assert_eq!(c_ok.latched(), l_ok.latched());
+  }
+  assert!(l_ok.latched());
+  let failing_tok = *c_ok.state();
+  assert!(failing_tok.check().is_err());
+  let mut c_err = LimitedLexer::with_state(src, failing_tok);
+  let mut l_err = LimitedLexer::with_state_latched(src, failing_tok, failing_tok.check().is_err());
+  assert!(c_err.latched());
+  assert!(l_err.latched());
+  assert_eq!(c_err.lex(), None);
+  assert_eq!(l_err.lex(), None);
+}
+
+#[test]
+fn input_ref_witness_yields_nothing_past_depth_trip() {
+  use crate::{
+    cache::DefaultCache,
+    emitter::{Fatal, Verbose},
+    input::{Input, InputContext},
+  };
+
+  // Recovering emitter: 24 `(` succeed, the 25th trips and reports one limit diagnostic,
+  // and neither `next` nor `peek_one` nor `try_expect` ever yields the trailing `)`.
+  type VerboseNestCtx<'a> = (Verbose<NestErr>, DefaultCache<'a, NestLexer<'a>>);
+  let mut verbose_input = Input::<NestLexer<'_>, VerboseNestCtx<'_>>::with_state_and_context(
+    NEST_WITNESS,
+    RecursionLimiter::with_limitation(NEST_LIMIT),
+    InputContext::new(Verbose::new(), DefaultCache::<'_, NestLexer<'_>>::default()),
+  );
+  {
+    let mut inp = verbose_input.as_ref();
+    for _ in 0..NEST_LIMIT {
+      let tok = inp.next().unwrap().expect("pre-trip `(`");
+      assert_eq!(tok.into_data(), NestTok::LParen);
+    }
+    assert_eq!(inp.next().unwrap(), None, "25th `(` trips and stops");
+    assert_eq!(inp.next().unwrap(), None, "trailing `)` is never yielded");
+    assert!(inp.peek_one().unwrap().is_none());
+    assert_eq!(inp.try_expect(|_| true).unwrap(), None);
+  }
+  let emitted: std::vec::Vec<&NestErr> = verbose_input
+    .emitter()
+    .errors()
+    .values()
+    .flat_map(|v| v.iter())
+    .collect();
+  assert_eq!(emitted.len(), 1);
+  assert!(matches!(emitted[0], NestErr::Limit(_)));
+
+  // Fatal emitter: `settle_fatal` commits the tripped state and its `Latched` bit on the 25th `(`,
+  // so every subsequent read — including `inp.lexer()` directly — stays latched at the unread `)`.
+  type FatalNestCtx<'a> = (Fatal<NestErr>, DefaultCache<'a, NestLexer<'a>>);
+  let mut fatal_input = Input::<NestLexer<'_>, FatalNestCtx<'_>>::with_state_and_context(
+    NEST_WITNESS,
+    RecursionLimiter::with_limitation(NEST_LIMIT),
+    InputContext::new(Fatal::of(), DefaultCache::<'_, NestLexer<'_>>::default()),
+  );
+  let mut inp = fatal_input.as_ref();
+  for _ in 0..NEST_LIMIT {
+    let tok = inp.next().unwrap().expect("pre-trip `(`");
+    assert_eq!(tok.into_data(), NestTok::LParen);
+  }
+  assert!(matches!(inp.next(), Err(NestErr::Limit(_))));
+  assert_eq!(inp.state().depth(), NEST_LIMIT + 1);
+  assert_eq!(inp.next().unwrap(), None);
+  assert!(inp.peek_one().unwrap().is_none());
+  let mut rebuilt = inp.lexer();
+  assert!(rebuilt.latched(), "settle_fatal must carry the latch");
+  assert_eq!(
+    rebuilt.lex(),
+    None,
+    "inp.lexer() at the unread `)` must stay latched instead of lowering depth to 24"
+  );
+  assert_eq!(rebuilt.state().depth(), NEST_LIMIT + 1);
+}
+
+#[test]
+fn input_ref_external_tripped_state_latches_and_reset_unlatches() {
+  use crate::{
+    cache::DefaultCache,
+    emitter::Fatal,
+    input::{Input, InputContext},
+  };
+
+  type FatalNestCtx<'a> = (Fatal<NestErr>, DefaultCache<'a, NestLexer<'a>>);
+  let tripped = RecursionLimiter::with_limitation(NEST_LIMIT).with_depth(NEST_LIMIT + 1);
+
+  // 1. Tripped state passed to `Input::with_state_and_context`.
+  let mut input = Input::<NestLexer<'_>, FatalNestCtx<'_>>::with_state_and_context(
+    "))",
+    tripped,
+    InputContext::new(Fatal::of(), DefaultCache::<'_, NestLexer<'_>>::default()),
+  );
+  {
+    let mut inp = input.as_ref();
+    assert_eq!(inp.next().unwrap(), None);
+    assert!(inp.peek_one().unwrap().is_none());
+    assert_eq!(inp.try_expect(|_| true).unwrap(), None);
+    let mut lex = inp.lexer();
+    assert!(lex.latched());
+    assert_eq!(lex.lex(), None);
+    assert_eq!(inp.state().depth(), NEST_LIMIT + 1);
+  }
+
+  // 2. Tripped state installed via `set_state`, then cleared via `set_state`.
+  let mut input2 = Input::<NestLexer<'_>, FatalNestCtx<'_>>::with_state_and_context(
+    "())",
+    RecursionLimiter::with_limitation(NEST_LIMIT),
+    InputContext::new(Fatal::of(), DefaultCache::<'_, NestLexer<'_>>::default()),
+  );
+  {
+    let mut inp = input2.as_ref();
+    assert_eq!(inp.next().unwrap().unwrap().into_data(), NestTok::LParen);
+    inp.set_state(tripped);
+    assert_eq!(inp.next().unwrap(), None);
+    assert!(inp.lexer().latched());
+    assert_eq!(inp.lexer().lex(), None);
+    assert_eq!(inp.state().depth(), NEST_LIMIT + 1);
+
+    inp.set_state(RecursionLimiter::with_limitation(NEST_LIMIT));
+    assert!(!inp.lexer().latched());
+    assert_eq!(inp.next().unwrap().unwrap().into_data(), NestTok::RParen);
+  }
+
+  // 3. State mutated past limit via `state_mut`, then lowered back within limit via `state_mut`.
+  let mut input3 = Input::<NestLexer<'_>, FatalNestCtx<'_>>::with_state_and_context(
+    "())",
+    RecursionLimiter::with_limitation(NEST_LIMIT),
+    InputContext::new(Fatal::of(), DefaultCache::<'_, NestLexer<'_>>::default()),
+  );
+  {
+    let mut inp = input3.as_ref();
+    assert_eq!(inp.next().unwrap().unwrap().into_data(), NestTok::LParen);
+    *inp.state_mut() = tripped;
+    assert_eq!(inp.next().unwrap(), None);
+    assert!(inp.lexer().latched());
+    assert_eq!(inp.lexer().lex(), None);
+    assert_eq!(inp.state().depth(), NEST_LIMIT + 1);
+
+    inp.state_mut().decrease();
+    assert!(!inp.lexer().latched());
+    assert_eq!(inp.next().unwrap().unwrap().into_data(), NestTok::RParen);
+  }
+}
+
+#[test]
+fn input_ref_checkpoint_rewind_across_trip_and_post_trip_checkpoint() {
+  use crate::{
+    cache::DefaultCache,
+    emitter::Fatal,
+    input::{Input, InputContext},
+  };
+
+  type FatalNestCtx<'a> = (Fatal<NestErr>, DefaultCache<'a, NestLexer<'a>>);
+  let mut input = Input::<NestLexer<'_>, FatalNestCtx<'_>>::with_state_and_context(
+    NEST_WITNESS,
+    RecursionLimiter::with_limitation(NEST_LIMIT),
+    InputContext::new(Fatal::of(), DefaultCache::<'_, NestLexer<'_>>::default()),
+  );
+  let mut inp = input.as_ref();
+
+  for _ in 0..20 {
+    assert_eq!(inp.next().unwrap().unwrap().into_data(), NestTok::LParen);
+  }
+  let pre_trip = inp.save();
+
+  for _ in 20..NEST_LIMIT {
+    assert_eq!(inp.next().unwrap().unwrap().into_data(), NestTok::LParen);
+  }
+  assert!(matches!(inp.next(), Err(NestErr::Limit(_))));
+  assert!(inp.lexer().latched());
+  let post_trip = inp.save();
+
+  // Replacing state clears `poison_boundary` and unlatches scanning; restoring the post-trip
+  // checkpoint must restore the latch as well as the boundary and tripped state.
+  inp.set_state(RecursionLimiter::with_limitation(NEST_LIMIT));
+  assert!(!inp.lexer().latched());
+
+  inp.restore(post_trip);
+  assert_eq!(inp.state().depth(), NEST_LIMIT + 1);
+  assert_eq!(inp.next().unwrap(), None);
+  let mut after_post_restore = inp.lexer();
+  assert!(after_post_restore.latched());
+  assert_eq!(after_post_restore.lex(), None);
+
+  // Rewinding to the pre-trip checkpoint lexes the remaining `(` again and re-trips on the 25th.
+  inp.restore(pre_trip);
+  assert_eq!(inp.state().depth(), 20);
+  assert!(!inp.lexer().latched());
+  for _ in 20..NEST_LIMIT {
+    assert_eq!(inp.next().unwrap().unwrap().into_data(), NestTok::LParen);
+  }
+  assert!(matches!(inp.next(), Err(NestErr::Limit(_))));
+  assert_eq!(inp.next().unwrap(), None);
+  assert!(inp.lexer().latched());
+}
+
+#[test]
+fn input_ref_uses_with_state_once_for_external_state_and_carries_latch_through_all_carriers() {
+  use core::{cell::Cell, convert::Infallible};
+  use hybrid_arraydeque::typenum::U2;
+  use std::rc::Rc;
+
+  use crate::{
+    ReadFrontier, ScanLookahead, SimpleSpan, Source,
+    cache::{DefaultCache, PeekedTokenExt},
+    emitter::{Fatal, Verbose},
+    input::{Input, InputContext},
+    state::State,
+  };
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+  enum MockKind {
+    Normal,
+    Latching,
+  }
+
+  impl core::fmt::Display for MockKind {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+      f.write_str(match self {
+        MockKind::Normal => "a",
+        MockKind::Latching => "!",
+      })
+    }
+  }
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+  struct MockTok(MockKind);
+
+  impl core::fmt::Display for MockTok {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+      write!(f, "{}", self.0)
+    }
+  }
+
+  #[derive(Debug, Clone, PartialEq)]
+  struct MockErr;
+
+  impl From<Infallible> for MockErr {
+    fn from(x: Infallible) -> Self {
+      match x {}
+    }
+  }
+
+  impl<'a, T, K: Clone, S, Lang: ?Sized> From<crate::error::UnexpectedToken<'a, T, K, S, Lang>>
+    for MockErr
+  {
+    fn from(_: crate::error::UnexpectedToken<'a, T, K, S, Lang>) -> Self {
+      MockErr
+    }
+  }
+
+  impl TokenTrait<'_> for MockTok {
+    type Kind = MockKind;
+    type Error = Infallible;
+    const SCAN_LOOKAHEAD: ScanLookahead = ScanLookahead::WithinSpan;
+
+    fn kind(&self) -> MockKind {
+      self.0
+    }
+
+    fn is_trivia(&self) -> bool {
+      false
+    }
+  }
+
+  #[derive(Debug, Clone)]
+  struct CountingState {
+    tripped: bool,
+    with_state_calls: Rc<Cell<usize>>,
+    with_state_latched_calls: Rc<Cell<usize>>,
+  }
+
+  impl CountingState {
+    fn new(tripped: bool) -> Self {
+      Self {
+        tripped,
+        with_state_calls: Rc::new(Cell::new(0)),
+        with_state_latched_calls: Rc::new(Cell::new(0)),
+      }
+    }
+
+    fn checked_resumes(&self) -> usize {
+      self.with_state_calls.get()
+    }
+
+    fn fast_resumes(&self) -> usize {
+      self.with_state_latched_calls.get()
+    }
+
+    fn reset_counts(&self) {
+      self.with_state_calls.set(0);
+      self.with_state_latched_calls.set(0);
+    }
+  }
+
+  impl State for CountingState {
+    type Error = ();
+
+    fn check(&self) -> Result<(), ()> {
+      if self.tripped { Err(()) } else { Ok(()) }
+    }
+  }
+
+  struct CountingLexer<'a> {
+    src: &'a str,
+    start: usize,
+    end: usize,
+    state: CountingState,
+    latched: bool,
+  }
+
+  impl<'a> Lexer<'a> for CountingLexer<'a> {
+    type State = CountingState;
+    type Source = str;
+    type Token = MockTok;
+    type Span = SimpleSpan;
+    type Offset = usize;
+
+    const CAN_LATCH: bool = true;
+
+    fn new(src: &'a str) -> Self {
+      Self {
+        src,
+        start: 0,
+        end: 0,
+        state: CountingState::new(false),
+        latched: false,
+      }
+    }
+
+    fn with_state(src: &'a str, state: CountingState) -> Self {
+      state.with_state_calls.set(state.with_state_calls.get() + 1);
+      let latched = state.check().is_err();
+      Self {
+        src,
+        start: 0,
+        end: 0,
+        state,
+        latched,
+      }
+    }
+
+    fn latched(&self) -> bool {
+      self.latched
+    }
+
+    fn with_state_latched(src: &'a str, state: CountingState, latched: bool) -> Self {
+      state
+        .with_state_latched_calls
+        .set(state.with_state_latched_calls.get() + 1);
+      Self {
+        src,
+        start: 0,
+        end: 0,
+        state,
+        latched,
+      }
+    }
+
+    fn check(&self) -> Result<(), Infallible> {
+      Ok(())
+    }
+
+    fn state(&self) -> &CountingState {
+      &self.state
+    }
+
+    fn state_mut(&mut self) -> &mut CountingState {
+      &mut self.state
+    }
+
+    fn into_state(self) -> CountingState {
+      self.state
+    }
+
+    fn source(&self) -> &'a str {
+      self.src
+    }
+
+    fn span(&self) -> SimpleSpan {
+      SimpleSpan::new(self.start, self.end)
+    }
+
+    fn slice(&self) -> <Self::Source as Source<usize>>::Slice<'a> {
+      &self.src[self.start..self.end]
+    }
+
+    fn lex(&mut self) -> Option<Result<MockTok, Infallible>> {
+      if self.latched || self.end >= self.src.len() {
+        self.start = self.end;
+        return None;
+      }
+      self.start = self.end;
+      self.end += 1;
+      match self.src.as_bytes()[self.start] {
+        b'!' => {
+          // Yields the token AND latches: subsequent resumes from this token's state must
+          // carry `latched == true` without running `with_state`.
+          self.latched = true;
+          Some(Ok(MockTok(MockKind::Latching)))
+        }
+        _ => Some(Ok(MockTok(MockKind::Normal))),
+      }
+    }
+
+    fn read_frontier(&self) -> ReadFrontier<usize> {
+      ReadFrontier::SpanEnd
+    }
+
+    fn bump(&mut self, n: &usize) {
+      self.end += *n;
+      self.start = self.end;
+    }
+  }
+
+  type CachedCtx<'a> = (Fatal<MockErr>, DefaultCache<'a, CountingLexer<'a>>);
+  type ZeroCacheCtx = (Fatal<MockErr>, ());
+
+  // (a) Current state: external initial state calls `with_state` once, then `with_state_latched`.
+  let st = CountingState::new(false);
+  let mut input = Input::<CountingLexer<'_>, CachedCtx<'_>>::with_state_and_context(
+    "aaaa",
+    st.clone(),
+    InputContext::new(
+      Fatal::of(),
+      DefaultCache::<'_, CountingLexer<'_>>::default(),
+    ),
+  );
+  {
+    let mut inp = input.as_ref();
+    for _ in 0..4 {
+      assert_eq!(inp.next().unwrap().unwrap().into_data().0, MockKind::Normal);
+    }
+    assert_eq!(inp.next().unwrap(), None);
+  }
+  assert_eq!(st.checked_resumes(), 1, "external state checked once");
+  assert_eq!(
+    st.fast_resumes(),
+    5,
+    "all resumes use with_state_latched after one-time resolution"
+  );
+
+  // (b) External tripped state: `with_state` runs once even when lexing yields `None` at once,
+  // latching the input poison boundary so later scans short-circuit without rebuilding a lexer,
+  // while repeated `inp.lexer()` calls reuse the recorded latch via `with_state_latched`.
+  let tripped = CountingState::new(true);
+  let mut tripped_input = Input::<CountingLexer<'_>, CachedCtx<'_>>::with_state_and_context(
+    "aa",
+    tripped.clone(),
+    InputContext::new(
+      Fatal::of(),
+      DefaultCache::<'_, CountingLexer<'_>>::default(),
+    ),
+  );
+  {
+    let mut inp = tripped_input.as_ref();
+    assert_eq!(inp.next().unwrap(), None);
+    assert!(inp.at_scanner_stop());
+    assert_eq!(tripped.checked_resumes(), 1);
+    assert_eq!(tripped.fast_resumes(), 0);
+    assert_eq!(inp.next().unwrap(), None);
+    assert_eq!(tripped.checked_resumes(), 1);
+    assert_eq!(tripped.fast_resumes(), 0);
+    assert!(inp.lexer().latched());
+    assert!(inp.lexer().latched());
+    assert_eq!(tripped.checked_resumes(), 1);
+    assert_eq!(tripped.fast_resumes(), 2);
+  }
+
+  // (c) Lookahead buffer (`DefaultCache`): `!` latches while entering the cache; resuming from
+  // `cache.back()` and consuming into `Input::state` both preserve `latched == true` without
+  // re-calling `with_state`.
+  let st_cache = CountingState::new(false);
+  let mut cache_input = Input::<CountingLexer<'_>, CachedCtx<'_>>::with_state_and_context(
+    "a!a",
+    st_cache.clone(),
+    InputContext::new(
+      Fatal::of(),
+      DefaultCache::<'_, CountingLexer<'_>>::default(),
+    ),
+  );
+  {
+    let mut inp = cache_input.as_ref();
+    {
+      let peeked = inp.peek::<U2>().unwrap();
+      assert_eq!(peeked.len(), 2);
+      assert_eq!(peeked[0].token().0, MockKind::Normal);
+      assert_eq!(peeked[1].token().0, MockKind::Latching);
+    }
+    assert_eq!(st_cache.checked_resumes(), 1);
+    let mut lex = inp.lexer();
+    assert!(lex.latched(), "cache.back() carries the latch");
+    assert_eq!(lex.lex(), None);
+    assert_eq!(st_cache.checked_resumes(), 1);
+    assert_eq!(st_cache.fast_resumes(), 2);
+
+    assert_eq!(inp.next().unwrap().unwrap().into_data().0, MockKind::Normal);
+    assert_eq!(
+      inp.next().unwrap().unwrap().into_data().0,
+      MockKind::Latching
+    );
+    assert_eq!(
+      inp.next().unwrap(),
+      None,
+      "latch copied out of cache prevents scanning trailing `a`"
+    );
+    assert_eq!(st_cache.checked_resumes(), 1);
+    assert_eq!(
+      st_cache.fast_resumes(),
+      2,
+      "known-latched next() short-circuits without rebuilding a lexer"
+    );
+  }
+
+  // (d) Parked token (`()` zero-capacity cache): declining `!` parks it with `Latched`.
+  let st_park = CountingState::new(false);
+  let mut park_input = Input::<CountingLexer<'_>, ZeroCacheCtx>::with_state_and_context(
+    "!a",
+    st_park.clone(),
+    InputContext::new(Fatal::of(), ()),
+  );
+  {
+    let mut inp = park_input.as_ref();
+    assert_eq!(inp.try_expect(|_| false).unwrap(), None);
+    assert_eq!(st_park.checked_resumes(), 1);
+    let mut lex = inp.lexer();
+    assert!(lex.latched(), "parked token carries the latch");
+    assert_eq!(lex.lex(), None);
+    assert_eq!(st_park.checked_resumes(), 1);
+    assert_eq!(st_park.fast_resumes(), 2);
+
+    assert_eq!(
+      inp.next().unwrap().unwrap().into_data().0,
+      MockKind::Latching
+    );
+    assert_eq!(inp.next().unwrap(), None);
+    assert_eq!(st_park.checked_resumes(), 1);
+    assert_eq!(
+      st_park.fast_resumes(),
+      2,
+      "known-latched next() short-circuits without rebuilding a lexer"
+    );
+  }
+
+  // (e) Frontier (`skip_while` and `sync_to`): stops at the latch without scanning trailing `a`
+  // and commits `Latched` into `Input::state`.
+  let st_skip = CountingState::new(false);
+  let mut skip_input = Input::<CountingLexer<'_>, CachedCtx<'_>>::with_state_and_context(
+    "a!a",
+    st_skip.clone(),
+    InputContext::new(
+      Fatal::of(),
+      DefaultCache::<'_, CountingLexer<'_>>::default(),
+    ),
+  );
+  {
+    let mut inp = skip_input.as_ref();
+    inp.skip_while(|_| true).unwrap();
+    assert_eq!(
+      inp.span().end(),
+      2,
+      "stopped after `!`, never scanned trailing `a`"
+    );
+    assert!(inp.lexer().latched());
+    assert_eq!(inp.next().unwrap(), None);
+    assert_eq!(st_skip.checked_resumes(), 1);
+  }
+
+  type VerboseCachedCtx<'a> = (Verbose<MockErr>, DefaultCache<'a, CountingLexer<'a>>);
+  let st_sync = CountingState::new(false);
+  let mut sync_input = Input::<CountingLexer<'_>, VerboseCachedCtx<'_>>::with_state_and_context(
+    "a!a",
+    st_sync.clone(),
+    InputContext::new(
+      Verbose::new(),
+      DefaultCache::<'_, CountingLexer<'_>>::default(),
+    ),
+  );
+  {
+    let mut inp = sync_input.as_ref();
+    assert!(inp.sync_to(|_| false, || None).unwrap().is_none());
+    assert_eq!(
+      inp.span().end(),
+      2,
+      "sync_to stopped at latch without scanning trailing `a`"
+    );
+    assert!(inp.lexer().latched());
+    assert_eq!(inp.next().unwrap(), None);
+    assert_eq!(st_sync.checked_resumes(), 1);
+  }
+
+  // (f) Checkpoints: save/restore preserves known `Latched` and `Unlatched` without re-calling
+  // `with_state`.
+  let st_ckp = CountingState::new(false);
+  let mut ckp_input = Input::<CountingLexer<'_>, CachedCtx<'_>>::with_state_and_context(
+    "a!a",
+    st_ckp.clone(),
+    InputContext::new(
+      Fatal::of(),
+      DefaultCache::<'_, CountingLexer<'_>>::default(),
+    ),
+  );
+  {
+    let mut inp = ckp_input.as_ref();
+    assert_eq!(inp.next().unwrap().unwrap().into_data().0, MockKind::Normal);
+    let ckp_unlatched = inp.save();
+    assert_eq!(
+      inp.next().unwrap().unwrap().into_data().0,
+      MockKind::Latching
+    );
+    let ckp_latched = inp.save();
+
+    // External surgery marks latch Unknown; restoring either checkpoint puts back the known latch.
+    inp.set_state(st_ckp.clone());
+    st_ckp.reset_counts();
+
+    inp.restore(ckp_latched);
+    assert!(inp.lexer().latched());
+    assert_eq!(inp.next().unwrap(), None);
+    assert_eq!(
+      st_ckp.checked_resumes(),
+      0,
+      "restoring known-latched checkpoint uses with_state_latched"
+    );
+    assert_eq!(
+      st_ckp.fast_resumes(),
+      1,
+      "shared lexer() calls with_state_latched once; known-latched next() short-circuits"
+    );
+
+    inp.restore(ckp_unlatched);
+    assert!(!inp.lexer().latched());
+    assert_eq!(
+      inp.next().unwrap().unwrap().into_data().0,
+      MockKind::Latching
+    );
+    assert_eq!(
+      st_ckp.checked_resumes(),
+      0,
+      "restoring known-unlatched checkpoint uses with_state_latched"
+    );
+  }
+}
+
+#[test]
+fn input_ref_pre_tripped_state_is_terminal_under_complete_and_partial() {
+  use hybrid_arraydeque::typenum::U2;
+
+  use crate::{
+    cache::DefaultCache,
+    emitter::Verbose,
+    error::{Incomplete, MaybeIncomplete, MaybeTerminal, UnexpectedEot, UnexpectedToken},
+    input::{CloseStatus, Input, InputContext, Partial, TokenBudget},
+  };
+
+  #[derive(Debug, Clone, PartialEq)]
+  enum TermErr {
+    Lex(NestErr),
+    Unexpected,
+    Eot { terminal: bool },
+    Incomplete,
+  }
+
+  impl From<NestErr> for TermErr {
+    fn from(e: NestErr) -> Self {
+      Self::Lex(e)
+    }
+  }
+
+  impl<'a, T, K: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, K, S, Lang>> for TermErr {
+    fn from(_: UnexpectedToken<'a, T, K, S, Lang>) -> Self {
+      Self::Unexpected
+    }
+  }
+
+  impl<O, Lang: ?Sized> From<UnexpectedEot<O, Lang>> for TermErr {
+    fn from(e: UnexpectedEot<O, Lang>) -> Self {
+      Self::Eot {
+        terminal: e.is_terminal(),
+      }
+    }
+  }
+
+  impl<O> From<Incomplete<O>> for TermErr {
+    fn from(_: Incomplete<O>) -> Self {
+      Self::Incomplete
+    }
+  }
+
+  impl MaybeIncomplete for TermErr {
+    fn is_incomplete(&self) -> bool {
+      matches!(self, Self::Incomplete)
+    }
+  }
+
+  impl MaybeTerminal for TermErr {
+    fn is_terminal(&self) -> bool {
+      matches!(self, Self::Eot { terminal: true })
+    }
+  }
+
+  type TermCtx<'a> = (Verbose<TermErr>, DefaultCache<'a, NestLexer<'a>>);
+  let tripped = RecursionLimiter::with_limitation(NEST_LIMIT).with_depth(NEST_LIMIT + 1);
+
+  // 1. Complete mode via `set_state` on unread input: every terminal-aware surface sees a
+  // terminal stop, publishes the poison boundary, and emits zero duplicate diagnostics.
+  let mut complete_input = Input::<NestLexer<'_>, TermCtx<'_>>::with_state_and_context(
+    "()))",
+    RecursionLimiter::with_limitation(NEST_LIMIT),
+    InputContext::new(Verbose::new(), DefaultCache::<'_, NestLexer<'_>>::default()),
+  );
+  {
+    let mut inp = complete_input.as_ref();
+    assert_eq!(inp.next().unwrap().unwrap().into_data(), NestTok::LParen);
+    inp.set_state(tripped);
+    assert!(!inp.at_scanner_stop());
+
+    let err = inp.next_or_stop().unwrap_err();
+    assert!(err.is_terminal(), "next_or_stop must report terminal stop");
+    assert!(inp.at_scanner_stop(), "poison boundary must be published");
+    assert!(inp.try_expect_or_stop(|_| true).unwrap_err().is_terminal());
+    assert!(
+      inp
+        .try_expect_map_or_stop(|_| Some(()))
+        .unwrap_err()
+        .is_terminal()
+    );
+    assert!(matches!(
+      inp.probe_close(|_| true).unwrap(),
+      CloseStatus::Tripped
+    ));
+    let (peeked, terminal, _) = inp.peek_with_emitter_terminal::<U2>().unwrap();
+    assert!(peeked.is_empty());
+    drop(peeked);
+    assert!(terminal, "terminal-aware peek must report terminal stop");
+    assert!(
+      inp
+        .peek_map::<U2, _, _>(|w| w.len())
+        .unwrap_err()
+        .is_terminal()
+    );
+    assert!(
+      inp
+        .peek_head_map(|t| t.into_data().kind())
+        .unwrap_err()
+        .is_terminal()
+    );
+  }
+  assert!(
+    complete_input.emitter().errors().is_empty(),
+    "pre-tripped resume must not fabricate or re-emit diagnostics"
+  );
+
+  // 2. Complete mode: each individual entry point publishes the terminal stop on a fresh
+  // pre-tripped state (no prior `next_or_stop` having latched the boundary).
+  for via_state_mut in [false, true] {
+    let mut input_try = Input::<NestLexer<'_>, TermCtx<'_>>::with_state_and_context(
+      "))",
+      RecursionLimiter::with_limitation(NEST_LIMIT),
+      InputContext::new(Verbose::new(), DefaultCache::<'_, NestLexer<'_>>::default()),
+    );
+    {
+      let mut inp = input_try.as_ref();
+      if via_state_mut {
+        *inp.state_mut() = tripped;
+      } else {
+        inp.set_state(tripped);
+      }
+      assert!(inp.try_expect_or_stop(|_| true).unwrap_err().is_terminal());
+      assert!(inp.at_scanner_stop());
+    }
+
+    let mut input_probe = Input::<NestLexer<'_>, TermCtx<'_>>::with_state_and_context(
+      "))",
+      tripped,
+      InputContext::new(Verbose::new(), DefaultCache::<'_, NestLexer<'_>>::default()),
+    );
+    {
+      let mut inp = input_probe.as_ref();
+      assert!(matches!(
+        inp.probe_close(|_| true).unwrap(),
+        CloseStatus::Tripped
+      ));
+      assert!(inp.at_scanner_stop());
+    }
+
+    let mut input_peek = Input::<NestLexer<'_>, TermCtx<'_>>::with_state_and_context(
+      "))",
+      tripped,
+      InputContext::new(Verbose::new(), DefaultCache::<'_, NestLexer<'_>>::default()),
+    );
+    {
+      let mut inp = input_peek.as_ref();
+      let (peeked, terminal, _) = inp.peek_with_emitter_terminal::<U2>().unwrap();
+      assert!(peeked.is_empty());
+      drop(peeked);
+      assert!(terminal);
+      assert!(inp.at_scanner_stop());
+    }
+  }
+
+  // 3. Met-ceiling `TokenBudget` with a pre-tripped state must still stop terminally instead of
+  // letting `settle_met_ceiling`'s one-shot probe mistake the latched `None` for trailing EOF.
+  let mut met_ceiling = Input::<NestLexer<'_>, TermCtx<'_>>::with_state_and_context(
+    "))",
+    tripped,
+    InputContext::new(Verbose::new(), DefaultCache::<'_, NestLexer<'_>>::default())
+      .with_token_budget(TokenBudget::with_limitation(0)),
+  );
+  {
+    let mut inp = met_ceiling.as_ref();
+    let err = inp.next_or_stop().unwrap_err();
+    assert!(err.is_terminal());
+    assert!(inp.at_scanner_stop());
+    assert!(
+      !inp.token_budget().refused_an_item(),
+      "already-latched lexer stops before the token-budget probe runs"
+    );
+  }
+
+  // 4. Non-final Partial mode: terminal beats incomplete — pre-tripped states never surface
+  // `Incomplete`, whether injected at construction or via `set_state`.
+  let mut partial_next = Input::<NestLexer<'_>, TermCtx<'_>, (), Partial>::with_state_and_context(
+    "))",
+    tripped,
+    InputContext::new(Verbose::new(), DefaultCache::<'_, NestLexer<'_>>::default()),
+  );
+  {
+    let mut inp = partial_next.as_ref();
+    assert!(!inp.is_final());
+    assert_eq!(
+      inp.next().unwrap(),
+      None,
+      "pre-tripped non-final Partial next must yield Ok(None), never Incomplete"
+    );
+    assert!(inp.at_scanner_stop());
+    let err = inp.next_or_stop().unwrap_err();
+    assert!(err.is_terminal());
+    assert!(!err.is_incomplete());
+  }
+
+  let mut partial_set = Input::<NestLexer<'_>, TermCtx<'_>, (), Partial>::with_state_and_context(
+    "()))",
+    RecursionLimiter::with_limitation(NEST_LIMIT),
+    InputContext::new(Verbose::new(), DefaultCache::<'_, NestLexer<'_>>::default()),
+  );
+  {
+    let mut inp = partial_set.as_ref();
+    assert!(!inp.is_final());
+    assert_eq!(inp.next().unwrap().unwrap().into_data(), NestTok::LParen);
+    inp.set_state(tripped);
+    let err = inp.try_expect_or_stop(|_| true).unwrap_err();
+    assert!(err.is_terminal());
+    assert!(!err.is_incomplete());
+    assert!(matches!(
+      inp.probe_close(|_| true).unwrap(),
+      CloseStatus::Tripped
+    ));
+    let (peeked, terminal, _) = inp.peek_with_emitter_terminal::<U2>().unwrap();
+    assert!(peeked.is_empty());
+    assert!(terminal);
+  }
+}
+
+#[test]
+fn input_ref_shared_lexer_and_prefilled_unknown_cache_check_once() {
+  use core::{cell::Cell, convert::Infallible};
+  use hybrid_arraydeque::typenum::U2;
+  use std::rc::Rc;
+
+  use crate::{
+    ReadFrontier, ScanLookahead, SimpleSpan, Source,
+    cache::{CachedToken, CachedTokenOf, DefaultCache, PeekedTokenExt},
+    emitter::{Fatal, Verbose},
+    input::{Input, InputContext},
+    span::Spanned,
+    state::State,
+  };
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+  struct TokKind;
+
+  impl core::fmt::Display for TokKind {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+      f.write_str("a")
+    }
+  }
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+  struct Tok;
+
+  impl core::fmt::Display for Tok {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+      f.write_str("a")
+    }
+  }
+
+  #[derive(Debug, Clone, PartialEq)]
+  struct Err0;
+
+  impl From<Infallible> for Err0 {
+    fn from(x: Infallible) -> Self {
+      match x {}
+    }
+  }
+
+  impl<'a, T, K: Clone, S, Lang: ?Sized> From<crate::error::UnexpectedToken<'a, T, K, S, Lang>>
+    for Err0
+  {
+    fn from(_: crate::error::UnexpectedToken<'a, T, K, S, Lang>) -> Self {
+      Err0
+    }
+  }
+
+  impl TokenTrait<'_> for Tok {
+    type Kind = TokKind;
+    type Error = Infallible;
+    const SCAN_LOOKAHEAD: ScanLookahead = ScanLookahead::WithinSpan;
+
+    fn kind(&self) -> TokKind {
+      TokKind
+    }
+
+    fn is_trivia(&self) -> bool {
+      false
+    }
+  }
+
+  #[derive(Debug, Clone)]
+  struct CntState {
+    checked: Rc<Cell<usize>>,
+    fast: Rc<Cell<usize>>,
+  }
+
+  impl CntState {
+    fn new() -> Self {
+      Self {
+        checked: Rc::new(Cell::new(0)),
+        fast: Rc::new(Cell::new(0)),
+      }
+    }
+  }
+
+  impl State for CntState {
+    type Error = ();
+
+    fn check(&self) -> Result<(), ()> {
+      Ok(())
+    }
+  }
+
+  struct CntLexer<'a> {
+    src: &'a str,
+    start: usize,
+    end: usize,
+    state: CntState,
+    latched: bool,
+  }
+
+  impl<'a> Lexer<'a> for CntLexer<'a> {
+    type State = CntState;
+    type Source = str;
+    type Token = Tok;
+    type Span = SimpleSpan;
+    type Offset = usize;
+
+    const CAN_LATCH: bool = true;
+
+    fn new(src: &'a str) -> Self {
+      Self {
+        src,
+        start: 0,
+        end: 0,
+        state: CntState::new(),
+        latched: false,
+      }
+    }
+
+    fn with_state(src: &'a str, state: CntState) -> Self {
+      state.checked.set(state.checked.get() + 1);
+      Self {
+        src,
+        start: 0,
+        end: 0,
+        state,
+        latched: false,
+      }
+    }
+
+    fn latched(&self) -> bool {
+      self.latched
+    }
+
+    fn with_state_latched(src: &'a str, state: CntState, latched: bool) -> Self {
+      state.fast.set(state.fast.get() + 1);
+      Self {
+        src,
+        start: 0,
+        end: 0,
+        state,
+        latched,
+      }
+    }
+
+    fn check(&self) -> Result<(), Infallible> {
+      Ok(())
+    }
+
+    fn state(&self) -> &CntState {
+      &self.state
+    }
+
+    fn state_mut(&mut self) -> &mut CntState {
+      &mut self.state
+    }
+
+    fn into_state(self) -> CntState {
+      self.state
+    }
+
+    fn source(&self) -> &'a str {
+      self.src
+    }
+
+    fn span(&self) -> SimpleSpan {
+      SimpleSpan::new(self.start, self.end)
+    }
+
+    fn slice(&self) -> <Self::Source as Source<usize>>::Slice<'a> {
+      &self.src[self.start..self.end]
+    }
+
+    fn lex(&mut self) -> Option<Result<Tok, Infallible>> {
+      if self.latched || self.end >= self.src.len() {
+        self.start = self.end;
+        return None;
+      }
+      self.start = self.end;
+      self.end += 1;
+      Some(Ok(Tok))
+    }
+
+    fn read_frontier(&self) -> ReadFrontier<usize> {
+      ReadFrontier::SpanEnd
+    }
+
+    fn bump(&mut self, n: &usize) {
+      self.end += *n;
+      self.start = self.end;
+    }
+  }
+
+  // 1. Shared `&self` `InputRef::lexer()` records nothing on an unresolved external state (so it
+  // checks via `with_state` on each call until a `&mut` path resolves the latch); once a `&mut`
+  // scan resolves it, subsequent `lexer()` calls use `with_state_latched`.
+  type CntCtx<'a> = (Verbose<Err0>, DefaultCache<'a, CntLexer<'a>>);
+  let st = CntState::new();
+  let mut input = Input::<CntLexer<'_>, CntCtx<'_>>::with_state_and_context(
+    "aaa",
+    st.clone(),
+    InputContext::new(Verbose::new(), DefaultCache::<'_, CntLexer<'_>>::default()),
+  );
+  {
+    let mut inp = input.as_ref();
+    let _ = inp.lexer();
+    let _ = inp.lexer();
+    assert_eq!(
+      st.checked.get(),
+      2,
+      "shared lexer() records nothing on an unresolved external state"
+    );
+    assert_eq!(st.fast.get(), 0);
+
+    assert!(inp.next().unwrap().is_some());
+    assert_eq!(
+      st.checked.get(),
+      3,
+      "first &mut scan resolves the external state once"
+    );
+    assert_eq!(st.fast.get(), 1);
+
+    let _ = inp.lexer();
+    let _ = inp.lexer();
+    assert_eq!(st.checked.get(), 3);
+    assert_eq!(
+      st.fast.get(),
+      3,
+      "after &mut resolution, shared lexer() uses with_state_latched"
+    );
+
+    // Repeated non-matching `sync_through` calls after `set_state` check `with_state` once.
+    inp.set_state(st.clone());
+    st.checked.set(0);
+    st.fast.set(0);
+    assert!(inp.sync_through(|_| false, || None).unwrap().is_none());
+    assert!(inp.sync_through(|_| false, || None).unwrap().is_none());
+    assert_eq!(
+      st.checked.get(),
+      1,
+      "rewinding sync_through preserves the derived entry latch across retries"
+    );
+    assert_eq!(st.fast.get(), 2);
+  }
+
+  // 2. A prefilled `Unknown` `CachedToken::new` in a full 1-entry cache (`Option`) persists its
+  // derived latch on the first `peek::<U2>()` overflow so repeated `peek::<U2>()` calls do not
+  // repeat `with_state`.
+  type OneSlotCtx<'a> = (Fatal<Err0>, Option<CachedTokenOf<'a, CntLexer<'a>>>);
+  let st_cache = CntState::new();
+  let prefilled = Some(CachedToken::new(
+    Spanned::new(SimpleSpan::new(0, 1), Tok),
+    st_cache.clone(),
+  ));
+  let mut one_slot = Input::<CntLexer<'_>, OneSlotCtx<'_>>::with_state_and_context(
+    "aaa",
+    st_cache.clone(),
+    InputContext::new(Fatal::of(), prefilled),
+  );
+  {
+    let mut inp = one_slot.as_ref();
+    for _ in 0..3 {
+      let peeked = inp.peek::<U2>().unwrap();
+      assert_eq!(peeked.len(), 2);
+      assert_eq!(*peeked[0].token(), Tok);
+      assert_eq!(*peeked[1].token(), Tok);
+    }
+    assert_eq!(
+      st_cache.checked.get(),
+      1,
+      "prefilled Unknown entry in a full 1-entry cache must check with_state once"
+    );
+    assert_eq!(st_cache.fast.get(), 3);
+  }
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn sync_to_eof_latched_panic_commits_skipped_frontier() {
+  use core::convert::Infallible;
+
+  use crate::{
+    ReadFrontier, ScanLookahead, SimpleSpan, Source,
+    cache::DefaultCache,
+    emitter::Verbose,
+    input::{Input, InputContext},
+  };
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+  struct PKind;
+
+  impl core::fmt::Display for PKind {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+      f.write_str("a")
+    }
+  }
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+  struct PTok;
+
+  impl core::fmt::Display for PTok {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+      f.write_str("a")
+    }
+  }
+
+  #[derive(Debug, Clone, PartialEq)]
+  struct PErr;
+
+  impl From<Infallible> for PErr {
+    fn from(x: Infallible) -> Self {
+      match x {}
+    }
+  }
+
+  impl<'a, T, K: Clone, S, Lang: ?Sized> From<crate::error::UnexpectedToken<'a, T, K, S, Lang>>
+    for PErr
+  {
+    fn from(_: crate::error::UnexpectedToken<'a, T, K, S, Lang>) -> Self {
+      PErr
+    }
+  }
+
+  impl TokenTrait<'_> for PTok {
+    type Kind = PKind;
+    type Error = Infallible;
+    const SCAN_LOOKAHEAD: ScanLookahead = ScanLookahead::WithinSpan;
+
+    fn kind(&self) -> PKind {
+      PKind
+    }
+
+    fn is_trivia(&self) -> bool {
+      false
+    }
+  }
+
+  #[derive(Debug, Clone, Copy)]
+  struct PanicAt(usize);
+
+  impl crate::state::State for PanicAt {
+    type Error = Infallible;
+
+    fn check(&self) -> Result<(), Infallible> {
+      Ok(())
+    }
+  }
+
+  struct EofPanicLatchLexer<'a> {
+    src: &'a str,
+    start: usize,
+    end: usize,
+    at_eof: bool,
+    panic_on_eof_call: PanicAt,
+    eof_latched_calls: core::cell::Cell<usize>,
+  }
+
+  impl<'a> Lexer<'a> for EofPanicLatchLexer<'a> {
+    type State = PanicAt;
+    type Source = str;
+    type Token = PTok;
+    type Span = SimpleSpan;
+    type Offset = usize;
+
+    const CAN_LATCH: bool = true;
+
+    fn new(src: &'a str) -> Self {
+      Self::with_state(src, PanicAt(0))
+    }
+
+    fn with_state(src: &'a str, panic_on_eof_call: PanicAt) -> Self {
+      Self {
+        src,
+        start: 0,
+        end: 0,
+        at_eof: false,
+        panic_on_eof_call,
+        eof_latched_calls: core::cell::Cell::new(0),
+      }
+    }
+
+    fn latched(&self) -> bool {
+      if self.at_eof {
+        let n = self.eof_latched_calls.get() + 1;
+        self.eof_latched_calls.set(n);
+        assert!(
+          n != self.panic_on_eof_call.0,
+          "injected panic in EOF latched() call #{n}"
+        );
+      }
+      false
+    }
+
+    fn check(&self) -> Result<(), Infallible> {
+      Ok(())
+    }
+
+    fn state(&self) -> &PanicAt {
+      &self.panic_on_eof_call
+    }
+
+    fn state_mut(&mut self) -> &mut PanicAt {
+      &mut self.panic_on_eof_call
+    }
+
+    fn into_state(self) -> PanicAt {
+      self.panic_on_eof_call
+    }
+
+    fn source(&self) -> &'a str {
+      self.src
+    }
+
+    fn span(&self) -> SimpleSpan {
+      SimpleSpan::new(self.start, self.end)
+    }
+
+    fn slice(&self) -> <Self::Source as Source<usize>>::Slice<'a> {
+      &self.src[self.start..self.end]
+    }
+
+    fn lex(&mut self) -> Option<Result<PTok, Infallible>> {
+      if self.end >= self.src.len() {
+        self.start = self.end;
+        self.at_eof = true;
+        return None;
+      }
+      self.start = self.end;
+      self.end += 1;
+      Some(Ok(PTok))
+    }
+
+    fn read_frontier(&self) -> ReadFrontier<usize> {
+      ReadFrontier::SpanEnd
+    }
+
+    fn bump(&mut self, n: &usize) {
+      self.end += *n;
+      self.start = self.end;
+    }
+  }
+
+  type PanicCtx<'a> = (Verbose<PErr>, DefaultCache<'a, EofPanicLatchLexer<'a>>);
+
+  // 1. Committing mode (`sync_to`): an unwind out of EOF `latched()` (both inside
+  // `lex_within_boundary` on call #1 and right before `scope.disarm()` on call #2) runs while
+  // `ScanScope` is still armed, committing the skipped frontier so retrying duplicates zero
+  // diagnostics.
+  for panic_call in [1usize, 2usize] {
+    let mut input = Input::<EofPanicLatchLexer<'_>, PanicCtx<'_>>::with_state_and_context(
+      "aa",
+      PanicAt(panic_call),
+      InputContext::new(
+        Verbose::new(),
+        DefaultCache::<'_, EofPanicLatchLexer<'_>>::default(),
+      ),
+    );
+    {
+      let mut inp = input.as_ref();
+      let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = inp.sync_to(|_| false, || None);
+      }));
+      assert!(
+        caught.is_err(),
+        "EOF latched() panic #{panic_call} must unwind"
+      );
+      assert_eq!(
+        inp.span().end(),
+        2,
+        "armed ScanScope must commit the skipped frontier when EOF latched() panics"
+      );
+      // Disarm for retry: at EOF must not re-skip or duplicate the two diagnostics.
+      *inp.state_mut() = PanicAt(0);
+      assert_eq!(inp.next().unwrap(), None);
+    }
+    let diag_count: usize = input.emitter().errors().values().map(|v| v.len()).sum();
+    assert_eq!(
+      diag_count, 2,
+      "exactly the two skipped tokens were diagnosed, with no duplicates after retry"
+    );
+  }
+
+  // 2. Rewinding mode (`sync_through`): never invokes `ScanMode::on_eof`'s `latched()` (call #2),
+  // so call #2 never fires and rewinds cleanly without panicking.
+  let mut rewind_input = Input::<EofPanicLatchLexer<'_>, PanicCtx<'_>>::with_state_and_context(
+    "aa",
+    PanicAt(2),
+    InputContext::new(
+      Verbose::new(),
+      DefaultCache::<'_, EofPanicLatchLexer<'_>>::default(),
+    ),
+  );
+  {
+    let mut inp = rewind_input.as_ref();
+    assert!(inp.sync_through(|_| false, || None).unwrap().is_none());
+    assert_eq!(inp.span().end(), 0);
+  }
+  assert!(rewind_input.emitter().errors().is_empty());
+}
+
+#[test]
+fn trailing_logos_skip_trip_latches_and_stops_terminally() {
+  use hybrid_arraydeque::typenum::U2;
+
+  use crate::{
+    cache::DefaultCache,
+    emitter::Verbose,
+    error::{Incomplete, MaybeIncomplete, MaybeTerminal, UnexpectedEot, UnexpectedToken},
+    input::{Input, InputContext, Partial, TokenBudget},
+  };
+
+  #[derive(Debug, Clone, PartialEq, logos::Logos)]
+  #[logos(crate = logos, extras = RecursionLimiter)]
+  enum SkipTripTok {
+    #[token("a")]
+    A,
+    #[regex(r"!", |lex| { lex.extras.increase(); logos::Skip })]
+    SkipBang,
+  }
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+  struct SkipTripKind;
+
+  impl core::fmt::Display for SkipTripKind {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+      f.write_str("a")
+    }
+  }
+
+  impl core::fmt::Display for SkipTripTok {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+      f.write_str("a")
+    }
+  }
+
+  impl TokenTrait<'_> for SkipTripTok {
+    type Kind = SkipTripKind;
+    type Error = NestErr;
+    const SCAN_LOOKAHEAD: crate::ScanLookahead = crate::ScanLookahead::WithinSpan;
+
+    fn kind(&self) -> SkipTripKind {
+      SkipTripKind
+    }
+
+    fn is_trivia(&self) -> bool {
+      false
+    }
+  }
+
+  #[derive(Debug, Clone, PartialEq)]
+  enum SkipTermErr {
+    Lex(NestErr),
+    Unexpected,
+    Eot { terminal: bool },
+    Incomplete,
+  }
+
+  impl From<NestErr> for SkipTermErr {
+    fn from(e: NestErr) -> Self {
+      Self::Lex(e)
+    }
+  }
+
+  impl<'a, T, K: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, K, S, Lang>> for SkipTermErr {
+    fn from(_: UnexpectedToken<'a, T, K, S, Lang>) -> Self {
+      Self::Unexpected
+    }
+  }
+
+  impl<O, Lang: ?Sized> From<UnexpectedEot<O, Lang>> for SkipTermErr {
+    fn from(e: UnexpectedEot<O, Lang>) -> Self {
+      Self::Eot {
+        terminal: e.is_terminal(),
+      }
+    }
+  }
+
+  impl<O> From<Incomplete<O>> for SkipTermErr {
+    fn from(_: Incomplete<O>) -> Self {
+      Self::Incomplete
+    }
+  }
+
+  impl MaybeIncomplete for SkipTermErr {
+    fn is_incomplete(&self) -> bool {
+      matches!(self, Self::Incomplete)
+    }
+  }
+
+  impl MaybeTerminal for SkipTermErr {
+    fn is_terminal(&self) -> bool {
+      matches!(self, Self::Eot { terminal: true })
+    }
+  }
+
+  type SkipLexer<'a> = super::LogosLexer<'a, SkipTripTok>;
+  type SkipCtx<'a> = (Verbose<SkipTermErr>, DefaultCache<'a, SkipLexer<'a>>);
+
+  // 1. Direct `LogosLexer`: trailing `Skip` callbacks tripping `extras` before EOF must latch
+  // `poisoned` so `latched()` agrees with checked `with_state`.
+  let mut direct = SkipLexer::with_state("a!!!", RecursionLimiter::with_limitation(2));
+  assert_eq!(direct.lex(), Some(Ok(SkipTripTok::A)));
+  assert!(!direct.latched());
+  assert_eq!(direct.lex(), None);
+  assert!(
+    direct.latched(),
+    "trailing Skip trip reaching EOF must latch LogosLexer"
+  );
+  let rebuilt = SkipLexer::with_state("a!!!", direct.into_state());
+  assert!(rebuilt.latched());
+
+  // 2. `skip_while` / `sync_to` in Complete mode: trailing `Skip` trip stops terminally instead
+  // of committing `(eof_span, failing_state, latched=false)`, so subsequent `next_or_stop`
+  // reports a terminal stop and agrees with a no-op `state_mut()` + `next_or_stop`.
+  for use_sync_to in [false, true] {
+    let mut input = Input::<SkipLexer<'_>, SkipCtx<'_>>::with_state_and_context(
+      "a!!!",
+      RecursionLimiter::with_limitation(2),
+      InputContext::new(Verbose::new(), DefaultCache::<'_, SkipLexer<'_>>::default()),
+    );
+    {
+      let mut inp = input.as_ref();
+      let base = inp.scanner_trip_snapshot();
+      if use_sync_to {
+        assert!(inp.sync_to(|_| false, || None).unwrap().is_none());
+      } else {
+        inp.skip_while(|_| true).unwrap();
+      }
+      assert!(
+        inp.scanner_tripped_during_attempt(base),
+        "trailing Skip trip must increment scanner_trips"
+      );
+      assert!(inp.at_scanner_stop());
+      assert!(inp.next_or_stop().unwrap_err().is_terminal());
+      // No-op `state_mut` re-checks from the committed pre-trip state; scanning again hits the
+      // same trailing Skip trip and agrees on terminality.
+      let _ = inp.state_mut();
+      assert!(inp.next_or_stop().unwrap_err().is_terminal());
+    }
+  }
+
+  // 3. Non-final `Partial` mode: trailing `Skip` trip beats `Incomplete`.
+  let mut partial = Input::<SkipLexer<'_>, SkipCtx<'_>, (), Partial>::with_state_and_context(
+    "!!!",
+    RecursionLimiter::with_limitation(2),
+    InputContext::new(Verbose::new(), DefaultCache::<'_, SkipLexer<'_>>::default()),
+  );
+  {
+    let mut inp = partial.as_ref();
+    assert!(!inp.is_final());
+    let err = inp.next_or_stop().unwrap_err();
+    assert!(err.is_terminal());
+    assert!(!err.is_incomplete());
+    assert!(inp.at_scanner_stop());
+    let (peeked, terminal, _) = inp.peek_with_emitter_terminal::<U2>().unwrap();
+    assert!(peeked.is_empty());
+    assert!(terminal);
+  }
+
+  // 4. Met-ceiling `TokenBudget` probing trailing `Skip` that trips `extras`: stops terminally
+  // via `lexer.latched()` without spuriously latching `token_budget.refused_an_item()`.
+  let mut budgeted = Input::<SkipLexer<'_>, SkipCtx<'_>>::with_state_and_context(
+    "a!!!",
+    RecursionLimiter::with_limitation(2),
+    InputContext::new(Verbose::new(), DefaultCache::<'_, SkipLexer<'_>>::default())
+      .with_token_budget(TokenBudget::with_limitation(1)),
+  );
+  {
+    let mut inp = budgeted.as_ref();
+    assert_eq!(
+      inp.next_or_stop().unwrap().unwrap().into_data(),
+      SkipTripTok::A
+    );
+    let err = inp.next_or_stop().unwrap_err();
+    assert!(err.is_terminal());
+    assert!(inp.at_scanner_stop());
+    assert!(
+      !inp.token_budget().refused_an_item(),
+      "trailing Skip trip is a lexer-state trip, not a token-budget item refusal"
+    );
+  }
+}
+
+#[test]
+fn checkpoint_rollback_preserves_derived_regime_latch_and_isolates_regimes() {
+  use core::{cell::Cell, convert::Infallible};
+  use std::rc::Rc;
+
+  use crate::{
+    ReadFrontier, ScanLookahead, SimpleSpan, Source,
+    cache::DefaultCache,
+    emitter::Verbose,
+    error::{MaybeTerminal, UnexpectedEot, UnexpectedToken},
+    input::{Input, InputContext},
+    state::State,
+  };
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+  enum CkpKind {
+    Normal,
+    Latching,
+  }
+
+  impl core::fmt::Display for CkpKind {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+      f.write_str(match self {
+        CkpKind::Normal => "a",
+        CkpKind::Latching => "!",
+      })
+    }
+  }
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+  struct CkpTok(CkpKind);
+
+  impl core::fmt::Display for CkpTok {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+      write!(f, "{}", self.0)
+    }
+  }
+
+  #[derive(Debug, Clone, PartialEq)]
+  enum CkpErr {
+    Unexpected,
+    Eot { terminal: bool },
+  }
+
+  impl From<Infallible> for CkpErr {
+    fn from(x: Infallible) -> Self {
+      match x {}
+    }
+  }
+
+  impl<'a, T, K: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, K, S, Lang>> for CkpErr {
+    fn from(_: UnexpectedToken<'a, T, K, S, Lang>) -> Self {
+      Self::Unexpected
+    }
+  }
+
+  impl<O, Lang: ?Sized> From<UnexpectedEot<O, Lang>> for CkpErr {
+    fn from(e: UnexpectedEot<O, Lang>) -> Self {
+      Self::Eot {
+        terminal: e.is_terminal(),
+      }
+    }
+  }
+
+  impl MaybeTerminal for CkpErr {
+    fn is_terminal(&self) -> bool {
+      matches!(self, Self::Eot { terminal: true })
+    }
+  }
+
+  impl TokenTrait<'_> for CkpTok {
+    type Kind = CkpKind;
+    type Error = Infallible;
+    const SCAN_LOOKAHEAD: ScanLookahead = ScanLookahead::WithinSpan;
+
+    fn kind(&self) -> CkpKind {
+      self.0
+    }
+
+    fn is_trivia(&self) -> bool {
+      false
+    }
+  }
+
+  #[derive(Debug, Clone)]
+  struct TrackedState {
+    tripped: bool,
+    checked: Rc<Cell<usize>>,
+    fast: Rc<Cell<usize>>,
+  }
+
+  impl TrackedState {
+    fn new(tripped: bool) -> Self {
+      Self {
+        tripped,
+        checked: Rc::new(Cell::new(0)),
+        fast: Rc::new(Cell::new(0)),
+      }
+    }
+  }
+
+  impl State for TrackedState {
+    type Error = ();
+
+    fn check(&self) -> Result<(), ()> {
+      if self.tripped { Err(()) } else { Ok(()) }
+    }
+  }
+
+  struct TrackedLexer<'a> {
+    src: &'a str,
+    start: usize,
+    end: usize,
+    state: TrackedState,
+    latched: bool,
+  }
+
+  impl<'a> Lexer<'a> for TrackedLexer<'a> {
+    type State = TrackedState;
+    type Source = str;
+    type Token = CkpTok;
+    type Span = SimpleSpan;
+    type Offset = usize;
+
+    const CAN_LATCH: bool = true;
+
+    fn new(src: &'a str) -> Self {
+      Self::with_state(src, TrackedState::new(false))
+    }
+
+    fn with_state(src: &'a str, state: TrackedState) -> Self {
+      state.checked.set(state.checked.get() + 1);
+      let latched = state.check().is_err();
+      Self {
+        src,
+        start: 0,
+        end: 0,
+        state,
+        latched,
+      }
+    }
+
+    fn latched(&self) -> bool {
+      self.latched
+    }
+
+    fn with_state_latched(src: &'a str, state: TrackedState, latched: bool) -> Self {
+      state.fast.set(state.fast.get() + 1);
+      Self {
+        src,
+        start: 0,
+        end: 0,
+        state,
+        latched,
+      }
+    }
+
+    fn check(&self) -> Result<(), Infallible> {
+      Ok(())
+    }
+
+    fn state(&self) -> &TrackedState {
+      &self.state
+    }
+
+    fn state_mut(&mut self) -> &mut TrackedState {
+      &mut self.state
+    }
+
+    fn into_state(self) -> TrackedState {
+      self.state
+    }
+
+    fn source(&self) -> &'a str {
+      self.src
+    }
+
+    fn span(&self) -> SimpleSpan {
+      SimpleSpan::new(self.start, self.end)
+    }
+
+    fn slice(&self) -> <Self::Source as Source<usize>>::Slice<'a> {
+      &self.src[self.start..self.end]
+    }
+
+    fn lex(&mut self) -> Option<Result<CkpTok, Infallible>> {
+      if self.latched || self.end >= self.src.len() {
+        self.start = self.end;
+        return None;
+      }
+      self.start = self.end;
+      self.end += 1;
+      match self.src.as_bytes()[self.start] {
+        b'!' => {
+          self.latched = true;
+          Some(Ok(CkpTok(CkpKind::Latching)))
+        }
+        _ => Some(Ok(CkpTok(CkpKind::Normal))),
+      }
+    }
+
+    fn read_frontier(&self) -> ReadFrontier<usize> {
+      ReadFrontier::SpanEnd
+    }
+
+    fn bump(&mut self, n: &usize) {
+      self.end += *n;
+      self.start = self.end;
+    }
+  }
+
+  type TrackedCtx<'a> = (Verbose<CkpErr>, DefaultCache<'a, TrackedLexer<'a>>);
+
+  // 1. Repeated `look_ahead(|i| i.next())` (mutable scan inside rollback) followed by
+  // `look_ahead(|i| i.lexer())`, `inp.lexer()`, and committed `next()` check the external state
+  // ONCE (rollback preserves the latch derived by the first `&mut` path).
+  let st = TrackedState::new(false);
+  let mut input = Input::<TrackedLexer<'_>, TrackedCtx<'_>>::with_state_and_context(
+    "!a",
+    st.clone(),
+    InputContext::new(
+      Verbose::new(),
+      DefaultCache::<'_, TrackedLexer<'_>>::default(),
+    ),
+  );
+  {
+    let mut inp = input.as_ref();
+    for _ in 0..3 {
+      let tok = inp.look_ahead(|i| i.next().unwrap().unwrap().into_data().0);
+      assert_eq!(tok, CkpKind::Latching);
+    }
+    for _ in 0..2 {
+      let latched = inp.look_ahead(|i| i.lexer().latched());
+      assert!(!latched);
+    }
+    assert!(!inp.lexer().latched());
+    assert_eq!(
+      inp.next().unwrap().unwrap().into_data().0,
+      CkpKind::Latching
+    );
+  }
+  assert_eq!(
+    st.checked.get(),
+    1,
+    "look_ahead rollback must preserve the derived latch from the first &mut checked resume"
+  );
+
+  // 2. Multi-regime isolation: regime 0 (`Unlatched`) -> save cp0 -> consume `!` (post-token
+  // `Latched`) -> save cp1 -> `set_state(tripped)` (regime 1 `Latched`) -> resolve regime 1 ->
+  // restore cp1 (stays `Latched`, zero checks) -> restore cp0 (reconciles to regime 0's
+  // `Unlatched`, never polluted by token 1's `Latched` or regime 1's `Latched`, zero checks).
+  let st0 = TrackedState::new(false);
+  let st1 = TrackedState::new(true);
+  let mut multi = Input::<TrackedLexer<'_>, TrackedCtx<'_>>::with_state_and_context(
+    "!a",
+    st0.clone(),
+    InputContext::new(
+      Verbose::new(),
+      DefaultCache::<'_, TrackedLexer<'_>>::default(),
+    ),
+  );
+  {
+    let mut inp = multi.as_ref();
+    let cp0 = inp.save();
+    assert_eq!(
+      inp.next().unwrap().unwrap().into_data().0,
+      CkpKind::Latching
+    );
+    assert_eq!(st0.checked.get(), 1);
+    let cp1 = inp.save();
+
+    inp.set_state(st1.clone());
+    assert!(inp.next_or_stop().unwrap_err().is_terminal());
+    assert_eq!(st1.checked.get(), 1);
+
+    st0.checked.set(0);
+    inp.restore(cp1);
+    assert!(inp.lexer().latched(), "cp1 keeps post-`!` Latched");
+    assert!(inp.next_or_stop().unwrap_err().is_terminal());
+    assert_eq!(st0.checked.get(), 0);
+
+    inp.restore(cp0);
+    assert!(
+      !inp.lexer().latched(),
+      "cp0 reconciles to regime 0's initial Unlatched, not token 1 or regime 1"
+    );
+    assert_eq!(
+      inp.next().unwrap().unwrap().into_data().0,
+      CkpKind::Latching
+    );
+    assert_eq!(
+      st0.checked.get(),
+      0,
+      "archived regime 0 initial latch avoids re-running with_state after cross-regime rollback"
+    );
+  }
+
+  // 3. Unresolved regime 0 saved before `set_state` to tripped regime 1 must NOT import regime 1's
+  // `Latched` on restore.
+  let st_unres = TrackedState::new(false);
+  let st_trip = TrackedState::new(true);
+  let mut unres = Input::<TrackedLexer<'_>, TrackedCtx<'_>>::with_state_and_context(
+    "aa",
+    st_unres.clone(),
+    InputContext::new(
+      Verbose::new(),
+      DefaultCache::<'_, TrackedLexer<'_>>::default(),
+    ),
+  );
+  {
+    let mut inp = unres.as_ref();
+    let cp0 = inp.save();
+    inp.set_state(st_trip.clone());
+    assert!(inp.next_or_stop().unwrap_err().is_terminal());
+    assert_eq!(st_trip.checked.get(), 1);
+
+    inp.restore(cp0);
+    let tok = inp.look_ahead(|i| i.next().unwrap().unwrap().into_data().0);
+    assert_eq!(
+      tok,
+      CkpKind::Normal,
+      "unresolved regime 0 must not inherit regime 1's Latched"
+    );
+    assert!(!inp.lexer().latched());
+    assert_eq!(inp.next().unwrap().unwrap().into_data().0, CkpKind::Normal);
+    assert_eq!(st_unres.checked.get(), 1);
+  }
+}
+
+#[test]
+fn state_mut_then_lexer_and_mutable_scan_follow_ruling_3() {
+  use core::cell::Cell;
+  use std::rc::Rc;
+
+  use crate::{
+    cache::DefaultCache,
+    emitter::Verbose,
+    error::{UnexpectedEot, UnexpectedToken},
+    input::{Input, InputContext},
+    state::State,
+  };
+
+  #[derive(Debug, Clone, PartialEq)]
+  struct CheckTrippedErr;
+
+  #[derive(Debug, Default, Clone)]
+  struct CountingCheckExtras {
+    tripped: bool,
+    checks: Rc<Cell<usize>>,
+  }
+
+  impl CountingCheckExtras {
+    fn new(tripped: bool, checks: Rc<Cell<usize>>) -> Self {
+      Self { tripped, checks }
+    }
+  }
+
+  impl State for CountingCheckExtras {
+    type Error = CheckTrippedErr;
+
+    fn check(&self) -> Result<(), CheckTrippedErr> {
+      self.checks.set(self.checks.get() + 1);
+      if self.tripped {
+        Err(CheckTrippedErr)
+      } else {
+        Ok(())
+      }
+    }
+  }
+
+  #[derive(Debug, Clone, PartialEq)]
+  enum CheckErr {
+    Lex,
+    Tripped,
+    Unexpected,
+    Eot,
+  }
+
+  impl From<()> for CheckErr {
+    fn from(_: ()) -> Self {
+      Self::Lex
+    }
+  }
+
+  impl From<CheckTrippedErr> for CheckErr {
+    fn from(_: CheckTrippedErr) -> Self {
+      Self::Tripped
+    }
+  }
+
+  impl<'a, T, K: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, K, S, Lang>> for CheckErr {
+    fn from(_: UnexpectedToken<'a, T, K, S, Lang>) -> Self {
+      Self::Unexpected
+    }
+  }
+
+  impl<O, Lang: ?Sized> From<UnexpectedEot<O, Lang>> for CheckErr {
+    fn from(_: UnexpectedEot<O, Lang>) -> Self {
+      Self::Eot
+    }
+  }
+
+  #[derive(Debug, Clone, PartialEq, logos::Logos)]
+  #[logos(crate = logos, extras = CountingCheckExtras)]
+  enum CheckTok {
+    #[token("a")]
+    A,
+  }
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+  struct CheckKind;
+
+  impl core::fmt::Display for CheckKind {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+      f.write_str("a")
+    }
+  }
+
+  impl core::fmt::Display for CheckTok {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+      f.write_str("a")
+    }
+  }
+
+  impl TokenTrait<'_> for CheckTok {
+    type Kind = CheckKind;
+    type Error = CheckErr;
+    const SCAN_LOOKAHEAD: crate::ScanLookahead = crate::ScanLookahead::WithinSpan;
+
+    fn kind(&self) -> CheckKind {
+      CheckKind
+    }
+
+    fn is_trivia(&self) -> bool {
+      false
+    }
+  }
+
+  type CheckLexer<'a> = super::LogosLexer<'a, CheckTok>;
+  type CheckCtx<'a> = (Verbose<CheckErr>, DefaultCache<'a, CheckLexer<'a>>);
+
+  let checks = Rc::new(Cell::new(0));
+  let mut input = Input::<CheckLexer<'_>, CheckCtx<'_>>::with_state_and_context(
+    "aaa",
+    CountingCheckExtras::new(false, checks.clone()),
+    InputContext::new(
+      Verbose::new(),
+      DefaultCache::<'_, CheckLexer<'_>>::default(),
+    ),
+  );
+  let mut inp = input.as_ref();
+
+  // 1. `state_mut` to a tripped state, then `lexer()` twice: both are latched and yield `None`
+  // without scanning, checking through `with_state` on each `&self` call while unresolved.
+  *inp.state_mut() = CountingCheckExtras::new(true, checks.clone());
+  checks.set(0);
+  let mut l1 = inp.lexer();
+  assert!(l1.latched());
+  assert_eq!(l1.lex(), None);
+  let mut l2 = inp.lexer();
+  assert!(l2.latched());
+  assert_eq!(l2.lex(), None);
+  assert_eq!(
+    checks.get(),
+    2,
+    "unresolved state_mut checks once per &self lexer() call until a &mut path resolves it"
+  );
+
+  // 2. `state_mut` to a valid state, then `lexer()`: it is unlatched and lexes tokens.
+  *inp.state_mut() = CountingCheckExtras::new(false, checks.clone());
+  checks.set(0);
+  let mut valid_lex = inp.lexer();
+  assert!(!valid_lex.latched());
+  assert_eq!(valid_lex.lex(), Some(Ok(CheckTok::A)));
+
+  // 3a. `state_mut` to a valid state, then a scan through `&mut` (`next`), then `lexer()` twice:
+  // both `lexer()` calls use the recorded `Unlatched` latch with zero `State::check()` calls.
+  *inp.state_mut() = CountingCheckExtras::new(false, checks.clone());
+  checks.set(0);
+  assert_eq!(inp.next().unwrap().unwrap().into_data(), CheckTok::A);
+  assert_eq!(
+    checks.get(),
+    2,
+    "one check in with_state on first &mut resume + one post-scan check in lex()"
+  );
+  checks.set(0);
+  let mut after_valid_1 = inp.lexer();
+  let mut after_valid_2 = inp.lexer();
+  assert!(!after_valid_1.latched());
+  assert!(!after_valid_2.latched());
+  assert_eq!(
+    checks.get(),
+    0,
+    "after &mut resolution, lexer() uses with_state_latched without re-running State::check"
+  );
+  assert_eq!(after_valid_1.lex(), Some(Ok(CheckTok::A)));
+  assert_eq!(after_valid_2.lex(), Some(Ok(CheckTok::A)));
+
+  // 3b. `state_mut` to a tripped state, then a scan through `&mut` (`next`), then `lexer()` twice:
+  // both `lexer()` calls use the recorded `Latched` latch with zero `State::check()` calls.
+  *inp.state_mut() = CountingCheckExtras::new(true, checks.clone());
+  checks.set(0);
+  assert_eq!(inp.next().unwrap(), None);
+  assert!(inp.at_scanner_stop());
+  assert_eq!(
+    checks.get(),
+    1,
+    "first &mut scan resolves tripped external state once"
+  );
+  checks.set(0);
+  let mut after_trip_1 = inp.lexer();
+  let mut after_trip_2 = inp.lexer();
+  assert!(after_trip_1.latched());
+  assert!(after_trip_2.latched());
+  assert_eq!(after_trip_1.lex(), None);
+  assert_eq!(after_trip_2.lex(), None);
+  assert_eq!(
+    checks.get(),
+    0,
+    "after &mut resolution of a tripped state, lexer() uses recorded Latched with zero checks"
+  );
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn latched_resume_publishes_scanner_trip_before_offset_clone_or_drop_unwind() {
+  use core::{cell::Cell, convert::Infallible};
+  use hybrid_arraydeque::typenum::U2;
+  use std::rc::Rc;
+
+  use crate::{
+    ReadFrontier, ScanLookahead, Source,
+    cache::DefaultCache,
+    emitter::Verbose,
+    error::UnexpectedToken,
+    input::{Input, InputContext},
+  };
+
+  std::thread_local! {
+    static CLONE_COUNT: Cell<usize> = const { Cell::new(0) };
+    static CLONE_BOMB: Cell<usize> = const { Cell::new(0) };
+  }
+
+  #[derive(Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+  struct ArmedOffset(usize);
+
+  impl Clone for ArmedOffset {
+    fn clone(&self) -> Self {
+      let n = CLONE_COUNT.with(|c| {
+        let v = c.get() + 1;
+        c.set(v);
+        v
+      });
+      if CLONE_BOMB.with(Cell::get) == n {
+        panic!("armed offset clone #{n}");
+      }
+      Self(self.0)
+    }
+  }
+
+  #[derive(Debug)]
+  struct ArmedSrc<'a>(&'a str);
+
+  impl Source<ArmedOffset> for ArmedSrc<'_> {
+    type Slice<'source>
+      = &'source str
+    where
+      Self: 'source;
+
+    fn is_empty(&self) -> bool {
+      self.0.is_empty()
+    }
+
+    fn len(&self) -> ArmedOffset {
+      ArmedOffset(self.0.len())
+    }
+
+    fn as_slice(&self) -> Self::Slice<'_> {
+      self.0
+    }
+
+    fn slice<R>(&self, range: R) -> Option<Self::Slice<'_>>
+    where
+      R: core::ops::RangeBounds<ArmedOffset>,
+    {
+      self.0.get((
+        range.start_bound().map(|s| s.0),
+        range.end_bound().map(|s| s.0),
+      ))
+    }
+
+    fn find_boundary(&self, index: ArmedOffset) -> ArmedOffset {
+      index
+    }
+
+    fn is_boundary(&self, index: ArmedOffset) -> bool {
+      self.0.is_char_boundary(index.0)
+    }
+  }
+
+  #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+  struct ArmedSpan {
+    start: ArmedOffset,
+    end: ArmedOffset,
+  }
+
+  impl Span for ArmedSpan {
+    type Offset = ArmedOffset;
+
+    fn new(start: ArmedOffset, end: ArmedOffset) -> Self {
+      Self { start, end }
+    }
+
+    fn into_range(self) -> core::ops::Range<ArmedOffset> {
+      self.start..self.end
+    }
+
+    fn start_ref(&self) -> &ArmedOffset {
+      &self.start
+    }
+
+    fn start_mut(&mut self) -> &mut ArmedOffset {
+      &mut self.start
+    }
+
+    fn into_start(self) -> ArmedOffset {
+      self.start
+    }
+
+    fn end_ref(&self) -> &ArmedOffset {
+      &self.end
+    }
+
+    fn end_mut(&mut self) -> &mut ArmedOffset {
+      &mut self.end
+    }
+
+    fn into_end(self) -> ArmedOffset {
+      self.end
+    }
+
+    fn bump(&mut self, n: &ArmedOffset) {
+      self.end.0 += n.0;
+    }
+  }
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+  struct ArmedKind;
+
+  impl core::fmt::Display for ArmedKind {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+      f.write_str("a")
+    }
+  }
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+  struct ArmedTok;
+
+  impl core::fmt::Display for ArmedTok {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+      f.write_str("a")
+    }
+  }
+
+  #[derive(Debug, Clone, PartialEq)]
+  struct ArmedErr;
+
+  impl From<Infallible> for ArmedErr {
+    fn from(x: Infallible) -> Self {
+      match x {}
+    }
+  }
+
+  impl<'a, T, K: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, K, S, Lang>> for ArmedErr {
+    fn from(_: UnexpectedToken<'a, T, K, S, Lang>) -> Self {
+      Self
+    }
+  }
+
+  impl TokenTrait<'_> for ArmedTok {
+    type Kind = ArmedKind;
+    type Error = Infallible;
+    const SCAN_LOOKAHEAD: ScanLookahead = ScanLookahead::WithinSpan;
+
+    fn kind(&self) -> ArmedKind {
+      ArmedKind
+    }
+
+    fn is_trivia(&self) -> bool {
+      false
+    }
+  }
+
+  #[derive(Debug, Clone)]
+  struct ArmedState {
+    arm_next_clone_bomb: bool,
+    panic_on_lexer_drop: Rc<Cell<bool>>,
+  }
+
+  impl crate::state::State for ArmedState {
+    type Error = Infallible;
+
+    fn check(&self) -> Result<(), Infallible> {
+      Ok(())
+    }
+  }
+
+  struct ArmedLexer<'a> {
+    src: &'a ArmedSrc<'a>,
+    state: ArmedState,
+  }
+
+  impl Drop for ArmedLexer<'_> {
+    fn drop(&mut self) {
+      if self.state.panic_on_lexer_drop.replace(false) {
+        panic!("armed lexer drop after latched with_state");
+      }
+    }
+  }
+
+  impl<'a> Lexer<'a> for ArmedLexer<'a> {
+    type State = ArmedState;
+    type Source = ArmedSrc<'a>;
+    type Token = ArmedTok;
+    type Span = ArmedSpan;
+    type Offset = ArmedOffset;
+
+    const CAN_LATCH: bool = true;
+
+    fn new(src: &'a ArmedSrc<'a>) -> Self {
+      Self::with_state(
+        src,
+        ArmedState {
+          arm_next_clone_bomb: false,
+          panic_on_lexer_drop: Rc::new(Cell::new(false)),
+        },
+      )
+    }
+
+    fn with_state(src: &'a ArmedSrc<'a>, state: ArmedState) -> Self {
+      Self { src, state }
+    }
+
+    fn latched(&self) -> bool {
+      if self.state.arm_next_clone_bomb {
+        let next_clone = CLONE_COUNT.with(Cell::get) + 1;
+        CLONE_BOMB.with(|b| b.set(next_clone));
+      }
+      true
+    }
+
+    fn check(&self) -> Result<(), Infallible> {
+      Ok(())
+    }
+
+    fn state(&self) -> &ArmedState {
+      &self.state
+    }
+
+    fn state_mut(&mut self) -> &mut ArmedState {
+      &mut self.state
+    }
+
+    fn into_state(self) -> ArmedState {
+      self.state.clone()
+    }
+
+    fn source(&self) -> &'a ArmedSrc<'a> {
+      self.src
+    }
+
+    fn span(&self) -> ArmedSpan {
+      ArmedSpan::new(ArmedOffset(0), ArmedOffset(0))
+    }
+
+    fn slice(&self) -> &'a str {
+      ""
+    }
+
+    fn lex(&mut self) -> Option<Result<ArmedTok, Infallible>> {
+      None
+    }
+
+    fn read_frontier(&self) -> ReadFrontier<ArmedOffset> {
+      ReadFrontier::SpanEnd
+    }
+
+    fn bump(&mut self, _n: &ArmedOffset) {
+      panic!("latched scanner resume must short-circuit before bump()");
+    }
+  }
+
+  type ArmedCtx<'a> = (
+    Verbose<ArmedErr, ArmedSpan>,
+    DefaultCache<'a, ArmedLexer<'a>>,
+  );
+  let src = ArmedSrc("aa");
+
+  // 1. `Offset::clone` armed inside `latched()` to panic on the very next clone (during
+  // `install_latched_boundary`): `scanner_trips` is ALREADY incremented before the unwind on
+  // `next`, `peek`, and `sync_to`.
+  for op in 0..3 {
+    CLONE_COUNT.with(|c| c.set(0));
+    CLONE_BOMB.with(|b| b.set(0));
+    let state = ArmedState {
+      arm_next_clone_bomb: true,
+      panic_on_lexer_drop: Rc::new(Cell::new(false)),
+    };
+    let mut input = Input::<ArmedLexer<'_>, ArmedCtx<'_>>::with_state_and_context(
+      &src,
+      state,
+      InputContext::new(
+        Verbose::new(),
+        DefaultCache::<'_, ArmedLexer<'_>>::default(),
+      ),
+    );
+    let mut inp = input.as_ref();
+    let base = inp.scanner_trip_snapshot();
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match op {
+      0 => {
+        let _ = inp.next();
+      }
+      1 => {
+        let _ = inp.peek_with_emitter_terminal::<U2>();
+      }
+      _ => {
+        let _ = inp.sync_to(|_| false, || None);
+      }
+    }));
+    CLONE_BOMB.with(|b| b.set(0));
+    assert!(
+      caught.is_err(),
+      "armed offset clone must unwind for op {op}"
+    );
+    assert!(
+      inp.scanner_tripped_during_attempt(base),
+      "scanner_trips must be incremented BEFORE offset clone unwind for op {op}"
+    );
+  }
+
+  // 2. `Lexer::drop` armed to panic after `with_state` observes `latched() == true`: BOTH
+  // `scanner_trips` AND `poison_boundary` (`at_scanner_stop()`) are already published before the
+  // lexer drops.
+  CLONE_BOMB.with(|b| b.set(0));
+  let drop_bomb = Rc::new(Cell::new(true));
+  let mut drop_input = Input::<ArmedLexer<'_>, ArmedCtx<'_>>::with_state_and_context(
+    &src,
+    ArmedState {
+      arm_next_clone_bomb: false,
+      panic_on_lexer_drop: drop_bomb,
+    },
+    InputContext::new(
+      Verbose::new(),
+      DefaultCache::<'_, ArmedLexer<'_>>::default(),
+    ),
+  );
+  {
+    let mut inp = drop_input.as_ref();
+    let base = inp.scanner_trip_snapshot();
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+      let _ = inp.next();
+    }));
+    assert!(caught.is_err(), "armed lexer drop must unwind");
+    assert!(
+      inp.scanner_tripped_during_attempt(base),
+      "scanner_trips must be published before lexer drop"
+    );
+    assert!(
+      inp.at_scanner_stop(),
+      "poison_boundary must be published before lexer drop"
+    );
+  }
+}
+
 // ── A logos error that COINCIDES with a state trip (#267) ────────────────
 //
 // The section above is the whole precedence question asked of a *token*: the item scanned
@@ -972,4 +3751,305 @@ fn a_probe_restored_with_the_state_cannot_release_an_item_out_of_a_growing_buffe
     std::vec![TriviaKind::Float],
     "one byte more and the committed integer was never an integer"
   );
+}
+
+#[test]
+fn latched_tail_invariant_blocks_further_lexing_across_peek_look_ahead_and_consume() {
+  use core::{cell::Cell, convert::Infallible};
+  use std::rc::Rc;
+
+  use crate::{
+    Lexer, ReadFrontier, ScanLookahead, SimpleSpan, Token,
+    cache::{DefaultCache, PeekedTokenExt},
+    emitter::Verbose,
+    error::{MaybeTerminal, UnexpectedEot, UnexpectedToken},
+    input::{Input, InputContext},
+    utils::typenum::{U1, U2},
+  };
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+  struct SingleKind;
+
+  impl core::fmt::Display for SingleKind {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+      f.write_str("single")
+    }
+  }
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+  struct SingleTok(u8);
+
+  impl Token<'_> for SingleTok {
+    type Kind = SingleKind;
+    type Error = Infallible;
+    const SCAN_LOOKAHEAD: ScanLookahead = ScanLookahead::WithinSpan;
+
+    fn kind(&self) -> Self::Kind {
+      SingleKind
+    }
+
+    fn is_trivia(&self) -> bool {
+      false
+    }
+  }
+
+  #[derive(Debug, Clone, PartialEq)]
+  enum LatchErr {
+    Unexpected,
+    Eot { terminal: bool },
+  }
+
+  impl From<Infallible> for LatchErr {
+    fn from(x: Infallible) -> Self {
+      match x {}
+    }
+  }
+
+  impl<'a, T, K: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, K, S, Lang>> for LatchErr {
+    fn from(_: UnexpectedToken<'a, T, K, S, Lang>) -> Self {
+      Self::Unexpected
+    }
+  }
+
+  impl<O, Lang: ?Sized> From<UnexpectedEot<O, Lang>> for LatchErr {
+    fn from(e: UnexpectedEot<O, Lang>) -> Self {
+      Self::Eot {
+        terminal: e.is_terminal(),
+      }
+    }
+  }
+
+  impl MaybeTerminal for LatchErr {
+    fn is_terminal(&self) -> bool {
+      matches!(self, Self::Eot { terminal: true })
+    }
+  }
+
+  #[derive(Debug, Clone)]
+  struct LatchState {
+    lex_calls: Rc<Cell<usize>>,
+    latched: bool,
+  }
+
+  impl crate::state::State for LatchState {
+    type Error = Infallible;
+    const MAY_FAIL: bool = true;
+
+    fn check(&self) -> Result<(), Self::Error> {
+      Ok(())
+    }
+  }
+
+  struct LatchOnFirstLexer<'a> {
+    src: &'a str,
+    start: usize,
+    end: usize,
+    latched: bool,
+    state: LatchState,
+  }
+
+  impl<'a> Lexer<'a> for LatchOnFirstLexer<'a> {
+    type State = LatchState;
+    type Source = str;
+    type Token = SingleTok;
+    type Span = SimpleSpan;
+    type Offset = usize;
+
+    const CAN_LATCH: bool = true;
+
+    fn new(src: &'a str) -> Self {
+      Self::with_state(
+        src,
+        LatchState {
+          lex_calls: Rc::new(Cell::new(0)),
+          latched: false,
+        },
+      )
+    }
+
+    fn with_state(src: &'a str, state: LatchState) -> Self {
+      let latched = state.latched;
+      Self {
+        src,
+        start: 0,
+        end: 0,
+        latched,
+        state,
+      }
+    }
+
+    fn latched(&self) -> bool {
+      self.latched
+    }
+
+    fn with_state_latched(src: &'a str, state: LatchState, latched: bool) -> Self {
+      Self {
+        src,
+        start: 0,
+        end: 0,
+        latched,
+        state,
+      }
+    }
+
+    fn check(&self) -> Result<(), Infallible> {
+      Ok(())
+    }
+
+    fn state(&self) -> &LatchState {
+      &self.state
+    }
+
+    fn state_mut(&mut self) -> &mut LatchState {
+      &mut self.state
+    }
+
+    fn into_state(self) -> LatchState {
+      self.state
+    }
+
+    fn source(&self) -> &'a str {
+      self.src
+    }
+
+    fn span(&self) -> SimpleSpan {
+      SimpleSpan::new(self.start, self.end)
+    }
+
+    fn slice(&self) -> &'a str {
+      &self.src[self.start..self.end]
+    }
+
+    fn lex(&mut self) -> Option<Result<SingleTok, Infallible>> {
+      self.state.lex_calls.set(self.state.lex_calls.get() + 1);
+      if self.latched || self.end >= self.src.len() {
+        return None;
+      }
+      self.start = self.end;
+      self.end += 1;
+      self.latched = true;
+      self.state.latched = true;
+      Some(Ok(SingleTok(self.src.as_bytes()[self.start])))
+    }
+
+    fn read_frontier(&self) -> ReadFrontier<usize> {
+      ReadFrontier::SpanEnd
+    }
+
+    fn bump(&mut self, n: &usize) {
+      self.end += *n;
+    }
+  }
+
+  type LatchCtx<'a> = (Verbose<LatchErr>, DefaultCache<'a, LatchOnFirstLexer<'a>>);
+
+  // 1. `peek::<U2>()` caches tok1 (which latches), consults the tail latch before lexing a second
+  // token, reports `terminal == true`, and keeps `lex_calls == 1` across repeated peeks,
+  // `look_ahead` rollback, and consuming `tok1` followed by `next()` / `next_or_stop()`.
+  let calls = Rc::new(Cell::new(0));
+  let mut input = Input::<LatchOnFirstLexer<'_>, LatchCtx<'_>>::with_state_and_context(
+    "abc",
+    LatchState {
+      lex_calls: Rc::clone(&calls),
+      latched: false,
+    },
+    InputContext::new(
+      Verbose::new(),
+      DefaultCache::<'_, LatchOnFirstLexer<'_>>::default(),
+    ),
+  );
+  {
+    let mut inp = input.as_ref();
+    let (peeked, terminal, _) = inp.peek_with_emitter_terminal::<U2>().unwrap();
+    assert_eq!(peeked.len(), 1);
+    assert_eq!(*peeked[0].token(), SingleTok(b'a'));
+    drop(peeked);
+    assert!(terminal, "latched tail must mark the short peek terminal");
+    assert_eq!(calls.get(), 1, "must not call lex() past a latched tail");
+
+    // Second peek must serve the cached latched token without lexing again.
+    let (peeked, terminal, _) = inp.peek_with_emitter_terminal::<U2>().unwrap();
+    assert_eq!(peeked.len(), 1);
+    drop(peeked);
+    assert!(terminal);
+    assert_eq!(calls.get(), 1);
+
+    // `look_ahead` draining `tok1` and rolling back must preserve both `tok1` and its latched tail.
+    let seen = inp.look_ahead(|inp| {
+      let tok = inp.next().unwrap().expect("tok1 inside look_ahead");
+      assert_eq!(*tok.data(), SingleTok(b'a'));
+      assert!(
+        inp.next().unwrap().is_none(),
+        "must stop after latched tok1 inside look_ahead"
+      );
+      tok.into_data()
+    });
+    assert_eq!(seen, SingleTok(b'a'));
+    assert_eq!(calls.get(), 1, "look_ahead must not lex past latched tail");
+
+    let (peeked, terminal, _) = inp.peek_with_emitter_terminal::<U2>().unwrap();
+    assert_eq!(peeked.len(), 1);
+    drop(peeked);
+    assert!(terminal);
+    assert_eq!(calls.get(), 1);
+
+    // Consuming `tok1` transfers the tail latch onto the committed state.
+    let tok = inp.next().unwrap().expect("tok1");
+    assert_eq!(*tok.data(), SingleTok(b'a'));
+    assert!(
+      inp.lexer().latched(),
+      "inp.lexer() must observe latched state"
+    );
+    assert!(inp.next().unwrap().is_none());
+    assert!(inp.next_or_stop().unwrap_err().is_terminal());
+    assert_eq!(
+      calls.get(),
+      1,
+      "must never lex again after consuming latched tail"
+    );
+  }
+
+  // 2. `peek::<U1>()` populates only the latched tail (no boundary installed yet); consuming `tok1`
+  // transfers `tail_latch` to `state_latch`, so the next read stops with zero further `lex()` calls.
+  let calls = Rc::new(Cell::new(0));
+  let mut input = Input::<LatchOnFirstLexer<'_>, LatchCtx<'_>>::with_state_and_context(
+    "abc",
+    LatchState {
+      lex_calls: Rc::clone(&calls),
+      latched: false,
+    },
+    InputContext::new(
+      Verbose::new(),
+      DefaultCache::<'_, LatchOnFirstLexer<'_>>::default(),
+    ),
+  );
+  {
+    let mut inp = input.as_ref();
+    let peeked = inp.peek::<U1>().unwrap();
+    assert_eq!(peeked.len(), 1);
+    drop(peeked);
+    assert_eq!(calls.get(), 1);
+    assert!(
+      !inp.at_scanner_stop(),
+      "U1 peek stopped on count, not boundary"
+    );
+    assert!(
+      inp.lexer().latched(),
+      "tail latch must make inp.lexer() latched"
+    );
+
+    let tok = inp.next().unwrap().expect("tok1");
+    assert_eq!(*tok.data(), SingleTok(b'a'));
+    assert!(
+      inp.lexer().latched(),
+      "transferred state latch must remain latched"
+    );
+    assert!(inp.next_or_stop().unwrap_err().is_terminal());
+    assert!(inp.at_scanner_stop());
+    assert_eq!(
+      calls.get(),
+      1,
+      "transferred latch must stop without lexing again"
+    );
+  }
 }

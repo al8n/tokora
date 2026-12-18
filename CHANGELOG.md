@@ -211,6 +211,12 @@ method by name.
   methods meet at the same pick, and the call stops compiling. Where the container has an inherent
   method of the name, as `Vec` has `pop`, the inherent one is picked and nothing changes. Call
   yours with UFCS, or rename it.
+- **`E0034`, "multiple applicable items in scope", for a crate with its own `MAY_FAIL` extension
+  constant on a `State` implementor, or its own `CAN_LATCH`, `latched`, or `with_state_latched`
+  extension item on a `Lexer` implementor**, with that trait and `State` or `Lexer` both in scope.
+  `State::MAY_FAIL` and `Lexer::CAN_LATCH` are associated constants, `Lexer::latched` takes `&self`,
+  and `Lexer::with_state_latched` is a receiver-less associated function, so a same-pick method or
+  path call stops compiling. Call yours with UFCS, or rename it.
 
 <a id="unreleased-changed-breaking"></a>
 
@@ -332,6 +338,14 @@ method by name.
   | `shared::Bytes`, `compact::Bytes` | `Vec<u8, S>`, for the budget `S` that suits it: `Bytes` at the default, `BytesN<N>`, or `U0` for no inline bytes |
   | `Utf8Bytes`, `compact::Utf8Bytes` | `Utf8Vec<S>`: `Utf8Bytes` at the default, `Utf8BytesN<N>` |
 
+- **`Lexer::CAN_LATCH` defaults to `false` and is paired with `Lexer::latched` (#398).** A hand-written
+  `Lexer` that does not override `CAN_LATCH` now declares that it never latches, allowing the input
+  driver to compile away latch tracking on its hot path. Any custom `Lexer` whose `latched()` can
+  return `true` must set `const CAN_LATCH: bool = true;`, and any wrapper or adapter that forwards
+  `latched()` or `with_state_latched()` must forward `const CAN_LATCH: bool = Inner::CAN_LATCH;`
+  (or `true` if it introduces its own latch). `LogosLexer` derives `CAN_LATCH` from
+  `<Self::State as State>::MAY_FAIL`, and the `conformance` kit catches any mismatch (`lexer-can-latch`).
+
 <a id="unreleased-added"></a>
 
 ### Added
@@ -438,8 +452,41 @@ method by name.
   `SharedSize` needs, comes with either tier. packvec builds on a target without atomic
   compare-and-swap, so CI checks `alloc,bstr_1,packvec_0_1` on `thumbv6m-none-eabi`, where no
   budget is `SharedSize` and the two conversions have no impl.
+- **`State::MAY_FAIL`, `Lexer::CAN_LATCH`, `Lexer::latched`, and `Lexer::with_state_latched`
+  (#398)**, four defaulted items that let the input layer carry a live lexer's limit latch across
+  resumes without repeating `State::check` on every token and compile away latch tracking when a
+  lexer cannot latch. `State::MAY_FAIL` defaults to `true` (`()` and `Infallible` set `false`;
+  `RecursionLimiter`, `TokenLimiter`, and `Limiter` set `true`). `Lexer::CAN_LATCH` defaults to
+  `false` (`LogosLexer` forwards `<Self::State as State>::MAY_FAIL`; custom lexers whose
+  `latched()` can return `true` must set `CAN_LATCH = true`, and wrappers forwarding `latched` or
+  `with_state_latched` must forward `CAN_LATCH`: see
+  [Changed (breaking)](#unreleased-changed-breaking)). `latched(&self) -> bool` defaults to `false`
+  (`LogosLexer` returns its limit latch); `with_state_latched(src, state, latched)` defaults to
+  `with_state(src, state)` (`LogosLexer` installs `latched` directly without running `State::check`
+  when `MAY_FAIL` is `true`, with the contract that `latched == state.check().is_err()` behaves
+  identically to `with_state`). Delegating `conformance::Tallied` and `conformance::Budgeted`
+  forward all four, and the `conformance` kit verifies `MAY_FAIL`, `CAN_LATCH`, and
+  `with_state_latched` suffix equivalence. Each name fails loudly (`E0034`) against a conflicting
+  extension item: see
+  [above](#unreleased-source-breaking-additions-that-fail-loudly).
 
 ### Fixed
+
+- **`LogosLexer::with_state` and `IntoLexer::into_lexer` keep a tripped limit latch, and
+  `InputRef` carries it across resumes (#398).** Previously, both constructors always initialized
+  `LogosLexer`'s limit latch to unpoisoned, so a lexer rebuilt from a state that had already failed
+  `State::check` lexed on instead of matching the tripped instance's latched `None` suffix (for
+  example, 25 `(` exceeding depth 24 followed by an unread `)` lowered the depth back to 24 and
+  yielded the closer). Both checked constructors now start latched whenever `State::MAY_FAIL` is
+  `true` and the provided state already fails `State::check` (relying on `State::check` staying
+  failed until reset), while `LogosLexer::new` starts unlatched as before and rebuilding from a
+  state reset through `state_mut` lexes again. `InputRef` packs the committed-state and
+  retained-tail latch bits into its stop gate (adding zero fields to `CachedToken` and zero bytes
+  to `Input`, `Checkpoint`, and `ThroughEntry`), elides latch bookkeeping completely when
+  `Lexer::CAN_LATCH` is `false`, resumes unlatched states through `Lexer::with_state_latched`, and
+  runs checked `Lexer::with_state` once on the next `&mut` operation for external states entering
+  via `Input::with_state_and_context`, `set_state`, or `state_mut` (and on each shared
+  `InputRef::lexer(&self)` call until a `&mut` operation resolves it).
 
 - **`input::TokenBudget`'s docs say when a read is charged again with no rollback (#380).** A read
   lexes again what an earlier read lexed past the newest token the input holds: a token the cache

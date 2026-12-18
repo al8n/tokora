@@ -528,6 +528,7 @@ impl Limiter {
 
 impl State for Limiter {
   type Error = LimitExceeded;
+  const MAY_FAIL: bool = <TokenLimiter as State>::MAY_FAIL || <RecursionLimiter as State>::MAY_FAIL;
 
   #[inline(always)]
   fn check(&self) -> Result<(), Self::Error> {

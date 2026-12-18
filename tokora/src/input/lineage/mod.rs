@@ -132,8 +132,8 @@
 //! | `emitter` (the emission log) | `Input` (owned; borrowed through `InputRef`) | ground truth | truncate to the saved mark |
 //! | `emitted_error_end` (dedup watermark) | `Input` | lineage memo | pure-copy the saved value |
 //! | `front_reported_end` (front-report watermark) | `Input` | lineage memo | pure-copy the saved value — beside the emitter rewind, so the witness and the report it names move as one |
-//! | `poison_boundary` (sticky terminal frontier) | `Input` | lineage memo | pure-copy the saved value |
-//! | `regime_seq` (the id source those names come from) | `Input` | monotone session fact | **nothing** — a restored source would reissue a name, and two regimes sharing one name is exactly what an id must not allow |
+//! | `poison_boundary` (sticky terminal frontier and state/tail latches) | `Input` | lineage memo | pure-copy the saved value, reconciling an unresolved regime state latch against `regime_seq` and clearing the tail latch whenever no cached token survives (a look-ahead's `InputRef::install_look_ahead` then restores the entry tail latch beside its copied window) |
+//! | `regime_seq` (the id source and per-regime initial-latch memo) | `Input` | monotone session fact + keyed memo | **never rewinds the counter** — a restored source would reissue a name, and two regimes sharing one name is exactly what an id must not allow; restore reconciles a restored unresolved regime slot against any already-derived initial latch keyed to that regime id |
 //! | `regime` (the installed lexer regime's name) | `Input` | lineage memo | pure-copy the saved value — a restore that puts a `State` back puts its name back with it, which is what lets a reader compare two regimes that `State`'s own bounds cannot |
 //! | [`cache_pushes`](Lineage::cache_pushes) | `Lineage` | lineage memo | pure-copy the saved value — the copy is what makes nested restores compose; see below |
 //! | [`live_ckpts`](Lineage) | `Lineage` | lineage memo | pop through the restored id |
@@ -826,9 +826,10 @@ const _: () = {
       seq
     }
 
-    /// The number of live checkpoints — test-only observability for the no-growth guarantee that
-    /// committing (and a success-path recover) gives the lineage stack.
-    #[cfg(all(test, feature = "logos_0_16", feature = "std"))]
+    /// The number of live checkpoints — backs regime-latch archival across state surgery as well
+    /// as test-only observability for the no-growth guarantee that committing (and a success-path
+    /// recover) gives the lineage stack.
+    #[inline(always)]
     pub(crate) fn live_len(&self) -> usize {
       self.live_ckpts.len()
     }

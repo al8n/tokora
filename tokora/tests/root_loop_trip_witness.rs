@@ -132,7 +132,8 @@ use core::cell::Cell;
 use std::rc::Rc;
 
 use tokora::{
-  Emitter, InputRef, Parse, ParseAttempt, ParseContext, Parser, ParserContext, Token as TokenTrait,
+  Emitter, InputRef, Lexer, Parse, ParseAttempt, ParseContext, Parser, ParserContext, ReadFrontier,
+  SimpleSpan, Token as TokenTrait,
   emitter::{Fatal, Ignored, Silent},
   error::MaybeTerminal,
   input::{ScannerAttempt, ScannerOutcome, ScannerTripBaseline, TokenBudget},
@@ -878,6 +879,89 @@ fn s_document(units: usize) -> String {
 /// hangs reports nothing — so the loop stops itself and the *count* is what fails the assertion.
 const S_REPORT_CAP: usize = 256;
 
+/// A small custom [`Lexer`] wrapping [`STok`]'s logos scanner whose rebuilt instance
+/// ([`Lexer::with_state`]) intentionally does **not** latch on a spent [`ScanLimiter`].
+///
+/// It models a lexer outside `#395`'s conformance kit — one whose resume constructor does not
+/// carry its trip latch across `with_state` — so section 4's witness-growth cell and its
+/// non-vacuity control prove that [`InputRef::at_scanner_stop`] stops re-keying amplification on
+/// its own, without relying on the lexer's conformance. The sibling test on [`SLexer`] pins
+/// `#398`'s fix for [`LogosLexer`].
+struct UnlatchedSLexer<'inp> {
+  inner: logos::Lexer<'inp, STok>,
+  poisoned: bool,
+}
+
+impl<'inp> Lexer<'inp> for UnlatchedSLexer<'inp> {
+  type State = ScanLimiter;
+  type Source = str;
+  type Token = STok;
+  type Span = SimpleSpan;
+  type Offset = usize;
+
+  fn new(src: &'inp str) -> Self {
+    Self {
+      inner: logos::Lexer::new(src),
+      poisoned: false,
+    }
+  }
+
+  fn with_state(src: &'inp str, state: Self::State) -> Self {
+    Self {
+      inner: logos::Lexer::with_extras(src, state),
+      poisoned: false,
+    }
+  }
+
+  fn check(&self) -> Result<(), SErr> {
+    self.inner.extras.check().map_err(Into::into)
+  }
+
+  fn state(&self) -> &Self::State {
+    &self.inner.extras
+  }
+
+  fn state_mut(&mut self) -> &mut Self::State {
+    &mut self.inner.extras
+  }
+
+  fn into_state(self) -> Self::State {
+    self.inner.extras
+  }
+
+  fn source(&self) -> &'inp str {
+    self.inner.source()
+  }
+
+  fn span(&self) -> Self::Span {
+    SimpleSpan::from(self.inner.span())
+  }
+
+  fn slice(&self) -> &'inp str {
+    self.inner.slice()
+  }
+
+  fn lex(&mut self) -> Option<Result<STok, SErr>> {
+    if self.poisoned {
+      return None;
+    }
+    let item = self.inner.next()?;
+    if let Err(err) = self.inner.extras.check() {
+      self.poisoned = true;
+      return Some(Err(err.into()));
+    }
+    Some(item.map_err(|()| SErr::Ordinary))
+  }
+
+  fn read_frontier(&self) -> ReadFrontier<usize> {
+    ReadFrontier::Unbounded
+  }
+
+  fn bump(&mut self, n: &usize) {
+    self.inner.bump(*n);
+  }
+}
+
 /// The root loop a context-sensitive grammar writes: an ordinary failure is met by **re-keying the
 /// lexer regime** and retrying, which is [`InputRef::state_mut`]'s documented effect — the token
 /// cache is dropped and the poison boundary with it.
@@ -892,13 +976,14 @@ const S_REPORT_CAP: usize = 256;
 /// [`s_root_widening`].
 ///
 /// [`InputRef::state_mut`]: tokora::InputRef::state_mut
-fn s_root_rekeying<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, SLexer<'inp>, Ctx>,
+fn s_root_rekeying<'inp, L, Ctx>(
+  inp: &mut InputRef<'inp, '_, L, Ctx>,
   witness: bool,
 ) -> Result<usize, SErr>
 where
-  Ctx: ParseContext<'inp, SLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, SLexer<'inp>, Error = SErr>,
+  L: Lexer<'inp, Token = STok, State = ScanLimiter>,
+  Ctx: ParseContext<'inp, L>,
+  Ctx::Emitter: Emitter<'inp, L, Error = SErr>,
 {
   let mut parsed = 0usize;
   loop {
@@ -923,8 +1008,9 @@ where
   }
 }
 
-/// [`s_root_rekeying`] reading the witness. A plain `fn` item, not a closure: the parser entry
-/// point is higher-ranked in `'inp`, and only a `fn` item generalises there without annotation.
+/// [`s_root_rekeying`] reading the witness on [`SLexer`]. A plain `fn` item, not a closure: the
+/// parser entry point is higher-ranked in `'inp`, and only a `fn` item generalises there without
+/// annotation.
 fn s_root_rekeying_witnessed<'inp, Ctx>(
   inp: &mut InputRef<'inp, '_, SLexer<'inp>, Ctx>,
 ) -> Result<usize, SErr>
@@ -935,13 +1021,35 @@ where
   s_root_rekeying(inp, true)
 }
 
-/// [`s_root_rekeying`] reading only the error value — the loop that has nothing to read.
+/// [`s_root_rekeying`] reading only the error value on [`SLexer`].
 fn s_root_rekeying_unwitnessed<'inp, Ctx>(
   inp: &mut InputRef<'inp, '_, SLexer<'inp>, Ctx>,
 ) -> Result<usize, SErr>
 where
   Ctx: ParseContext<'inp, SLexer<'inp>>,
   Ctx::Emitter: Emitter<'inp, SLexer<'inp>, Error = SErr>,
+{
+  s_root_rekeying(inp, false)
+}
+
+/// [`s_root_rekeying`] reading the witness on [`UnlatchedSLexer`].
+fn unlatched_root_rekeying_witnessed<'inp, Ctx>(
+  inp: &mut InputRef<'inp, '_, UnlatchedSLexer<'inp>, Ctx>,
+) -> Result<usize, SErr>
+where
+  Ctx: ParseContext<'inp, UnlatchedSLexer<'inp>>,
+  Ctx::Emitter: Emitter<'inp, UnlatchedSLexer<'inp>, Error = SErr>,
+{
+  s_root_rekeying(inp, true)
+}
+
+/// [`s_root_rekeying`] reading only the error value on [`UnlatchedSLexer`].
+fn unlatched_root_rekeying_unwitnessed<'inp, Ctx>(
+  inp: &mut InputRef<'inp, '_, UnlatchedSLexer<'inp>, Ctx>,
+) -> Result<usize, SErr>
+where
+  Ctx: ParseContext<'inp, UnlatchedSLexer<'inp>>,
+  Ctx::Emitter: Emitter<'inp, UnlatchedSLexer<'inp>, Error = SErr>,
 {
   s_root_rekeying(inp, false)
 }
@@ -1030,6 +1138,19 @@ macro_rules! s_drive_fatal {
   }};
 }
 
+/// [`s_drive_fatal!`]'s twin over [`UnlatchedSLexer`], modeling a non-latching lexer outside
+/// `#395`'s kit so the witness-growth cells test [`InputRef::at_scanner_stop`] independently of
+/// [`LogosLexer`]'s resume latch.
+macro_rules! s_drive_fatal_unlatched {
+  ($limit:expr, $root:ident, $src:expr) => {{
+    let limiter = ScanLimiter::with_limit($limit);
+    let scanned = limiter.counter();
+    let ctx: ParserContext<'_, UnlatchedSLexer<'_>, Fatal<SErr>> = ParserContext::new(Fatal::new());
+    let out = Parser::with_parser_and_context($root, ctx).parse_str_with_state($src, limiter);
+    (out, scanned.get())
+  }};
+}
+
 /// A **rejecting** emitter hands a root loop a scanner stop with nothing on the error value to
 /// read — and [`InputRef::at_scanner_stop`] is what the loop reads instead.
 ///
@@ -1107,11 +1228,16 @@ fn a_rejecting_emitter_hands_the_root_loop_an_unmarked_scanner_stop() {
 /// This is the amplification shape of al8n/smear#169, reached here through the *other* public
 /// contract: the loop reads the unmarked value, concludes "ordinary syntax error", re-keys — which
 /// drops the poison boundary, because that is what a re-key does — and retries against a tally that
-/// is still spent. The crate's own [`InputRef::try_expect_or_stop`] gate cannot stop it, since the
-/// re-key removes the very latch that gate reads.
+/// is still spent. The crate's own [`InputRef::try_expect_or_stop`] gate cannot stop it when the
+/// lexer's `with_state` does not carry its trip latch, since the re-key removes the very input-side
+/// boundary that gate reads.
 ///
-/// Three lengths, so what is pinned is the growth and not one number.
+/// Driven over [`UnlatchedSLexer`] (a custom lexer outside `#395`'s kit whose rebuilt instance does
+/// not latch) so [`InputRef::at_scanner_stop`]'s bound holds for arbitrary lexers rather than
+/// leaning on [`LogosLexer`]'s resume latch. Three lengths, so what is pinned is the growth and not
+/// one number.
 ///
+/// [`InputRef::at_scanner_stop`]: tokora::InputRef::at_scanner_stop
 /// [`InputRef::try_expect_or_stop`]: tokora::InputRef::try_expect_or_stop
 #[test]
 fn without_the_witness_a_re_keying_root_loop_files_one_report_per_remaining_token() {
@@ -1119,7 +1245,8 @@ fn without_the_witness_a_re_keying_root_loop_files_one_report_per_remaining_toke
     let src = s_document(units);
 
     reset();
-    let (unwitnessed, scanned) = s_drive_fatal!(S_TIGHT, s_root_rekeying_unwitnessed, &src);
+    let (unwitnessed, scanned) =
+      s_drive_fatal_unlatched!(S_TIGHT, unlatched_root_rekeying_unwitnessed, &src);
     assert!(
       scanned > S_TIGHT,
       "units={units}: the fixture must trip: scanned {scanned}, limit {S_TIGHT}"
@@ -1139,7 +1266,8 @@ fn without_the_witness_a_re_keying_root_loop_files_one_report_per_remaining_toke
     );
 
     reset();
-    let (witnessed, scanned) = s_drive_fatal!(S_TIGHT, s_root_rekeying_witnessed, &src);
+    let (witnessed, scanned) =
+      s_drive_fatal_unlatched!(S_TIGHT, unlatched_root_rekeying_witnessed, &src);
     assert!(
       scanned > S_TIGHT,
       "units={units}: the witnessed run must trip too"
@@ -1157,7 +1285,40 @@ fn without_the_witness_a_re_keying_root_loop_files_one_report_per_remaining_toke
   }
 }
 
-/// Non-vacuity for the pair above: with a budget nothing reaches, the two loops agree.
+/// Sibling to [`without_the_witness_a_re_keying_root_loop_files_one_report_per_remaining_token`] on
+/// [`LogosLexer`] (`SLexer`): because `LogosLexer::with_state` latches when reconstructed from a
+/// spent [`ScanLimiter`], even an unwitnessed re-keying root loop stops after the initial trip
+/// report with a terminal `Eot` across every document length instead of scanning remaining tokens.
+#[test]
+fn logos_lexer_caps_an_unwitnessed_re_keying_root_loop_at_one_report() {
+  for units in [4usize, 8, 16] {
+    let src = s_document(units);
+
+    reset();
+    let (unwitnessed, scanned) = s_drive_fatal!(S_TIGHT, s_root_rekeying_unwitnessed, &src);
+    assert_eq!(
+      scanned,
+      S_TIGHT + 1,
+      "units={units}: LogosLexer::with_state latches on the spent limiter after token {}, so \
+       re-keying never scans remaining tokens",
+      S_TIGHT + 1
+    );
+    assert_eq!(
+      reports(),
+      1,
+      "units={units}: LogosLexer's resume latch caps the unwitnessed loop at one report across \
+       every document length"
+    );
+    assert_eq!(
+      unwitnessed,
+      Err(SErr::Eot),
+      "units={units}: the post-re-key resume surfaces a terminal Eot immediately"
+    );
+  }
+}
+
+/// Non-vacuity for the pair above: with a budget nothing reaches, the two loops agree on
+/// [`UnlatchedSLexer`].
 ///
 /// Without this cell, "the witnessed loop files nothing" is satisfiable by a loop that does nothing
 /// at all.
@@ -1167,7 +1328,8 @@ fn with_scan_budget_to_spare_the_witness_costs_the_parse_nothing() {
     let src = s_document(units);
 
     reset();
-    let (out, scanned) = s_drive_fatal!(S_ROOMY, s_root_rekeying_unwitnessed, &src);
+    let (out, scanned) =
+      s_drive_fatal_unlatched!(S_ROOMY, unlatched_root_rekeying_unwitnessed, &src);
     assert!(
       scanned <= S_ROOMY,
       "units={units}: the control must not trip: scanned {scanned}"
@@ -1176,7 +1338,7 @@ fn with_scan_budget_to_spare_the_witness_costs_the_parse_nothing() {
     assert_eq!(reports(), 0, "units={units}: nothing filed");
 
     reset();
-    let (out, scanned) = s_drive_fatal!(S_ROOMY, s_root_rekeying_witnessed, &src);
+    let (out, scanned) = s_drive_fatal_unlatched!(S_ROOMY, unlatched_root_rekeying_witnessed, &src);
     assert!(
       scanned <= S_ROOMY,
       "units={units}: the witnessed control must not trip either: scanned {scanned}"

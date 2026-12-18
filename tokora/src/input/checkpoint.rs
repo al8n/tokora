@@ -1,6 +1,6 @@
 use core::marker::PhantomData;
 
-use super::{Cursor, Lexer};
+use super::{Cursor, Lexer, StopGate};
 
 /// A saved position in the token stream, together with everything needed to resume
 /// from it: the cursor, the last-consumed span, the lexer state, the emitter's
@@ -124,7 +124,7 @@ pub struct Checkpoint<'a, 'closure, L: Lexer<'a>> {
   /// diagnostic predates the saved emitter mark, so it survives the emitter rewind and
   /// the restored frontier stays paired with it; a saved `None` re-lexes and re-trips
   /// if the limit is reached again.
-  pub(crate) poison_boundary: Option<L::Offset>,
+  pub(crate) poison_boundary: StopGate<L::Offset>,
   /// The **regime generation** at save time (see [`Input::regime`](crate::input::Input)).
   ///
   /// In the same restore group as the boundary above and the `state` field, and for one reason: a
@@ -170,7 +170,7 @@ impl<'a, 'closure, L: Lexer<'a>> Checkpoint<'a, 'closure, L> {
     emitter_checkpoint: u64,
     emitted_error_end: L::Offset,
     front_reported_end: Option<L::Offset>,
-    poison_boundary: Option<L::Offset>,
+    poison_boundary: StopGate<L::Offset>,
     regime: u64,
     cache_pushes: u64,
     #[cfg(all(

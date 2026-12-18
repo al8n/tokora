@@ -409,9 +409,12 @@ trait Lexer<'inp> {
     type Span:   Span<Offset = Self::Offset> + …;
     type Offset: …;                               // usize for str / [u8]
     const SURFACES_TRIVIA: bool = <Self::Token>::SURFACES_TRIVIA;   // defaults to the vocabulary's
+    const CAN_LATCH: bool = false;                 // default: false; set true if latched() can return true; LogosLexer derives from State::MAY_FAIL
 
     fn new(src: &'inp Self::Source) -> Self;
     fn with_state(src: &'inp Self::Source, state: Self::State) -> Self;  // the *resume* constructor
+    fn latched(&self) -> bool { false }           // default: false; LogosLexer returns its limit latch
+    fn with_state_latched(src: &'inp Self::Source, state: Self::State, latched: bool) -> Self where Self: Sized { Self::with_state(src, state) }
     fn check(&self) -> Result<(), TokenError>;    // e.g. a resource-limit probe
     fn state(&self) -> &Self::State;
     fn state_mut(&mut self) -> &mut Self::State;

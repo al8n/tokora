@@ -1529,7 +1529,7 @@ where
   /// recovery.
   #[inline]
   fn stop_still_latched(&self) -> bool {
-    self.poison_boundary.is_some()
+    self.poison_boundary.has_boundary()
   }
 }
 

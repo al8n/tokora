@@ -241,7 +241,7 @@ use core::marker::PhantomData;
 
 use crate::{
   ParseContext,
-  cache::{CachedTokenOf, DefaultCache},
+  cache::{CachedTokenOf, DefaultCache, StateLatch},
   span::Span,
   state::RecursionLimiter,
 };
@@ -551,6 +551,393 @@ impl<E, C> InputContext<E, C> {
   }
 }
 
+/// Packed 2-bit pair of [`StateLatch`] values: bits `0..2` carry the committed `state` latch and
+/// bits `2..4` carry the newest retained token's (`tail`) latch.
+///
+/// Stored as a plain byte with no interior mutability, so `Input` and `InputRef` stay `Send + Sync`
+/// uniformly across all targets. Because `InputRef` stops lexing as soon as a lexer latches, at
+/// most the newest retained token (the tail: `cache.back()`, or `pending` when `cache` is empty)
+/// can ever be latched — `CachedToken` needs no latch field.
+///
+/// Invariant A: whenever no retained token exists (`!has_front()`), `tail() == StateLatch::Unlatched`.
+/// Thus [`LatchBits::CLEAR`] (`0`) means both `state` and `tail` are `StateLatch::Unlatched`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LatchBits(u8);
+
+impl LatchBits {
+  pub(crate) const CLEAR: Self = Self(0);
+  const UNKNOWN_REGIME_ONLY: Self = Self(StateLatch::UnknownRegime as u8);
+  const UNKNOWN_REGIME_WITH_TAIL: Self =
+    Self((StateLatch::UnknownRegime as u8) | ((StateLatch::Unknown as u8) << 2));
+
+  /// Packs a `(state, tail)` latch pair into one byte.
+  #[inline(always)]
+  pub(crate) const fn from_pair(state: StateLatch, tail: StateLatch) -> Self {
+    Self((state as u8) | ((tail as u8) << 2))
+  }
+
+  /// Returns the committed `state` latch.
+  #[inline(always)]
+  pub(crate) const fn state(self) -> StateLatch {
+    StateLatch::from_bits(self.0 & 0b11)
+  }
+
+  /// Returns the retained `tail` latch.
+  #[inline(always)]
+  pub(crate) const fn tail(self) -> StateLatch {
+    StateLatch::from_bits((self.0 >> 2) & 0b11)
+  }
+
+  /// Returns a copy with the committed `state` latch replaced.
+  #[inline(always)]
+  pub(crate) const fn with_state(self, state: StateLatch) -> Self {
+    Self((self.0 & !0b11) | (state as u8))
+  }
+
+  /// Returns a copy with the retained `tail` latch replaced.
+  #[inline(always)]
+  pub(crate) const fn with_tail(self, tail: StateLatch) -> Self {
+    Self((self.0 & !0b1100) | ((tail as u8) << 2))
+  }
+}
+
+/// Sticky terminal frontier packed alongside the committed `state` and retained `tail` latches.
+///
+/// Packs into the same 16 bytes as `Option<usize>` on 64-bit targets (the 2-variant discriminant
+/// and [`LatchBits`] share the tag word beside `at: Off`), adding zero bytes to `Input`,
+/// `InputRef`, and `Checkpoint`. Keeping two variants lets [`boundary`](Self::boundary) and
+/// [`has_boundary`](Self::has_boundary) compile to the same single-discriminant test as
+/// `Option::is_some`, while [`is_clear`](Self::is_clear) checks both the tag and [`LatchBits`]
+/// against zero.
+#[derive(Clone)]
+pub(crate) enum StopGate<Off> {
+  /// No poison boundary is latched.
+  Open(LatchBits),
+  /// A sticky limit-error boundary is latched at `at`.
+  Boundary { at: Off, latch: LatchBits },
+}
+
+impl<Off> StopGate<Off> {
+  /// Initial gate for a newly constructed [`Input`].
+  #[inline(always)]
+  pub(crate) const fn initial(can_latch: bool, has_resident: bool) -> Self {
+    if !can_latch {
+      Self::Open(LatchBits::CLEAR)
+    } else if has_resident {
+      Self::Open(LatchBits::UNKNOWN_REGIME_WITH_TAIL)
+    } else {
+      Self::Open(LatchBits::UNKNOWN_REGIME_ONLY)
+    }
+  }
+
+  /// Fresh open gate installed by a state re-key (`set_state` / `state_mut`): drops any poison
+  /// boundary, clears the tail latch (the retained stream is cleared), and marks the new regime
+  /// state unknown when `can_latch` is true.
+  #[inline(always)]
+  pub(crate) const fn rekeyed(can_latch: bool) -> Self {
+    if can_latch {
+      Self::Open(LatchBits::UNKNOWN_REGIME_ONLY)
+    } else {
+      Self::Open(LatchBits::CLEAR)
+    }
+  }
+
+  /// `true` iff no poison boundary is latched and both `state` and `tail` latches are
+  /// [`StateLatch::Unlatched`].
+  #[inline(always)]
+  pub(crate) const fn is_clear(&self) -> bool {
+    matches!(self, Self::Open(latch) if latch.0 == LatchBits::CLEAR.0)
+  }
+
+  /// Returns whether a sticky poison boundary is latched.
+  #[inline(always)]
+  pub(crate) const fn has_boundary(&self) -> bool {
+    matches!(self, Self::Boundary { .. })
+  }
+
+  /// Returns a reference to the latched poison boundary, if any.
+  #[inline(always)]
+  pub(crate) const fn boundary(&self) -> Option<&Off> {
+    match self {
+      Self::Open(_) => None,
+      Self::Boundary { at, .. } => Some(at),
+    }
+  }
+
+  /// Returns a cloned copy of the latched poison boundary, if any.
+  #[inline(always)]
+  pub(crate) fn boundary_cloned(&self) -> Option<Off>
+  where
+    Off: Clone,
+  {
+    match self {
+      Self::Open(_) => None,
+      Self::Boundary { at, .. } => Some(at.clone()),
+    }
+  }
+
+  /// Consumes the gate and returns its latched poison boundary, if any, without dropping it.
+  #[inline(always)]
+  pub(crate) fn into_boundary(self) -> Option<Off> {
+    match self {
+      Self::Open(_) => None,
+      Self::Boundary { at, .. } => Some(at),
+    }
+  }
+
+  /// Installs `boundary` while preserving the recorded [`LatchBits`], handing back any previously
+  /// latched boundary without dropping it in place.
+  #[inline(always)]
+  pub(crate) fn replace_boundary(&mut self, boundary: Off) -> Option<Off> {
+    let latch = self.latch();
+    core::mem::replace(
+      self,
+      Self::Boundary {
+        at: boundary,
+        latch,
+      },
+    )
+    .into_boundary()
+  }
+
+  /// Returns the recorded [`LatchBits`].
+  #[inline(always)]
+  pub(crate) const fn latch(&self) -> LatchBits {
+    match self {
+      Self::Open(latch) | Self::Boundary { latch, .. } => *latch,
+    }
+  }
+
+  /// Replaces both latch bits while keeping any poison boundary intact.
+  #[inline(always)]
+  pub(crate) fn set_latch(&mut self, new: LatchBits) {
+    match self {
+      Self::Open(latch) | Self::Boundary { latch, .. } => *latch = new,
+    }
+  }
+
+  /// Updates the committed `state` latch while keeping the boundary and `tail` latch intact.
+  #[inline(always)]
+  pub(crate) fn set_state_latch(&mut self, state: StateLatch) {
+    let updated = self.latch().with_state(state);
+    self.set_latch(updated);
+  }
+
+  /// Updates the retained `tail` latch while keeping the boundary and `state` latch intact.
+  #[inline(always)]
+  pub(crate) fn set_tail_latch(&mut self, tail: StateLatch) {
+    let updated = self.latch().with_tail(tail);
+    self.set_latch(updated);
+  }
+}
+
+/// Out-of-line archive of resolved initial latches for older checkpoint-live regimes.
+///
+/// Boxed on [`RegimeAllocator`] so the common single-regime input keeps only an 8-byte `None`
+/// pointer inline instead of a 24-byte `Vec` header.
+#[cfg(any(feature = "std", feature = "alloc"))]
+struct RegimeArchive(std::vec::Vec<(u64, StateLatch)>);
+
+/// Monotone regime-id allocator paired with the resolved initial latch of the active regime (and
+/// any older checkpoint-live regimes left behind by `set_state` / `state_mut`).
+///
+/// Kept outside the rollback set beside the regime counter: a regime's initial external state is
+/// fixed at entry (`Input::with_state_and_context`, `set_state`, or `state_mut`), so once a
+/// `&mut` resume derives its latch via checked [`Lexer::with_state`], that verdict is a
+/// deterministic fact about that regime id and survives checkpoint/scan rollbacks without leaking
+/// across different regimes or later post-token states.
+pub(crate) struct RegimeAllocator {
+  seq: u64,
+  active_regime: u64,
+  active_latch: StateLatch,
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  archived: Option<std::boxed::Box<RegimeArchive>>,
+  #[cfg(not(any(feature = "std", feature = "alloc")))]
+  archived: [(u64, StateLatch); 4],
+  #[cfg(not(any(feature = "std", feature = "alloc")))]
+  archived_len: u8,
+}
+
+impl RegimeAllocator {
+  #[inline(always)]
+  const fn new() -> Self {
+    Self {
+      seq: 0,
+      active_regime: 0,
+      active_latch: StateLatch::UnknownRegime,
+      #[cfg(any(feature = "std", feature = "alloc"))]
+      archived: None,
+      #[cfg(not(any(feature = "std", feature = "alloc")))]
+      archived: [(REGIME_EXHAUSTED, StateLatch::UnknownRegime); 4],
+      #[cfg(not(any(feature = "std", feature = "alloc")))]
+      archived_len: 0,
+    }
+  }
+
+  /// Returns `true` when `regime` matches the currently tracked active regime.
+  #[inline(always)]
+  pub(crate) const fn is_active(&self, regime: u64) -> bool {
+    same_regime(regime, self.active_regime)
+  }
+
+  /// Pre-reserves one archive slot before an infallible re-key whenever the active regime's
+  /// resolved latch will be archived for live checkpoints.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[inline(always)]
+  pub(crate) fn reserve_archive(&mut self) {
+    if self.active_latch.is_known()
+      && self.active_regime != REGIME_EXHAUSTED
+      && self
+        .archived
+        .as_deref()
+        .and_then(|a| a.0.last())
+        .is_none_or(|(r, _)| *r != self.active_regime)
+    {
+      self.reserve_archive_cold();
+    }
+  }
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[cold]
+  #[inline(never)]
+  fn reserve_archive_cold(&mut self) {
+    let archived = self
+      .archived
+      .get_or_insert_with(|| std::boxed::Box::new(RegimeArchive(std::vec::Vec::new())));
+    archived.0.reserve(1);
+  }
+
+  /// Allocates the next regime id without touching latch archives (used when `!L::CAN_LATCH`).
+  #[inline(always)]
+  pub(crate) fn allocate_plain(&mut self) -> u64 {
+    self.seq = self.seq.saturating_add(1);
+    self.seq
+  }
+
+  /// Allocates the next regime id (saturating at [`REGIME_EXHAUSTED`]), archiving the outgoing
+  /// regime's resolved initial latch when older checkpoints may still restore it.
+  #[inline(always)]
+  pub(crate) fn allocate(&mut self, keep_archived: bool) -> u64 {
+    let current_latch = self.active_latch;
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    {
+      if !keep_archived {
+        if let Some(archived) = self.archived.as_deref_mut() {
+          archived.0.clear();
+        }
+      } else if current_latch.is_known()
+        && self.active_regime != REGIME_EXHAUSTED
+        && let Some(archived) = self.archived.as_deref_mut()
+        && archived
+          .0
+          .last()
+          .is_none_or(|(r, _)| *r != self.active_regime)
+      {
+        archived.0.push((self.active_regime, current_latch));
+      }
+    }
+    #[cfg(not(any(feature = "std", feature = "alloc")))]
+    {
+      let _ = keep_archived;
+      if current_latch.is_known() && self.active_regime != REGIME_EXHAUSTED {
+        let len = self.archived_len as usize;
+        let dup = len > 0 && self.archived[len - 1].0 == self.active_regime;
+        if !dup {
+          if len < self.archived.len() {
+            self.archived[len] = (self.active_regime, current_latch);
+            self.archived_len = (len + 1) as u8;
+          } else {
+            self.archived.copy_within(1.., 0);
+            self.archived[self.archived.len() - 1] = (self.active_regime, current_latch);
+          }
+        }
+      }
+    }
+    self.seq = self.seq.saturating_add(1);
+    self.active_regime = self.seq;
+    self.active_latch = StateLatch::UnknownRegime;
+    self.seq
+  }
+
+  /// Records the derived initial latch of `regime` through an exclusive borrow.
+  #[inline(always)]
+  pub(crate) fn record_resolved(&mut self, regime: u64, latch: StateLatch) {
+    if same_regime(regime, self.active_regime) {
+      self.active_latch = latch;
+    }
+  }
+
+  /// Reconciles a restored `latch` at `regime` against any already-derived initial latch for that
+  /// exact regime, and aligns the active-regime tracker with `regime`.
+  ///
+  /// Runs pure integer/byte operations with zero caller code, zero allocations, and zero drops,
+  /// so it is safe inside infallible restore phases (`restore_unchecked` Phase 2 and
+  /// `restore_entry`).
+  #[inline(always)]
+  pub(crate) fn reconcile_restored(&mut self, regime: u64, latch: &mut StateLatch) {
+    if same_regime(regime, self.active_regime) {
+      if latch.is_unknown_regime() && self.active_latch.is_known() {
+        *latch = self.active_latch;
+      }
+      return;
+    }
+    self.reconcile_restored_cold(regime, latch);
+  }
+
+  #[cold]
+  #[inline(never)]
+  fn reconcile_restored_cold(&mut self, regime: u64, latch: &mut StateLatch) {
+    let known = {
+      #[cfg(any(feature = "std", feature = "alloc"))]
+      {
+        if let Some(archived) = self.archived.as_deref_mut() {
+          while archived.0.last().is_some_and(|(r, _)| *r > regime) {
+            archived.0.pop();
+          }
+          archived
+            .0
+            .last()
+            .and_then(|(r, resolved)| same_regime(*r, regime).then_some(*resolved))
+        } else {
+          None
+        }
+      }
+      #[cfg(not(any(feature = "std", feature = "alloc")))]
+      {
+        let mut len = self.archived_len as usize;
+        while len > 0 && self.archived[len - 1].0 > regime {
+          len -= 1;
+        }
+        self.archived_len = len as u8;
+        if len > 0 && same_regime(self.archived[len - 1].0, regime) {
+          Some(self.archived[len - 1].1)
+        } else {
+          None
+        }
+      }
+    };
+    self.active_regime = regime;
+    match known {
+      Some(resolved) => {
+        self.active_latch = resolved;
+        if latch.is_unknown_regime() {
+          *latch = resolved;
+        }
+      }
+      None => {
+        self.active_latch = StateLatch::UnknownRegime;
+      }
+    }
+  }
+
+  /// Current monotone sequence counter, for in-crate look-ahead tests.
+  #[cfg(all(test, feature = "logos_0_16", feature = "std"))]
+  #[inline(always)]
+  pub(crate) const fn seq(&self) -> u64 {
+    self.seq
+  }
+}
+
 /// The crate-private input layer under [`InputRef`]: a lexer over one source, advanced token by
 /// token on demand.
 ///
@@ -767,7 +1154,7 @@ where
   /// to end exactly on a chunk boundary still emits its diagnostic and still latches here. See
   /// [the law](crate::input#terminal-beats-incomplete-and-they-never-substitute) for why the ranking
   /// is total, and what an attacker could do without it.
-  poison_boundary: Option<L::Offset>,
+  poison_boundary: StopGate<L::Offset>,
   /// The identity of the **lexer regime** installed now — a generation stamped on every state
   /// surgery, and the third determinism input made comparable.
   ///
@@ -819,7 +1206,7 @@ where
   /// is that sentinel, which no comparison treats as equal to anything — including itself. An
   /// exhausted allocator therefore forces *"the regime changed"*, never *"the regime is the
   /// same"*: the safe direction, because the unsafe one is a false stall.
-  regime_seq: u64,
+  regime_seq: RegimeAllocator,
   /// The **recursion budget** this parse descends against: live descent depth plus the limit it
   /// may not exceed, configured at [`with_state_and_context`](Self::with_state_and_context) from
   /// [`InputContext::with_recursion_limiter`] and defaulting to
@@ -1244,11 +1631,11 @@ where
       finality: Cmpl::initial(),
       emitted_error_end: L::Offset::default(),
       front_reported_end: None,
-      poison_boundary: None,
+      poison_boundary: StopGate::initial(L::CAN_LATCH, resident > 0),
       // Generation zero: the regime the caller handed in, before any surgery has replaced it.
       regime: 0,
       // …and the allocator agrees with it, so the first surgery hands out 1.
-      regime_seq: 0,
+      regime_seq: RegimeAllocator::new(),
       // The caller's budget, moved in as given. Every constructor of `RecursionLimiter` starts
       // at depth 0, so this is depth 0 for every context the crate or a caller can build without
       // deliberately walking one deeper first — and a deliberately-deep one is a caller stating
