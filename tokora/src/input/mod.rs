@@ -731,12 +731,63 @@ impl<Off> StopGate<Off> {
   }
 }
 
-/// Out-of-line archive of resolved initial latches for older checkpoint-live regimes.
+/// Out-of-line archive of live `UnknownRegime` checkpoints and the resolved initial latches of the
+/// older regimes they still reference.
 ///
-/// Boxed on [`RegimeAllocator`] so the common single-regime input keeps only an 8-byte `None`
-/// pointer inline instead of a 24-byte `Vec` header.
+/// Boxed on [`RegimeAllocator`] so the common input (no `UnknownRegime` checkpoints saved under a
+/// latch-capable lexer) keeps only an 8-byte `None` pointer inline instead of two 24-byte `Vec`
+/// headers.
 #[cfg(any(feature = "std", feature = "alloc"))]
-struct RegimeArchive(std::vec::Vec<(u64, StateLatch)>);
+struct RegimeArchive {
+  /// Live checkpoints saved while their regime's initial latch was [`StateLatch::UnknownRegime`],
+  /// sorted strictly ascending by checkpoint id: `(ckp_id, regime)`.
+  pending: std::vec::Vec<(u64, u64)>,
+  /// Resolved initial latches for older regimes still referenced by at least one entry in
+  /// `pending`, sorted strictly ascending by regime id: `(regime, resolved_latch)`.
+  archived: std::vec::Vec<(u64, StateLatch)>,
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl RegimeArchive {
+  const fn new() -> Self {
+    Self {
+      pending: std::vec::Vec::new(),
+      archived: std::vec::Vec::new(),
+    }
+  }
+
+  fn has_pending_regime(&self, regime: u64) -> bool {
+    self.pending.iter().rev().any(|&(_, r)| r == regime)
+  }
+
+  /// Drops any `pending` entries whose checkpoint id was already retired outside
+  /// `forget_kept_checkpoint` (for example, session points abandoned when an `InputRef` dropped)
+  /// and retires any `archived` regimes no longer referenced by `pending`.
+  fn prune_stale_pending(&mut self, lineage: &Lineage) {
+    if self.pending.is_empty() {
+      self.archived.clear();
+      return;
+    }
+    if lineage.live_len() == 0 {
+      self.pending.clear();
+      self.archived.clear();
+      return;
+    }
+    if self.pending.len() <= lineage.live_len()
+      && self.pending.iter().all(|&(id, _)| lineage.contains(id))
+    {
+      return;
+    }
+    self.pending.retain(|&(id, _)| lineage.contains(id));
+    if self.pending.is_empty() {
+      self.archived.clear();
+    } else if !self.archived.is_empty() {
+      self
+        .archived
+        .retain(|&(r, _)| self.pending.iter().any(|&(_, pr)| pr == r));
+    }
+  }
+}
 
 /// Monotone regime-id allocator paired with the resolved initial latch of the active regime (and
 /// any older checkpoint-live regimes left behind by `set_state` / `state_mut`).
@@ -780,31 +831,107 @@ impl RegimeAllocator {
     same_regime(regime, self.active_regime)
   }
 
-  /// Pre-reserves one archive slot before an infallible re-key whenever the active regime's
-  /// resolved latch will be archived for live checkpoints.
+  /// Returns `true` when the out-of-line checkpoint/regime archive has been allocated.
+  #[inline(always)]
+  pub(crate) const fn has_archive(&self) -> bool {
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    {
+      self.archived.is_some()
+    }
+    #[cfg(not(any(feature = "std", feature = "alloc")))]
+    {
+      false
+    }
+  }
+
+  /// Pre-reserves one slot in `pending` before an infallible checkpoint capture for a checkpoint
+  /// saved at [`StateLatch::UnknownRegime`].
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[inline(always)]
-  pub(crate) fn reserve_archive(&mut self) {
-    if self.active_latch.is_known()
-      && self.active_regime != REGIME_EXHAUSTED
-      && self
-        .archived
-        .as_deref()
-        .and_then(|a| a.0.last())
-        .is_none_or(|(r, _)| *r != self.active_regime)
+  pub(crate) fn reserve_pending(&mut self, lineage: &Lineage) {
+    self.reserve_pending_cold(lineage);
+  }
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[cold]
+  #[inline(never)]
+  fn reserve_pending_cold(&mut self, lineage: &Lineage) {
+    let archive = self
+      .archived
+      .get_or_insert_with(|| std::boxed::Box::new(RegimeArchive::new()));
+    archive.prune_stale_pending(lineage);
+    archive.pending.reserve(1);
+  }
+
+  /// Records a live `UnknownRegime` checkpoint into the slot reserved by
+  /// [`reserve_pending`](Self::reserve_pending).
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[inline(always)]
+  pub(crate) fn record_pending(&mut self, ckp_id: u64, regime: u64) {
+    if let Some(archive) = self.archived.as_deref_mut() {
+      archive.pending.push((ckp_id, regime));
+    }
+  }
+
+  /// Retires a kept (committed) checkpoint from `pending` and drops any `archived` regime entry
+  /// that no remaining live `UnknownRegime` checkpoint references.
+  ///
+  /// Runs pure integer operations with zero caller code, zero allocations, and zero drops, so it
+  /// is safe on commit-on-drop and mid-unwind paths.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[cold]
+  #[inline(never)]
+  pub(crate) fn retire_checkpoint_cold(&mut self, ckp_id: u64) {
+    let Some(archive) = self.archived.as_deref_mut() else {
+      return;
+    };
+    let removed_regime = if archive.pending.last().is_some_and(|&(id, _)| id == ckp_id) {
+      archive.pending.pop().map(|(_, r)| r)
+    } else if let Ok(pos) = archive.pending.binary_search_by_key(&ckp_id, |&(id, _)| id) {
+      Some(archive.pending.remove(pos).1)
+    } else {
+      None
+    };
+    let Some(regime) = removed_regime else {
+      return;
+    };
+    if archive.pending.is_empty() {
+      archive.archived.clear();
+    } else if let Ok(pos) = archive.archived.binary_search_by_key(&regime, |&(r, _)| r)
+      && !archive.has_pending_regime(regime)
     {
-      self.reserve_archive_cold();
+      archive.archived.remove(pos);
+    }
+  }
+
+  /// Pre-reserves one archive slot before an infallible re-key whenever a live `UnknownRegime`
+  /// checkpoint references the outgoing resolved regime.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[inline(always)]
+  pub(crate) fn reserve_archive(&mut self, lineage: &Lineage) {
+    if self.archived.is_some() {
+      self.reserve_archive_cold(lineage);
     }
   }
 
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[cold]
   #[inline(never)]
-  fn reserve_archive_cold(&mut self) {
-    let archived = self
-      .archived
-      .get_or_insert_with(|| std::boxed::Box::new(RegimeArchive(std::vec::Vec::new())));
-    archived.0.reserve(1);
+  fn reserve_archive_cold(&mut self, lineage: &Lineage) {
+    let Some(archive) = self.archived.as_deref_mut() else {
+      return;
+    };
+    archive.prune_stale_pending(lineage);
+    if self.active_latch.is_known()
+      && self.active_regime != REGIME_EXHAUSTED
+      && archive.has_pending_regime(self.active_regime)
+      && archive
+        .archived
+        .last()
+        .is_none_or(|(r, _)| *r != self.active_regime)
+    {
+      archive.archived.reserve(1);
+    }
   }
 
   /// Allocates the next regime id without touching latch archives (used when `!L::CAN_LATCH`).
@@ -815,30 +942,27 @@ impl RegimeAllocator {
   }
 
   /// Allocates the next regime id (saturating at [`REGIME_EXHAUSTED`]), archiving the outgoing
-  /// regime's resolved initial latch when older checkpoints may still restore it.
+  /// regime's resolved initial latch only when a live `UnknownRegime` checkpoint still references
+  /// it.
   #[inline(always)]
-  pub(crate) fn allocate(&mut self, keep_archived: bool) -> u64 {
+  pub(crate) fn allocate(&mut self) -> u64 {
     let current_latch = self.active_latch;
     #[cfg(any(feature = "std", feature = "alloc"))]
     {
-      if !keep_archived {
-        if let Some(archived) = self.archived.as_deref_mut() {
-          archived.0.clear();
-        }
-      } else if current_latch.is_known()
+      if current_latch.is_known()
         && self.active_regime != REGIME_EXHAUSTED
-        && let Some(archived) = self.archived.as_deref_mut()
-        && archived
-          .0
+        && let Some(archive) = self.archived.as_deref_mut()
+        && archive.has_pending_regime(self.active_regime)
+        && archive
+          .archived
           .last()
           .is_none_or(|(r, _)| *r != self.active_regime)
       {
-        archived.0.push((self.active_regime, current_latch));
+        archive.archived.push((self.active_regime, current_latch));
       }
     }
     #[cfg(not(any(feature = "std", feature = "alloc")))]
     {
-      let _ = keep_archived;
       if current_latch.is_known() && self.active_regime != REGIME_EXHAUSTED {
         let len = self.archived_len as usize;
         let dup = len > 0 && self.archived[len - 1].0 == self.active_regime;
@@ -884,18 +1008,46 @@ impl RegimeAllocator {
     self.reconcile_restored_cold(regime, latch);
   }
 
+  /// Reconciles a checkpoint restore at `regime` and retires invalidated `pending`/`archived`
+  /// entries for `ckp_id` and every younger checkpoint.
+  ///
+  /// Runs pure integer/byte operations with zero caller code, zero allocations, and zero drops,
+  /// so it is safe inside `restore_unchecked` Phase 2.
+  #[inline(always)]
+  pub(crate) fn reconcile_restored_checkpoint(
+    &mut self,
+    #[cfg(any(feature = "std", feature = "alloc"))] ckp_id: u64,
+    regime: u64,
+    latch: &mut StateLatch,
+  ) {
+    self.reconcile_restored(regime, latch);
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    if let Some(archive) = self.archived.as_deref_mut() {
+      while archive.pending.last().is_some_and(|&(id, _)| id >= ckp_id) {
+        archive.pending.pop();
+      }
+      if archive.pending.is_empty() {
+        archive.archived.clear();
+      } else if !archive.archived.is_empty() {
+        archive
+          .archived
+          .retain(|&(r, _)| archive.pending.iter().any(|&(_, pr)| pr == r));
+      }
+    }
+  }
+
   #[cold]
   #[inline(never)]
   fn reconcile_restored_cold(&mut self, regime: u64, latch: &mut StateLatch) {
     let known = {
       #[cfg(any(feature = "std", feature = "alloc"))]
       {
-        if let Some(archived) = self.archived.as_deref_mut() {
-          while archived.0.last().is_some_and(|(r, _)| *r > regime) {
-            archived.0.pop();
+        if let Some(archive) = self.archived.as_deref_mut() {
+          while archive.archived.last().is_some_and(|(r, _)| *r > regime) {
+            archive.archived.pop();
           }
-          archived
-            .0
+          archive
+            .archived
             .last()
             .and_then(|(r, resolved)| same_regime(*r, regime).then_some(*resolved))
         } else {
@@ -935,6 +1087,16 @@ impl RegimeAllocator {
   #[inline(always)]
   pub(crate) const fn seq(&self) -> u64 {
     self.seq
+  }
+
+  /// Current `(pending, archived)` lengths for in-crate archive-bound tests.
+  #[cfg(all(test, feature = "logos_0_16", feature = "std"))]
+  #[inline(always)]
+  pub(crate) fn archive_lens(&self) -> (usize, usize) {
+    match self.archived.as_deref() {
+      Some(archive) => (archive.pending.len(), archive.archived.len()),
+      None => (0, 0),
+    }
   }
 }
 

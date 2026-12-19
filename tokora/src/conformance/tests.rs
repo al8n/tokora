@@ -7308,3 +7308,213 @@ fn budgeted_forwards_can_latch() {
     );
   }
 }
+
+/// Custom `CAN_LATCH = true` lexer whose error item sets `latched() == true` while leaving
+/// `check()` returning `Ok(())`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ExplicitLatchErr;
+
+#[derive(Clone, Debug, PartialEq)]
+struct ExplicitLatchTok;
+
+impl Token<'_> for ExplicitLatchTok {
+  type Kind = PKind;
+  type Error = ExplicitLatchErr;
+  const SCAN_LOOKAHEAD: crate::ScanLookahead = crate::ScanLookahead::WithinSpan;
+
+  fn kind(&self) -> PKind {
+    PKind
+  }
+
+  fn is_trivia(&self) -> bool {
+    false
+  }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct ExplicitLatchState {
+  latched: bool,
+}
+
+impl crate::state::State for ExplicitLatchState {
+  type Error = ExplicitLatchErr;
+  const MAY_FAIL: bool = true;
+
+  fn check(&self) -> Result<(), ExplicitLatchErr> {
+    Ok(())
+  }
+}
+
+struct ExplicitLatchErrRefillLexer<'a> {
+  src: &'a str,
+  start: usize,
+  end: usize,
+  latched: bool,
+  state: ExplicitLatchState,
+}
+
+impl<'a> Lexer<'a> for ExplicitLatchErrRefillLexer<'a> {
+  type State = ExplicitLatchState;
+  type Source = str;
+  type Token = ExplicitLatchTok;
+  type Span = SimpleSpan;
+  type Offset = usize;
+
+  const CAN_LATCH: bool = true;
+
+  fn new(src: &'a str) -> Self {
+    Self::with_state(src, ExplicitLatchState::default())
+  }
+
+  fn with_state(src: &'a str, state: ExplicitLatchState) -> Self {
+    let latched = state.latched;
+    Self {
+      src,
+      start: 0,
+      end: 0,
+      latched,
+      state,
+    }
+  }
+
+  fn latched(&self) -> bool {
+    self.latched
+  }
+
+  fn with_state_latched(src: &'a str, state: ExplicitLatchState, latched: bool) -> Self {
+    Self {
+      src,
+      start: 0,
+      end: 0,
+      latched,
+      state,
+    }
+  }
+
+  fn check(&self) -> Result<(), ExplicitLatchErr> {
+    Ok(())
+  }
+
+  fn state(&self) -> &ExplicitLatchState {
+    &self.state
+  }
+
+  fn state_mut(&mut self) -> &mut ExplicitLatchState {
+    &mut self.state
+  }
+
+  fn into_state(self) -> ExplicitLatchState {
+    self.state
+  }
+
+  fn source(&self) -> &'a str {
+    self.src
+  }
+
+  fn span(&self) -> SimpleSpan {
+    SimpleSpan::new(self.start, self.end)
+  }
+
+  fn slice(&self) -> &'a str {
+    &self.src[self.start..self.end]
+  }
+
+  fn lex(&mut self) -> Option<Result<ExplicitLatchTok, ExplicitLatchErr>> {
+    if self.latched {
+      return None;
+    }
+    self.start = self.end;
+    if self.start >= self.src.len() {
+      return None;
+    }
+    self.end = boundary_after(self.src, self.start);
+    self.state.latched = true;
+    self.latched = true;
+    Some(Err(ExplicitLatchErr))
+  }
+
+  fn read_frontier(&self) -> crate::ReadFrontier<usize> {
+    crate::ReadFrontier::SpanEnd
+  }
+
+  fn bump(&mut self, n: &usize) {
+    self.end += *n;
+  }
+}
+
+#[test]
+#[should_panic(expected = "[input #0 refill-terminal]")]
+fn refill_treats_explicitly_latched_error_with_ok_check_as_terminal() {
+  let _ =
+    Harness::<ExplicitLatchErrRefillLexer<'_>>::over(["ab"]).run_refill(&OwnedChunks::over(["ab"]));
+}
+
+#[cfg(feature = "logos_0_16")]
+mod logos_skip_latch_refill {
+  use super::{Harness, OwnedChunks, PKind};
+  use crate::{Token, lexer::LogosLexer};
+
+  #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+  struct SkipTripErr;
+
+  #[derive(Clone, Debug, Default, PartialEq)]
+  struct SkipTripState {
+    tripped: bool,
+  }
+
+  impl crate::state::State for SkipTripState {
+    type Error = SkipTripErr;
+    const MAY_FAIL: bool = true;
+
+    fn check(&self) -> Result<(), SkipTripErr> {
+      if self.tripped {
+        Err(SkipTripErr)
+      } else {
+        Ok(())
+      }
+    }
+  }
+
+  #[derive(Debug, Clone, PartialEq, crate::logos::Logos)]
+  #[logos(crate = crate::logos, extras = SkipTripState, error = SkipTripErr)]
+  enum SkipLatchTok {
+    #[token("x")]
+    X,
+    #[regex(r" ", |lex| {
+      lex.extras.tripped = true;
+      crate::logos::Skip
+    })]
+    SkipSpace,
+  }
+
+  impl Token<'_> for SkipLatchTok {
+    type Kind = PKind;
+    type Error = SkipTripErr;
+    const SCAN_LOOKAHEAD: crate::ScanLookahead = crate::ScanLookahead::WithinSpan;
+
+    fn kind(&self) -> PKind {
+      PKind
+    }
+
+    fn is_trivia(&self) -> bool {
+      false
+    }
+  }
+
+  #[test]
+  #[should_panic(expected = "[input #0 refill-terminal]")]
+  fn refill_treats_latched_skip_exhaustion_on_single_space_as_terminal() {
+    let _ =
+      Harness::<LogosLexer<'_, SkipLatchTok>>::over([" "]).run_refill(&OwnedChunks::over([" "]));
+  }
+
+  #[test]
+  #[should_panic(expected = "[input #0 refill-terminal]")]
+  fn refill_treats_latched_skip_exhaustion_before_token_as_terminal() {
+    // On `" x"`, a cut after `" "` exhausts with `latched() == true`. Returning `LegEnd::Terminal`
+    // avoids carrying the tripped state into `" x"` and falsely triggering a `refill-equivalence`
+    // item-count mismatch against the complete run's limit error.
+    let _ =
+      Harness::<LogosLexer<'_, SkipLatchTok>>::over([" x"]).run_refill(&OwnedChunks::over([" x"]));
+  }
+}

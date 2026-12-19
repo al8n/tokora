@@ -635,11 +635,21 @@ where
   /// re-burning a shared limit budget and tripping a limiter that the honest run never trips.
   #[inline]
   pub(super) fn unwind_clear_stream(&mut self) {
-    *self.pending = None;
-    self.cache_mut().clear();
-    if L::CAN_LATCH {
-      self.poison_boundary.set_tail_latch(StateLatch::Unlatched);
+    let parked = self.pending.take();
+    if L::CAN_LATCH && !self.poison_boundary.is_clear() {
+      if parked.is_some() && self.cache.is_empty() {
+        self.poison_boundary.set_tail_latch(StateLatch::Unlatched);
+      }
+      while let Some(evicted) = self.cache.pop_front() {
+        if self.cache.is_empty() {
+          self.poison_boundary.set_tail_latch(StateLatch::Unlatched);
+        }
+        drop(evicted);
+      }
+    } else {
+      self.cache_mut().clear();
     }
+    drop(parked);
   }
 
   /// FRONT_CENSUS — takes the front token only if `pred` accepts it; a decline leaves it exactly
@@ -1000,8 +1010,8 @@ where
   #[inline(always)]
   fn rekey_committed(&mut self) -> L::Offset {
     #[cfg(any(feature = "std", feature = "alloc"))]
-    if L::CAN_LATCH && self.session.lineage.live_len() > 0 {
-      self.regime_seq.reserve_archive();
+    if L::CAN_LATCH {
+      self.regime_seq.reserve_archive(&self.session.lineage);
     }
     self.span.end_ref().clone()
   }
@@ -1049,17 +1059,7 @@ where
     // "same". Saturating INTO an ordinary value would do the opposite and answer `Stalled` across
     // a re-key, which is the false stop.
     if L::CAN_LATCH {
-      let keep_archived = {
-        #[cfg(any(feature = "std", feature = "alloc"))]
-        {
-          self.session.lineage.live_len() > 0
-        }
-        #[cfg(not(any(feature = "std", feature = "alloc")))]
-        {
-          true
-        }
-      };
-      *self.regime = self.regime_seq.allocate(keep_archived);
+      *self.regime = self.regime_seq.allocate();
     } else {
       *self.regime = self.regime_seq.allocate_plain();
     }
@@ -1868,10 +1868,10 @@ where
     // STEP 1 — a genuine end of input is not a met ceiling. Nothing is owed yet — the probe is
     // unspent, so no refusal is on record — and the two caller-code steps this runs
     // (`Source::len`, `Offset::Ord`) may unwind freely. Paths that publish the exhausted lexer's
-    // span and state (`Fr::POLL_AT_END`) skip this shortcut and fall through to STEP 3 so the
-    // end-of-input `Lexer::lex` poll still runs and updates them identically to an unlimited
-    // budget.
-    if !Fr::POLL_AT_END && lex_at.ge(&self.input.len()) {
+    // span and state (`Fr::POLL_AT_END`) and latch-capable lexers (`L::CAN_LATCH`, which may
+    // latch while returning `None` on an EOF poll) skip this shortcut and fall through to STEP 3
+    // so the end-of-input `Lexer::lex` poll still runs identically to an unlimited budget.
+    if !L::CAN_LATCH && !Fr::POLL_AT_END && lex_at.ge(&self.input.len()) {
       return MetCeiling::Stop;
     }
     // STEP 2 — STAGE the stop, before the lexer call that decides whether one is owed.
@@ -2153,18 +2153,25 @@ where
     // `a_limit_trip_is_all_or_nothing_at_every_lexer_error_destructor` at `Token::Error` drop #1
     // of 2.
     //
-    // `if let Err(error)` moves the error out of the temporary into a local, so the only
-    // destructor left in the window belongs to a value the publication now precedes. It is
-    // dropped by NAME rather than left to end of scope, for the reason `settle_met_ceiling` gives:
-    // what makes this correct is that nothing durable comes after it, and a named drop is what a
-    // later edit has to step over.
-    if let Err(error) = lexer.check() {
-      let displaced = self.publish_scanner_trip(stop);
-      drop(displaced);
-      drop(error);
-      true
-    } else {
-      false
+    // `match lexer.check()` moves any error out of the scrutinee into `error`, so the only
+    // destructor left in the window belongs to a value the publication now precedes. When
+    // `check()` succeeds on a latch-capable lexer, `lexer.latched()` still catches an explicit
+    // terminal latch recorded separately from `State::check` before frontier holdback or emission
+    // can hide it. Drops are named rather than left to end of scope so nothing durable can drift
+    // below them.
+    match lexer.check() {
+      Err(error) => {
+        let displaced = self.publish_scanner_trip(stop);
+        drop(displaced);
+        drop(error);
+        true
+      }
+      Ok(()) if L::CAN_LATCH && lexer.latched() => {
+        let displaced = self.publish_scanner_trip(stop);
+        drop(displaced);
+        true
+      }
+      Ok(()) => false,
     }
   }
 
@@ -4138,7 +4145,12 @@ where
   #[inline(always)]
   fn forget_kept_checkpoint(&mut self, checkpoint: Checkpoint<'inp, '_, L>) {
     #[cfg(any(feature = "std", feature = "alloc"))]
-    self.forget_checkpoint(checkpoint.ckp_id);
+    {
+      self.forget_checkpoint(checkpoint.ckp_id);
+      if L::CAN_LATCH && self.regime_seq.has_archive() {
+        self.regime_seq.retire_checkpoint_cold(checkpoint.ckp_id);
+      }
+    }
     self.emitter().release(checkpoint.emitter_checkpoint);
   }
 
@@ -4228,6 +4240,13 @@ where
   #[cfg(all(test, feature = "logos_0_16", feature = "std"))]
   pub(crate) fn live_checkpoints_len(&self) -> usize {
     self.session.lineage.live_len()
+  }
+
+  /// Current `(pending, archived)` lengths of the regime initial-latch archive — test-only
+  /// observability for the bounded-archive guarantee across repeated attempts and re-keys.
+  #[cfg(all(test, feature = "logos_0_16", feature = "std"))]
+  pub(crate) fn regime_archive_lens(&self) -> (usize, usize) {
+    self.regime_seq.archive_lens()
   }
 
   /// Returns a slice of the current token from the input source.
@@ -4454,10 +4473,16 @@ where
       target_has_atomic = "ptr"
     ))]
     let input_id = self.witness.input_id();
-    // (2) The live-checkpoint stack's slot, so the `open` in (4) is a write into reserved
-    // capacity. Nothing between here and there pushes onto that stack.
+    // (2) The live-checkpoint stack's slot (and the regime archive's pending slot when this
+    // checkpoint captures an unresolved regime under a latch-capable lexer), so the registrations
+    // in (4) write into reserved capacity. Nothing between here and there pushes onto either stack.
     #[cfg(any(feature = "std", feature = "alloc"))]
-    self.session.lineage.reserve_open();
+    {
+      self.session.lineage.reserve_open();
+      if L::CAN_LATCH && poison_boundary.latch().state().is_unknown_regime() {
+        self.regime_seq.reserve_pending(&self.session.lineage);
+      }
+    }
     // (3) The emitter mark: the first registration, and deliberately the one taken while the
     // lineage side is still clean.
     let emitter_checkpoint = self.session.emitter.checkpoint();
@@ -4466,7 +4491,13 @@ where
     // through that id, and a `StackedTransaction` checks the id is still present before honoring
     // a savepoint — the check that makes stale savepoints panic on release and no-ptr targets.
     #[cfg(any(feature = "std", feature = "alloc"))]
-    let ckp_id = self.session.lineage.open();
+    let ckp_id = {
+      let id = self.session.lineage.open();
+      if L::CAN_LATCH && poison_boundary.latch().state().is_unknown_regime() {
+        self.regime_seq.record_pending(id, *self.regime);
+      }
+      id
+    };
     // (5) Moves only.
     Checkpoint::new(
       cursor,
@@ -5013,12 +5044,18 @@ where
   #[inline(never)]
   fn reconcile_restored_gate_cold(
     &mut self,
+    #[cfg(any(feature = "std", feature = "alloc"))] ckp_id: u64,
     regime: u64,
     cache_retained: bool,
     poison_boundary: &mut StopGate<L::Offset>,
   ) {
     let mut state_latch = poison_boundary.latch().state();
-    self.regime_seq.reconcile_restored(regime, &mut state_latch);
+    self.regime_seq.reconcile_restored_checkpoint(
+      #[cfg(any(feature = "std", feature = "alloc"))]
+      ckp_id,
+      regime,
+      &mut state_latch,
+    );
     let tail_latch = if cache_retained {
       poison_boundary.latch().tail()
     } else {
@@ -5081,11 +5118,24 @@ where
 
     // Taken, not dropped: the parked slot is a value this body owns, so it can be staged.
     let displaced_park = self.pending.take();
+    if L::CAN_LATCH
+      && !self.poison_boundary.is_clear()
+      && displaced_park.is_some()
+      && self.cache.is_empty()
+    {
+      self.poison_boundary.set_tail_latch(StateLatch::Unlatched);
+    }
 
     // Cache geometry and the post-save prune. Both discard owned `CachedToken`s — `clear`,
-    // `pop_front` and a `pop_back()` whose result is thrown away are each a `Drop` call written
-    // as a statement. Hoisted here, they run against the abandoned branch's own cache.
-    reconcile_cache_geometry::<L, Ctx::Cache, Lang>(self.cache_mut(), cursor.as_inner());
+    // `pop_front` and `pop_back` drop entries whose destructors are caller code. Hoisted here,
+    // they run against the abandoned branch's own cache, syncing the live tail latch before each
+    // evicted entry drops so an unwinding destructor cannot strand a latched tail over an empty
+    // or older cache.
+    reconcile_cache_geometry::<L, Ctx::Cache, Lang>(
+      self.cache,
+      self.poison_boundary,
+      cursor.as_inner(),
+    );
     let post_save = self
       .session
       .lineage
@@ -5093,7 +5143,18 @@ where
       .saturating_sub(cache_pushes);
     let survivors = (self.cache.len() as u64).min(post_save);
     for _ in 0..survivors {
-      self.cache.pop_back();
+      let Some(evicted) = self.cache.pop_back() else {
+        break;
+      };
+      if L::CAN_LATCH && !self.poison_boundary.is_clear() {
+        let tail = self.poison_boundary.latch().tail();
+        if matches!(tail, StateLatch::Latched)
+          || (matches!(tail, StateLatch::Unknown) && self.cache.is_empty())
+        {
+          self.poison_boundary.set_tail_latch(StateLatch::Unlatched);
+        }
+      }
+      drop(evicted);
     }
     let cache_retained = L::CAN_LATCH && !poison_boundary.is_clear() && !self.cache.is_empty();
 
@@ -5115,8 +5176,18 @@ where
     self.live_pop_through(ckp_id);
     self.emitter().rewind(&cursor, emitter_checkpoint);
     self.session.lineage.restore_cache_pushes(cache_pushes);
-    if L::CAN_LATCH && (!poison_boundary.is_clear() || !self.regime_seq.is_active(regime)) {
-      self.reconcile_restored_gate_cold(regime, cache_retained, &mut poison_boundary);
+    if L::CAN_LATCH
+      && (!poison_boundary.is_clear()
+        || !self.regime_seq.is_active(regime)
+        || self.regime_seq.has_archive())
+    {
+      self.reconcile_restored_gate_cold(
+        #[cfg(any(feature = "std", feature = "alloc"))]
+        ckp_id,
+        regime,
+        cache_retained,
+        &mut poison_boundary,
+      );
     }
     let displaced_facts = (
       core::mem::replace(self.emitted_error_end, emitted_error_end),
@@ -6171,8 +6242,11 @@ impl<'inp, L: Lexer<'inp>, P: EofPollPolicy> Frontier<'inp, L>
 /// into the "before the front" case (clear). The capacity-1 and capacity-0 caches are the
 /// degenerate cases of the same loop.
 #[inline]
-fn reconcile_cache_geometry<'inp, L, C, Lang>(cache: &mut C, cursor: &L::Offset)
-where
+fn reconcile_cache_geometry<'inp, L, C, Lang>(
+  cache: &mut C,
+  poison_boundary: &mut StopGate<L::Offset>,
+  cursor: &L::Offset,
+) where
   L: Lexer<'inp> + 'inp,
   Lang: ?Sized,
   C: Cache<'inp, L, Lang> + ?Sized,
@@ -6184,12 +6258,25 @@ where
     }
     if cursor < front_start {
       // The restored position predates the resident window entirely.
-      cache.clear();
+      if L::CAN_LATCH && !poison_boundary.is_clear() {
+        while let Some(evicted) = cache.pop_front() {
+          if cache.is_empty() {
+            poison_boundary.set_tail_latch(StateLatch::Unlatched);
+          }
+          drop(evicted);
+        }
+      } else {
+        cache.clear();
+      }
       return;
     }
     // The cursor is past this token's start, so the restore has moved back past it: drop it and
     // re-examine the new front.
-    cache.pop_front();
+    let evicted = cache.pop_front();
+    if L::CAN_LATCH && !poison_boundary.is_clear() && cache.is_empty() {
+      poison_boundary.set_tail_latch(StateLatch::Unlatched);
+    }
+    drop(evicted);
   }
 }
 

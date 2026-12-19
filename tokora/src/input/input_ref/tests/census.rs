@@ -2214,10 +2214,14 @@ fn trip_census_every_publisher_declares_its_window() {
   // every decision reaches, and it is swept WHOLE rather than between two points. `WHOLE_BODY`
   // next door makes the same move for the same reason.
   const WINDOWS: &[(&str, &[(&str, bool)])] = &[
-    // The lexer's own limit trip. `Lexer::check` answering `Err` IS the decision, it is the one
-    // caller-implemented call this predicate makes, and it answers with `Token::Error` — a
-    // consumer type bounded `Clone + Debug` and nothing more, so it may carry a destructor.
-    ("latch_if_limit_tripped", &[("lexer.check(", true)]),
+    // The lexer's own limit trip. `Lexer::check` answering `Err` is the primary decision (a
+    // consumer-typed `Token::Error` that must be bound before publication), and when `check`
+    // succeeds on a latch-capable lexer, `Lexer::latched` catches an explicit terminal latch
+    // recorded separately from `State::check`.
+    (
+      "latch_if_limit_tripped",
+      &[("lexer.check(", true), ("lexer.latched()", false)],
+    ),
     // An already-latched lexer reaching or exhausting the single lexing site (`lex_within_boundary`
     // pre-lex and post-EOF trailing-skip trip): shared cold publication half whose first statement
     // is `count_scanner_trip()`, followed by `install_latched_boundary(frontier)`.

@@ -4483,9 +4483,11 @@ enum LegEnd {
   /// The buffer ran out, or a frontier item was withheld. Both are stops a refill follows, so the
   /// schedule goes on to its next buffer carrying the pair this leg handed back.
   Refillable,
-  /// A **terminal** item: a lexer error the lexer's own [`Lexer::check`] rejects. The input layer
-  /// emits it, latches its poison boundary and never refills — the document ends there — so there
-  /// is no next buffer for a state to cross into, and no refill for this tier to certify.
+  /// A **terminal** stop: either a lexer error that trips [`Lexer::check`] or sets
+  /// [`Lexer::latched`] (when [`Lexer::CAN_LATCH`] is `true`), or exhaustion (`None`) while
+  /// `L::CAN_LATCH && lexer.latched()`. The input layer latches its poison boundary and never
+  /// refills — the document ends there — so there is no next buffer for a state to cross into,
+  /// and no refill for this tier to certify.
   Terminal,
 }
 
@@ -4660,16 +4662,22 @@ where
         "tokora conformance [input #{idx} refill-equivalence] refills {schedule:?}, leg {leg} over a buffer of {len} units: produced more than the budget of {budget} items without exhausting; the lexer may not terminate or re-lexes without progress"
       );
     }
-    let Some(item) = lexer.lex() else { break };
+    let Some(item) = lexer.lex() else {
+      if L::CAN_LATCH && lexer.latched() {
+        return (committed, carry, LegEnd::Terminal);
+      }
+      break;
+    };
     let span = lexer.span();
     let end = *span.end_ref();
-    // TERMINAL FIRST — `InputRef::classify`'s ordering, on `classify`'s own arm. A failing
-    // `Lexer::check` is a limit trip, the layer emits it and latches, and no refill follows. See
-    // the header: withholding it instead re-lexes the tripping bytes on a buffer production never
-    // reaches. `is_err` gates the call the way the layer's two arms do — there is no `check` on
-    // the token path — and it is asked before the holdback, whether or not `is_final`, because a
-    // sealed buffer does not make a trip any less terminal.
-    if item.is_err() && lexer.check().is_err() {
+    // TERMINAL FIRST — `InputRef::classify`'s ordering, on `classify`'s own arm. Either a
+    // failing `Lexer::check` or an explicit `Lexer::latched` on a latch-capable lexer is a
+    // terminal trip: the layer emits it, latches, and no refill follows. See the header:
+    // withholding it instead re-lexes the tripping bytes on a buffer production never reaches.
+    // `is_err` gates the call the way the layer's two arms do — there is no `check` on the token
+    // path — and it is asked before the holdback, whether or not `is_final`, because a sealed
+    // buffer does not make a trip any less terminal.
+    if item.is_err() && (lexer.check().is_err() || (L::CAN_LATCH && lexer.latched())) {
       return (committed, carry, LegEnd::Terminal);
     }
     if !is_final && withheld_at_frontier::<L>(&lexer, &span, len) {

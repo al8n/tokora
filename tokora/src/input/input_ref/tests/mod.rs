@@ -7467,7 +7467,8 @@ fn cache_geometry_parity_matrix() {
   ];
   for (cursor, want, why) in cases {
     let mut cache = geometry_cache(window);
-    super::reconcile_cache_geometry::<ScanLexer<'_>, _, ()>(&mut cache, cursor);
+    let mut gate = crate::input::StopGate::initial(false, false);
+    super::reconcile_cache_geometry::<ScanLexer<'_>, _, ()>(&mut cache, &mut gate, cursor);
     assert_eq!(
       resident(&cache),
       want.to_vec(),
@@ -7478,12 +7479,14 @@ fn cache_geometry_parity_matrix() {
   // The empty cache is a no-op at every cursor, and the capacity-1 cache is the degenerate case
   // of the same loop: keep on an exact front match, clear otherwise.
   let mut empty = geometry_cache(&[]);
-  super::reconcile_cache_geometry::<ScanLexer<'_>, _, ()>(&mut empty, &7);
+  let mut gate = crate::input::StopGate::initial(false, false);
+  super::reconcile_cache_geometry::<ScanLexer<'_>, _, ()>(&mut empty, &mut gate, &7);
   assert!(resident(&empty).is_empty(), "an empty cache stays empty");
 
   for (cursor, want) in [(2usize, false), (4, true), (5, false), (6, false)] {
     let mut one = geometry_cache(&[(4, 6)]);
-    super::reconcile_cache_geometry::<ScanLexer<'_>, _, ()>(&mut one, &cursor);
+    let mut gate = crate::input::StopGate::initial(false, false);
+    super::reconcile_cache_geometry::<ScanLexer<'_>, _, ()>(&mut one, &mut gate, &cursor);
     assert_eq!(
       !resident(&one).is_empty(),
       want,
