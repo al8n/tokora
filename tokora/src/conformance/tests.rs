@@ -7449,6 +7449,11 @@ fn refill_treats_explicitly_latched_error_with_ok_check_as_terminal() {
     Harness::<ExplicitLatchErrRefillLexer<'_>>::over(["ab"]).run_refill(&OwnedChunks::over(["ab"]));
 }
 
+#[test]
+fn partial_accepts_explicitly_latched_error_at_cut() {
+  Harness::<ExplicitLatchErrRefillLexer<'_>>::over(["ab"]).run_partial();
+}
+
 #[cfg(feature = "logos_0_16")]
 mod logos_skip_latch_refill {
   use super::{Harness, OwnedChunks, PKind};
@@ -7516,5 +7521,50 @@ mod logos_skip_latch_refill {
     // item-count mismatch against the complete run's limit error.
     let _ =
       Harness::<LogosLexer<'_, SkipLatchTok>>::over([" x"]).run_refill(&OwnedChunks::over([" x"]));
+  }
+
+  #[test]
+  fn partial_accepts_latched_skip_exhaustion() {
+    Harness::<LogosLexer<'_, SkipLatchTok>>::over([" ", " x"]).run_partial();
+  }
+
+  #[derive(Clone, Debug, Default, PartialEq)]
+  struct FailingDefaultState;
+
+  impl crate::state::State for FailingDefaultState {
+    type Error = SkipTripErr;
+    const MAY_FAIL: bool = true;
+
+    fn check(&self) -> Result<(), SkipTripErr> {
+      Err(SkipTripErr)
+    }
+  }
+
+  #[derive(Debug, Clone, PartialEq, crate::logos::Logos)]
+  #[logos(crate = crate::logos, extras = FailingDefaultState, error = SkipTripErr)]
+  enum FailingDefaultTok {
+    #[token("a")]
+    A,
+  }
+
+  impl Token<'_> for FailingDefaultTok {
+    type Kind = PKind;
+    type Error = SkipTripErr;
+    const SCAN_LOOKAHEAD: crate::ScanLookahead = crate::ScanLookahead::WithinSpan;
+
+    fn kind(&self) -> PKind {
+      PKind
+    }
+
+    fn is_trivia(&self) -> bool {
+      false
+    }
+  }
+
+  #[test]
+  fn failing_default_extras_passes_resume_conformance() {
+    let harness = Harness::<LogosLexer<'_, FailingDefaultTok>>::over(["a", "aa", ""]);
+    harness.run();
+    harness.run_partial();
   }
 }

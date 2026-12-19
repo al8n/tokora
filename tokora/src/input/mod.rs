@@ -918,12 +918,14 @@ impl RegimeAllocator {
     let Some(archive) = self.archived.as_deref_mut() else {
       return;
     };
-    let removed_regime = if archive.pending.last().is_some_and(|&(id, _)| id == ckp_id) {
-      archive.pending.pop().map(|(_, r)| r)
-    } else if let Ok(pos) = archive.pending.binary_search_by_key(&ckp_id, |&(id, _)| id) {
-      Some(archive.pending.remove(pos).1)
-    } else {
-      None
+    let removed_regime = match archive.pending.last() {
+      None => return,
+      Some(&(last_id, _)) if last_id == ckp_id => archive.pending.pop().map(|(_, r)| r),
+      Some(&(last_id, _)) if ckp_id > last_id => return,
+      Some(_) => match archive.pending.binary_search_by_key(&ckp_id, |&(id, _)| id) {
+        Ok(pos) => Some(archive.pending.remove(pos).1),
+        Err(_) => None,
+      },
     };
     let Some(regime) = removed_regime else {
       return;
@@ -931,10 +933,17 @@ impl RegimeAllocator {
     if archive.pending.is_empty() {
       archive.archived.clear();
     } else if !archive.has_pending_regime(regime) {
-      if archive.archived.last().is_some_and(|&(r, _)| r == regime) {
-        archive.archived.pop();
-      } else if let Ok(pos) = archive.archived.binary_search_by_key(&regime, |&(r, _)| r) {
-        archive.archived.remove(pos);
+      match archive.archived.last() {
+        None => {}
+        Some(&(last_r, _)) if last_r == regime => {
+          archive.archived.pop();
+        }
+        Some(&(last_r, _)) if regime > last_r => {}
+        Some(_) => {
+          if let Ok(pos) = archive.archived.binary_search_by_key(&regime, |&(r, _)| r) {
+            archive.archived.remove(pos);
+          }
+        }
       }
     }
   }
@@ -1057,14 +1066,18 @@ impl RegimeAllocator {
     self.reconcile_restored(regime, latch);
     #[cfg(any(feature = "std", feature = "alloc"))]
     if let Some(archive) = self.archived.as_deref_mut() {
+      let mut popped = false;
       while archive.pending.last().is_some_and(|&(id, _)| id >= ckp_id) {
         archive.pending.pop();
+        popped = true;
       }
-      match archive.pending.last() {
-        None => archive.archived.clear(),
-        Some(&(_, max_r)) => {
-          while archive.archived.last().is_some_and(|&(r, _)| r > max_r) {
-            archive.archived.pop();
+      if popped {
+        match archive.pending.last() {
+          None => archive.archived.clear(),
+          Some(&(_, max_r)) => {
+            while archive.archived.last().is_some_and(|&(r, _)| r > max_r) {
+              archive.archived.pop();
+            }
           }
         }
       }

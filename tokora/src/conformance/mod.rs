@@ -2792,16 +2792,26 @@ where
   }
 }
 
+/// How a [`partial_stream`] drain terminated.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PartialDrainEnd {
+  /// Reached genuine end of input (`Ok(None)` without a scanner stop).
+  Eof,
+  /// Reached a terminal scanner stop (`Ok(None)` with `at_scanner_stop()`).
+  Terminal,
+  /// Surfaced `Incomplete` (`Err(_)`).
+  Incomplete,
+}
+
 /// Drives a partial input over `src` at `is_final`, returning the committed **item** stream —
-/// tokens and lexer errors interleaved in production order — and whether the drain terminated
-/// incomplete (rather than at genuine end of input).
+/// tokens and lexer errors interleaved in production order — and how the drain terminated.
 fn partial_stream<'inp, L>(
   src: &'inp L::Source,
   tally: &Rc<LexTally>,
   is_final: bool,
   budget: usize,
   idx: usize,
-) -> (Vec<StreamItem<'inp, Bud<'inp, L>>>, bool)
+) -> (Vec<StreamItem<'inp, Bud<'inp, L>>>, PartialDrainEnd)
 where
   L: Lexer<'inp>,
   L::State: Clone,
@@ -2826,7 +2836,7 @@ where
     input.seal();
   }
   let mut ir = input.as_ref();
-  let incomplete = loop {
+  let end = loop {
     if log.borrow().len() > budget {
       panic!(
         "tokora conformance [input #{idx} partial-equivalence] a partial drain exceeded the budget of {budget} items (the lexer may not terminate or re-lexes without progress)"
@@ -2837,22 +2847,28 @@ where
         let (span, tok) = spanned.into_components();
         log.borrow_mut().push(StreamItem::Token(tok, span));
       }
-      Ok(None) => break false,
-      Err(_) => break true,
+      Ok(None) => {
+        break if ir.at_scanner_stop() {
+          PartialDrainEnd::Terminal
+        } else {
+          PartialDrainEnd::Eof
+        };
+      }
+      Err(_) => break PartialDrainEnd::Incomplete,
     }
   };
   let out = core::mem::take(&mut *log.borrow_mut());
-  (out, incomplete)
+  (out, end)
 }
 
-/// Drives a complete input over `src`, returning the committed item stream — the oracle a chunked
-/// partial run is checked against.
+/// Drives a complete input over `src`, returning the committed item stream and whether the drain
+/// stopped at a terminal scanner stop — the oracle a chunked partial run is checked against.
 fn complete_stream<'inp, L>(
   src: &'inp L::Source,
   tally: &Rc<LexTally>,
   budget: usize,
   idx: usize,
-) -> Vec<StreamItem<'inp, Bud<'inp, L>>>
+) -> (Vec<StreamItem<'inp, Bud<'inp, L>>>, bool)
 where
   L: Lexer<'inp>,
   L::State: Clone,
@@ -2890,7 +2906,8 @@ where
       None => break,
     }
   }
-  core::mem::take(&mut *log.borrow_mut())
+  let terminal = ir.at_scanner_stop();
+  (core::mem::take(&mut *log.borrow_mut()), terminal)
 }
 
 /// The partial-equivalence check for one source: exhaustive over every split point.
@@ -2919,13 +2936,19 @@ where
     instance_ceiling(budget),
   );
 
-  let complete = complete_stream::<L>(src, &tally, budget, idx);
+  let (complete, complete_terminal) = complete_stream::<L>(src, &tally, budget, idx);
 
   // The "complete over the full input" leg: a final partial drain reproduces the complete parse.
-  let (final_items, final_incomplete) = partial_stream::<L>(src, &tally, true, budget, idx);
-  if final_incomplete {
+  let (final_items, final_end) = partial_stream::<L>(src, &tally, true, budget, idx);
+  if final_end == PartialDrainEnd::Incomplete {
     panic!(
       "tokora conformance [input #{idx} partial-equivalence] a FINAL partial drain surfaced Incomplete; a final input must reach genuine end of input like a complete parse"
+    );
+  }
+  if (final_end == PartialDrainEnd::Terminal) != complete_terminal {
+    panic!(
+      "tokora conformance [input #{idx} partial-equivalence] a FINAL partial drain disagreed with the complete parse on terminal scanner stop (complete_terminal={complete_terminal}, final_terminal={})",
+      final_end == PartialDrainEnd::Terminal
     );
   }
   assert_partial_stream_eq::<Bud<'inp, L>>(idx, usize::MAX, &complete, &final_items);
@@ -2936,7 +2959,7 @@ where
       continue;
     }
     let prefix: &L::Source = &src[..k];
-    let (prefix_items, incomplete) = partial_stream::<L>(prefix, &tally, false, budget, idx);
+    let (prefix_items, end) = partial_stream::<L>(prefix, &tally, false, budget, idx);
 
     // A non-final prefix yields a PREFIX of the complete ITEMS strictly before the cut. Equality
     // is not the property, and since 0.10.0 it is not even attainable: the holdback keys on the
@@ -2953,17 +2976,38 @@ where
     // "withheld" indistinguishable from "reported and discarded", so an arm the harness discards
     // is an arm the relaxation makes invisible. Those are exactly what a lexer whose items change
     // under truncation produces, and they are what the *final* leg above pins in full.
-    let expected: Vec<_> = complete
+    //
+    // When a non-final drain ends in a terminal scanner stop, one terminal diagnostic ending at
+    // the cut `k` itself is emitted rather than withheld as `Incomplete`; include that trailing
+    // complete error (never a token) when matching against the complete stream.
+    let mut expected: Vec<_> = complete
       .iter()
       .filter(|item| *item.end() < k)
       .cloned()
       .collect();
+    if end == PartialDrainEnd::Terminal
+      && let Some(next_item) = complete.get(expected.len())
+      && matches!(next_item, StreamItem::Error(_, _))
+      && *next_item.end() == k
+    {
+      expected.push(next_item.clone());
+    }
     assert_partial_prefix_of::<Bud<'inp, L>>(idx, k, &expected, &prefix_items);
 
-    if !incomplete {
-      panic!(
-        "tokora conformance [input #{idx} partial-equivalence] split k={k}: a non-final prefix drain reached genuine end of input; it must surface Incomplete (more input may arrive)"
-      );
+    match end {
+      PartialDrainEnd::Incomplete => {}
+      PartialDrainEnd::Terminal => {
+        if !complete_terminal {
+          panic!(
+            "tokora conformance [input #{idx} partial-equivalence] split k={k}: a non-final prefix drain reached a terminal scanner stop, but the complete parse did not; terminality was decided from bytes that had not arrived"
+          );
+        }
+      }
+      PartialDrainEnd::Eof => {
+        panic!(
+          "tokora conformance [input #{idx} partial-equivalence] split k={k}: a non-final prefix drain reached genuine end of input; it must surface Incomplete (more input may arrive)"
+        );
+      }
     }
   }
 }

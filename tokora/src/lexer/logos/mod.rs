@@ -65,17 +65,16 @@ macro_rules! bail {
     ///
     /// Mutating the state through [`state_mut`](Lexer::state_mut) (e.g. resetting the
     /// limiter) does **not** clear the latch on the live instance: poisoning is sticky for
-    /// the lifetime of that instance. Every checked state constructor —
+    /// the lifetime of that instance. Every checked constructor — [`new`](Lexer::new),
     /// [`with_state`](Lexer::with_state) and [`IntoLexer::into_lexer`] — starts already
-    /// latched when that state already fails [`State::check`], so [`lex`](Lexer::lex)
+    /// latched when its initial state already fails [`State::check`], so [`lex`](Lexer::lex)
     /// yields `None` at once without scanning or re-reporting the trip. That keeps a
     /// rebuilt lexer faithful to the tripped suffix under the monotone [`State::check`]
     /// contract ([`Lexer::check`]). When the caller already knows the latch from an earlier
     /// instance's [`latched`](Lexer::latched) — as the input layer does on resume —
     /// [`with_state_latched`](Lexer::with_state_latched) installs it directly without
     /// re-running [`State::check`]. To lex again after a trip, reset the state so
-    /// [`State::check`] succeeds and construct a fresh lexer; [`new`](Lexer::new), with its
-    /// fresh default state, starts unlatched.
+    /// [`State::check`] succeeds and construct a fresh lexer.
     pub struct LogosLexer<'inp, T: FromLogos<'inp>> {
       inner: $lib::Lexer<'inp, T::Logos>,
       /// What the scan that produced the item now in [`span`](Lexer::span) recorded, taken out
@@ -163,12 +162,7 @@ macro_rules! bail {
 
       #[inline(always)]
       fn new(src: &'inp Self::Source) -> Self {
-        LogosLexer {
-          inner: $lib::Lexer::new(src),
-          probe: None,
-          poisoned: false,
-          _marker: PhantomData,
-        }
+        $lib::Lexer::new(src).into_lexer()
       }
 
       /// Constructs a [`LogosLexer`] over `src` with an initial `state`.

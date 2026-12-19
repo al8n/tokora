@@ -4943,4 +4943,596 @@ fn regime_archive_stays_bounded_across_repeated_attempts_and_rekeys() {
       "borrowing a fresh handle must prune archive entries from abandoned session points"
     );
   }
+
+  // 4. Open N `UnknownRegime` checkpoints before the first read, resolve the initial latch with
+  // `next()`, then open and commit younger checkpoints: the younger commits carry a known latch
+  // and must leave the N pending archive entries untouched until those outer points commit.
+  let mut input4 = Input::<NestLexer<'_>, NestCtx<'_>>::with_state_and_context(
+    &src,
+    RecursionLimiter::with_limitation(200),
+    InputContext::new(Verbose::new(), DefaultCache::<'_, NestLexer<'_>>::default()),
+  );
+  {
+    let mut inp = input4.as_ref();
+    let mut outer_pts = std::vec::Vec::new();
+    for _ in 0..16 {
+      outer_pts.push(inp.begin_point());
+    }
+    assert_eq!(inp.regime_archive_lens(), (16, 0));
+    let _ = inp.next().unwrap().expect("resolve initial latch");
+    for _ in 0..64 {
+      let inner = inp.begin_point();
+      inp.commit_point(inner);
+      assert_eq!(inp.regime_archive_lens(), (16, 0));
+    }
+    while let Some(pt) = outer_pts.pop() {
+      inp.commit_point(pt);
+    }
+    assert_eq!(inp.regime_archive_lens(), (0, 0));
+  }
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn interrupted_geometry_eviction_preserves_unconsumed_prefix() {
+  use crate::{
+    SimpleSpan, Token,
+    cache::DefaultCache,
+    emitter::Verbose,
+    error::{UnexpectedEot, UnexpectedToken},
+    input::{Input, InputContext},
+    lexer::ScanLookahead,
+    utils::typenum::U3,
+  };
+  use core::cell::Cell;
+  use std::rc::Rc;
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+  struct PrefixKind;
+
+  impl core::fmt::Display for PrefixKind {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+      f.write_str("prefix")
+    }
+  }
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+  struct PrefixLexErr;
+
+  #[derive(Debug, Clone)]
+  struct PrefixTok {
+    byte: u8,
+    panic_byte: Rc<Cell<u8>>,
+  }
+
+  impl Drop for PrefixTok {
+    fn drop(&mut self) {
+      if self.panic_byte.get() == self.byte {
+        self.panic_byte.set(0);
+        panic!("armed token drop on byte {}", self.byte as char);
+      }
+    }
+  }
+
+  impl Token<'_> for PrefixTok {
+    type Kind = PrefixKind;
+    type Error = PrefixLexErr;
+    const SCAN_LOOKAHEAD: ScanLookahead = ScanLookahead::WithinSpan;
+
+    fn kind(&self) -> Self::Kind {
+      PrefixKind
+    }
+
+    fn is_trivia(&self) -> bool {
+      false
+    }
+  }
+
+  #[derive(Debug, Clone, PartialEq)]
+  enum PrefixErr {
+    Lex,
+    Unexpected,
+    Eot,
+  }
+
+  impl From<PrefixLexErr> for PrefixErr {
+    fn from(_: PrefixLexErr) -> Self {
+      Self::Lex
+    }
+  }
+
+  impl<'a, T, K: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, K, S, Lang>> for PrefixErr {
+    fn from(_: UnexpectedToken<'a, T, K, S, Lang>) -> Self {
+      Self::Unexpected
+    }
+  }
+
+  impl<O, Lang: ?Sized> From<UnexpectedEot<O, Lang>> for PrefixErr {
+    fn from(_: UnexpectedEot<O, Lang>) -> Self {
+      Self::Eot
+    }
+  }
+
+  #[derive(Debug, Clone)]
+  struct PrefixState {
+    panic_byte: Rc<Cell<u8>>,
+    tripped: bool,
+  }
+
+  impl crate::state::State for PrefixState {
+    type Error = PrefixLexErr;
+    const MAY_FAIL: bool = true;
+
+    fn check(&self) -> Result<(), Self::Error> {
+      if self.tripped {
+        Err(PrefixLexErr)
+      } else {
+        Ok(())
+      }
+    }
+  }
+
+  /// Skips ASCII spaces, yields single-byte tokens, and trips on `'!'`.
+  struct PrefixLexer<'a> {
+    src: &'a str,
+    start: usize,
+    end: usize,
+    latched: bool,
+    state: PrefixState,
+  }
+
+  impl<'a> Lexer<'a> for PrefixLexer<'a> {
+    type State = PrefixState;
+    type Source = str;
+    type Token = PrefixTok;
+    type Span = SimpleSpan;
+    type Offset = usize;
+
+    const CAN_LATCH: bool = true;
+
+    fn new(src: &'a str) -> Self {
+      Self::with_state(
+        src,
+        PrefixState {
+          panic_byte: Rc::new(Cell::new(0)),
+          tripped: false,
+        },
+      )
+    }
+
+    fn with_state(src: &'a str, state: PrefixState) -> Self {
+      let latched = state.tripped;
+      Self {
+        src,
+        start: 0,
+        end: 0,
+        latched,
+        state,
+      }
+    }
+
+    fn latched(&self) -> bool {
+      self.latched
+    }
+
+    fn with_state_latched(src: &'a str, state: PrefixState, latched: bool) -> Self {
+      Self {
+        src,
+        start: 0,
+        end: 0,
+        latched,
+        state,
+      }
+    }
+
+    fn check(&self) -> Result<(), PrefixLexErr> {
+      self.state.check()
+    }
+
+    fn state(&self) -> &PrefixState {
+      &self.state
+    }
+
+    fn state_mut(&mut self) -> &mut PrefixState {
+      &mut self.state
+    }
+
+    fn into_state(self) -> PrefixState {
+      self.state
+    }
+
+    fn source(&self) -> &'a str {
+      self.src
+    }
+
+    fn span(&self) -> SimpleSpan {
+      SimpleSpan::new(self.start, self.end)
+    }
+
+    fn slice(&self) -> &'a str {
+      &self.src[self.start..self.end]
+    }
+
+    fn lex(&mut self) -> Option<Result<PrefixTok, PrefixLexErr>> {
+      if self.latched {
+        return None;
+      }
+      let bytes = self.src.as_bytes();
+      while self.end < bytes.len() && bytes[self.end] == b' ' {
+        self.end += 1;
+      }
+      self.start = self.end;
+      if self.start >= bytes.len() {
+        return None;
+      }
+      let byte = bytes[self.start];
+      self.end = self.start + 1;
+      if byte == b'!' {
+        self.state.tripped = true;
+        self.latched = true;
+        Some(Err(PrefixLexErr))
+      } else {
+        Some(Ok(PrefixTok {
+          byte,
+          panic_byte: Rc::clone(&self.state.panic_byte),
+        }))
+      }
+    }
+
+    fn read_frontier(&self) -> crate::ReadFrontier<usize> {
+      crate::ReadFrontier::SpanEnd
+    }
+
+    fn bump(&mut self, n: &usize) {
+      self.end += *n;
+    }
+  }
+
+  type PrefixCtx<'a> = (Verbose<PrefixErr>, DefaultCache<'a, PrefixLexer<'a>>);
+
+  // Arm both `b'a'` (front token) and `b'b'` (newest token) over `" ab!"`: because geometry
+  // eviction pops newest-first, interrupting on either token must never silently skip `'a'`.
+  for arm in [b'a', b'b'] {
+    let panic_byte = Rc::new(Cell::new(0));
+    let mut input = Input::<PrefixLexer<'_>, PrefixCtx<'_>>::with_state_and_context(
+      " ab!",
+      PrefixState {
+        panic_byte: Rc::clone(&panic_byte),
+        tripped: false,
+      },
+      InputContext::new(
+        Verbose::new(),
+        DefaultCache::<'_, PrefixLexer<'_>>::default(),
+      ),
+    );
+    {
+      let mut inp = input.as_ref();
+      let ckp = inp.save();
+      assert_eq!(inp.peek::<U3>().unwrap().len(), 2);
+      panic_byte.set(arm);
+      let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        inp.restore(ckp);
+      }));
+      assert!(caught.is_err(), "armed drop on {} must panic", arm as char);
+      let first = inp
+        .next()
+        .unwrap()
+        .expect("first unconsumed token must remain readable");
+      assert_eq!(
+        first.into_data().byte,
+        b'a',
+        "interrupted eviction on {} must not silently skip 'a'",
+        arm as char
+      );
+      let second = inp
+        .next()
+        .unwrap()
+        .expect("second unconsumed token must follow 'a'");
+      assert_eq!(second.into_data().byte, b'b');
+    }
+  }
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn interrupted_rollback_retires_session_point_and_bounds_archive() {
+  use crate::{
+    SimpleSpan, Token,
+    cache::DefaultCache,
+    emitter::Verbose,
+    error::{UnexpectedEot, UnexpectedToken},
+    input::{Input, InputContext},
+    lexer::ScanLookahead,
+    utils::typenum::U1,
+  };
+  use core::{cell::Cell, convert::Infallible};
+  use std::rc::Rc;
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+  struct GuardKind;
+
+  impl core::fmt::Display for GuardKind {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+      f.write_str("guard")
+    }
+  }
+
+  #[derive(Debug, Clone)]
+  struct GuardTok(Rc<Cell<bool>>);
+
+  impl Drop for GuardTok {
+    fn drop(&mut self) {
+      if self.0.take() {
+        panic!("armed token drop during session rollback");
+      }
+    }
+  }
+
+  impl Token<'_> for GuardTok {
+    type Kind = GuardKind;
+    type Error = Infallible;
+    const SCAN_LOOKAHEAD: ScanLookahead = ScanLookahead::WithinSpan;
+
+    fn kind(&self) -> Self::Kind {
+      GuardKind
+    }
+
+    fn is_trivia(&self) -> bool {
+      false
+    }
+  }
+
+  #[derive(Debug, Clone, PartialEq)]
+  enum GuardErr {
+    Unexpected,
+    Eot,
+  }
+
+  impl From<Infallible> for GuardErr {
+    fn from(x: Infallible) -> Self {
+      match x {}
+    }
+  }
+
+  impl<'a, T, K: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, K, S, Lang>> for GuardErr {
+    fn from(_: UnexpectedToken<'a, T, K, S, Lang>) -> Self {
+      Self::Unexpected
+    }
+  }
+
+  impl<O, Lang: ?Sized> From<UnexpectedEot<O, Lang>> for GuardErr {
+    fn from(_: UnexpectedEot<O, Lang>) -> Self {
+      Self::Eot
+    }
+  }
+
+  #[derive(Debug, Clone)]
+  struct GuardState(Rc<Cell<bool>>);
+
+  impl crate::state::State for GuardState {
+    type Error = Infallible;
+    const MAY_FAIL: bool = true;
+
+    fn check(&self) -> Result<(), Self::Error> {
+      Ok(())
+    }
+  }
+
+  struct GuardLexer<'a> {
+    src: &'a str,
+    start: usize,
+    end: usize,
+    latched: bool,
+    state: GuardState,
+  }
+
+  impl<'a> Lexer<'a> for GuardLexer<'a> {
+    type State = GuardState;
+    type Source = str;
+    type Token = GuardTok;
+    type Span = SimpleSpan;
+    type Offset = usize;
+
+    const CAN_LATCH: bool = true;
+
+    fn new(src: &'a str) -> Self {
+      Self::with_state(src, GuardState(Rc::new(Cell::new(false))))
+    }
+
+    fn with_state(src: &'a str, state: GuardState) -> Self {
+      Self {
+        src,
+        start: 0,
+        end: 0,
+        latched: false,
+        state,
+      }
+    }
+
+    fn latched(&self) -> bool {
+      self.latched
+    }
+
+    fn with_state_latched(src: &'a str, state: GuardState, latched: bool) -> Self {
+      Self {
+        src,
+        start: 0,
+        end: 0,
+        latched,
+        state,
+      }
+    }
+
+    fn check(&self) -> Result<(), Infallible> {
+      Ok(())
+    }
+
+    fn state(&self) -> &GuardState {
+      &self.state
+    }
+
+    fn state_mut(&mut self) -> &mut GuardState {
+      &mut self.state
+    }
+
+    fn into_state(self) -> GuardState {
+      self.state
+    }
+
+    fn source(&self) -> &'a str {
+      self.src
+    }
+
+    fn span(&self) -> SimpleSpan {
+      SimpleSpan::new(self.start, self.end)
+    }
+
+    fn slice(&self) -> &'a str {
+      &self.src[self.start..self.end]
+    }
+
+    fn lex(&mut self) -> Option<Result<GuardTok, Infallible>> {
+      if self.latched {
+        return None;
+      }
+      self.start = self.end;
+      if self.start >= self.src.len() {
+        return None;
+      }
+      self.end = self.start + 1;
+      Some(Ok(GuardTok(Rc::clone(&self.state.0))))
+    }
+
+    fn read_frontier(&self) -> crate::ReadFrontier<usize> {
+      crate::ReadFrontier::SpanEnd
+    }
+
+    fn bump(&mut self, n: &usize) {
+      self.end += *n;
+    }
+  }
+
+  type GuardCtx<'a> = (Verbose<GuardErr>, DefaultCache<'a, GuardLexer<'a>>);
+
+  // 1. Repeated interrupted `rollback_point` + `set_state` at depth 1 must retire the consumed
+  // checkpoint's lineage and archive entries rather than stranding them across iterations.
+  let bomb = Rc::new(Cell::new(false));
+  let mut input = Input::<GuardLexer<'_>, GuardCtx<'_>>::with_state_and_context(
+    "abcd",
+    GuardState(Rc::clone(&bomb)),
+    InputContext::new(
+      Verbose::new(),
+      DefaultCache::<'_, GuardLexer<'_>>::default(),
+    ),
+  );
+  {
+    let mut inp = input.as_ref();
+    for _ in 0..32 {
+      let pt = inp.begin_point();
+      assert_eq!(inp.regime_archive_lens(), (1, 0));
+      assert_eq!(inp.peek::<U1>().unwrap().len(), 1);
+      bomb.set(true);
+      let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        inp.rollback_point(pt);
+      }));
+      assert!(caught.is_err());
+      assert_eq!(
+        inp.live_checkpoints_len(),
+        0,
+        "interrupted rollback_point must retire its lineage entry"
+      );
+      assert_eq!(
+        inp.regime_archive_lens(),
+        (0, 0),
+        "interrupted rollback_point must retire its regime archive entry"
+      );
+      inp.set_state(GuardState(Rc::clone(&bomb)));
+      assert_eq!(
+        inp.regime_archive_lens(),
+        (0, 0),
+        "subsequent set_state must not archive against a retired interrupted point"
+      );
+    }
+  }
+
+  // 2. An interrupted inner rollback must retire only the inner point and leave an outer live
+  // point intact and settleable.
+  let bomb2 = Rc::new(Cell::new(false));
+  let mut input2 = Input::<GuardLexer<'_>, GuardCtx<'_>>::with_state_and_context(
+    "abcd",
+    GuardState(Rc::clone(&bomb2)),
+    InputContext::new(
+      Verbose::new(),
+      DefaultCache::<'_, GuardLexer<'_>>::default(),
+    ),
+  );
+  {
+    let mut inp = input2.as_ref();
+    let outer = inp.begin_point();
+    let inner = inp.begin_point();
+    assert_eq!(inp.live_checkpoints_len(), 2);
+    assert_eq!(inp.regime_archive_lens(), (2, 0));
+    assert_eq!(inp.peek::<U1>().unwrap().len(), 1);
+    bomb2.set(true);
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+      inp.rollback_point(inner);
+    }));
+    assert!(caught.is_err());
+    assert_eq!(inp.live_checkpoints_len(), 1);
+    assert_eq!(inp.regime_archive_lens(), (1, 0));
+    inp.commit_point(outer);
+    assert_eq!(inp.live_checkpoints_len(), 0);
+    assert_eq!(inp.regime_archive_lens(), (0, 0));
+  }
+}
+
+#[test]
+fn logos_lexer_new_latches_when_default_extras_fails_check() {
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+  struct AlwaysFailErr;
+
+  #[derive(Debug, Clone, Default)]
+  struct FailingDefaultState;
+
+  impl crate::state::State for FailingDefaultState {
+    type Error = AlwaysFailErr;
+    const MAY_FAIL: bool = true;
+
+    fn check(&self) -> Result<(), AlwaysFailErr> {
+      Err(AlwaysFailErr)
+    }
+  }
+
+  #[derive(Debug, Clone, PartialEq, logos::Logos)]
+  #[logos(crate = logos, extras = FailingDefaultState, error = AlwaysFailErr)]
+  enum FailingDefaultTok {
+    #[token("a")]
+    A,
+  }
+
+  impl TokenTrait<'_> for FailingDefaultTok {
+    type Kind = TestKind;
+    type Error = AlwaysFailErr;
+    const SCAN_LOOKAHEAD: crate::ScanLookahead = crate::ScanLookahead::WithinSpan;
+
+    fn kind(&self) -> TestKind {
+      TestKind::Num
+    }
+
+    fn is_trivia(&self) -> bool {
+      false
+    }
+  }
+
+  let mut fresh = super::LogosLexer::<FailingDefaultTok>::new("a");
+  assert!(
+    fresh.latched(),
+    "LogosLexer::new must start latched when Default extras fails State::check"
+  );
+  assert!(fresh.lex().is_none());
+
+  let state = super::LogosLexer::<FailingDefaultTok>::new("a").into_state();
+  let mut resumed = super::LogosLexer::<FailingDefaultTok>::with_state("a", state);
+  assert!(resumed.latched());
+  assert!(resumed.lex().is_none());
 }
