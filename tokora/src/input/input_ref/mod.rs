@@ -5134,7 +5134,7 @@ where
     // younger live checkpoints or stranding archive/lineage rows.
     #[cfg(any(feature = "std", feature = "alloc"))]
     let unknown_regime = L::CAN_LATCH && poison_boundary.latch().state().is_unknown_regime();
-    let mut guard = RestorePhase1Guard {
+    let guard = RestorePhase1Guard {
       input: self,
       meta: Some(KeptCheckpointMeta {
         #[cfg(any(feature = "std", feature = "alloc"))]
