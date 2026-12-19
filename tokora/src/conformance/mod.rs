@@ -2987,7 +2987,7 @@ where
       .collect();
     if end == PartialDrainEnd::Terminal
       && let Some(next_item) = complete.get(expected.len())
-      && matches!(next_item, StreamItem::Error(_, _))
+      && matches!(next_item, StreamItem::LexerError(_, _))
       && *next_item.end() == k
     {
       expected.push(next_item.clone());

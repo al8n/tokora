@@ -5126,7 +5126,7 @@ fn interrupted_geometry_eviction_preserves_unconsumed_prefix() {
     }
 
     fn check(&self) -> Result<(), PrefixLexErr> {
-      self.state.check()
+      crate::state::State::check(&self.state)
     }
 
     fn state(&self) -> &PrefixState {

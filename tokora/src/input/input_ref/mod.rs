@@ -4147,18 +4147,18 @@ where
   /// can. The census locks both homes.
   #[inline(always)]
   fn forget_kept_checkpoint(&mut self, checkpoint: Checkpoint<'inp, '_, L>) {
-    self.retire_kept_parts(
+    self.retire_kept_parts(KeptCheckpointMeta {
       #[cfg(any(feature = "std", feature = "alloc"))]
-      checkpoint.ckp_id,
+      ckp_id: checkpoint.ckp_id,
       #[cfg(any(feature = "std", feature = "alloc"))]
-      L::CAN_LATCH
+      unknown_regime: L::CAN_LATCH
         && checkpoint
           .poison_boundary
           .latch()
           .state()
           .is_unknown_regime(),
-      checkpoint.emitter_checkpoint,
-    );
+      emitter_checkpoint: checkpoint.emitter_checkpoint,
+    });
   }
 
   /// Cold unwind settle for an interrupted [`restore_unchecked`](Self::restore_unchecked) Phase 1:
@@ -4166,36 +4166,20 @@ where
   /// `UnknownRegime`), and emitter mark without invalidating younger live checkpoints.
   #[cold]
   #[inline(never)]
-  fn retire_interrupted_restore_cold(
-    &mut self,
-    #[cfg(any(feature = "std", feature = "alloc"))] ckp_id: u64,
-    #[cfg(any(feature = "std", feature = "alloc"))] unknown_regime: bool,
-    emitter_checkpoint: <Ctx::Emitter as Emitter<'inp, L, Lang>>::Checkpoint,
-  ) {
-    self.retire_kept_parts(
-      #[cfg(any(feature = "std", feature = "alloc"))]
-      ckp_id,
-      #[cfg(any(feature = "std", feature = "alloc"))]
-      unknown_regime,
-      emitter_checkpoint,
-    );
+  fn retire_interrupted_restore_cold(&mut self, meta: KeptCheckpointMeta) {
+    self.retire_kept_parts(meta);
   }
 
   #[inline(always)]
-  fn retire_kept_parts(
-    &mut self,
-    #[cfg(any(feature = "std", feature = "alloc"))] ckp_id: u64,
-    #[cfg(any(feature = "std", feature = "alloc"))] unknown_regime: bool,
-    emitter_checkpoint: <Ctx::Emitter as Emitter<'inp, L, Lang>>::Checkpoint,
-  ) {
+  fn retire_kept_parts(&mut self, meta: KeptCheckpointMeta) {
     #[cfg(any(feature = "std", feature = "alloc"))]
     {
-      self.forget_checkpoint(ckp_id);
-      if unknown_regime && self.regime_seq.has_archive() {
-        self.regime_seq.retire_checkpoint_cold(ckp_id);
+      self.forget_checkpoint(meta.ckp_id);
+      if meta.unknown_regime && self.regime_seq.has_archive() {
+        self.regime_seq.retire_checkpoint_cold(meta.ckp_id);
       }
     }
-    self.emitter().release(emitter_checkpoint);
+    self.emitter().release(meta.emitter_checkpoint);
   }
 
   /// Returns whether `id` is still live on the lineage stack; see
@@ -5150,13 +5134,15 @@ where
     // younger live checkpoints or stranding archive/lineage rows.
     #[cfg(any(feature = "std", feature = "alloc"))]
     let unknown_regime = L::CAN_LATCH && poison_boundary.latch().state().is_unknown_regime();
-    let guard = RestorePhase1Guard {
+    let mut guard = RestorePhase1Guard {
       input: self,
-      #[cfg(any(feature = "std", feature = "alloc"))]
-      ckp_id,
-      #[cfg(any(feature = "std", feature = "alloc"))]
-      unknown_regime,
-      emitter_checkpoint: Some(emitter_checkpoint),
+      meta: Some(KeptCheckpointMeta {
+        #[cfg(any(feature = "std", feature = "alloc"))]
+        ckp_id,
+        #[cfg(any(feature = "std", feature = "alloc"))]
+        unknown_regime,
+        emitter_checkpoint,
+      }),
     };
 
     // Clamping is the fallible half of the position write (`Source::len`, and an `Offset::clone`
@@ -6441,6 +6427,17 @@ struct ResumeParts<'r, L, Off> {
   at: &'r mut Off,
 }
 
+/// Metadata needed to retire a kept or interrupted checkpoint's lineage, archive, and emitter
+/// mark without holding the rest of the [`Checkpoint`](super::Checkpoint).
+#[derive(Clone, Copy)]
+struct KeptCheckpointMeta {
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  ckp_id: u64,
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  unknown_regime: bool,
+  emitter_checkpoint: u64,
+}
+
 /// Phase-1 unwind guard for [`InputRef::restore_unchecked`].
 ///
 /// Retires the consumed checkpoint's lineage entry, regime-archive entry, and emitter mark via
@@ -6454,15 +6451,10 @@ where
   Cmpl: Completeness,
 {
   input: &'r mut InputRef<'inp, 'closure, L, Ctx, Lang, Cmpl>,
-  #[cfg(any(feature = "std", feature = "alloc"))]
-  ckp_id: u64,
-  #[cfg(any(feature = "std", feature = "alloc"))]
-  unknown_regime: bool,
-  emitter_checkpoint: Option<<Ctx::Emitter as Emitter<'inp, L, Lang>>::Checkpoint>,
+  meta: Option<KeptCheckpointMeta>,
 }
 
-impl<'r, 'inp, 'closure, L, Ctx, Lang, Cmpl>
-  RestorePhase1Guard<'r, 'inp, 'closure, L, Ctx, Lang, Cmpl>
+impl<'inp, L, Ctx, Lang, Cmpl> RestorePhase1Guard<'_, 'inp, '_, L, Ctx, Lang, Cmpl>
 where
   L: Lexer<'inp>,
   Lang: ?Sized,
@@ -6470,18 +6462,17 @@ where
   Cmpl: Completeness,
 {
   #[inline(always)]
-  fn disarm(mut self) -> <Ctx::Emitter as Emitter<'inp, L, Lang>>::Checkpoint {
-    let emitter_checkpoint = self
-      .emitter_checkpoint
+  fn disarm(mut self) -> u64 {
+    let meta = self
+      .meta
       .take()
       .expect("Phase-1 restore guard disarmed twice");
     core::mem::forget(self);
-    emitter_checkpoint
+    meta.emitter_checkpoint
   }
 }
 
-impl<'r, 'inp, 'closure, L, Ctx, Lang, Cmpl> Drop
-  for RestorePhase1Guard<'r, 'inp, 'closure, L, Ctx, Lang, Cmpl>
+impl<'inp, L, Ctx, Lang, Cmpl> Drop for RestorePhase1Guard<'_, 'inp, '_, L, Ctx, Lang, Cmpl>
 where
   L: Lexer<'inp>,
   Lang: ?Sized,
@@ -6490,14 +6481,8 @@ where
 {
   #[inline(always)]
   fn drop(&mut self) {
-    if let Some(emitter_checkpoint) = self.emitter_checkpoint.take() {
-      self.input.retire_interrupted_restore_cold(
-        #[cfg(any(feature = "std", feature = "alloc"))]
-        self.ckp_id,
-        #[cfg(any(feature = "std", feature = "alloc"))]
-        self.unknown_regime,
-        emitter_checkpoint,
-      );
+    if let Some(meta) = self.meta.take() {
+      self.input.retire_interrupted_restore_cold(meta);
     }
   }
 }
