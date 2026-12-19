@@ -4299,7 +4299,7 @@ fn panicking_drop_during_rollback_eviction_clears_tail_latch() {
     error::{UnexpectedEot, UnexpectedToken},
     input::{Input, InputContext},
     lexer::ScanLookahead,
-    typenum::U1,
+    utils::typenum::U1,
   };
   use core::{cell::Cell, convert::Infallible};
   use std::rc::Rc;
@@ -4511,9 +4511,7 @@ fn panicking_drop_during_rollback_eviction_clears_tail_latch() {
   {
     let mut inp = input.as_ref();
     let ckp = inp.save();
-    let peeked = inp.peek::<U1>().unwrap();
-    assert_eq!(peeked.len(), 1);
-    drop(peeked);
+    assert_eq!(inp.peek::<U1>().unwrap().len(), 1);
     bomb.set(true);
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
       inp.restore(ckp);
@@ -4549,9 +4547,7 @@ fn panicking_drop_during_rollback_eviction_clears_tail_latch() {
     let mut inp = input2.as_ref();
     let ckp = inp.save();
     assert_eq!(inp.next().unwrap().unwrap().into_data().byte, b'a');
-    let peeked = inp.peek::<U1>().unwrap();
-    assert_eq!(peeked.len(), 1);
-    drop(peeked);
+    assert_eq!(inp.peek::<U1>().unwrap().len(), 1);
     bomb2.set(true);
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
       inp.restore(ckp);
@@ -4923,5 +4919,28 @@ fn regime_archive_stays_bounded_across_repeated_attempts_and_rekeys() {
     );
     assert!(!inp.lexer().latched());
     assert!(inp.next().unwrap().is_some());
+  }
+
+  // 3. Abandoned session points (`begin_point()` dropped with the handle) must be pruned when
+  // the next handle is borrowed via `as_ref()`, retiring both pending and archived entries.
+  let mut input3 = Input::<NestLexer<'_>, NestCtx<'_>>::with_state_and_context(
+    &src,
+    RecursionLimiter::with_limitation(200),
+    InputContext::new(Verbose::new(), DefaultCache::<'_, NestLexer<'_>>::default()),
+  );
+  {
+    let mut inp = input3.as_ref();
+    let _abandoned = inp.begin_point();
+    let _ = inp.next().unwrap().expect("resolve abandoned regime");
+    inp.set_state(RecursionLimiter::with_limitation(200));
+    assert_eq!(inp.regime_archive_lens(), (1, 1));
+  }
+  {
+    let inp = input3.as_ref();
+    assert_eq!(
+      inp.regime_archive_lens(),
+      (0, 0),
+      "borrowing a fresh handle must prune archive entries from abandoned session points"
+    );
   }
 }

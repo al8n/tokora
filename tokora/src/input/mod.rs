@@ -757,35 +757,58 @@ impl RegimeArchive {
   }
 
   fn has_pending_regime(&self, regime: u64) -> bool {
-    self.pending.iter().rev().any(|&(_, r)| r == regime)
+    match self.pending.last() {
+      None => false,
+      Some(&(_, last_r)) if last_r == regime => true,
+      Some(&(_, last_r)) if last_r < regime => false,
+      Some(_) => self
+        .pending
+        .binary_search_by_key(&regime, |&(_, r)| r)
+        .is_ok(),
+    }
+  }
+
+  /// Drops any `archived` regime entry no longer referenced by any live checkpoint in `pending`,
+  /// using a linear two-pointer merge over the ascending regime order of both vectors.
+  fn prune_unreferenced_archived(&mut self) {
+    if self.pending.is_empty() {
+      self.archived.clear();
+      return;
+    }
+    if self.archived.is_empty() {
+      return;
+    }
+    let mut pi = 0usize;
+    let pending = &self.pending;
+    self.archived.retain(|&(r, _)| {
+      while pi < pending.len() && pending[pi].1 < r {
+        pi += 1;
+      }
+      pi < pending.len() && pending[pi].1 == r
+    });
   }
 
   /// Drops any `pending` entries whose checkpoint id was already retired outside
   /// `forget_kept_checkpoint` (for example, session points abandoned when an `InputRef` dropped)
   /// and retires any `archived` regimes no longer referenced by `pending`.
-  fn prune_stale_pending(&mut self, lineage: &Lineage) {
+  fn prune_stale_pending(&mut self, live: &[u64]) {
     if self.pending.is_empty() {
       self.archived.clear();
       return;
     }
-    if lineage.live_len() == 0 {
+    if live.is_empty() {
       self.pending.clear();
       self.archived.clear();
       return;
     }
-    if self.pending.len() <= lineage.live_len()
-      && self.pending.iter().all(|&(id, _)| lineage.contains(id))
-    {
-      return;
-    }
-    self.pending.retain(|&(id, _)| lineage.contains(id));
-    if self.pending.is_empty() {
-      self.archived.clear();
-    } else if !self.archived.is_empty() {
-      self
-        .archived
-        .retain(|&(r, _)| self.pending.iter().any(|&(_, pr)| pr == r));
-    }
+    let mut li = 0usize;
+    self.pending.retain(|&(id, _)| {
+      while li < live.len() && live[li] < id {
+        li += 1;
+      }
+      li < live.len() && live[li] == id
+    });
+    self.prune_unreferenced_archived();
   }
 }
 
@@ -844,22 +867,32 @@ impl RegimeAllocator {
     }
   }
 
+  /// Reconciles `pending` and `archived` against `lineage` when a fresh [`InputRef`] handle is
+  /// borrowed, clearing any entries whose checkpoint was abandoned when a previous handle dropped.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[cold]
+  #[inline(never)]
+  pub(crate) fn prune_stale_pending_cold(&mut self, lineage: &Lineage) {
+    if let Some(archive) = self.archived.as_deref_mut() {
+      archive.prune_stale_pending(lineage.live_ids());
+    }
+  }
+
   /// Pre-reserves one slot in `pending` before an infallible checkpoint capture for a checkpoint
   /// saved at [`StateLatch::UnknownRegime`].
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[inline(always)]
-  pub(crate) fn reserve_pending(&mut self, lineage: &Lineage) {
-    self.reserve_pending_cold(lineage);
+  pub(crate) fn reserve_pending(&mut self) {
+    self.reserve_pending_cold();
   }
 
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[cold]
   #[inline(never)]
-  fn reserve_pending_cold(&mut self, lineage: &Lineage) {
+  fn reserve_pending_cold(&mut self) {
     let archive = self
       .archived
       .get_or_insert_with(|| std::boxed::Box::new(RegimeArchive::new()));
-    archive.prune_stale_pending(lineage);
     archive.pending.reserve(1);
   }
 
@@ -897,10 +930,12 @@ impl RegimeAllocator {
     };
     if archive.pending.is_empty() {
       archive.archived.clear();
-    } else if let Ok(pos) = archive.archived.binary_search_by_key(&regime, |&(r, _)| r)
-      && !archive.has_pending_regime(regime)
-    {
-      archive.archived.remove(pos);
+    } else if !archive.has_pending_regime(regime) {
+      if archive.archived.last().is_some_and(|&(r, _)| r == regime) {
+        archive.archived.pop();
+      } else if let Ok(pos) = archive.archived.binary_search_by_key(&regime, |&(r, _)| r) {
+        archive.archived.remove(pos);
+      }
     }
   }
 
@@ -908,20 +943,19 @@ impl RegimeAllocator {
   /// checkpoint references the outgoing resolved regime.
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[inline(always)]
-  pub(crate) fn reserve_archive(&mut self, lineage: &Lineage) {
+  pub(crate) fn reserve_archive(&mut self) {
     if self.archived.is_some() {
-      self.reserve_archive_cold(lineage);
+      self.reserve_archive_cold();
     }
   }
 
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[cold]
   #[inline(never)]
-  fn reserve_archive_cold(&mut self, lineage: &Lineage) {
+  fn reserve_archive_cold(&mut self) {
     let Some(archive) = self.archived.as_deref_mut() else {
       return;
     };
-    archive.prune_stale_pending(lineage);
     if self.active_latch.is_known()
       && self.active_regime != REGIME_EXHAUSTED
       && archive.has_pending_regime(self.active_regime)
@@ -1026,12 +1060,13 @@ impl RegimeAllocator {
       while archive.pending.last().is_some_and(|&(id, _)| id >= ckp_id) {
         archive.pending.pop();
       }
-      if archive.pending.is_empty() {
-        archive.archived.clear();
-      } else if !archive.archived.is_empty() {
-        archive
-          .archived
-          .retain(|&(r, _)| archive.pending.iter().any(|&(_, pr)| pr == r));
+      match archive.pending.last() {
+        None => archive.archived.clear(),
+        Some(&(_, max_r)) => {
+          while archive.archived.last().is_some_and(|&(r, _)| r > max_r) {
+            archive.archived.pop();
+          }
+        }
       }
     }
   }
@@ -1948,6 +1983,10 @@ where
   /// describes exactly the log it was raised against.
   #[inline(always)]
   pub fn as_ref<'closure>(&'closure mut self) -> InputRef<'inp, 'closure, L, Ctx, Lang, Cmpl> {
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    if L::CAN_LATCH && self.regime_seq.has_archive() {
+      self.regime_seq.prune_stale_pending_cold(&self.lineage);
+    }
     InputRef {
       input: &self.input,
       state: &mut self.state,

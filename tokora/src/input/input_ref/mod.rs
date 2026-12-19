@@ -1011,7 +1011,7 @@ where
   fn rekey_committed(&mut self) -> L::Offset {
     #[cfg(any(feature = "std", feature = "alloc"))]
     if L::CAN_LATCH {
-      self.regime_seq.reserve_archive(&self.session.lineage);
+      self.regime_seq.reserve_archive();
     }
     self.span.end_ref().clone()
   }
@@ -4480,7 +4480,7 @@ where
     {
       self.session.lineage.reserve_open();
       if L::CAN_LATCH && poison_boundary.latch().state().is_unknown_regime() {
-        self.regime_seq.reserve_pending(&self.session.lineage);
+        self.regime_seq.reserve_pending();
       }
     }
     // (3) The emitter mark: the first registration, and deliberately the one taken while the

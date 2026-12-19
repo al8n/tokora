@@ -826,10 +826,16 @@ const _: () = {
       seq
     }
 
-    /// The number of live checkpoints — backs regime-latch archival across state surgery as well
-    /// as test-only observability for the no-growth guarantee that committing (and a success-path
-    /// recover) gives the lineage stack.
+    /// Live checkpoint ids in strictly ascending order, for linear-time reconciliation of the
+    /// regime-latch archive at handle entry without ticking the settle scan odometer.
     #[inline(always)]
+    pub(crate) fn live_ids(&self) -> &[u64] {
+      &self.live_ckpts
+    }
+
+    /// The number of live checkpoints — test-only observability for the no-growth guarantee that
+    /// committing (and a success-path recover) gives the lineage stack.
+    #[cfg(all(test, feature = "logos_0_16", feature = "std"))]
     pub(crate) fn live_len(&self) -> usize {
       self.live_ckpts.len()
     }
