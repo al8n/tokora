@@ -5054,14 +5054,23 @@ where
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[cold]
   #[inline(never)]
-  fn abandon_points_above(&mut self, target_id: u64) {
-    while self
+  fn abandon_points_above(&mut self, target_id: u64, emitter_checkpoint: u64) {
+    let guard = RestorePhase1Guard {
+      input: self,
+      meta: InterruptedRestoreMeta {
+        ckp_id: target_id,
+        emitter_checkpoint,
+      },
+    };
+    while guard
+      .input
       .session
       .points
       .last()
       .is_some_and(|point| point.ckp_id > target_id)
     {
-      let point = self
+      let point = guard
+        .input
         .session
         .points
         .pop()
@@ -5069,9 +5078,10 @@ where
       // The same unpin-then-settle a `commit_point` performs, and like it the popped
       // `Checkpoint` is dropped WITHOUT restoring: the rewind this reconciliation precedes is
       // what moves the position, all the way down to its own target.
-      self.unpin_checkpoint(point.ckp_id);
-      self.forget_kept_checkpoint(point);
+      guard.input.unpin_checkpoint(point.ckp_id);
+      guard.input.forget_kept_checkpoint(point);
     }
+    core::mem::forget(guard);
   }
 
   /// Cold Phase-2 helper for [`restore_unchecked`](Self::restore_unchecked) when `L::CAN_LATCH`
@@ -5140,29 +5150,33 @@ where
     } = checkpoint;
 
     // ── PHASE 1 — caller code runs here, and only here. Nothing is restored yet. ──
-    // Guard the consumed checkpoint's lineage entry, archive entry, and emitter mark across the
-    // fallible Phase-1 steps so an unwinding panic retires them cleanly without invalidating any
-    // younger live checkpoints or stranding archive/lineage rows.
-    let guard = RestorePhase1Guard {
-      input: self,
-      meta: InterruptedRestoreMeta {
-        #[cfg(any(feature = "std", feature = "alloc"))]
-        ckp_id,
-        emitter_checkpoint,
-      },
-    };
-
     // Clamping is the fallible half of the position write (`Source::len`, and an `Offset::clone`
     // on the clamping branch). Done up front, its failure costs nothing; done at the install, it
-    // would leave the emitter and the facts rewound past a position that never moved.
-    let (clamped, spare) = guard.input.clamped_span(span.into());
+    // would leave the emitter and the facts rewound past a position that never moved. Guarded in
+    // its own inline scope so `nounwind` sources/offsets eliminate the guard completely while any
+    // panic retires the consumed checkpoint cleanly.
+    let (clamped, spare) = {
+      let guard = RestorePhase1Guard {
+        input: self,
+        meta: InterruptedRestoreMeta {
+          #[cfg(any(feature = "std", feature = "alloc"))]
+          ckp_id,
+          emitter_checkpoint,
+        },
+      };
+      let res = guard.input.clamped_span(span.into());
+      core::mem::forget(guard);
+      res
+    };
 
     // Session points above the target: each pop hands a whole `Checkpoint` to
     // `forget_kept_checkpoint` BY VALUE, so its `L::Span` and `L::State` drop inside that call.
+    // Guarded inside the `#[cold] #[inline(never)]` helper so the hot `points.is_empty()` path
+    // carries zero unwind edges and zero stack materialization for the guard.
     #[cfg(any(feature = "std", feature = "alloc"))]
     {
-      if !guard.input.session.points.is_empty() {
-        guard.input.abandon_points_above(ckp_id);
+      if !self.session.points.is_empty() {
+        self.abandon_points_above(ckp_id, emitter_checkpoint);
       }
     }
 
@@ -5171,39 +5185,54 @@ where
     // they run against the abandoned branch's own cache newest-first for wholly discarded windows,
     // keeping any parked front token and older prefix intact while syncing the live tail latch
     // before each evicted entry drops so an unwinding destructor cannot skip a token or strand a
-    // latched tail.
-    reconcile_cache_geometry::<L, Ctx::Cache, Lang>(
-      guard.input.cache,
-      guard.input.poison_boundary,
-      cursor.as_inner(),
-    );
-    let post_save = guard
-      .input
-      .session
-      .lineage
-      .cache_pushes()
-      .saturating_sub(cache_pushes);
-    let survivors = (guard.input.cache.len() as u64).min(post_save);
-    for _ in 0..survivors {
-      let Some(evicted) = guard.input.cache.pop_back() else {
-        break;
+    // latched tail. Guarded in its own inline scope so `nounwind` caches/tokens eliminate the
+    // guard completely while any panicking destructor retires the consumed checkpoint cleanly.
+    let cache_retained = {
+      let guard = RestorePhase1Guard {
+        input: self,
+        meta: InterruptedRestoreMeta {
+          #[cfg(any(feature = "std", feature = "alloc"))]
+          ckp_id,
+          emitter_checkpoint,
+        },
       };
-      if L::CAN_LATCH && !guard.input.poison_boundary.is_clear() {
-        let tail = guard.input.poison_boundary.latch().tail();
-        if matches!(tail, StateLatch::Latched)
-          || (matches!(tail, StateLatch::Unknown) && guard.input.cache.is_empty())
-        {
-          guard
-            .input
-            .poison_boundary
-            .set_tail_latch(StateLatch::Unlatched);
+      let retained = if guard.input.cache.is_empty() {
+        false
+      } else {
+        reconcile_cache_geometry::<L, Ctx::Cache, Lang>(
+          guard.input.cache,
+          guard.input.poison_boundary,
+          cursor.as_inner(),
+        );
+        let post_save = guard
+          .input
+          .session
+          .lineage
+          .cache_pushes()
+          .saturating_sub(cache_pushes);
+        let survivors = (guard.input.cache.len() as u64).min(post_save);
+        for _ in 0..survivors {
+          let Some(evicted) = guard.input.cache.pop_back() else {
+            break;
+          };
+          if L::CAN_LATCH && !guard.input.poison_boundary.is_clear() {
+            let tail = guard.input.poison_boundary.latch().tail();
+            if matches!(tail, StateLatch::Latched)
+              || (matches!(tail, StateLatch::Unknown) && guard.input.cache.is_empty())
+            {
+              guard
+                .input
+                .poison_boundary
+                .set_tail_latch(StateLatch::Unlatched);
+            }
+          }
+          drop(evicted);
         }
-      }
-      drop(evicted);
-    }
-    let cache_retained =
-      L::CAN_LATCH && !poison_boundary.is_clear() && !guard.input.cache.is_empty();
-    core::mem::forget(guard);
+        L::CAN_LATCH && !poison_boundary.is_clear() && !guard.input.cache.is_empty()
+      };
+      core::mem::forget(guard);
+      retained
+    };
 
     // Taken after all fallible cache evictions have succeeded and staged rather than dropped:
     // keeping the parked token in place during eviction ensures a panicking cache drop never
@@ -6300,7 +6329,7 @@ impl<'inp, L: Lexer<'inp>, P: EofPollPolicy> Frontier<'inp, L>
 /// cursor pops the prefix and then either lands on an exact start (keep the suffix) or overshoots
 /// into the "before the front" case (clear). The capacity-1 and capacity-0 caches are the
 /// degenerate cases of the same loop.
-#[inline]
+#[inline(always)]
 fn reconcile_cache_geometry<'inp, L, C, Lang>(
   cache: &mut C,
   poison_boundary: &mut StopGate<L::Offset>,
