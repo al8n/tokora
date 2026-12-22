@@ -3992,6 +3992,7 @@ fn a_divergence_the_span_decided_is_reported_beside_a_payload_that_will_not_comp
     slice: &"nn"[..end],
     end,
     state: (),
+    terminal: false,
   };
   let panicked = std::panic::catch_unwind(|| {
     super::assert_run_eq::<NanPayloadLexer<'_>>(0, "replay-identity", &[item(1)], &[item(2)]);
