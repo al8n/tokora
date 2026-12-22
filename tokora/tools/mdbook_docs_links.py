@@ -92,6 +92,7 @@ DOCS_RS_MAP = {
   "crate::InputRef::try_expect_take": "input/struct.InputRef.html#method.try_expect_take",
   "crate::InputRef::try_expect_take_or_stop": "input/struct.InputRef.html#method.try_expect_take_or_stop",
   "crate::Lexer": "lexer/trait.Lexer.html",
+  "crate::Lexer#resuming-stops-at-the-first-terminal-item": "lexer/trait.Lexer.html#resuming-stops-at-the-first-terminal-item",
   "crate::Lexer#state-faithfulness-and-cheapness": "lexer/trait.Lexer.html#state-faithfulness-and-cheapness",
   "crate::Lexer#the-lexer-contract": "lexer/trait.Lexer.html#the-lexer-contract",
   "crate::Lexer::State": "lexer/trait.Lexer.html#associatedtype.State",
