@@ -2462,6 +2462,139 @@ mod logos_adapter {
       .require_every_admissible_cut()
       .require_every_cut_relocated();
   }
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+  struct Depth24(crate::state::RecursionLimiter);
+
+  impl Default for Depth24 {
+    fn default() -> Self {
+      Self(crate::state::RecursionLimiter::with_limitation(24))
+    }
+  }
+
+  impl crate::state::State for Depth24 {
+    type Error = crate::state::RecursionLimitExceeded;
+
+    fn check(&self) -> Result<(), Self::Error> {
+      self.0.check()
+    }
+  }
+
+  #[derive(Debug, Clone, PartialEq)]
+  enum DepthErr {
+    Lex,
+    Limit(crate::state::RecursionLimitExceeded),
+  }
+
+  impl From<()> for DepthErr {
+    fn from(_: ()) -> Self {
+      DepthErr::Lex
+    }
+  }
+
+  impl From<crate::state::RecursionLimitExceeded> for DepthErr {
+    fn from(e: crate::state::RecursionLimitExceeded) -> Self {
+      DepthErr::Limit(e)
+    }
+  }
+
+  #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+  enum DepthKind {
+    LParen,
+    RParen,
+  }
+
+  impl core::fmt::Display for DepthKind {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+      match self {
+        DepthKind::LParen => f.write_str("("),
+        DepthKind::RParen => f.write_str(")"),
+      }
+    }
+  }
+
+  #[derive(Debug, Clone, PartialEq, crate::logos::Logos)]
+  #[logos(crate = crate::logos, extras = Depth24)]
+  enum DepthTok {
+    #[token("(", |lex| { lex.extras.0.increase(); })]
+    LParen,
+    #[token(")", |lex| { lex.extras.0.decrease(); })]
+    RParen,
+  }
+
+  impl Token<'_> for DepthTok {
+    type Kind = DepthKind;
+    type Error = DepthErr;
+
+    const SCAN_LOOKAHEAD: crate::ScanLookahead = crate::ScanLookahead::WithinSpan;
+
+    fn kind(&self) -> DepthKind {
+      match self {
+        DepthTok::LParen => DepthKind::LParen,
+        DepthTok::RParen => DepthKind::RParen,
+      }
+    }
+
+    fn is_trivia(&self) -> bool {
+      false
+    }
+  }
+
+  type DepthLogosLexer<'a> = LogosLexer<'a, DepthTok>;
+
+  #[test]
+  fn logos_limit_trip_with_unread_closer_passes_conformance() {
+    // 25 `(` exceed the depth of 24 before an unread `)`. The original instance latches at the
+    // trip, and one rebuilt from the tripped state would lex the `)`. The trip is a terminal item,
+    // so no tier resumes from it or compares past it.
+    let harness = Harness::<DepthLogosLexer<'_>>::over(["((((((((((((((((((((((((()"]);
+    harness.run();
+    harness.run_partial();
+  }
+
+  /// A state that fails from the start, so the first item of any source is terminal.
+  #[derive(Clone, Debug, Default, PartialEq)]
+  struct FailingDefaultState;
+
+  impl crate::state::State for FailingDefaultState {
+    type Error = AlwaysErr;
+
+    fn check(&self) -> Result<(), AlwaysErr> {
+      Err(AlwaysErr)
+    }
+  }
+
+  #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+  struct AlwaysErr;
+
+  #[derive(Debug, Clone, PartialEq, crate::logos::Logos)]
+  #[logos(crate = crate::logos, extras = FailingDefaultState, error = AlwaysErr)]
+  enum FailingDefaultTok {
+    #[token("a")]
+    A,
+  }
+
+  impl Token<'_> for FailingDefaultTok {
+    type Kind = super::PKind;
+    type Error = AlwaysErr;
+
+    const SCAN_LOOKAHEAD: crate::ScanLookahead = crate::ScanLookahead::WithinSpan;
+
+    fn kind(&self) -> super::PKind {
+      super::PKind
+    }
+
+    fn is_trivia(&self) -> bool {
+      false
+    }
+  }
+
+  #[test]
+  fn failing_default_extras_passes_resume_conformance() {
+    let harness = Harness::<LogosLexer<'_, FailingDefaultTok>>::over(["a", "aa", ""]);
+    harness.run();
+    harness.run_partial();
+  }
 }
 
 // ── The falsifier that predates the feature ───────────────────────────────────────────
@@ -5743,6 +5876,176 @@ fn a_terminal_stop_on_some_schedules_is_a_number_and_not_a_refusal() {
   let all = Harness::<RecoverableTrip<'_>>::over(corpus).run_refill(&OwnedChunks::over(corpus));
   assert_eq!(all.schedules(), 19);
   assert_eq!(all.non_certifying(), 0);
+}
+
+// ── A resume stops at the first terminal item ───────────────────────────────────────
+
+/// A bracket depth with a ceiling of one.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct BracketDepth(usize);
+
+impl crate::state::State for BracketDepth {
+  type Error = RErr;
+
+  fn check(&self) -> Result<(), RErr> {
+    if self.0 > 1 {
+      Err(RErr::Unexpected)
+    } else {
+      Ok(())
+    }
+  }
+}
+
+/// A per-byte lexer that never latches: it reports an error for every byte it scans over the
+/// ceiling and goes on, so its state passes again after enough closers.
+///
+/// A lexer built by `with_state` answers the byte at offset `DRIFT` with an error of its own,
+/// which is a resume defect at exactly one chosen item. An offset past the source is no defect.
+struct ResumeDriftLexer<'a, const DRIFT: usize> {
+  src: &'a str,
+  start: usize,
+  end: usize,
+  rebuilt: bool,
+  state: BracketDepth,
+}
+
+impl<'a, const DRIFT: usize> Lexer<'a> for ResumeDriftLexer<'a, DRIFT> {
+  type State = BracketDepth;
+  type Source = str;
+  type Token = RTok;
+  type Span = SimpleSpan;
+  type Offset = usize;
+
+  fn new(src: &'a str) -> Self {
+    Self {
+      src,
+      start: 0,
+      end: 0,
+      rebuilt: false,
+      state: BracketDepth::default(),
+    }
+  }
+  fn with_state(src: &'a str, state: BracketDepth) -> Self {
+    Self {
+      src,
+      start: 0,
+      end: 0,
+      rebuilt: true,
+      state,
+    }
+  }
+  fn check(&self) -> Result<(), RErr> {
+    crate::state::State::check(&self.state)
+  }
+  fn state(&self) -> &BracketDepth {
+    &self.state
+  }
+  fn state_mut(&mut self) -> &mut BracketDepth {
+    &mut self.state
+  }
+  fn into_state(self) -> BracketDepth {
+    self.state
+  }
+  fn source(&self) -> &'a str {
+    self.src
+  }
+  fn span(&self) -> SimpleSpan {
+    SimpleSpan::new(self.start, self.end)
+  }
+  fn slice(&self) -> &'a str {
+    &self.src[self.start..self.end]
+  }
+  fn lex(&mut self) -> Option<Result<RTok, RErr>> {
+    self.start = self.end;
+    let byte = *self.src.as_bytes().get(self.start)?;
+    self.end = self.start + 1;
+    match byte {
+      b'[' => self.state.0 += 1,
+      b']' => self.state.0 = self.state.0.saturating_sub(1),
+      _ => {}
+    }
+    if self.rebuilt && self.start == DRIFT {
+      return Some(Err(RErr::MalformedNumber));
+    }
+    Some(self.check().map(|()| RTok::Ident))
+  }
+  fn read_frontier(&self) -> crate::ReadFrontier<usize> {
+    crate::ReadFrontier::SpanEnd
+  }
+  fn bump(&mut self, n: &usize) {
+    self.end += *n;
+  }
+}
+
+/// Offset 1 is an ordinary item, 2 the trip, 3 a second terminal item with the depth still over
+/// its ceiling, and 6 an ordinary item after the depth has come back under it.
+const BRACKETS: &str = "[a[-]]x";
+
+/// Drives check 2 alone. `run` goes on to its integration tier, which compares the tokens a raw
+/// run yields past the trip with a committed stream that stops there.
+fn check_bracket_resume<const DRIFT: usize>() {
+  let budget = 8 * BRACKETS.len() + 64;
+  let reference = super::lex_run::<ResumeDriftLexer<'_, DRIFT>>(0, BRACKETS, budget);
+  assert_eq!(
+    reference
+      .iter()
+      .map(|item| item.terminal)
+      .collect::<Vec<_>>(),
+    [false, false, true, true, false, false, false]
+  );
+  super::check_resume::<ResumeDriftLexer<'_, DRIFT>>(0, BRACKETS, &reference, budget);
+}
+
+#[test]
+fn a_lexer_that_scans_on_past_its_trip_passes_the_resume_check() {
+  check_bracket_resume::<{ usize::MAX }>();
+}
+
+#[test]
+#[should_panic(expected = "state-resume] resume-from k=0, position 1: resumed item diverges")]
+fn a_resume_that_differs_before_the_terminal_item_is_falsified() {
+  check_bracket_resume::<1>();
+}
+
+#[test]
+#[should_panic(expected = "state-resume] resume-from k=0, position 2: resumed item diverges")]
+fn a_resume_that_differs_at_the_terminal_item_is_falsified() {
+  // Both sides trip here with the same span and slice. Only the error's value differs, so the
+  // comparison has to include the terminal item to see it.
+  check_bracket_resume::<2>();
+}
+
+#[test]
+fn a_resume_that_differs_only_past_the_terminal_item_is_not_a_defect() {
+  // Every run from a resume point before the trip stops at offset 2, and the pairs recorded at 2
+  // and 3 are not resume points, so nobody who follows the contract reads offset 3 from a rebuilt
+  // lexer.
+  check_bracket_resume::<3>();
+}
+
+#[test]
+#[should_panic(expected = "state-resume] resume-from k=5, position 1: resumed item diverges")]
+fn a_resume_after_the_state_passes_again_is_still_checked() {
+  // The first `]` brings the depth back to its ceiling, so the pair after it is a resume point
+  // again, and it is the first one from which offset 6 is reached.
+  check_bracket_resume::<6>();
+}
+
+#[test]
+fn a_cut_inside_the_item_that_trips_passes_partial_equivalence() {
+  // The complete parse trips on the word at `0..2`, and the prefix `"a"` trips on it at `0..1`.
+  // The layer never withholds a trip, so the shorter span is the cut's doing and not the lexer's.
+  Harness::<TerminalTrip<'_>>::over(["ab"]).run_partial();
+}
+
+#[test]
+#[should_panic(
+  expected = "partial-equivalence] split k=1: a non-final prefix drain stopped at a terminal item"
+)]
+fn a_trip_only_a_truncated_buffer_takes_is_falsified() {
+  // The complete parse of `"ab cd "` never trips, so a prefix that does stops a document that goes
+  // on.
+  Harness::<TerminalTrip<'_>>::over(["ab cd "]).run_partial();
 }
 
 // ── A leg has to change buffer, not just length ─────────────────────────────────────
