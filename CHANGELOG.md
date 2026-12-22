@@ -441,6 +441,19 @@ method by name.
 
 ### Fixed
 
+- **A resume stops at the first terminal item, and the conformance kit no longer asks for more
+  (#398).** A terminal item is a lexer error on which `Lexer::check` fails. `Lexer::with_state`
+  starts a scan and carries no stop, so the caller that resumes has to stop there, as `InputRef`
+  does. The rustdoc of `Lexer`, `LogosLexer` and `InputRef` now says so.
+  - `conformance::Harness::run` compared a resumed lexer with the original past that item, and so
+    failed a `LogosLexer` over a source that trips a limit before an unread closer. Its resume
+    check now ends at the terminal item, which it still compares, and does not resume from the
+    pair recorded with one.
+  - `Harness::run_partial` failed every source whose prefix trips a limit. It now accepts a prefix
+    that stops at the terminal item the complete parse stops at.
+
+  No lexer or parser behaviour changes.
+
 - **`input::TokenBudget`'s docs say when a read is charged again with no rollback (#380).** A read
   lexes again what an earlier read lexed past the newest token the input holds: a token the cache
   had no room for, or a run of lexer errors with no token after it. So a run of lexer errors at the
