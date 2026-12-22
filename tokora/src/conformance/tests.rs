@@ -4293,6 +4293,7 @@ fn float_item(
     slice: "x",
     end,
     state: (),
+    terminal: false,
   }
 }
 
@@ -4840,6 +4841,7 @@ fn lying_offset_items(src: &LyingOffsetSource) -> Vec<super::Item<'_, LyingOffse
       slice: lexer.slice(),
       end,
       state: (),
+      terminal: false,
     });
   }
   out
@@ -5701,8 +5703,8 @@ fn a_terminal_error_ends_the_schedule_where_a_plain_one_is_withheld_and_re_drive
 #[test]
 fn the_control_passes_every_tier_it_is_read_against() {
   // Neither instantiation may be convicted of anything by the tiers that do not model a refill:
-  // both lex identically, and `run` never asks `check` at all. This is what makes the cell above a
-  // statement about the ranking rather than about a broken fixture.
+  // both lex identically, and what `run` asks `check` is only where a resume must stop. This is
+  // what makes the cell above a statement about the ranking rather than about a broken fixture.
   Harness::<TerminalTrip<'_>>::over(["ab", "ab cd "]).run();
   Harness::<RecoverableTrip<'_>>::over(["ab", "ab cd "]).run();
   Harness::<RecoverableTrip<'_>>::over(["ab", "ab cd "])

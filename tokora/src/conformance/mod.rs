@@ -32,11 +32,15 @@
 //!    [`kind`](Token::kind) standing in for the token. That is what
 //!    [`run`](crate::conformance::Harness::run)'s two `PartialEq` bounds buy, and what a green
 //!    from it did not mean before 0.10.0 — see `run`'s own docs for who pays.
-//! 2. **State-resume faithfulness** — for *every* position `k`, capturing the lexer
+//! 2. **State-resume faithfulness** — for every resume point `k`, capturing the lexer
 //!    [`State`](crate::state::State) there and resuming with
 //!    `L::with_state(src, saved)` + [`bump`](crate::Lexer::bump) to `k`'s offset
-//!    reproduces the original suffix from `k`. This is the prefix-replay assumption
-//!    verbatim (position is threaded via `bump`, not encoded in `State`).
+//!    reproduces the original suffix from `k`, up to and including its first terminal item.
+//!    This is the prefix-replay assumption verbatim (position is threaded via `bump`, not
+//!    encoded in `State`). The pair recorded with a terminal item is not a resume point, and
+//!    nothing past a terminal item is compared, because
+//!    [a caller that resumes stops there](crate::Lexer#resuming-stops-at-the-first-terminal-item).
+//!    Every other position is a resume point, those after a later token included.
 //! 3. **Monotone progress** — span starts are non-decreasing, every item's span is
 //!    nonempty (`start < end`), and the run terminates within a generous multiple of
 //!    the source length (an anti-hang guard so the kit itself never spins).
@@ -76,8 +80,10 @@
 //! `usize`-offset `str` / `[u8]` sources) — driving the input in
 //! [`Partial`] mode over **every split point** and requiring
 //! chunked-equivalence under the frontier rules: a non-final drain of each prefix yields a
-//! **prefix of** the complete-parse items before the cut and always ends incomplete, while a
-//! final drain of the whole source reproduces the complete parse **exactly**. Catches lexers that
+//! **prefix of** the complete-parse items before the cut and ends incomplete, while a
+//! final drain of the whole source reproduces the complete parse **exactly**. A prefix drain that
+//! stops at a terminal item instead must have yielded every item the complete parse yields before
+//! its own terminal item, and the complete parse must stop there too. Catches lexers that
 //! are unfaithful under truncation (item identity depending on input beyond `(state, offset)`),
 //! and it is what falsifies a wrong
 //! [`read_frontier`](crate::Lexer::read_frontier) — including a wrong
@@ -921,9 +927,18 @@ where
   /// prefix-sliceable source (`str` / `[u8]`) and drives the input in
   /// [`Partial`] mode. For every split point `k` of each source it verifies that a **non-final**
   /// drain of the prefix `src[0..k]` yields a **prefix of** the complete-parse items lying
-  /// strictly before `k` and always terminates as incomplete, while a **final** drain of the whole
+  /// strictly before `k` and terminates as incomplete, while a **final** drain of the whole
   /// source reproduces the complete parse **exactly**. Together these are the chunked-equivalence
   /// guarantee: reassembling the chunk-by-chunk prefixes reproduces the single-shot parse.
+  ///
+  /// # A source that trips a limit
+  ///
+  /// The input layer never withholds a
+  /// [terminal item](crate::Lexer#resuming-stops-at-the-first-terminal-item): a non-final drain
+  /// that reaches one emits it and stops, and does not end incomplete. The complete parse must
+  /// then stop at a terminal item too, at the same position in the item sequence, and every item
+  /// before it must match. The terminal item's own span and payload are not compared, because the
+  /// cut may fall inside the item that tripped.
   ///
   /// The sequence is **tokens and lexer errors interleaved**, not tokens alone: refusing a region
   /// is as much a decision about bytes as tokenizing it, and turning one into the other on append
@@ -2775,16 +2790,26 @@ where
   }
 }
 
+/// How a drain of an `Input` ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DrainEnd {
+  /// At genuine end of input.
+  Eof,
+  /// At a terminal item: a limit tripped, and the layer stopped at its poison boundary.
+  Terminal,
+  /// With [`Incomplete`] surfaced, which only a non-final partial drain may do.
+  Incomplete,
+}
+
 /// Drives a partial input over `src` at `is_final`, returning the committed **item** stream —
-/// tokens and lexer errors interleaved in production order — and whether the drain terminated
-/// incomplete (rather than at genuine end of input).
+/// tokens and lexer errors interleaved in production order — and how the drain ended.
 fn partial_stream<'inp, L>(
   src: &'inp L::Source,
   tally: &Rc<LexTally>,
   is_final: bool,
   budget: usize,
   idx: usize,
-) -> (Vec<StreamItem<'inp, Bud<'inp, L>>>, bool)
+) -> (Vec<StreamItem<'inp, Bud<'inp, L>>>, DrainEnd)
 where
   L: Lexer<'inp>,
   L::State: Clone,
@@ -2809,7 +2834,7 @@ where
     input.seal();
   }
   let mut ir = input.as_ref();
-  let incomplete = loop {
+  let end = loop {
     if log.borrow().len() > budget {
       panic!(
         "tokora conformance [input #{idx} partial-equivalence] a partial drain exceeded the budget of {budget} items (the lexer may not terminate or re-lexes without progress)"
@@ -2820,22 +2845,23 @@ where
         let (span, tok) = spanned.into_components();
         log.borrow_mut().push(StreamItem::Token(tok, span));
       }
-      Ok(None) => break false,
-      Err(_) => break true,
+      Ok(None) if ir.at_scanner_stop() => break DrainEnd::Terminal,
+      Ok(None) => break DrainEnd::Eof,
+      Err(_) => break DrainEnd::Incomplete,
     }
   };
   let out = core::mem::take(&mut *log.borrow_mut());
-  (out, incomplete)
+  (out, end)
 }
 
-/// Drives a complete input over `src`, returning the committed item stream — the oracle a chunked
-/// partial run is checked against.
+/// Drives a complete input over `src`, returning the committed item stream and how the drain
+/// ended — the oracle a chunked partial run is checked against.
 fn complete_stream<'inp, L>(
   src: &'inp L::Source,
   tally: &Rc<LexTally>,
   budget: usize,
   idx: usize,
-) -> Vec<StreamItem<'inp, Bud<'inp, L>>>
+) -> (Vec<StreamItem<'inp, Bud<'inp, L>>>, DrainEnd)
 where
   L: Lexer<'inp>,
   L::State: Clone,
@@ -2873,7 +2899,13 @@ where
       None => break,
     }
   }
-  core::mem::take(&mut *log.borrow_mut())
+  let end = if ir.at_scanner_stop() {
+    DrainEnd::Terminal
+  } else {
+    DrainEnd::Eof
+  };
+  let out = core::mem::take(&mut *log.borrow_mut());
+  (out, end)
 }
 
 /// The partial-equivalence check for one source: exhaustive over every split point.
@@ -2902,13 +2934,18 @@ where
     instance_ceiling(budget),
   );
 
-  let complete = complete_stream::<L>(src, &tally, budget, idx);
+  let (complete, complete_end) = complete_stream::<L>(src, &tally, budget, idx);
 
   // The "complete over the full input" leg: a final partial drain reproduces the complete parse.
-  let (final_items, final_incomplete) = partial_stream::<L>(src, &tally, true, budget, idx);
-  if final_incomplete {
+  let (final_items, final_end) = partial_stream::<L>(src, &tally, true, budget, idx);
+  if final_end == DrainEnd::Incomplete {
     panic!(
       "tokora conformance [input #{idx} partial-equivalence] a FINAL partial drain surfaced Incomplete; a final input must reach genuine end of input like a complete parse"
+    );
+  }
+  if final_end != complete_end {
+    panic!(
+      "tokora conformance [input #{idx} partial-equivalence] a FINAL partial drain ended at {final_end:?} and the complete parse at {complete_end:?}; the two lex the same bytes and must end the same way"
     );
   }
   assert_partial_stream_eq::<Bud<'inp, L>>(idx, usize::MAX, &complete, &final_items);
@@ -2919,7 +2956,26 @@ where
       continue;
     }
     let prefix: &L::Source = &src[..k];
-    let (prefix_items, incomplete) = partial_stream::<L>(prefix, &tally, false, budget, idx);
+    let (prefix_items, end) = partial_stream::<L>(prefix, &tally, false, budget, idx);
+
+    // A terminal item is never withheld, so this drain ended the document. The complete parse
+    // must end at the same item, or the stop was decided from bytes that had not arrived. The
+    // items before it are compared in full. The terminal item itself is not: the cut may fall
+    // inside it, and then its span is shorter here than over the whole source.
+    if end == DrainEnd::Terminal {
+      if complete_end != DrainEnd::Terminal {
+        panic!(
+          "tokora conformance [input #{idx} partial-equivalence] split k={k}: a non-final prefix drain stopped at a terminal item and the complete parse has none; the stop was decided from bytes that had not arrived"
+        );
+      }
+      assert_partial_stream_eq::<Bud<'inp, L>>(
+        idx,
+        k,
+        &complete[..complete.len().saturating_sub(1)],
+        &prefix_items[..prefix_items.len().saturating_sub(1)],
+      );
+      continue;
+    }
 
     // A non-final prefix yields a PREFIX of the complete ITEMS strictly before the cut. Equality
     // is not the property, and since 0.10.0 it is not even attainable: the holdback keys on the
@@ -2943,7 +2999,7 @@ where
       .collect();
     assert_partial_prefix_of::<Bud<'inp, L>>(idx, k, &expected, &prefix_items);
 
-    if !incomplete {
+    if end != DrainEnd::Incomplete {
       panic!(
         "tokora conformance [input #{idx} partial-equivalence] split k={k}: a non-final prefix drain reached genuine end of input; it must surface Incomplete (more input may arrive)"
       );
@@ -3551,6 +3607,32 @@ where
   end: L::Offset,
   /// The lexer state observed right after this item was produced.
   state: L::State,
+  /// Whether the item is terminal, as [`is_terminal`] answers right after it was produced.
+  terminal: bool,
+}
+
+/// Whether `item`, which `lexer` has just returned, is **terminal**: an error on which
+/// [`Lexer::check`] fails. The question is the input layer's own, and a token is never asked it.
+fn is_terminal<'inp, L>(
+  lexer: &L,
+  item: &Result<L::Token, <L::Token as Token<'inp>>::Error>,
+) -> bool
+where
+  L: Lexer<'inp>,
+{
+  item.is_err() && lexer.check().is_err()
+}
+
+/// `items` up to and including the first terminal one: all of it that a caller may rely on.
+fn through_terminal<'a, 'inp, L>(items: &'a [Item<'inp, L>]) -> &'a [Item<'inp, L>]
+where
+  L: Lexer<'inp>,
+{
+  let len = items
+    .iter()
+    .position(|item| item.terminal)
+    .map_or(items.len(), |at| at + 1);
+  &items[..len]
 }
 
 impl<'inp, L> Item<'inp, L>
@@ -3662,6 +3744,7 @@ where
       );
     }
     let Some(res) = lexer.lex() else { break };
+    let terminal = is_terminal::<L>(&lexer, &res);
     let span = lexer.span();
     let slice = lexer.slice();
     let state = lexer.state().clone();
@@ -3765,6 +3848,7 @@ where
       slice,
       end,
       state,
+      terminal,
     });
   }
 
@@ -3902,8 +3986,19 @@ where
   }
 }
 
-/// Check 2: for every position `k`, resuming from the captured (state, offset) pair via
-/// `with_state` + `bump` reproduces the original suffix from `k`.
+/// Check 2: for every resume point `k`, resuming from the captured (state, offset) pair via
+/// `with_state` + `bump` reproduces the original suffix from `k`, up to and including its first
+/// terminal item.
+///
+/// The bound is the contract's, which says that a caller that resumes
+/// [stops there](crate::Lexer#resuming-stops-at-the-first-terminal-item). It has two halves:
+///
+/// - the pair recorded with a terminal item is skipped, since nobody resumes from it;
+/// - each side of a comparison stops at its **own** first terminal item. A resumed run that trips
+///   earlier or later than the original therefore differs in length, even where the items agree.
+///
+/// Only those pairs are skipped. A lexer that scans on after a terminal item is resumed again
+/// after its next non-terminal item. Position `0` is always driven, so no input passes unchecked.
 fn check_resume<'inp, L>(
   idx: usize,
   src: &'inp L::Source,
@@ -3920,7 +4015,11 @@ fn check_resume<'inp, L>(
     let (state, offset) = if k == 0 {
       (L::new(src).into_state(), L::Offset::default())
     } else {
-      (reference[k - 1].state.clone(), reference[k - 1].end.clone())
+      let last = &reference[k - 1];
+      if last.terminal {
+        continue;
+      }
+      (last.state.clone(), last.end.clone())
     };
 
     let mut resumed = L::with_state(src, state);
@@ -3930,9 +4029,9 @@ fn check_resume<'inp, L>(
     // streaming shape settled the verdict at the first position that differed, which is the same
     // ordering defect `assert_run_eq` carried: an inconclusive difference at position 0 buried a
     // decisive item-count difference the suffix comparison had already established. The cost is
-    // paid only on a failure path — a run that would have stopped early now lexes on to
-    // exhaustion, under the SAME budget the passing path is already bounded by, and holds the
-    // suffix it produced for the length of one `k`.
+    // paid only on a failure path — a run that would have stopped early now lexes on to its
+    // first terminal item or to exhaustion, under the SAME budget the passing path is already
+    // bounded by, and holds the suffix it produced for the length of one `k`.
     let mut observed: Vec<Item<'inp, L>> = Vec::new();
     loop {
       if observed.len() > budget {
@@ -3941,6 +4040,7 @@ fn check_resume<'inp, L>(
         );
       }
       let Some(res) = resumed.lex() else { break };
+      let terminal = is_terminal::<L>(&resumed, &res);
       let span = resumed.span();
       let slice = resumed.slice();
       let end = span.end_ref().clone();
@@ -3950,10 +4050,14 @@ fn check_resume<'inp, L>(
         slice,
         end,
         state: resumed.state().clone(),
+        terminal,
       });
+      if terminal {
+        break;
+      }
     }
 
-    let suffix = &reference[k..];
+    let suffix = through_terminal(&reference[k..]);
     let produced = observed.len();
     match diverge(suffix, &observed, produced != suffix.len(), |a, b| {
       a.compare(b)
@@ -4560,7 +4664,7 @@ where
     // reaches. `is_err` gates the call the way the layer's two arms do — there is no `check` on
     // the token path — and it is asked before the holdback, whether or not `is_final`, because a
     // sealed buffer does not make a trip any less terminal.
-    if item.is_err() && lexer.check().is_err() {
+    if is_terminal::<L>(&lexer, &item) {
       return (committed, carry, LegEnd::Terminal);
     }
     if !is_final && withheld_at_frontier::<L>(&lexer, &span, len) {
@@ -4576,6 +4680,7 @@ where
       slice,
       end,
       state,
+      terminal: false,
     });
   }
 
