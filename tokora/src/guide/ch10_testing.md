@@ -40,7 +40,8 @@ over a corpus with [`new`](crate::conformance::Harness::new) or
 
 On top of the trait tier it drives a real `Input` session through fixed, named
 save/peek/drain/restore schedules and requires the committed token stream to equal the
-straight-lex stream — no randomness, the schedules are enumerated — and
+straight-lex stream, up to the first terminal item — no randomness, the schedules are
+enumerated — and
 [`run_partial`](crate::conformance::Harness::run_partial) adds chapter 9's tier: for **every**
 split point of every input, a non-final drain of the prefix must yield a *prefix of* the items
 before the cut and end incomplete, while a final drain of the whole source must reproduce the

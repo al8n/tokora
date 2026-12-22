@@ -5901,7 +5901,8 @@ impl crate::state::State for BracketDepth {
 ///
 /// A lexer built by `with_state` answers the byte at offset `DRIFT` with an error of its own,
 /// which is a resume defect at exactly one chosen item. An offset past the source is no defect.
-struct ResumeDriftLexer<'a, const DRIFT: usize> {
+/// With `FORGETS`, its `check` always passes, so it yields the same items and never reports a trip.
+struct ResumeDriftLexer<'a, const DRIFT: usize, const FORGETS: bool = false> {
   src: &'a str,
   start: usize,
   end: usize,
@@ -5909,7 +5910,9 @@ struct ResumeDriftLexer<'a, const DRIFT: usize> {
   state: BracketDepth,
 }
 
-impl<'a, const DRIFT: usize> Lexer<'a> for ResumeDriftLexer<'a, DRIFT> {
+impl<'a, const DRIFT: usize, const FORGETS: bool> Lexer<'a>
+  for ResumeDriftLexer<'a, DRIFT, FORGETS>
+{
   type State = BracketDepth;
   type Source = str;
   type Token = RTok;
@@ -5935,6 +5938,9 @@ impl<'a, const DRIFT: usize> Lexer<'a> for ResumeDriftLexer<'a, DRIFT> {
     }
   }
   fn check(&self) -> Result<(), RErr> {
+    if FORGETS && self.rebuilt {
+      return Ok(());
+    }
     crate::state::State::check(&self.state)
   }
   fn state(&self) -> &BracketDepth {
@@ -5967,7 +5973,7 @@ impl<'a, const DRIFT: usize> Lexer<'a> for ResumeDriftLexer<'a, DRIFT> {
     if self.rebuilt && self.start == DRIFT {
       return Some(Err(RErr::MalformedNumber));
     }
-    Some(self.check().map(|()| RTok::Ident))
+    Some(crate::state::State::check(&self.state).map(|()| RTok::Ident))
   }
   fn read_frontier(&self) -> crate::ReadFrontier<usize> {
     crate::ReadFrontier::SpanEnd
@@ -5981,9 +5987,8 @@ impl<'a, const DRIFT: usize> Lexer<'a> for ResumeDriftLexer<'a, DRIFT> {
 /// its ceiling, and 6 an ordinary item after the depth has come back under it.
 const BRACKETS: &str = "[a[-]]x";
 
-/// Drives check 2 alone. `run` goes on to its integration tier, which compares the tokens a raw
-/// run yields past the trip with a committed stream that stops there.
-fn check_bracket_resume<const DRIFT: usize>() {
+/// Drives every check of `run`, over a source whose terminal items sit where the cells below say.
+fn run_brackets<const DRIFT: usize>() {
   let budget = 8 * BRACKETS.len() + 64;
   let reference = super::lex_run::<ResumeDriftLexer<'_, DRIFT>>(0, BRACKETS, budget);
   assert_eq!(
@@ -5993,18 +5998,20 @@ fn check_bracket_resume<const DRIFT: usize>() {
       .collect::<Vec<_>>(),
     [false, false, true, true, false, false, false]
   );
-  super::check_resume::<ResumeDriftLexer<'_, DRIFT>>(0, BRACKETS, &reference, budget);
+  Harness::<ResumeDriftLexer<'_, DRIFT>>::new(BRACKETS).run();
 }
 
 #[test]
-fn a_lexer_that_scans_on_past_its_trip_passes_the_resume_check() {
-  check_bracket_resume::<{ usize::MAX }>();
+fn a_lexer_that_scans_on_past_its_trip_passes_run() {
+  // The raw run yields three tokens past the trip and the input layer commits none of them, so
+  // the integration tier has to stop its raw tokens at the trip as well.
+  run_brackets::<{ usize::MAX }>();
 }
 
 #[test]
 #[should_panic(expected = "state-resume] resume-from k=0, position 1: resumed item diverges")]
 fn a_resume_that_differs_before_the_terminal_item_is_falsified() {
-  check_bracket_resume::<1>();
+  run_brackets::<1>();
 }
 
 #[test]
@@ -6012,7 +6019,7 @@ fn a_resume_that_differs_before_the_terminal_item_is_falsified() {
 fn a_resume_that_differs_at_the_terminal_item_is_falsified() {
   // Both sides trip here with the same span and slice. Only the error's value differs, so the
   // comparison has to include the terminal item to see it.
-  check_bracket_resume::<2>();
+  run_brackets::<2>();
 }
 
 #[test]
@@ -6020,7 +6027,7 @@ fn a_resume_that_differs_only_past_the_terminal_item_is_not_a_defect() {
   // Every run from a resume point before the trip stops at offset 2, and the pairs recorded at 2
   // and 3 are not resume points, so nobody who follows the contract reads offset 3 from a rebuilt
   // lexer.
-  check_bracket_resume::<3>();
+  run_brackets::<3>();
 }
 
 #[test]
@@ -6028,7 +6035,16 @@ fn a_resume_that_differs_only_past_the_terminal_item_is_not_a_defect() {
 fn a_resume_after_the_state_passes_again_is_still_checked() {
   // The first `]` brings the depth back to its ceiling, so the pair after it is a resume point
   // again, and it is the first one from which offset 6 is reached.
-  check_bracket_resume::<6>();
+  run_brackets::<6>();
+}
+
+#[test]
+#[should_panic(
+  expected = "state-resume] resume-from k=0, position 1: the items agree and their terminality does not: Lexer::check fails after the original item and passes after the resumed one"
+)]
+fn a_resume_that_loses_the_trip_on_the_last_item_is_falsified() {
+  // The trip is the last item of the source, so both runs yield the same two items and stop.
+  Harness::<ResumeDriftLexer<'_, { usize::MAX }, true>>::new("[[").run();
 }
 
 #[test]

@@ -66,7 +66,8 @@
 //! (`peek-heavy`, `save-early-restore-late`, `drain-then-restore-across-cache`,
 //! `nested-savepoints`) and requiring every schedule to observe the layer the way the straight
 //! drain did: the same **committed tokens** and the same **raised lexer errors**, both by value.
-//! The straight drain's tokens are additionally required to equal the raw-lex tokens. No
+//! The straight drain's tokens are additionally required to equal the raw-lex tokens, up to the
+//! first terminal item: the layer stops there, and a raw lexer may scan on. No
 //! randomness — the schedules are enumerated.
 //!
 //! The two arms are compared as two sequences rather than as one interleaved stream, and the
@@ -3996,6 +3997,8 @@ where
 /// - the pair recorded with a terminal item is skipped, since nobody resumes from it;
 /// - each side of a comparison stops at its **own** first terminal item. A resumed run that trips
 ///   earlier or later than the original therefore differs in length, even where the items agree.
+///   Where the lengths agree too, only the last item can be terminal, and both sides must agree on
+///   whether it is: a caller stops at one and reads on from the other.
 ///
 /// Only those pairs are skipped. A lexer that scans on after a terminal item is resumed again
 /// after its next non-terminal item. Position `0` is always driven, so no input passes unchecked.
@@ -4062,7 +4065,19 @@ fn check_resume<'inp, L>(
     match diverge(suffix, &observed, produced != suffix.len(), |a, b| {
       a.compare(b)
     }) {
-      None => {}
+      None => {
+        if let (Some(original), Some(resumed)) = (suffix.last(), observed.last())
+          && original.terminal != resumed.terminal
+        {
+          panic!(
+            "tokora conformance [input #{idx} state-resume] resume-from k={k}, position {}: the items agree and their terminality does not: Lexer::check {} after the original item and {} after the resumed one, for {}",
+            produced - 1,
+            if original.terminal { "fails" } else { "passes" },
+            if resumed.terminal { "fails" } else { "passes" },
+            original.describe()
+          );
+        }
+      }
       Some(Divergence::At(i, decided)) => {
         // The same guard `assert_run_eq` carries, for the same reason and under the same "only
         // after a failed comparison, and only about the comparison that failed" rule. See
@@ -5002,7 +5017,8 @@ where
 const NEVER_ERRS: &str = "the conformance kit's recording emitter never returns Err";
 
 /// Integration tier: the committed stream from each named schedule must equal the
-/// straight-lex stream, and the straight stream must equal the raw-lex items.
+/// straight-lex stream, and the straight stream must equal the raw-lex items up to the first
+/// terminal one, where the layer stops and a raw lexer may scan on.
 ///
 /// **Both arms, both compared by value.** A committed token contributes the token itself and a
 /// raised refusal contributes its payload, which is the module header's rule for every tier —
@@ -5069,7 +5085,7 @@ fn check_integration<'inp, L>(
   // would red it — the in-tree `RepeatErrLexer` is exactly that lexer, and it is a positive cell.
   // What the dedup does NOT vary with is the schedule, which is where the error arm is compared
   // below.
-  let raw_tokens: Vec<StreamItem<'inp, Bud<'inp, L>>> = reference
+  let raw_tokens: Vec<StreamItem<'inp, Bud<'inp, L>>> = through_terminal(reference)
     .iter()
     .filter_map(|it| {
       it.item
