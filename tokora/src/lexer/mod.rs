@@ -446,14 +446,37 @@ where
 /// encoded in `State`; the input layer threads it separately through `bump`. Together
 /// the pair must be sufficient: rebuilding with `L::with_state(src, saved_state)` and
 /// bumping to the saved offset must reproduce **exactly** the suffix the original
-/// lexer would have produced from the moment that state was captured. The state that
-/// pairs with a given item is the one observed *right after* [`lex`](Lexer::lex)
-/// returned it, and the offset it pairs with is that item's span end.
+/// lexer would have produced from the moment that state was captured, up to and
+/// including the first [terminal item](#resuming-stops-at-the-first-terminal-item). The
+/// state that pairs with a given item is the one observed *right after*
+/// [`lex`](Lexer::lex) returned it, and the offset it pairs with is that item's span end.
+/// The pair recorded with a terminal item is not a resume point.
 ///
 /// `State` is cloned on **every** checkpoint ([`save`](crate::InputRef::save) clones
 /// it, and every cached token stores a clone), so cloning must be cheap. Keep it
 /// `Copy` or small; if it must own heavy data, store a handle (e.g. `Arc`) inside it
 /// so clones stay inexpensive.
+///
+/// ## Resuming stops at the first terminal item
+///
+/// An item is **terminal** when it is an [`Error`](Lexed::Error) and
+/// [`check`](Lexer::check) fails right after [`lex`](Lexer::lex) returned it: a limit has
+/// tripped, and the run ends there.
+///
+/// [`with_state`](Lexer::with_state) starts a scan from the state it is given. It does
+/// **not** carry a stop, even when that state already fails its check. The stop belongs to
+/// the caller: **a caller that resumes must stop at the first terminal item**, and must not
+/// resume from the pair recorded with it. [`InputRef`](crate::InputRef) does this with its
+/// poison boundary: it records where the trip happened and reads nothing at or past it.
+///
+/// Two things follow for a caller that scans on instead:
+///
+/// - what one instance yields after a terminal item is its own affair. It may stop, as the
+///   bundled `LogosLexer` does, or scan on. A lexer rebuilt from the pair recorded with that
+///   item scans either way, so the two may differ, and neither breaks this contract;
+/// - what the rebuilt lexer yields depends on the limiter. A token tally is still over its
+///   ceiling, so the next token reports the refusal again. A nesting depth can come back under
+///   its ceiling: the next closer lowers it, lexes as an ordinary token, and the scan goes on.
 ///
 /// ## Monotone progress: spans never move backward, every scan advances
 ///
@@ -651,6 +674,10 @@ pub trait Lexer<'inp>: 'inp {
   /// [`State`](Self::State) here and then [`bump`](Self::bump)s to the resume offset.
   /// See *State faithfulness* in the [trait contract](Self#the-lexer-contract) for what
   /// the (state, offset) pair must reproduce.
+  ///
+  /// It starts a scan and does not carry a stop: a lexer built from a state that already
+  /// fails [`check`](Self::check) still scans. A caller that resumes must
+  /// [stop at the first terminal item](Self#resuming-stops-at-the-first-terminal-item).
   fn with_state(src: &'inp Self::Source, state: Self::State) -> Self;
 
   /// Checks the current state of the lexer for errors.
