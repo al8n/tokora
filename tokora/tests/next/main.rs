@@ -41,6 +41,7 @@ mod handler_coverage;
 mod handler_extra;
 mod input_ref;
 mod keyword;
+mod languages;
 mod misc;
 mod misc_parsers;
 mod missing_separator;
