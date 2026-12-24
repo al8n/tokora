@@ -192,12 +192,16 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// Back over a change of the state, over the edge of the memory, or out of a failure.
   #[cold]
   #[inline(never)]
-  fn go_back_far(&mut self, to: Checkpoint<'inp, C>) {
+  fn go_back_far(&mut self, mut to: Checkpoint<'inp, C>) {
     let c = &mut self.cold;
+    if c.is_final && to.halt.as_ref().is_some_and(Halt::is_incomplete) {
+      // The rest of the source came in the meantime.
+      (to.halt, to.head) = (None, Head::Unread);
+    }
     let last = mem::replace(&mut c.next, to.number);
     let same = mem::replace(&mut c.branch, to.branch) == to.branch;
     let mut aside = self.aside.take();
-    let failure = mem::replace(&mut c.failure, to.halt.clone().map(Failure::Halt));
+    let failure = mem::replace(&mut c.failure, to.halt.take().map(Failure::Halt));
     let stop = c.stop.take();
     let mut window = None;
     if same && last == to.number {

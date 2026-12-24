@@ -1,0 +1,707 @@
+use std::{
+  collections::HashSet,
+  panic::{AssertUnwindSafe, catch_unwind},
+  string::String,
+  vec,
+  vec::Vec,
+};
+
+use self::lexers::*;
+use super::*;
+use crate::{
+  ScanLookahead, SimpleSpan, Token,
+  next::{
+    context::{FatalContext, ParserContext},
+    emitter::Fatal,
+    memory::{Heap, Ring},
+    problem::{UnexpectedEndOf, UnexpectedTokenOf},
+  },
+};
+
+mod lexers;
+mod oracle;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Oops;
+
+impl From<Bad> for Oops {
+  fn from(_: Bad) -> Self {
+    Self
+  }
+}
+
+type Cx<'a, W = Heap<Slot<'a, Lex>>> = ParserContext<'a, Lex, Oops, Fatal, (), W>;
+
+/// No place is scanned twice while the memory suffices, no token owns anything, and nothing is
+/// refused: neither by a rollback nor by a look ahead.
+#[test]
+fn nothing_is_scanned_twice() {
+  fn go<'a>(inp: &mut Input<'a, Cx<'a>>, rng: &mut Rng, depth: u32) {
+    for _ in 0..rng.below(8) {
+      match rng.below(7) {
+        0 => drop(inp.peek()),
+        1 | 2 => drop(inp.next()),
+        3 => {
+          let mut ahead = inp.ahead();
+          for _ in 0..rng.below(6) {
+            drop(ahead.next());
+          }
+        }
+        4 => {
+          let point = inp.begin_point();
+          if depth < 4 {
+            go(inp, rng, depth + 1);
+          }
+          if rng.below(2) == 0 {
+            inp.commit_point(point)
+          } else {
+            inp.rollback_point(point)
+          }
+        }
+        _ if depth < 4 => {
+          let keep = rng.below(2) == 0;
+          inp.attempt(|inp| {
+            go(inp, rng, depth + 1);
+            keep.then_some(())
+          });
+        }
+        _ => {}
+      }
+    }
+  }
+  for seed in oracle::seeds() {
+    let mut rng = Rng::new(seed);
+    let parts = ["ab ", "12 ", "7. ", "%", "~", ") ", " "];
+    let src: String = (0..rng.below(30)).map(|_| rng.pick(&parts)).collect();
+    let mut inp = Input::<Cx<'_>>::new(&src, Fatal);
+    PLACES.with_borrow_mut(Vec::clear);
+    go(&mut inp, &mut rng, 0);
+    while let Ok(Some(_)) = inp.next() {}
+    PLACES.with_borrow(|places| {
+      let mut seen = HashSet::new();
+      for place in places {
+        assert!(
+          seen.insert(*place),
+          "seed {seed}: {place:?} was scanned twice in {src:?}"
+        );
+      }
+    });
+  }
+}
+
+/// A token that was passed over, and that nobody took out, is there after a rollback. One that was
+/// handed out is scanned again.
+#[test]
+fn a_token_that_nobody_took_out_is_not_scanned_again() {
+  let scans = || PLACES.with_borrow(Vec::len);
+  for handed_out in [false, true] {
+    let mut inp = Input::<Cx<'_>>::new("\"one\" \"two\" a", Fatal);
+    PLACES.with_borrow_mut(Vec::clear);
+    inp.attempt(|inp| {
+      assert_eq!(
+        inp.skip_while(|_| !handed_out),
+        Ok(if handed_out { 0 } else { 3 })
+      );
+      while let Ok(Some(_)) = inp.next() {}
+      None::<()>
+    });
+    assert_eq!(scans(), 4, "three tokens and the end");
+    for text in ["one", "two"] {
+      let token = inp.next().ok().flatten().expect("a token");
+      assert_eq!(token.data, Lexeme::Str(Owned(text.into())));
+    }
+    assert_eq!(scans(), if handed_out { 6 } else { 4 });
+  }
+}
+
+/// Gives an empty token for ever.
+struct Stands;
+
+impl<'inp> Lexer<'inp> for Stands {
+  type Offset = usize;
+  type Source = str;
+  type Token = Lexeme;
+  type State = ();
+  type Scratch = ();
+  type Span = SimpleSpan;
+
+  fn scan(
+    _: &'inp str,
+    at: usize,
+    (): &mut (),
+    _: &mut Aside<Lexeme, Bad>,
+    (): &mut (),
+  ) -> Scan<K> {
+    Scan::Token {
+      kind: K::Dedent,
+      start: at,
+      end: at,
+    }
+  }
+
+  fn token(kind: K, text: &'inp str) -> Lexeme {
+    Lexeme::Plain(kind, text.into())
+  }
+}
+
+/// A lexer that never advances ends the parse after the same number of tokens, however the parser
+/// reads, and at whatever memory.
+#[test]
+fn a_lexer_that_stands_still_is_stopped() {
+  const MOST: usize = 65_536;
+  type Cx<W> = ParserContext<'static, Stands, Oops, Fatal, (), W>;
+
+  fn ends<W>(name: &str, is_final: bool, step: impl Fn(&mut Input<'static, Cx<W>>, usize) -> bool)
+  where
+    W: Memory<Slot<'static, Stands>> + 'static,
+  {
+    let limits = Limits {
+      is_final,
+      ..Limits::DEFAULT
+    };
+    let mut inp = Input::<Cx<W>>::with("some text", (), Fatal, limits);
+    let steps = (0..2 * MOST).take_while(|&i| step(&mut inp, i)).count();
+    assert_eq!(
+      steps,
+      MOST,
+      "{name}, {is_final}, {}",
+      std::any::type_name::<W>()
+    );
+    assert_eq!(inp.peek(), Err(Failure::Halt(Halt::Stuck { at: 0 })));
+  }
+
+  fn each<W: Memory<Slot<'static, Stands>> + 'static>() {
+    for is_final in [true, false] {
+      ends::<W>("next", is_final, |inp, _| inp.next().is_ok());
+      ends::<W>("kept", is_final, |inp, _| {
+        inp.attempt(|inp| inp.next().ok()).is_some()
+      });
+      ends::<W>("declined, then next", is_final, |inp, _| {
+        inp.attempt(|inp| inp.next().ok().and(None::<()>));
+        inp.next().is_ok()
+      });
+      ends::<W>("by turns", is_final, |inp, i| match i % 2 {
+        0 => inp.next().is_ok(),
+        _ => inp.attempt(|inp| inp.next().ok()).is_some(),
+      });
+    }
+    let mut inp = Input::<Cx<W>>::new("some text", Fatal);
+    let mut ahead = inp.ahead();
+    let seen = (0..2 * MOST).take_while(|_| ahead.next().is_ok()).count();
+    assert_eq!(seen, MOST, "a look ahead, {}", std::any::type_name::<W>());
+    assert!(
+      inp.next().is_ok(),
+      "a look does not stop the parser before it comes there"
+    );
+  }
+
+  each::<()>();
+  each::<Ring<Slot<'static, Stands>, 2>>();
+  each::<Heap<Slot<'static, Stands>>>();
+  each::<Heap<Slot<'static, Stands>, { usize::MAX }>>();
+}
+
+/// After a rollback, items that were paid for come again, also when the budget is spent. What has to
+/// be scanned anew is charged, and stops.
+#[test]
+fn a_spent_budget_gives_again_what_was_paid_for() {
+  fn go<W: Memory<Slot<'static, Lex>> + 'static>(items: usize) -> (usize, Option<Halt>) {
+    let limits = Limits {
+      items,
+      ..Limits::DEFAULT
+    };
+    let mut inp = Input::<Cx<'static, W>>::with("a b c d e", Mode::default(), Fatal, limits);
+    let read = |inp: &mut Input<'static, Cx<'static, W>>| (0..3).all(|_| inp.next().is_ok());
+    inp.attempt(|inp| {
+      assert!(read(inp), "three items are within the budget");
+      None::<()>
+    });
+    let mut again = 0;
+    loop {
+      match inp.next() {
+        Ok(Some(_)) => again += 1,
+        Ok(None) => return (again, None),
+        Err(failure) => return (again, failure.halt().cloned()),
+      }
+    }
+  }
+  // The memory holds them: they come again, and the fourth is one too many.
+  assert_eq!(
+    go::<Heap<Slot<'static, Lex>>>(3),
+    (3, Some(Halt::Budget { at: 5 }))
+  );
+  assert_eq!(
+    go::<Heap<Slot<'static, Lex>>>(5),
+    (5, None),
+    "the end is no item"
+  );
+  // No memory: each of the three is scanned and paid for once more.
+  assert_eq!(go::<()>(3), (0, Some(Halt::Budget { at: 0 })));
+  assert_eq!(go::<()>(5), (2, Some(Halt::Budget { at: 3 })));
+  assert_eq!(go::<()>(8), (5, None));
+}
+
+/// The same holds for a look: it sees the end on a budget that is spent just there.
+#[test]
+fn a_look_sees_the_end_behind_a_spent_budget() {
+  for items in 0..4 {
+    let limits = Limits {
+      items,
+      ..Limits::DEFAULT
+    };
+    let mut inp = Input::<Cx<'_>>::with("a b", Mode::default(), Fatal, limits);
+    let kinds = inp.kinds::<3>();
+    if items < 2 {
+      assert!(
+        matches!(kinds, Err(Failure::Halt(Halt::Budget { .. }))),
+        "{items}: {kinds:?}"
+      );
+    } else {
+      assert_eq!(kinds, Ok([Some(K::Name), Some(K::Name), None]));
+    }
+    assert!(inp.spent() <= items);
+  }
+}
+
+/// A level is given back on every way out, and a refused one is no stop for good.
+#[test]
+fn levels_come_back() {
+  fn deep<'a>(inp: &mut Input<'a, Cx<'a>>, n: usize) -> PResult<'a, usize, Cx<'a>> {
+    if n == 0 {
+      Ok(inp.offset())
+    } else {
+      inp.descend(|inp| deep(inp, n - 1))
+    }
+  }
+  let limits = Limits {
+    levels: 2,
+    ..Limits::DEFAULT
+  };
+  let mut inp = Input::<Cx<'_>>::with("a b c", Mode::default(), Fatal, limits);
+  assert_eq!(deep(&mut inp, 2), Ok(0));
+  assert_eq!(deep(&mut inp, 3), Err(Failure::Halt(Halt::Depth { at: 0 })));
+  let went = catch_unwind(AssertUnwindSafe(|| {
+    let _ = inp.descend::<()>(|_| std::panic::resume_unwind(std::boxed::Box::new("bomb")));
+  }));
+  assert!(went.is_err());
+  assert_eq!(deep(&mut inp, 2), Ok(0));
+  assert_eq!(
+    inp.kinds(),
+    Ok([Some(K::Name), Some(K::Name), Some(K::Name), None])
+  );
+}
+
+// ── guards and points ──
+
+/// A panic that passes through a guard goes back, with either policy.
+#[test]
+fn a_guard_that_is_dropped_by_a_panic_goes_back() {
+  fn go<P: DropPolicy>() {
+    let mut inp = Input::<Cx<'_>>::new("a b c", Fatal);
+    drop(inp.next());
+    let went = catch_unwind(AssertUnwindSafe(|| {
+      let mut guard = inp.begin_with::<P>();
+      drop(guard.next());
+      std::panic::resume_unwind(std::boxed::Box::new("bomb"));
+    }));
+    assert!(went.is_err());
+    assert_eq!(inp.offset(), 1);
+  }
+  go::<Rollback>();
+  go::<Commit>();
+}
+
+/// An error that leaves a guard's scope settles it by its policy.
+#[test]
+fn a_policy_says_what_a_drop_does() {
+  fn go<P: DropPolicy>() -> usize {
+    let mut inp = Input::<Cx<'_>>::new("a b c", Fatal);
+    let branch = |inp: &mut Input<'static, Cx<'static>>| -> PResult<'static, (), Cx<'static>> {
+      let mut guard = inp.begin_with::<P>();
+      guard.next()?;
+      Err(Oops.into())
+    };
+    assert!(branch(&mut inp).is_err());
+    inp.offset()
+  }
+  assert_eq!((go::<Rollback>(), go::<Commit>()), (0, 1));
+}
+
+fn message(f: impl FnOnce()) -> String {
+  let panic = catch_unwind(AssertUnwindSafe(f)).expect_err("a panic");
+  match panic.downcast::<String>() {
+    Ok(text) => *text,
+    Err(other) => (*other.downcast::<&str>().expect("a text")).into(),
+  }
+}
+
+/// A wrong name is refused, says why, and changes nothing.
+#[test]
+fn a_point_is_settled_by_its_own_name_and_in_order() {
+  let mut inp = Input::<Cx<'_>>::new("a b c d", Fatal);
+  let mut other = Input::<Cx<'_>>::new("a b c d", Fatal);
+  let first = inp.begin_point();
+  let foreign = other.begin_point();
+  drop(inp.next());
+  let second = inp.begin_point();
+  drop(inp.next());
+  assert!(message(|| inp.rollback_point(foreign)).starts_with("foreign session point"));
+  assert!(message(|| inp.commit_point(first)).contains("a newer one is open"));
+  let mut guard = inp.begin();
+  assert!(message(|| guard.rollback_point(second)).contains("begun after it is open"));
+  let inner = guard.begin_point();
+  guard.rollback();
+  assert!(message(|| inp.commit_point(inner)).starts_with("stale session point"));
+  assert_eq!((inp.points(), inp.offset()), (2, 3));
+  let mut moved = std::boxed::Box::new(inp);
+  moved.rollback_point(second);
+  assert_eq!(moved.offset(), 1);
+  moved.commit_point(first);
+  assert_eq!((moved.points(), moved.offset()), (0, 1));
+  assert!(message(|| moved.commit_point(first)).starts_with("stale session point"));
+  assert!(message(|| other.commit_point(first)).starts_with("foreign session point"));
+}
+
+/// A guard that stays leaves the points open that were begun in it.
+#[test]
+fn a_point_outlives_the_guard_that_it_was_begun_in() {
+  let mut inp = Input::<Cx<'_>>::new("a b c d", Fatal);
+  let mut outer = inp.begin();
+  let mut inner = outer.begin();
+  drop(inner.next());
+  let point = inner.begin_point();
+  drop(inner.next());
+  inner.commit();
+  drop(outer.next());
+  outer.commit();
+  assert_eq!((inp.points(), inp.offset()), (1, 5));
+  inp.rollback_point(point);
+  assert_eq!(inp.offset(), 1);
+}
+
+#[test]
+fn a_savepoint_is_refused_once_it_is_gone() {
+  let mut inp = Input::<Cx<'_>>::new("a b c d", Fatal);
+  let mut other = Input::<Cx<'_>>::new("a b c d", Fatal);
+  let mut txn = inp.begin_stacked_with::<Commit>();
+  let mut foreign = other.begin_stacked();
+  let first = txn.savepoint();
+  drop(txn.next());
+  let second = txn.savepoint();
+  drop(txn.next());
+  assert!(message(|| txn.rollback_to(foreign.savepoint())).contains("a different transaction"));
+  txn.rollback_to(first);
+  assert!(message(|| txn.release(second)).contains("is stale"));
+  assert_eq!(txn.offset(), 0);
+  drop(txn.next());
+  txn.rollback_to(first);
+  drop(txn.next());
+  txn.release(first);
+  drop((txn, foreign));
+  assert_eq!(inp.offset(), 1, "the policy keeps it");
+}
+
+/// The longest match: a look that goes on, and remembers where the last match ended.
+#[test]
+fn a_longest_match_is_a_look() {
+  let mut inp = Input::<Cx<'_>>::new("a.b.c+", Fatal);
+  let mut ahead = inp.ahead();
+  let mut best = 0;
+  while let Ok(Some(K::Name)) = ahead.next() {
+    best = ahead.given();
+    if ahead.next() != Ok(Some(K::Dot)) {
+      break;
+    }
+  }
+  assert_eq!(ahead.accept(best), Ok(5));
+}
+
+// ── a source that grows ──
+
+/// A grammar of items, `name number`, that can go on behind any of them.
+fn item<'a>(inp: &mut Input<'a, Cx<'a>>) -> PResult<'a, Option<(String, SimpleSpan)>, Cx<'a>> {
+  let Some(name) = inp.eat(K::Name)? else {
+    return Ok(None);
+  };
+  match inp.eat(K::Int)? {
+    Some(_) => Ok(Some((inp.text(&name).into(), inp.since(name.start())))),
+    None => Err(Oops.into()),
+  }
+}
+
+/// Cut anywhere, a source gives the same items as the whole one, and nothing before a finished item
+/// is read twice, though the buffer moves each time.
+#[test]
+fn a_parse_goes_on_from_where_it_stopped() {
+  let whole = "ab 12 c 3 def 456 g 7";
+  let expected = [("ab", 0, 5), ("c", 6, 9), ("def", 10, 17), ("g", 18, 21)];
+  for step in 1..whole.len() {
+    let mut items = vec![];
+    let mut from = Resume {
+      at: 0,
+      state: Mode::default(),
+    };
+    for end in (step..whole.len() + step).step_by(step) {
+      let buffer = String::from(&whole[..end.min(whole.len())]);
+      let limits = Limits {
+        is_final: end >= whole.len(),
+        ..Limits::DEFAULT
+      };
+      let mut inp = Input::<Cx<'_>>::resume_at(&buffer, from, Fatal, limits);
+      loop {
+        match item(&mut inp) {
+          Ok(Some((name, span))) => {
+            items.push((name, span.start(), span.end()));
+            from = inp.resume();
+          }
+          Ok(None) => break,
+          Err(failure) => {
+            let halt = failure.halt().expect("no error");
+            assert!(halt.is_incomplete() && *halt.at() >= from.at, "{halt:?}");
+            break;
+          }
+        }
+      }
+    }
+    let items: Vec<_> = items
+      .iter()
+      .map(|(name, start, end)| (&**name, *start, *end))
+      .collect();
+    assert_eq!(items, expected, "in steps of {step}");
+  }
+}
+
+/// A `.` says that it is decided by itself, so it is given though it is the last one.
+#[test]
+fn a_token_that_looked_at_nothing_is_not_held_back() {
+  let limits = Limits {
+    is_final: false,
+    ..Limits::DEFAULT
+  };
+  let mut inp = Input::<Cx<'_>>::with("a.", Mode::default(), Fatal, limits);
+  assert_eq!(inp.peek(), Ok(Some(K::Name)));
+  inp.take();
+  assert_eq!(inp.eat(K::Dot), Ok(Some(SimpleSpan::new(1, 2))));
+  assert_eq!(inp.peek(), Err(Failure::Halt(Halt::Incomplete { at: 2 })));
+  inp.seal();
+  assert_eq!((inp.is_final(), inp.peek()), (true, Ok(None)));
+}
+
+#[test]
+fn a_session_adds_up_what_its_attempts_read() {
+  fn names<'a>(inp: &mut Input<'a, Cx<'a>>) -> PResult<'a, usize, Cx<'a>> {
+    let n = inp.skip_while(|token| token.data.kind() == K::Name)?;
+    if inp.eat(K::Dot)?.is_some() {
+      Err(inp.stop())
+    } else {
+      Ok(n)
+    }
+  }
+  let mut session = PartialSession::new(Mode::default(), Budget::Bytes(20));
+  let out = session.parse::<Cx<'_>, _>("ab c", false, Fatal, names);
+  assert_eq!(out, Err(Failure::Halt(Halt::Incomplete { at: 2 })));
+  assert_eq!((session.spent(), *session.committed()), (4, 2));
+  let out = session.parse::<Cx<'_>, _>("ab cd e ", true, Fatal, names);
+  assert_eq!((out, session.spent()), (Ok(3), 12));
+
+  let short = catch_unwind(AssertUnwindSafe(|| {
+    let _ = session.parse::<Cx<'_>, _>("ab", true, Fatal, names);
+  }));
+  assert!(short.is_err(), "a caller may only append");
+
+  let refused = session.parse::<Cx<'_>, _>("ab cd e f", true, Fatal, names);
+  assert_eq!(refused, Err(Failure::Halt(Halt::Budget { at: 7 })));
+  assert_eq!(
+    (session.spent(), session.latched()),
+    (12, None),
+    "it did nothing"
+  );
+
+  let mut session = PartialSession::new(Mode::default(), Budget::Unbounded);
+  let stopped = session.parse::<Cx<'_>, _>("ab cd.", false, Fatal, names);
+  assert_eq!(stopped, Err(Failure::Halt(Halt::Stopped { at: 6 })));
+  let again = session.parse::<Cx<'_>, _>("ab cd e", true, Fatal, names);
+  assert_eq!(again, stopped, "more text does not lift it");
+}
+
+/// The limits of a session hold for each attempt.
+#[test]
+fn a_session_has_limits() {
+  let limits = Limits {
+    items: 2,
+    ..Limits::DEFAULT
+  };
+  let mut session = PartialSession::new(Mode::default(), Budget::Unbounded).with_limits(limits);
+  for (src, is_final, out) in [
+    ("a b", false, Err(Failure::Halt(Halt::Incomplete { at: 1 }))),
+    ("a b", true, Ok(2)),
+    ("a b c", true, Err(Failure::Halt(Halt::Budget { at: 3 }))),
+    ("a b", true, Err(Failure::Halt(Halt::Budget { at: 3 }))),
+  ] {
+    let mine = session.parse::<Cx<'_>, _>(src, is_final, Fatal, |inp| inp.skip_while(|_| true));
+    assert_eq!(mine, out, "{src:?}");
+  }
+}
+
+// ── two dialects, one grammar ──
+
+macro_rules! dialect {
+  ($lexer:ident, $kind:ident, $token:ident, $lang:ident, $comma:literal) => {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    enum $kind {
+      Word,
+      Comma,
+    }
+
+    impl fmt::Display for $kind {
+      fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+      }
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct $token($kind);
+
+    impl Token<'_> for $token {
+      type Kind = $kind;
+      type Error = Bad;
+
+      const SCAN_LOOKAHEAD: ScanLookahead = ScanLookahead::WithinSpan;
+
+      fn kind(&self) -> $kind {
+        self.0
+      }
+
+      fn is_trivia(&self) -> bool {
+        false
+      }
+    }
+
+    struct $lexer;
+
+    impl<'inp> Lexer<'inp> for $lexer {
+      type Offset = usize;
+      type Source = str;
+      type Token = $token;
+      type State = ();
+      type Scratch = ();
+      type Span = SimpleSpan;
+
+      fn scan(
+        src: &'inp str,
+        mut at: usize,
+        (): &mut (),
+        out: &mut Aside<$token, Bad>,
+        (): &mut (),
+      ) -> Scan<$kind> {
+        let b = src.as_bytes();
+        while b.get(at) == Some(&b' ') {
+          at += 1;
+        }
+        let (kind, len) = match b.get(at) {
+          None => return Scan::End { at },
+          Some(&$comma) => ($kind::Comma, 1),
+          Some(c) if c.is_ascii_lowercase() => {
+            let word = b[at..].iter().take_while(|c| c.is_ascii_lowercase());
+            ($kind::Word, word.count())
+          }
+          Some(_) => return out.error(Bad(at), at, at + 1),
+        };
+        Scan::Token {
+          kind,
+          start: at,
+          end: at + len,
+        }
+      }
+
+      fn token(kind: $kind, _: &'inp str) -> $token {
+        $token(kind)
+      }
+    }
+
+    struct $lang;
+
+    impl<'inp> Words<'inp> for FatalContext<'inp, $lexer, Said, $lang> {
+      const WORD: $kind = $kind::Word;
+      const COMMA: $kind = $kind::Comma;
+    }
+
+    /// One error type for both languages, and each with its own words.
+    impl<'inp> From<UnexpectedTokenOf<'inp, FatalContext<'inp, $lexer, Said, $lang>>> for Said {
+      fn from(token: UnexpectedTokenOf<'inp, FatalContext<'inp, $lexer, Said, $lang>>) -> Self {
+        assert!(token.found().is_some());
+        Self(stringify!($lang), "a token")
+      }
+    }
+
+    impl<'inp> From<UnexpectedEndOf<'inp, FatalContext<'inp, $lexer, Said, $lang>>> for Said {
+      fn from(_: UnexpectedEndOf<'inp, FatalContext<'inp, $lexer, Said, $lang>>) -> Self {
+        Self(stringify!($lang), "the end")
+      }
+    }
+  };
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Said(&'static str, &'static str);
+
+impl From<Bad> for Said {
+  fn from(_: Bad) -> Self {
+    Self("", "a text")
+  }
+}
+
+/// What the shared grammar needs of a dialect.
+trait Words<'inp>:
+  Context<
+    'inp,
+    Lexer: Lexer<'inp, Source = str, Offset = usize, State = ()>,
+    Emitter: Default,
+    Error: From<UnexpectedTokenOf<'inp, Self>> + From<UnexpectedEndOf<'inp, Self>>,
+  >
+{
+  const WORD: Kind<'inp, Self>;
+  const COMMA: Kind<'inp, Self>;
+}
+
+dialect!(LexA, KindA, TokenA, LangA, b',');
+dialect!(LexB, KindB, TokenB, LangB, b';');
+
+fn words<'inp, C: Words<'inp>>(inp: &mut Input<'inp, C>) -> PResult<'inp, Vec<&'inp str>, C> {
+  let mut words = vec![];
+  loop {
+    let word = inp.expect(C::WORD)?;
+    words.push(inp.text(&word));
+    if inp.eat(C::COMMA)?.is_none() {
+      return Ok(words);
+    }
+  }
+}
+
+#[test]
+fn two_dialects_share_a_grammar() {
+  fn go<'a, C: Words<'a>>(src: &'a str) -> PResult<'a, Vec<&'a str>, C> {
+    words(&mut Input::<C>::new(src, C::Emitter::default()))
+  }
+  type A<'a> = FatalContext<'a, LexA, Said, LangA>;
+  type B<'a> = FatalContext<'a, LexB, Said, LangB>;
+  assert_eq!(go::<A<'_>>("a, bc, d"), Ok(vec!["a", "bc", "d"]));
+  assert_eq!(go::<B<'_>>("a; bc; d"), Ok(vec!["a", "bc", "d"]));
+  assert_eq!(
+    go::<A<'_>>("a, , d"),
+    Err(Failure::Error(Said("LangA", "a token")))
+  );
+  assert_eq!(
+    go::<B<'_>>("; d"),
+    Err(Failure::Error(Said("LangB", "a token")))
+  );
+  assert_eq!(
+    go::<B<'_>>("a;"),
+    Err(Failure::Error(Said("LangB", "the end")))
+  );
+  assert_eq!(
+    go::<B<'_>>("a, b"),
+    Err(Failure::Error(Said("", "a text"))),
+    "a comma is no token of that language"
+  );
+}

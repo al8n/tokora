@@ -597,23 +597,39 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     true
   }
 
+  /// The slot of the last item that was read, if the window holds it.
+  #[inline]
+  fn last_slot(&mut self) -> Option<&mut Slot<'inp, LexerOf<'inp, C>>> {
+    let c = &mut self.cold;
+    let place = c.next.checked_sub(1 + c.first)?;
+    c.window.get_mut(place as usize)
+  }
+
   /// What the last item left aside and nobody took goes back to its slot.
   fn give_back(&mut self) {
     if self.aside.is_empty() {
       return;
     }
-    let c = &mut self.cold;
-    let place = c.next.checked_sub(1 + c.first);
-    if let Some(slot) = place.and_then(|i| c.window.get_mut(i as usize)) {
-      let old = mem::replace(&mut slot.aside, self.aside.take());
-      drop(old);
+    let aside = self.aside.take();
+    match self.last_slot() {
+      Some(slot) => slot.aside = aside,
+      None => self.aside = aside,
     }
   }
 
-  /// Scans the head once more, for what it left aside and gave away. It is paid for again.
+  /// Gets what the head left aside once more: from its slot, if nobody took it out, or by another
+  /// scan, which is paid for.
   #[cold]
   #[inline(never)]
   fn recall(&mut self) -> Result<(), Halt<Offset<'inp, C>>> {
+    let aside = self.last_slot().map(|slot| slot.aside.take());
+    if let Some(aside) = aside
+      && !aside.is_empty()
+    {
+      self.aside = aside;
+      self.cold.lost = false;
+      return Ok(());
+    }
     self.charge()?;
     let (at, mut state) = self.before.clone();
     self.cold.lost = false;
@@ -649,3 +665,6 @@ impl<'inp, C: Context<'inp>> fmt::Debug for Input<'inp, C> {
       .finish_non_exhaustive()
   }
 }
+
+#[cfg(all(test, feature = "std"))]
+mod tests;
