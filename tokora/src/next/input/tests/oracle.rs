@@ -304,6 +304,8 @@ struct Model<S: Subject> {
   places: Vec<Oracle<S>>,
   /// How many places there were when something began that a panic takes back as a whole.
   whole: Option<usize>,
+  /// The stop that was met before the last operation.
+  met_before: Option<Halt<Off<S>>>,
   points: Vec<Point<S>>,
   /// Numbers for whatever can be gone back to, and those that are open but are no points.
   made: u64,
@@ -337,6 +339,7 @@ impl<S: Subject> Model<S> {
       read: None,
       places: vec![],
       whole: None,
+      met_before: None,
       points: vec![],
       made: 0,
       open: vec![],
@@ -398,6 +401,14 @@ impl<S: Subject> Model<S> {
     }
   }
 
+  /// Where the parse stands, with the stop that it has met.
+  fn stands(&self) -> Oracle<S> {
+    Oracle {
+      stopped: self.met(),
+      ..self.oracle.clone()
+    }
+  }
+
   /// Goes back to `place`. If nobody said so by hand, a stop that was met since then `stays`.
   fn go_back(&mut self, place: (Oracle<S>, Option<Read<S>>), stays: bool) {
     let met = if stays { self.met() } else { None };
@@ -451,7 +462,8 @@ impl<S: Subject> Model<S> {
     W: Memory<Slot<'static, S>> + 'static,
   {
     // Kept when a panic passes: the operation may not have begun.
-    self.places.push(self.oracle.clone());
+    self.places.push(self.stands());
+    self.met_before = self.met();
     self.op(inp, rng, depth)?;
     self.places.pop();
     assert_eq!(inp.points(), self.points.len());
@@ -463,14 +475,19 @@ impl<S: Subject> Model<S> {
     M: Holds<S>,
     W: Memory<Slot<'static, S>> + 'static,
   {
-    let op = rng.below(33);
+    let op = rng.below(34);
     if std::env::var_os("TOKORA_SEED").is_some() {
       let indent = 2 * depth as usize;
+      let cold = &inp.cold;
       std::eprintln!(
-        "{:indent$}{op} at {:?} {:?} | {inp:?}",
+        "{:indent$}{op} at {:?} {:?} | {inp:?} window {}..{} of {}, {} open",
         "",
         self.oracle.at,
-        self.read
+        self.read,
+        cold.first - FIRST,
+        cold.next - FIRST,
+        cold.window.len(),
+        cold.open,
       );
     }
     let kind = rng.pick(&[
@@ -650,16 +667,26 @@ impl<S: Subject> Model<S> {
         self.whole = outer;
         out
       }
+      33 => {
+        // By hand, a stop is lifted. One whose cause is still there comes again.
+        let met = self.met();
+        let lifted = inp.lift_stop();
+        if self.budget && matches!(lifted, Some(Halt::Budget { .. })) {
+          return Err(Spent { stopped: false });
+        }
+        assert_eq!(lifted, met);
+        if met.is_some() {
+          (self.oracle.stopped, self.read) = (None, None);
+        }
+        Ok(())
+      }
       31 if rng.below(8) == 0 => {
         let at = self.oracle.taken.clone();
         let theirs = self.stop(Halt::Stopped { at });
         assert_eq!(inp.stop(), theirs);
         Ok(())
       }
-      _ => {
-        self.log(inp);
-        Ok(())
-      }
+      _ => self.log(inp),
     }
   }
 
@@ -681,7 +708,7 @@ impl<S: Subject> Model<S> {
   fn begin(&mut self) -> u64 {
     self.made += 1;
     self.open.push(self.made);
-    self.places.push(self.oracle.clone());
+    self.places.push(self.stands());
     self.made
   }
 
@@ -1082,17 +1109,17 @@ impl<S: Subject> Model<S> {
 
   /// The emitter holds what the oracle was told. The head may be read on one side only, so both look
   /// at it first.
-  fn log<M, W>(&mut self, inp: &mut In<S, M, W>)
+  fn log<M, W>(&mut self, inp: &mut In<S, M, W>) -> Step
   where
     M: Holds<S>,
     W: Memory<Slot<'static, S>> + 'static,
   {
     let theirs = self.look();
-    if self.agree(real(|| inp.peek()), theirs).is_ok()
-      && let Some(log) = inp.emitter().log()
-    {
+    self.agree(real(|| inp.peek()), theirs)?;
+    if let Some(log) = inp.emitter().log() {
       assert_eq!(log, &self.oracle.log);
     }
+    Ok(())
   }
 
   /// After a panic the input stands where the operation began, where it was going, or at a
@@ -1118,13 +1145,22 @@ impl<S: Subject> Model<S> {
         break;
       }
     }
+    // A stop that was met stays, wherever the panic went back to. One that was mended is met again
+    // where the mending was taken back.
+    let mut met = vec![self.met(), self.met_before.take()];
+    met.extend(self.places.iter().map(|place| place.stopped.clone()));
     if let Some(began) = self.whole {
       // Nothing that lies behind its beginning.
       self.places.truncate(began);
     } else {
       self.places.push(self.oracle.clone());
-      let points = self.points.iter().map(|point| point.place.0.clone());
-      self.places.extend(points);
+      for point in &self.points {
+        let (mut place, read) = point.place.clone();
+        if let Some((Seen::Fail(Failure::Halt(halt)), ..)) = read {
+          place.stopped = Some(halt);
+        }
+        self.places.push(place);
+      }
       if let Some((_, at, mode)) = self.read.clone() {
         self.places.push(Oracle {
           at,
@@ -1133,13 +1169,11 @@ impl<S: Subject> Model<S> {
         });
       }
     }
-    // A stop that was met stays, wherever the panic went back to.
-    if let Some(met) = self.met() {
-      let stopped = self.places.iter().map(|place| Oracle {
+    for place in self.places.clone() {
+      let stopped = met.iter().flatten().map(|met| Oracle {
         stopped: Some(met.clone()),
         ..place.clone()
       });
-      let stopped = stopped.collect::<Vec<_>>();
       self.places.extend(stopped);
     }
     let lawful = self.places.iter().any(|place| {
@@ -1223,7 +1257,7 @@ where
     }
   }
   if !bomb {
-    model.log(&mut inp);
+    let _ = model.log(&mut inp);
   }
 }
 

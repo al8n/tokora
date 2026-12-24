@@ -245,6 +245,6 @@ fn a_borrowed_emitter_hears_of_all() {
   let (mut own, mut borrowed) = (Hears::default(), Hears::default());
   each_once(&mut own);
   each_once(&mut &mut borrowed);
-  assert_eq!(own.0.len(), 12);
+  assert_eq!(own.0.len(), 11);
   assert_eq!(own.0, borrowed.0);
 }

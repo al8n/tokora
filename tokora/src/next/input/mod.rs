@@ -125,6 +125,10 @@ pub struct Input<'inp, C: Context<'inp>> {
   cold: Cold<'inp, C>,
 }
 
+/// The number of the first item. An item that the hot path read has none; if it is given back while
+/// somebody may come back, it is read again under the number before the next one.
+const FIRST: u64 = 1 << 63;
+
 /// What the hot path does not touch.
 struct Cold<'inp, C: Context<'inp>> {
   failure: Option<FailureOf<'inp, C>>,
@@ -218,8 +222,8 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         empties: Empties::NONE,
         open: 0,
         window: C::Memory::default(),
-        first: 0,
-        next: 0,
+        first: FIRST,
+        next: FIRST,
         branch: 0,
         branches: 0,
         changes: 0,
@@ -493,8 +497,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   pub(in crate::next) fn stop_with(&mut self, halt: Halt<Offset<'inp, C>>) -> FailureOf<'inp, C> {
     self.unread();
     self.halt(halt.clone());
-    // What no slot took back is nobody's: it must not be found beside another head.
-    self.aside.clear();
+    self.forget_ahead();
     Failure::Halt(halt)
   }
 
@@ -653,6 +656,19 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     true
   }
 
+  /// What was read behind the next item goes, and the head was given back: a parser that goes on
+  /// from here reads it again. The items go before the numbers change: the `Drop` of a token may
+  /// panic, and what is left has to be in its place then.
+  fn forget_ahead(&mut self) {
+    let c = &mut self.cold;
+    let keep = c.next.saturating_sub(c.first) as usize;
+    c.window.truncate(keep);
+    if keep == 0 {
+      c.first = c.next;
+    }
+    self.aside.clear();
+  }
+
   /// The slot of the last item that was read, if the window holds it.
   #[inline]
   fn last_slot(&mut self) -> Option<&mut Slot<'inp, LexerOf<'inp, C>>> {
@@ -707,7 +723,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         self.give_back();
         (self.end, self.state) = self.before.clone();
         self.cold.empties = self.cold.empties.without_one();
-        self.cold.next = self.cold.next.saturating_sub(1);
+        self.cold.next -= 1;
         self.head = Head::Unread;
       }
       Head::Broken => {

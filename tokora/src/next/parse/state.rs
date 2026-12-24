@@ -2,7 +2,8 @@ use core::fmt;
 
 use super::*;
 use crate::next::{
-  emitter::Emitter,
+  cst::EventMark,
+  emitter::{CstEmitter, Emitter},
   input::{Offset, Sp, State, Text},
   problem::Problem,
 };
@@ -85,6 +86,45 @@ impl<'a, 'inp, C: Context<'inp>> ParseState<'a, 'inp, C> {
   #[inline]
   pub fn state_mut(&mut self) -> &mut State<'inp, C> {
     self.inp.state_mut()
+  }
+}
+
+/// # Nodes of a tree
+///
+/// As for the [input](Input::cst_start).
+impl<'inp, C> ParseState<'_, 'inp, C>
+where
+  C: Context<'inp>,
+  C::Emitter: CstEmitter<'inp, C::Lexer, C::Error>,
+{
+  /// A node of `kind` begins.
+  #[inline(always)]
+  pub fn cst_start(&mut self, kind: u16) -> EventMark {
+    self.inp.cst_start(kind)
+  }
+
+  /// The innermost node ends, which has this kind.
+  #[inline(always)]
+  pub fn cst_finish(&mut self, kind: u16) {
+    self.inp.cst_finish(kind);
+  }
+
+  /// The node that began at `mark` was none.
+  #[inline(always)]
+  pub fn cst_demote(&mut self, mark: EventMark, kind: u16) {
+    self.inp.cst_demote(mark, kind);
+  }
+
+  /// A node may begin here.
+  #[inline(always)]
+  pub fn cst_mark(&mut self) -> EventMark {
+    self.inp.cst_mark()
+  }
+
+  /// A node of `kind` began at `mark`, around all that came since.
+  #[inline(always)]
+  pub fn cst_start_at(&mut self, mark: EventMark, kind: u16) {
+    self.inp.cst_start_at(mark, kind);
   }
 }
 

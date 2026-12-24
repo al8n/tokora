@@ -324,7 +324,7 @@ impl<S: Span, K> Log<S, K> {
         }
         Event::Demote { .. } => {
           "a cst_demote of an ENCLOSING start was emitted while this node was still open: two raw \
-           nodes whose closings INTERLEAVE. The inner one is demoted first"
+           nodes whose closings INTERLEAVE instead of nesting. The inner one is demoted first"
         }
         _ => {
           "a surviving cst_finish closed this node: it already took its SUCCESS exit, and a node \

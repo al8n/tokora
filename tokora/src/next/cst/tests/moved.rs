@@ -1787,22 +1787,30 @@ fn unclosed_nodes_refuse_finish_but_finish_partial_closes() {
   assert_eq!(node.first_child().expect("Node[List[..]]").kind(), K_LIST);
 }
 
-/// F-A7 at cause: the emission-time assert catches a mapper that leaks the reserved band,
-/// at the commit that used it.
-///
-/// Deliberately NOT `cfg(debug_assertions)`-gated: `record_token`'s admission check is a
-/// plain `assert!`, unconditional in every build (unlike `cst_finish`'s neighbouring
-/// global-underflow `debug_assert!`), so this panic must reproduce under
-/// `cargo test --release` too.
+/// A mapper that leaks the reserved kind is refused in every build, before a tree holds it: the
+/// mapper runs when the tree is made.
 #[test]
-#[should_panic(expected = "reserved tombstone kind")]
-fn tombstone_mapper_asserts_at_emission_in_every_build() {
+fn a_mapper_that_leaks_the_reserved_kind_is_refused_in_every_build() {
   fn bad_map(_: u8, _: &str) -> u16 {
     TOMBSTONE
   }
   let profile = CstProfile::new(bad_map, KindValidator::new(in_kind_space), K_ERR, K_GAP);
-  let mut sink: VerboseSink<'_> = Sink::new("a", Verbose::new(), profile);
-  sink.record_token(&MiniTok(b'a'), &span(0, 1));
+  for partial in [false, true] {
+    let mut sink: VerboseSink<'_> = Sink::new("a", Verbose::new(), profile);
+    sink.record_token(&MiniTok(b'a'), &span(0, 1));
+    let (green, _emitter) = if partial {
+      sink.finish_partial(K_ROOT)
+    } else {
+      sink.finish(K_ROOT)
+    };
+    assert_eq!(
+      green,
+      Err(FinishError::InvalidDialectKind {
+        index: 0,
+        kind: TOMBSTONE
+      })
+    );
+  }
 }
 
 /// Overlapping and non-monotone token spans are refused — the no-duplication half of the

@@ -113,6 +113,10 @@ impl<E: core::error::Error, O: fmt::Debug> core::error::Error for Failure<E, O> 
 ///
 /// A stop is no error of the text, and only one of them can be mended with more of it:
 /// [`Incomplete`](Self::Incomplete).
+///
+/// A stop stays: every read from then on gives it, so that nobody can take it for the text not being
+/// there. A parser that knows of it goes back by hand, or lifts it with
+/// [`Input::lift_stop`](super::Input::lift_stop) and goes on where it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Halt<O = usize> {
