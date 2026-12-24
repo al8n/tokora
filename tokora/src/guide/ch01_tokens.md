@@ -16,20 +16,27 @@ The split matters later: dispatch tables (chapter 4) and "expected one of …" d
 exactly what a kind is. [`Token::is_trivia`](crate::Token::is_trivia) marks tokens (like
 whitespace or comments) that carry no syntax; Calc has none because the lexer skips
 whitespace outright — languages that keep trivia tokens instead skip them with
-[`padded`](crate::ParseInput::padded) at the parser level.
+[`padded`](crate::next::ParseInput::padded) at the parser level.
 
 ## The lexer
 
-Any type implementing [`Lexer`](crate::Lexer) can drive tokora's parsers. Calc does not
-hand-roll one: the [`LogosLexer`](crate::lexer::LogosLexer) adapter turns any
-[`logos`](crate::logos)-derived token enum into a conforming lexer, so the whole lexer is
-the `#[derive(Logos)]` block below. Keywords are plain `#[token]` patterns — logos resolves
-the `let`-versus-identifier overlap by longest match, then pattern priority.
+A lexer is one function. [`Lexer::scan`](crate::next::Lexer::scan) gets the source, a place in it
+and the lexer's state, and answers with the next item. The lexer is a type without a value: where a
+parse is, the parser's input knows.
+
+Calc does not write that function by hand. The
+[`LogosLexer`](crate::next::lexer::logos::LogosLexer) adapter turns any
+[`logos`](crate::logos)-derived token enum into a lexer, so the whole lexer is the
+`#[derive(Logos)]` block below. Keywords are plain `#[token]` patterns — logos resolves the
+`let`-versus-identifier overlap by longest match, then pattern priority.
+[`Tokens`](crate::next::Tokens) is the iterator for code that only lexes.
 
 ```rust
 use tokora::{
-  Lexer, SimpleSpan, Token as TokenT,
+  SimpleSpan, Token as TokenT,
+  lexer::Lexed,
   logos::{self, Logos},
+  next::{Tokens, lexer::logos::LogosLexer},
 };
 
 // The lexer-level error: what lexing yields for bytes that are no token at all.
@@ -155,16 +162,17 @@ impl TokenT<'_> for Tok {
 }
 
 // The whole lexer: one type alias over the logos adapter.
-type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
+type CalcLexer<'a> = LogosLexer<'a, Tok>;
 
-// Drive it by hand once — parsers will do this for us from chapter 2 on.
-let mut lexer = CalcLexer::new("let answer = 6 * 7 ;");
+// Drive it once by hand — parsers will do this for us from chapter 2 on.
+let source = "let answer = 6 * 7 ;";
 let mut tokens = Vec::new();
-while let Some(result) = lexer.lex() {
-  let tok = result.expect("every byte of this source belongs to a token");
-  // `span()` and `slice()` describe the token just lexed — the slice borrows
-  // straight from the source, no copy.
-  tokens.push((tok.kind(), lexer.slice(), lexer.span()));
+for item in Tokens::<CalcLexer<'_>>::new(source) {
+  let span = item.span;
+  let Lexed::Token(tok) = item.data else {
+    panic!("every byte of this source belongs to a token");
+  };
+  tokens.push((tok.kind(), &source[span.start()..span.end()], span));
 }
 
 assert_eq!(tokens[0], (TokKind::Let, "let", SimpleSpan::new(0, 3)));
@@ -181,17 +189,22 @@ assert_eq!(
 
 ## The lexer contract, in brief
 
-Parsers do more than drain the lexer forward: they peek, checkpoint, rewind, and re-lex.
-That machinery is only sound if the lexer behaves like a **pure function of source,
-position, and state** — the same position always yields the same token, spans never move
-backward, exhaustion is sticky, and a composite token (a string literal, say) owns every
-byte it spans. The full, normative statement lives in
-[the `Lexer` contract](crate::Lexer#the-lexer-contract); `LogosLexer` upholds it for you,
-and chapter 10 shows the `conformance` kit that checks a hand-rolled
-lexer against it mechanically.
+Parsers do more than run a lexer forward. They look ahead, keep a place, go back to it, and may
+ask for a token that was lexed before. All of that is right only if the lexer keeps four rules:
 
-One consequence worth internalizing now: because the lexer is deterministic and the source
-is immutable, **rewinding is cheap** — a checkpoint is a snapshot, not a journal. That is
-what makes the backtracking of chapter 6 and the recovery of chapter 8 affordable.
+- **The state is all of it.** What a scan answers follows from the source, the place and the state,
+  and from nothing else. A lexer's [`Scratch`](crate::next::Lexer::Scratch) may hold what makes the
+  next scan faster, and nothing that changes an answer.
+- **A scan does not go back.** An item ends at or behind the place where its scan began. It may take
+  nothing, so a layout can close three blocks at one place.
+- **A token is decided within its own end.** One look behind the end is allowed. A scan that needs
+  more says how far it looked.
+- **The end is the lexer's to find**: behind the last item it answers that the source has ended.
 
-Next: [chapter 2](super::ch02_parsers) writes the first parsers over this token stream.
+The full statement is [the `Lexer` contract](crate::next::Lexer#contract). `LogosLexer` keeps it
+for you.
+
+Because the source does not change and a place is a value, **going back is cheap**. That is what
+makes the backtracking of chapter 6 and the recovery of chapter 8 affordable.
+
+Next: [chapter 2](super::ch02_parsers) writes the first parsers over these tokens.
