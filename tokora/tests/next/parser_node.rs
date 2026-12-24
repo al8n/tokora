@@ -21,7 +21,7 @@ use tokora::{
   error::UnexpectedToken,
   next::{
     Aside, Failure, Fatal, FatalContext, Halt, Input, Lexer, Limits, PResult, ParseAttempt,
-    ParseInput, Scan, TryParseInput,
+    ParseInput, ParserContext, Scan, TryParseInput,
     combinator::{node, node_at, node_opt},
     cst::{CstProfile, FinishError, LosslessContext, parse_lossless},
     pratt::{PrattFoldOp, PrattInfix, PrattLHS, PrattRHS, Precedenced, pratt},
@@ -757,11 +757,50 @@ fn node_over_a_diagnostics_only_emitter_is_inert() {
   );
 }
 
-// `a_handle_raised_lexer_error_reports_without_licensing_the_gap` is not moved: the input has no
-// door that raises a lexer error over a span of the caller's.
-//
-// `an_orphan_view_wrapper_carries_a_foreign_lexer_error_but_licenses_no_gap` is not moved: there is
-// no view of the emitter to wrap.
+// ── What a parser tells licenses no gap ─────────────────────────────────────────
+
+/// Takes the `a` of `ab`, runs `parser`, and leaves a `b` that no token covers.
+fn refuses_the_uncovered(parser: impl for<'inp> Fn(&mut Ir<'inp>) -> Result<(), Failed>) {
+  let (cst, res) = parse_lossless::<Ctx<'_>, _, _>(
+    "ab",
+    (),
+    Verbose::new(),
+    profile(),
+    Limits::DEFAULT,
+    |inp: &mut Ir<'_>| {
+      take_one(inp)?;
+      parser(inp)
+    },
+  );
+  assert_eq!(res, Ok(()), "the parse itself succeeds");
+  let (green, emitter) = cst.finish(K_ROOT);
+  assert_eq!(green, Err(FinishError::UncoveredGap { start: 1, end: 2 }));
+  assert_eq!(emitter.errors().len(), 1, "it was told");
+}
+
+/// A parser may tell a lexer's error over a text that it never took. Only the parse's own lexer
+/// excuses a byte that no token covers.
+#[test]
+fn a_lexer_error_that_a_parser_tells_licenses_no_gap() {
+  refuses_the_uncovered(|inp| inp.emit(SimpleSpan::new(1, 2), LexErr.into()));
+}
+
+/// A second parse, over a text of its own, refuses a byte at the very place of the `b`.
+#[test]
+fn what_an_inner_parse_tells_licenses_no_gap() {
+  refuses_the_uncovered(|inp| {
+    type Inner<'inp> = ParserContext<'inp, ByteLexer<'inp>, TestErr, Verbose<TestErr>>;
+    let mut inner = Input::<Inner<'_>>::new("z!", Verbose::new());
+    while let Ok(Some(_)) = inner.next() {}
+    let told = inner.into_emitter();
+    for (span, errors) in told.errors() {
+      for error in errors {
+        inp.emit(*span, error.clone())?;
+      }
+    }
+    Ok(())
+  });
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // The up-front bracket under a session point: one bracket, two exits, one rollback law

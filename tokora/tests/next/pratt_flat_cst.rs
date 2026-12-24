@@ -653,9 +653,6 @@ fn leading_trivia_is_outside() {
   assert_eq!(tree, "Root[ws, ws, Expr[Lit[1], ws, +, ws, Lit[2], ws], ;]");
 }
 
-// `a_stop_met_crossing_leading_trivia_is_terminal` is not moved: a scanner trip is no terminal
-// error any more.
-
 /// At the end of the input the seam commits nothing: over `$`, a lone lexer error, the missing
 /// operand is at 0 with a kind as without one.
 #[test]

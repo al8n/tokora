@@ -444,6 +444,16 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     self.emitter.warning(span, warning).map_err(Failure::Error)
   }
 
+  /// Tells that `tokens` tokens in `span` were passed over: for a recovery of the parser's own. The
+  /// [`sync_*`](Self::sync_balanced) doors tell it themselves.
+  ///
+  /// In a tree the tokens at the end that lie in `span` get a node around them, as far back as the
+  /// innermost branch began.
+  #[inline]
+  pub fn skipped(&mut self, span: Sp<'inp, C>, tokens: usize) -> PResult<'inp, (), C> {
+    self.emitter.skipped(span, tokens).map_err(Failure::Error)
+  }
+
   /// What is told from here on is told inside of a named part of the text, until
   /// [`exit_label`](Self::exit_label).
   #[inline(always)]

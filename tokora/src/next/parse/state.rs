@@ -64,6 +64,12 @@ impl<'a, 'inp, C: Context<'inp>> ParseState<'a, 'inp, C> {
     self.inp.emitter_mut().warning(span, warning)
   }
 
+  /// Tells that `tokens` tokens in `span` were passed over: see [`Input::skipped`].
+  #[inline]
+  pub fn skipped(&mut self, span: Sp<'inp, C>, tokens: usize) -> Result<(), C::Error> {
+    self.inp.emitter_mut().skipped(span, tokens)
+  }
+
   /// What is told from here on is told inside of a named part of the text.
   #[inline]
   pub fn enter_label(&mut self, label: &'static str) {
