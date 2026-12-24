@@ -14,32 +14,35 @@ kind is the same. The decision lives on the *second* token.
 
 | Shape | Reach for it when |
 |-------|-------------------|
-| [`attempt`](crate::InputRef::attempt) | speculation in a closure; a decline is `None` and carries nothing out |
-| [`try_attempt`](crate::InputRef::try_attempt) | the same, but the failure is a value you need |
-| [`begin`](crate::InputRef::begin) → [`Transaction`](crate::input::Transaction) | imperative flow with several exits (loops, `match` arms) |
-| [`begin_with::<Commit>`](crate::InputRef::begin_with) | the same, but *keeping* progress is the common case |
-| [`begin_stacked`](crate::InputRef::begin_stacked) → [`StackedTransaction`](crate::input::StackedTransaction) | several live fallback points at once (best/longest match) |
-| [`begin_point`](crate::InputRef::begin_point) → session points | a driver that marks, parses, and decides across *separate calls* |
+| [`attempt`](crate::next::Input::attempt) | speculation in a closure; a decline is `None` and carries nothing out |
+| [`try_attempt`](crate::next::Input::try_attempt) | the same, but the failure is a value you need |
+| [`begin`](crate::next::Input::begin) → [`Transaction`](crate::next::Transaction) | imperative flow with several exits (loops, `match` arms) |
+| [`begin_with::<Commit>`](crate::next::Input::begin_with) | the same, but *keeping* progress is the common case |
+| [`begin_stacked`](crate::next::Input::begin_stacked) → [`StackedTransaction`](crate::next::input::StackedTransaction) | several live fallback points at once (best/longest match) |
+| [`begin_point`](crate::next::Input::begin_point) → session points | a driver that marks, parses, and decides across *separate calls* |
 
-All of them are the *same* mechanism — save a checkpoint, maybe restore it — wearing a
-different shape. A rollback is total: position, span, lexer state, the token cache, the
-diagnostics emitted since the save, the lexer-error dedup watermark, and the poison boundary
-all return to what they were. Restoring is a snapshot copy, not a journal replay: the source
-is immutable, so there is nothing to undo.
+All of them are the *same* mechanism — save a place, maybe go back to it — wearing a different
+shape. Going back restores the place in the source, the lexer's state, and the emitter: what it was
+told since the save is taken back. The source does not change, so there is nothing to undo, and
+what was lexed is kept, as far as the context's memory holds it, so it is not lexed twice.
 
-Beneath all of them sits the raw `save`/`restore` pair. It is gated behind the `unstable-raw`
-feature and it is **not** the API you are meant to use: the guards exist because the raw pair
-has a last-in-first-out contract that a human must uphold by hand, and every guard upholds it
-by construction — a nested [`Transaction`](crate::input::Transaction) mutably borrows its parent, so
-deciding the parent while a child is undecided is a *borrow error*, not a runtime bug. Guards
-first. Always.
+One thing going back does **not** take back on its own: a **stop**. If the branch met one — a budget,
+a refused level, a source that may go on — then `attempt` and `look_ahead` put the input back and
+the next read gives the stop again. Only a parser that goes back by hand (a transaction's
+`rollback`, a `restore`, a session point) takes the stop back with it.
+
+Beneath all of them is the [`Checkpoint`](crate::next::Checkpoint) that
+[`save`](crate::next::Input::save) gives and [`restore`](crate::next::Input::restore) takes. The
+guards are the way to use it: a nested [`Transaction`](crate::next::Transaction) mutably borrows its
+parent, so deciding the parent while a child is undecided is a *borrow error*, not a bug at run
+time. Guards first. Always.
 
 ## Closure-shaped speculation
 
-[`attempt`](crate::InputRef::attempt) runs a closure and rolls back if it returns `None`.
-[`try_attempt`](crate::InputRef::try_attempt) is its `Result` sibling: roll back on `Err`, and
+[`attempt`](crate::next::Input::attempt) runs a closure and goes back if it returns `None`.
+[`try_attempt`](crate::next::Input::try_attempt) is its `Result` sibling: go back on `Err`, and
 hand the error to the caller. The difference matters, because a speculative parse has *two*
-ways to not work out — "this isn't the shape I was looking for" (a decline; try something
+ways to not work out — "this is not the shape I was looking for" (a decline; try something
 else) and "this is the shape, and it is broken" (a real error; report it). Keep them apart or
 you will report the wrong one.
 
@@ -103,21 +106,27 @@ you will report the wrong one.
 #   }
 #   fn is_trivia(&self) -> bool { false }
 # }
-# type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
-# use tokora::error::{UnexpectedEot, UnexpectedToken};
+# type CalcLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
 # #[derive(Debug, Clone, PartialEq)]
 # enum CalcError { Lex, Unexpected, UnexpectedEnd }
+# use tokora::{
+#   error::{Unclosed, UnexpectedEot, UnexpectedToken},
+#   next::{Context, Fatal, FatalContext, Input, PResult},
+# };
 # impl From<LexError> for CalcError { fn from(_: LexError) -> Self { CalcError::Lex } }
-# impl<'a, T, K: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, K, S, Lang>> for CalcError {
-#   fn from(_: UnexpectedToken<'a, T, K, S, Lang>) -> Self { CalcError::Unexpected }
+# impl<'a, T, K: Clone, S, G: ?Sized> From<UnexpectedToken<'a, T, K, S, G>> for CalcError {
+#   fn from(_: UnexpectedToken<'a, T, K, S, G>) -> Self { CalcError::Unexpected }
 # }
-# impl<O, Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEot<O, Lang, Set>> for CalcError {
-#   fn from(_: UnexpectedEot<O, Lang, Set>) -> Self { CalcError::UnexpectedEnd }
+# impl<O, G: ?Sized, K: Clone + 'static> From<UnexpectedEot<O, G, K>> for CalcError {
+#   fn from(_: UnexpectedEot<O, G, K>) -> Self { CalcError::UnexpectedEnd }
 # }
-# impl<'inp, L: tokora::Lexer<'inp>, Lang: ?Sized> tokora::emitter::FromUnclosed<'inp, L, Lang> for CalcError {
-#   fn from_unclosed<D>(_: tokora::error::Unclosed<D, L::Span, Lang>) -> Self { CalcError::UnexpectedEnd }
+# impl<D, S, G: ?Sized> From<Unclosed<D, S, G>> for CalcError {
+#   fn from(_: Unclosed<D, S, G>) -> Self { CalcError::UnexpectedEnd }
 # }
-use tokora::{Emitter, InputRef, Parse, ParseContext, Parser};
+# trait Calc<'inp>: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
+# impl<'inp, C> Calc<'inp> for C where C: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
+# type Cx<'inp> = FatalContext<'inp, CalcLexer<'inp>, CalcError>;
+use tokora::next::{Failure, parse::parse};
 
 /// Calc's two identifier-initial statements.
 #[derive(Debug, Clone, PartialEq)]
@@ -126,34 +135,29 @@ enum Stmt<'a> {
   Expr(Vec<&'a str>),            // x + 1 ;
 }
 
-# fn expect_tok<'inp, Ctx>(
-#   inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, Ctx>,
-#   want: fn(&Tok) -> bool,
-# ) -> Result<(), CalcError>
-# where
-#   Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-# {
-#   if inp.try_expect(|t| want(t.data()))?.is_none() {
-#     return Err(CalcError::Unexpected);
+# fn expect_tok<'inp, C: Calc<'inp>>(
+#   inp: &mut Input<'inp, C>,
+#   pred: impl Fn(&Tok) -> bool,
+# ) -> PResult<'inp, (), C> {
+#   match inp.next()? {
+#     Some(tok) if pred(&tok.data) => Ok(()),
+#     Some(_) => Err(CalcError::Unexpected.into()),
+#     None => Err(CalcError::UnexpectedEnd.into()),
 #   }
-#   Ok(())
 # }
 /// This chapter's stand-in for chapter 5's Pratt engine: `atom (+ atom)*`, where an atom
 /// is an integer or a variable. It yields the atoms' source text. (Hidden alongside it:
 /// `expect_tok`, chapter 2's one-token helper.)
-fn parse_expr<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, Ctx>,
-) -> Result<Vec<&'inp str>, CalcError>
-where
-  Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-{
+fn parse_expr<'inp, C: Calc<'inp>>(
+  inp: &mut Input<'inp, C>,
+) -> PResult<'inp, Vec<&'inp str>, C> {
   let mut atoms = Vec::new();
   loop {
-    expect_tok(inp, |t| matches!(t, Tok::Int(_) | Tok::Ident))?;
-    atoms.push(inp.slice());
-    if inp.try_expect(|t| matches!(t.data(), Tok::Plus))?.is_none() {
+    match inp.try_expect(|t| matches!(t.data, Tok::Int(_) | Tok::Ident))? {
+      Some(atom) => atoms.push(inp.text(&atom.span)),
+      None => return Err(CalcError::Unexpected.into()),
+    }
+    if inp.try_expect(|t| matches!(t.data, Tok::Plus))?.is_none() {
       return Ok(atoms);
     }
   }
@@ -165,28 +169,22 @@ where
 /// returns `None`, so the input always rewinds: the answer travels out through a captured
 /// variable, not through the return value.
 ///
-/// For a fixed, shallow window `peek` is cheaper and does not re-lex. What `attempt` buys
-/// is *unbounded* lookahead — the whole speculative parse — paid for by doing the work
+/// For a look at a few kinds there is `inp.kinds()`, and for a look as far as one likes
+/// `inp.ahead()`. What `attempt` buys is the whole speculative *parse*, paid for by parsing
 /// twice.
-fn looks_like_assignment<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, Ctx>,
-) -> bool
-where
-  Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-{
+fn looks_like_assignment<'inp, C: Calc<'inp>>(inp: &mut Input<'inp, C>) -> bool {
   let mut answer = false;
   let _: Option<()> = inp.attempt(|inp| {
     // A lexer error here folds into a "no". That is safe, not sloppy: the lookahead
     // consumes nothing, so the committed parse walks into the same bad token and emits
     // the diagnostic there — the rolled-back one is re-emitted, exactly once in total.
     answer = inp
-      .try_expect(|t| matches!(t.data(), Tok::Ident))
+      .try_expect(|t| matches!(t.data, Tok::Ident))
       .ok()
       .flatten()
       .is_some()
       && inp
-        .try_expect(|t| matches!(t.data(), Tok::Assign))
+        .try_expect(|t| matches!(t.data, Tok::Assign))
         .ok()
         .flatten()
         .is_some();
@@ -200,27 +198,21 @@ where
 /// The speculation's own error channel. `try_attempt` rolls back on *any* `Err`, so the
 /// two failure kinds must stay distinguishable on the far side of the rollback.
 enum Speculation {
-  NotAnAssignment,  // wrong shape — rewind and try the other branch
-  Failed(CalcError) // right shape, broken — rewind, then report
+  NotAnAssignment, // wrong shape — rewind and try the other branch
+  Failed(Failure<CalcError>), // right shape, broken — rewind, then report
 }
 
-fn parse_stmt<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, Ctx>,
-) -> Result<Stmt<'inp>, CalcError>
-where
-  Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-{
+fn parse_stmt<'inp, C: Calc<'inp>>(inp: &mut Input<'inp, C>) -> PResult<'inp, Stmt<'inp>, C> {
   let attempted = inp.try_attempt(|inp| {
     let ident = inp
-      .try_expect(|t| matches!(t.data(), Tok::Ident))
+      .try_expect(|t| matches!(t.data, Tok::Ident))
       .map_err(Speculation::Failed)?;
-    if ident.is_none() {
+    let Some(ident) = ident else {
       return Err(Speculation::NotAnAssignment);
-    }
-    let name = inp.slice();
+    };
+    let name = inp.text(&ident.span);
     let eq = inp
-      .try_expect(|t| matches!(t.data(), Tok::Assign))
+      .try_expect(|t| matches!(t.data, Tok::Assign))
       .map_err(Speculation::Failed)?;
     if eq.is_none() {
       // The decision point. The identifier we already consumed is put back too —
@@ -248,51 +240,46 @@ where
 
 /// Runs the lookahead *and then* the real parse, so a passing assertion also proves the
 /// lookahead left the input exactly where it found it.
-fn stmt_with_lookahead<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, Ctx>,
-) -> Result<(bool, Stmt<'inp>), CalcError>
-where
-  Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-{
+fn stmt_with_lookahead<'inp, C: Calc<'inp>>(
+  inp: &mut Input<'inp, C>,
+) -> PResult<'inp, (bool, Stmt<'inp>), C> {
   let guessed = looks_like_assignment(inp);
   Ok((guessed, parse_stmt(inp)?))
 }
 
 assert_eq!(
-  Parser::new().apply(stmt_with_lookahead).parse_str("x = 1 + 2 ;"),
+  parse::<Cx<'_>, _>(stmt_with_lookahead, "x = 1 + 2 ;"),
   Ok((true, Stmt::Assign("x", vec!["1", "2"])))
 );
 // The `x` was consumed by the speculation and put back by the rollback, so the
 // expression branch still finds it.
 assert_eq!(
-  Parser::new().apply(stmt_with_lookahead).parse_str("x + 1 ;"),
+  parse::<Cx<'_>, _>(stmt_with_lookahead, "x + 1 ;"),
   Ok((false, Stmt::Expr(vec!["x", "1"])))
 );
 // Committed and broken: the error survives the rollback instead of becoming a decline.
 assert_eq!(
-  Parser::new().apply(stmt_with_lookahead).parse_str("x = ;"),
-  Err(CalcError::Unexpected)
+  parse::<Cx<'_>, _>(stmt_with_lookahead, "x = ;"),
+  Err(Failure::Error(CalcError::Unexpected))
 );
 ```
 
 ## Guard-shaped speculation
 
 A closure is a poor fit for control flow with several exits — a loop with two `break`s, a
-`match` with an early return. [`begin`](crate::InputRef::begin) hands you a
-[`Transaction`](crate::input::Transaction) guard instead: parse *through* it (it dereferences to the
-`InputRef`), then [`commit`](crate::input::Transaction::commit) to keep the work or
-[`rollback`](crate::input::Transaction::rollback) to discard it. Say nothing and the drop decides —
-and **the default is rollback**, so an early `return`, a `break`, or a `?` that propagates an
-error all rewind on the way out. You cannot forget to undo a speculative branch, because
+`match` with an early return. [`begin`](crate::next::Input::begin) gives you a
+[`Transaction`](crate::next::Transaction) guard instead: parse *through* it (it dereferences to the
+`Input`), then [`commit`](crate::next::Transaction::commit) to keep the work or
+[`rollback`](crate::next::Transaction::rollback) to discard it. Say nothing and the drop decides —
+and **the default is to go back**, so an early `return`, a `break`, or a `?` that hands on an
+error all go back on the way out. You cannot forget to undo a speculative branch, because
 undoing it is what happens if you write no code at all.
 
-The dual exists too. [`begin_with::<Commit>`](crate::InputRef::begin_with) flips the drop
-policy — the guard *keeps* progress unless you roll it back explicitly. That is what an
-operator loop wants: every successful iteration keeps its tokens with no `commit()` call on
-the hot path, and only the branch that backs out of a half-consumed operator says so. The
-policy is a zero-sized [typestate](crate::input::DropPolicy) parameter: the choice is compiled in,
-not branched on.
+The dual exists too. [`begin_with::<Commit>`](crate::next::Input::begin_with) flips the drop
+policy — the guard *keeps* progress unless you roll it back. That is what an operator loop wants:
+every successful round keeps its tokens with no `commit()` call, and only the branch that backs out
+of a half-taken operator says so. The policy is a [type parameter](crate::next::input::DropPolicy):
+the choice is compiled in, not branched on.
 
 One thing overrides the policy: **a panic is not a decision**. An undecided guard dropped while
 the thread is unwinding rolls back whatever policy it carries (std builds), because an unwind
@@ -302,14 +289,14 @@ not an unwind, so the keep-on-`?` behaviour above is untouched. Under `no_std` t
 `panicking()` to read and the divergence is documented rather than fixed.
 
 And when you need *several* live fallback points at once — the longest-match shape, where you
-keep parsing and want to return to the best position you have seen — reach for
-[`begin_stacked`](crate::InputRef::begin_stacked). Its
-[`savepoint`](crate::input::StackedTransaction::savepoint)s follow SQL semantics:
-[`rollback_to`](crate::input::StackedTransaction::rollback_to) an older savepoint destroys every
-younger one (out-of-order revival is impossible by construction) while the target stays valid
-for a later rollback, and [`release`](crate::input::StackedTransaction::release) forgets savepoints
-while *keeping* the parsed progress. A [`SavepointId`](crate::input::SavepointId) is lifetime-branded
-to its transaction, so it cannot outlive it.
+keep parsing and want to return to the best place you have seen — reach for
+[`begin_stacked`](crate::next::Input::begin_stacked). Its
+[`savepoint`](crate::next::input::StackedTransaction::savepoint)s follow SQL:
+[`rollback_to`](crate::next::input::StackedTransaction::rollback_to) an older savepoint destroys
+every younger one while the target stays good for a later rollback, and
+[`release`](crate::next::input::StackedTransaction::release) forgets savepoints while *keeping*
+what was parsed. A [`SavepointId`](crate::next::input::SavepointId) carries the lifetime of its
+transaction, so it cannot outlive it.
 
 ```rust
 # use tokora::{Token as TokenT, logos::{self, Logos}};
@@ -371,72 +358,67 @@ to its transaction, so it cannot outlive it.
 #   }
 #   fn is_trivia(&self) -> bool { false }
 # }
-# type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
-# use tokora::error::{UnexpectedEot, UnexpectedToken};
+# type CalcLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
 # #[derive(Debug, Clone, PartialEq)]
 # enum CalcError { Lex, Unexpected, UnexpectedEnd }
+# use tokora::{
+#   error::{Unclosed, UnexpectedEot, UnexpectedToken},
+#   next::{Context, Fatal, FatalContext, Input, PResult},
+# };
 # impl From<LexError> for CalcError { fn from(_: LexError) -> Self { CalcError::Lex } }
-# impl<'a, T, K: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, K, S, Lang>> for CalcError {
-#   fn from(_: UnexpectedToken<'a, T, K, S, Lang>) -> Self { CalcError::Unexpected }
+# impl<'a, T, K: Clone, S, G: ?Sized> From<UnexpectedToken<'a, T, K, S, G>> for CalcError {
+#   fn from(_: UnexpectedToken<'a, T, K, S, G>) -> Self { CalcError::Unexpected }
 # }
-# impl<O, Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEot<O, Lang, Set>> for CalcError {
-#   fn from(_: UnexpectedEot<O, Lang, Set>) -> Self { CalcError::UnexpectedEnd }
+# impl<O, G: ?Sized, K: Clone + 'static> From<UnexpectedEot<O, G, K>> for CalcError {
+#   fn from(_: UnexpectedEot<O, G, K>) -> Self { CalcError::UnexpectedEnd }
 # }
-# impl<'inp, L: tokora::Lexer<'inp>, Lang: ?Sized> tokora::emitter::FromUnclosed<'inp, L, Lang> for CalcError {
-#   fn from_unclosed<D>(_: tokora::error::Unclosed<D, L::Span, Lang>) -> Self { CalcError::UnexpectedEnd }
+# impl<D, S, G: ?Sized> From<Unclosed<D, S, G>> for CalcError {
+#   fn from(_: Unclosed<D, S, G>) -> Self { CalcError::UnexpectedEnd }
 # }
-use tokora::{Emitter, InputRef, Parse, ParseContext, Parser, input::Commit};
+# trait Calc<'inp>: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
+# impl<'inp, C> Calc<'inp> for C where C: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
+# type Cx<'inp> = FatalContext<'inp, CalcLexer<'inp>, CalcError>;
+use tokora::next::{input::Commit, parse::parse};
 
-# fn expect_tok<'inp, Ctx>(
-#   inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, Ctx>,
-#   want: fn(&Tok) -> bool,
-# ) -> Result<(), CalcError>
-# where
-#   Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-# {
-#   if inp.try_expect(|t| want(t.data()))?.is_none() {
-#     return Err(CalcError::Unexpected);
-#   }
-#   Ok(())
-# }
-# fn parse_expr<'inp, Ctx>(
-#   inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, Ctx>,
-# ) -> Result<Vec<&'inp str>, CalcError>
-# where
-#   Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-# {
-#   let mut atoms = Vec::new();
-#   loop {
-#     expect_tok(inp, |t| matches!(t, Tok::Int(_) | Tok::Ident))?;
-#     atoms.push(inp.slice());
-#     if inp.try_expect(|t| matches!(t.data(), Tok::Plus))?.is_none() {
-#       return Ok(atoms);
-#     }
-#   }
-# }
 # #[derive(Debug, Clone, PartialEq)]
 # enum Stmt<'a> {
 #   Assign(&'a str, Vec<&'a str>),
 #   Expr(Vec<&'a str>),
 # }
+# fn expect_tok<'inp, C: Calc<'inp>>(
+#   inp: &mut Input<'inp, C>,
+#   pred: impl Fn(&Tok) -> bool,
+# ) -> PResult<'inp, (), C> {
+#   match inp.next()? {
+#     Some(tok) if pred(&tok.data) => Ok(()),
+#     Some(_) => Err(CalcError::Unexpected.into()),
+#     None => Err(CalcError::UnexpectedEnd.into()),
+#   }
+# }
+# fn parse_expr<'inp, C: Calc<'inp>>(
+#   inp: &mut Input<'inp, C>,
+# ) -> PResult<'inp, Vec<&'inp str>, C> {
+#   let mut atoms = Vec::new();
+#   loop {
+#     match inp.try_expect(|t| matches!(t.data, Tok::Int(_) | Tok::Ident))? {
+#       Some(atom) => atoms.push(inp.text(&atom.span)),
+#       None => return Err(CalcError::Unexpected.into()),
+#     }
+#     if inp.try_expect(|t| matches!(t.data, Tok::Plus))?.is_none() {
+#       return Ok(atoms);
+#     }
+#   }
+# }
 // (Hidden: `expect_tok`, `parse_expr`, and `Stmt` from the previous example.)
 
 // ── `begin`: rollback-on-drop, so every exit path rewinds unless you say otherwise. ──
 
-fn parse_stmt<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, Ctx>,
-) -> Result<Stmt<'inp>, CalcError>
-where
-  Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-{
+fn parse_stmt<'inp, C: Calc<'inp>>(inp: &mut Input<'inp, C>) -> PResult<'inp, Stmt<'inp>, C> {
   {
     let mut txn = inp.begin(); // ── speculative scope ──
-    if txn.try_expect(|t| matches!(t.data(), Tok::Ident))?.is_some() {
-      let name = txn.slice();
-      if txn.try_expect(|t| matches!(t.data(), Tok::Assign))?.is_some() {
+    if let Some(ident) = txn.try_expect(|t| matches!(t.data, Tok::Ident))? {
+      let name = txn.text(&ident.span);
+      if txn.try_expect(|t| matches!(t.data, Tok::Assign))?.is_some() {
         // Committed shape. A `?` failure below still rewinds — the guard's drop runs on
         // the error path too — and the error itself propagates untouched.
         let value = parse_expr(&mut txn)?;
@@ -455,11 +437,11 @@ where
 }
 
 assert_eq!(
-  Parser::new().apply(parse_stmt).parse_str("x = 1 + 2 ;"),
+  parse::<Cx<'_>, _>(parse_stmt, "x = 1 + 2 ;"),
   Ok(Stmt::Assign("x", vec!["1", "2"]))
 );
 assert_eq!(
-  Parser::new().apply(parse_stmt).parse_str("x + 1 ;"),
+  parse::<Cx<'_>, _>(parse_stmt, "x + 1 ;"),
   Ok(Stmt::Expr(vec!["x", "1"]))
 );
 
@@ -467,25 +449,23 @@ assert_eq!(
 
 /// `atom (+ atom)*`, where a dangling `+` is *not* an error: it is simply not part of the
 /// expression, and must be handed back to whatever comes next.
-fn parse_expr_greedy<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, Ctx>,
-) -> Result<Vec<&'inp str>, CalcError>
-where
-  Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-{
-  expect_tok(inp, |t| matches!(t, Tok::Int(_) | Tok::Ident))?;
-  let mut atoms = vec![inp.slice()];
+fn parse_expr_greedy<'inp, C: Calc<'inp>>(
+  inp: &mut Input<'inp, C>,
+) -> PResult<'inp, Vec<&'inp str>, C> {
+  let Some(first) = inp.try_expect(|t| matches!(t.data, Tok::Int(_) | Tok::Ident))? else {
+    return Err(CalcError::Unexpected.into());
+  };
+  let mut atoms = vec![inp.text(&first.span)];
   loop {
     let mut txn = inp.begin_with::<Commit>();
-    if txn.try_expect(|t| matches!(t.data(), Tok::Plus))?.is_none() {
+    if txn.try_expect(|t| matches!(t.data, Tok::Plus))?.is_none() {
       break; // no operator: nothing was consumed, so keeping "progress" is a no-op
     }
-    if txn.try_expect(|t| matches!(t.data(), Tok::Int(_) | Tok::Ident))?.is_none() {
+    let Some(atom) = txn.try_expect(|t| matches!(t.data, Tok::Int(_) | Tok::Ident))? else {
       txn.rollback(); // a dangling `+`: put it back and stop. The one explicit branch.
       break;
-    }
-    atoms.push(txn.slice());
+    };
+    atoms.push(txn.text(&atom.span));
     // Success. The guard drops here and *keeps* the `+ atom` — no `commit()` on the
     // hot path, which is the entire point of the `Commit` policy.
   }
@@ -494,25 +474,21 @@ where
 
 /// Parses an expression and then reports the kind of the very next token — so an
 /// assertion can see whether the dangling `+` really came back.
-fn expr_then_peek<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, Ctx>,
-) -> Result<(Vec<&'inp str>, Option<TokKind>), CalcError>
-where
-  Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-{
+fn expr_then_peek<'inp, C: Calc<'inp>>(
+  inp: &mut Input<'inp, C>,
+) -> PResult<'inp, (Vec<&'inp str>, Option<TokKind>), C> {
   let atoms = parse_expr_greedy(inp)?;
-  let next = inp.next()?.map(|t| t.data().kind());
+  let next = inp.next()?.map(|t| t.data.kind());
   Ok((atoms, next))
 }
 
 assert_eq!(
-  Parser::new().apply(expr_then_peek).parse_str("1 + 2 ;"),
+  parse::<Cx<'_>, _>(expr_then_peek, "1 + 2 ;"),
   Ok((vec!["1", "2"], Some(TokKind::Semi)))
 );
 // The half-consumed operator was handed back, not swallowed.
 assert_eq!(
-  Parser::new().apply(expr_then_peek).parse_str("1 + 2 + ;"),
+  parse::<Cx<'_>, _>(expr_then_peek, "1 + 2 + ;"),
   Ok((vec!["1", "2"], Some(TokKind::Plus)))
 );
 
@@ -521,19 +497,13 @@ assert_eq!(
 /// Calc's `print` takes coordinate *pairs*, so a trailing odd atom is not part of the
 /// list. Take a savepoint after every complete pair and, at the end, roll back to the
 /// last one — the classic longest-valid-prefix shape.
-fn parse_pairs<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, Ctx>,
-) -> Result<usize, CalcError>
-where
-  Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-{
+fn parse_pairs<'inp, C: Calc<'inp>>(inp: &mut Input<'inp, C>) -> PResult<'inp, usize, C> {
   let mut txn = inp.begin_stacked();
   let mut best = txn.savepoint(); // the empty list is always a valid answer
   let mut seen = 0usize;
   loop {
     if txn
-      .try_expect(|t| matches!(t.data(), Tok::Int(_) | Tok::Ident))?
+      .try_expect(|t| matches!(t.data, Tok::Int(_) | Tok::Ident))?
       .is_none()
     {
       break;
@@ -548,25 +518,21 @@ where
   Ok(seen - seen % 2)
 }
 
-fn pairs_then_peek<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, Ctx>,
-) -> Result<(usize, Option<TokKind>), CalcError>
-where
-  Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-{
+fn pairs_then_peek<'inp, C: Calc<'inp>>(
+  inp: &mut Input<'inp, C>,
+) -> PResult<'inp, (usize, Option<TokKind>), C> {
   let n = parse_pairs(inp)?;
-  let next = inp.next()?.map(|t| t.data().kind());
+  let next = inp.next()?.map(|t| t.data.kind());
   Ok((n, next))
 }
 
 assert_eq!(
-  Parser::new().apply(pairs_then_peek).parse_str("1 2 3 4 ;"),
+  parse::<Cx<'_>, _>(pairs_then_peek, "1 2 3 4 ;"),
   Ok((4, Some(TokKind::Semi)))
 );
 // The odd `3` is rewound: the savepoint after the second atom wins.
 assert_eq!(
-  Parser::new().apply(pairs_then_peek).parse_str("1 2 3 ;"),
+  parse::<Cx<'_>, _>(pairs_then_peek, "1 2 3 ;"),
   Ok((2, Some(TokKind::Int)))
 );
 ```
@@ -583,25 +549,23 @@ through separate method calls: it marks a position on one call, parses on the ne
 borrows the very input it is stored beside — self-referential, and rejected:
 
 ```rust,ignore
-struct Driver<'a, 'inp, 'closure, Ctx> {
-  inp: &'a mut InputRef<'inp, 'closure, CalcLexer<'inp>, Ctx>,
-  txn: Transaction<'a, 'inp, 'closure, CalcLexer<'inp>, Ctx>, // ✗ borrows `inp`, beside `inp`
+struct Driver<'a, 'inp, C: Context<'inp>> {
+  inp: &'a mut Input<'inp, C>,
+  txn: Transaction<'a, 'inp, C>, // ✗ borrows `inp`, beside `inp`
 }
 ```
 
-A **session point** is the non-lexical form. It is a *value on the input*, not a borrow of it:
-[`begin_point`](crate::InputRef::begin_point) pushes a checkpoint onto the input's own stack and
-hands back a plain [`SessionPointId`](crate::input::SessionPointId) — a `Copy` token, not a borrow, so
-nothing stays borrowed and the whole consume surface — [`next`](crate::InputRef::next),
-[`try_expect`](crate::InputRef::try_expect), any parser you hand the input to — is still callable
-with the point open, in this call and in later ones.
-[`commit_point`](crate::InputRef::commit_point) keeps the work;
-[`rollback_point`](crate::InputRef::rollback_point) takes it all back — cursor, lexer state, the
-token cache, and the diagnostics emitted since the mark. Both take the id. Points still settle
-newest-first, so the stack *is* the last-in, first-out order; what the id buys is that a settle
-names *its own* point — an id whose point is gone is refused instead of quietly settling whatever
-is newest, and it cannot come to mean a different point as the stack moves under it.
-[`points()`](crate::InputRef::points) is the live depth.
+A **session point** is the form without a scope. It is a *value*, not a borrow of the input:
+[`begin_point`](crate::next::Input::begin_point) keeps a place on the input's own stack and gives
+a plain [`SessionPointId`](crate::next::input::SessionPointId), which is `Copy`. Nothing stays
+borrowed, so everything — [`next`](crate::next::Input::next),
+[`try_expect`](crate::next::Input::try_expect), any parser you hand the input to — can still be
+called with the point open, in this call and in later ones.
+[`commit_point`](crate::next::Input::commit_point) keeps the work;
+[`rollback_point`](crate::next::Input::rollback_point) takes it all back. Both take the id. Points
+settle newest first, and the id says *which* point is meant: an id that is not the newest open one
+is refused instead of settling whatever is newest.
+[`points()`](crate::next::Input::points) is how many are open.
 
 Here is the shape the guards cannot express: `Speculator` holds the input, `mark`s in one call,
 parses in the next, and decides in a third.
@@ -666,48 +630,48 @@ parses in the next, and decides in a third.
 #   }
 #   fn is_trivia(&self) -> bool { false }
 # }
-# type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
-# use tokora::error::{UnexpectedEot, UnexpectedToken};
+# type CalcLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
 # #[derive(Debug, Clone, PartialEq)]
 # enum CalcError { Lex, Unexpected, UnexpectedEnd }
+# use tokora::{
+#   error::{Unclosed, UnexpectedEot, UnexpectedToken},
+#   next::{Context, Fatal, FatalContext, Input, PResult},
+# };
 # impl From<LexError> for CalcError { fn from(_: LexError) -> Self { CalcError::Lex } }
-# impl<'a, T, K: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, K, S, Lang>> for CalcError {
-#   fn from(_: UnexpectedToken<'a, T, K, S, Lang>) -> Self { CalcError::Unexpected }
+# impl<'a, T, K: Clone, S, G: ?Sized> From<UnexpectedToken<'a, T, K, S, G>> for CalcError {
+#   fn from(_: UnexpectedToken<'a, T, K, S, G>) -> Self { CalcError::Unexpected }
 # }
-# impl<O, Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEot<O, Lang, Set>> for CalcError {
-#   fn from(_: UnexpectedEot<O, Lang, Set>) -> Self { CalcError::UnexpectedEnd }
+# impl<O, G: ?Sized, K: Clone + 'static> From<UnexpectedEot<O, G, K>> for CalcError {
+#   fn from(_: UnexpectedEot<O, G, K>) -> Self { CalcError::UnexpectedEnd }
 # }
-# impl<'inp, L: tokora::Lexer<'inp>, Lang: ?Sized> tokora::emitter::FromUnclosed<'inp, L, Lang> for CalcError {
-#   fn from_unclosed<D>(_: tokora::error::Unclosed<D, L::Span, Lang>) -> Self { CalcError::UnexpectedEnd }
+# impl<D, S, G: ?Sized> From<Unclosed<D, S, G>> for CalcError {
+#   fn from(_: Unclosed<D, S, G>) -> Self { CalcError::UnexpectedEnd }
 # }
-use tokora::{Emitter, InputRef, Parse, ParseContext, Parser, input::SessionPointId};
+# trait Calc<'inp>: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
+# impl<'inp, C> Calc<'inp> for C where C: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
+# type Cx<'inp> = FatalContext<'inp, CalcLexer<'inp>, CalcError>;
+use tokora::next::{input::SessionPointId, parse::parse};
 
-# fn expect_tok<'inp, Ctx>(
-#   inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, Ctx>,
-#   want: fn(&Tok) -> bool,
-# ) -> Result<(), CalcError>
-# where
-#   Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-# {
-#   if inp.try_expect(|t| want(t.data()))?.is_none() {
-#     return Err(CalcError::Unexpected);
+# fn expect_tok<'inp, C: Calc<'inp>>(
+#   inp: &mut Input<'inp, C>,
+#   pred: impl Fn(&Tok) -> bool,
+# ) -> PResult<'inp, (), C> {
+#   match inp.next()? {
+#     Some(tok) if pred(&tok.data) => Ok(()),
+#     Some(_) => Err(CalcError::Unexpected.into()),
+#     None => Err(CalcError::UnexpectedEnd.into()),
 #   }
-#   Ok(())
 # }
-# /// Chapter 2's `atom (+ atom)*`, hidden: it yields the atoms' source text.
-# fn parse_expr<'inp, Ctx>(
-#   inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, Ctx>,
-# ) -> Result<Vec<&'inp str>, CalcError>
-# where
-#   Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-# {
+# fn parse_expr<'inp, C: Calc<'inp>>(
+#   inp: &mut Input<'inp, C>,
+# ) -> PResult<'inp, Vec<&'inp str>, C> {
 #   let mut atoms = Vec::new();
 #   loop {
-#     expect_tok(inp, |t| matches!(t, Tok::Int(_) | Tok::Ident))?;
-#     atoms.push(inp.slice());
-#     if inp.try_expect(|t| matches!(t.data(), Tok::Plus))?.is_none() {
+#     match inp.try_expect(|t| matches!(t.data, Tok::Int(_) | Tok::Ident))? {
+#       Some(atom) => atoms.push(inp.text(&atom.span)),
+#       None => return Err(CalcError::Unexpected.into()),
+#     }
+#     if inp.try_expect(|t| matches!(t.data, Tok::Plus))?.is_none() {
 #       return Ok(atoms);
 #     }
 #   }
@@ -715,19 +679,12 @@ use tokora::{Emitter, InputRef, Parse, ParseContext, Parser, input::SessionPoint
 /// A driver that holds the input and is stepped through separate calls. Note what `mark` does
 /// **not** return: no guard, only a plain id — so nothing stays borrowed, which is precisely
 /// why `parse` below is callable with a mark still open.
-struct Speculator<'a, 'inp, 'closure, Ctx>
-where
-  Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-{
-  inp: &'a mut InputRef<'inp, 'closure, CalcLexer<'inp>, Ctx>,
-  open: Vec<SessionPointId<'closure>>,
+struct Speculator<'a, 'inp, C: Calc<'inp>> {
+  inp: &'a mut Input<'inp, C>,
+  open: Vec<SessionPointId<'inp>>,
 }
 
-impl<'inp, Ctx> Speculator<'_, 'inp, '_, Ctx>
-where
-  Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-{
+impl<'inp, C: Calc<'inp>> Speculator<'_, 'inp, C> {
   /// Call 1: mark where we are. The id goes in a field — no borrow is held.
   fn mark(&mut self) {
     let point = self.inp.begin_point();
@@ -735,13 +692,13 @@ where
   }
 
   /// Call 2: parse for real, *through* the open mark.
-  fn parse(&mut self) -> Result<Vec<&'inp str>, CalcError> {
+  fn parse(&mut self) -> PResult<'inp, Vec<&'inp str>, C> {
     parse_expr(self.inp)
   }
 
   /// Call 3: is the statement terminated? (More real parsing, still through the mark.)
-  fn at_semi(&mut self) -> Result<bool, CalcError> {
-    Ok(self.inp.try_expect(|t| matches!(t.data(), Tok::Semi))?.is_some())
+  fn at_semi(&mut self) -> PResult<'inp, bool, C> {
+    Ok(self.inp.try_expect(|t| matches!(t.data, Tok::Semi))?.is_some())
   }
 
   /// Call 4: decide — long after the mark was made, by naming the mark.
@@ -760,13 +717,9 @@ where
 
 /// Speculatively parse a statement. If it is not terminated, take the whole thing back —
 /// a decision made three calls after the mark.
-fn speculative_stmt<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, Ctx>,
-) -> Result<(Option<Vec<&'inp str>>, usize), CalcError>
-where
-  Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-{
+fn speculative_stmt<'inp, C: Calc<'inp>>(
+  inp: &mut Input<'inp, C>,
+) -> PResult<'inp, (Option<Vec<&'inp str>>, usize), C> {
   let mut spec = Speculator { inp, open: Vec::new() };
 
   spec.mark();                       // ── the point opens …
@@ -783,23 +736,22 @@ where
 
 // Terminated: the point commits and the work stands.
 assert_eq!(
-  Parser::new().apply(speculative_stmt).parse_str("x + 1 ;"),
+  parse::<Cx<'_>, _>(speculative_stmt, "x + 1 ;"),
   Ok((Some(vec!["x", "1"]), 0)),
 );
 // Unterminated: the rollback puts every token back, and the stack is empty again.
 assert_eq!(
-  Parser::new().apply(speculative_stmt).parse_str("x + 1"),
+  parse::<Cx<'_>, _>(speculative_stmt, "x + 1"),
   Ok((None, 0)),
 );
 ```
 
-Two rules keep sessions honest. A point **pins its base**, exactly as a guard does: a rewind
-reaching *below* a live point would tear its foundation out, so it panics where it is requested
-instead of corrupting the timeline — which means you must settle a point before the scope that
-opened it ends. And dropping the input with live points does **nothing** for them: a session ends
-*explicitly*. Implicitly rolling one back on drop would paper over a driver that lost track of
-its own points — the deliberate opposite of a guard's drop policy, and for the same reason: the
-failure you cannot see is the one that hurts.
+Three rules keep sessions honest. A point is settled where it was begun: something that was begun
+after it and is still open — a guard, a checkpoint, another point — is settled first, or the call
+panics and the point stays open. A guard that goes back takes the points with it that were begun
+inside it, and a guard that stays leaves them open. And dropping the input with open points does
+**nothing** for them: a session ends *explicitly*. Going back on drop would paper over a driver that
+lost track of its own points.
 
 Backtracking rewinds *diagnostics* too — which raises the question of what a diagnostic even
 is here, and how a parser reports more than one. That is the next chapter.
