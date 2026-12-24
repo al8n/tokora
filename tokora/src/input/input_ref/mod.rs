@@ -832,6 +832,15 @@ where
   /// speculative diagnostics may re-report the re-lexed region under the new regime, so
   /// callers should complete or roll back speculation before replacing state.
   ///
+  /// # The re-key drops the stop
+  ///
+  /// The poison boundary is dropped even if the state is left failing its
+  /// [`check`](crate::Lexer::check): the state is taken as given, and the next read scans from
+  /// it. See
+  /// [the resume contract](crate::Lexer#resuming-stops-at-the-first-terminal-item) for what
+  /// such a scan yields. A loop that re-keys must read
+  /// [`at_scanner_stop`](Self::at_scanner_stop) before it does.
+  ///
   /// # Transactional: checkpoints survive state surgery
   ///
   /// The re-key is itself **transactional**, not invalidating. A [`Checkpoint`] pure-copies
@@ -872,6 +881,15 @@ where
   /// re-reportable once it re-lexes under the new state: state surgery with outstanding
   /// speculative diagnostics may re-report the re-lexed region under the new regime, so
   /// callers should complete or roll back speculation before replacing state.
+  ///
+  /// # The re-key drops the stop
+  ///
+  /// The poison boundary is dropped even if the state is left failing its
+  /// [`check`](crate::Lexer::check): the state is taken as given, and the next read scans from
+  /// it. See
+  /// [the resume contract](crate::Lexer#resuming-stops-at-the-first-terminal-item) for what
+  /// such a scan yields. A loop that re-keys must read
+  /// [`at_scanner_stop`](Self::at_scanner_stop) before it does.
   ///
   /// # Transactional: checkpoints survive state surgery
   ///
@@ -2234,6 +2252,15 @@ where
   /// `k + 1` under the state from before token 1, a by-value [`Lexer::State`] limiter
   /// under-counts by the whole retained run, and the same grammar over the same input parses
   /// differently depending on how deep the caller peeked.
+  ///
+  /// # It does not carry this input's stop
+  ///
+  /// After a limit trip the stop is the poison boundary, which belongs to this input and not to
+  /// the lexer returned here: that lexer scans, even at or past the boundary. A caller that
+  /// reads from it must itself
+  /// [stop at the first terminal item](crate::Lexer#resuming-stops-at-the-first-terminal-item).
+  /// With nothing retained, [`at_scanner_stop`](Self::at_scanner_stop) says whether the input
+  /// has already stopped where the lexer starts.
   #[inline(always)]
   pub fn lexer(&self) -> L
   where

@@ -58,6 +58,12 @@ macro_rules! bail {
     /// Mutating the state through [`state_mut`](Lexer::state_mut) (e.g. resetting the
     /// limiter) does **not** clear the latch: poisoning is sticky for the lifetime of the
     /// lexer instance. A fresh lexer must be constructed to lex again.
+    ///
+    /// The latch belongs to the instance and is not part of the [`State`](Lexer::State). A
+    /// lexer built by [`with_state`](Lexer::with_state) or by
+    /// [`into_lexer`](IntoLexer::into_lexer) starts unlatched, even from the state of a trip,
+    /// and scans. A caller that resumes must
+    /// [stop at the first terminal item](crate::Lexer#resuming-stops-at-the-first-terminal-item).
     pub struct LogosLexer<'inp, T: FromLogos<'inp>> {
       inner: $lib::Lexer<'inp, T::Logos>,
       /// What the scan that produced the item now in [`span`](Lexer::span) recorded, taken out

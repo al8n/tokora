@@ -27,8 +27,10 @@ over a corpus with [`new`](crate::conformance::Harness::new) or
 1. **replay identity** — two fresh runs produce the identical token/span/slice sequence, and
    identical means **by value**: the whole token, the whole error payload, never a rendering of
    either and never the token's kind standing in for it;
-2. **state-resume faithfulness** — at *every* position, saving the state and resuming there
-   reproduces the rest of the run. This is the prefix-replay assumption, verbatim;
+2. **state-resume faithfulness** — at every position a caller may resume from, saving the state
+   and resuming there reproduces the rest of the run, up to and including the first
+   [terminal item](crate::Lexer#resuming-stops-at-the-first-terminal-item). This is the
+   prefix-replay assumption, verbatim;
 3. **monotone progress** — spans advance, none is empty, and the run terminates;
 4. **sticky exhaustion** — once [`lex`](crate::Lexer::lex) returns `None`, it keeps doing so;
 5. **span/slice coherence** — every slice equals the source over its span;
@@ -38,11 +40,13 @@ over a corpus with [`new`](crate::conformance::Harness::new) or
 
 On top of the trait tier it drives a real `Input` session through fixed, named
 save/peek/drain/restore schedules and requires the committed token stream to equal the
-straight-lex stream — no randomness, the schedules are enumerated — and
+straight-lex stream, up to the first terminal item — no randomness, the schedules are
+enumerated — and
 [`run_partial`](crate::conformance::Harness::run_partial) adds chapter 9's tier: for **every**
 split point of every input, a non-final drain of the prefix must yield a *prefix of* the items
 before the cut and end incomplete, while a final drain of the whole source must reproduce the
-complete parse exactly. An **item** is a committed token *or* a lexer error the input layer
+complete parse exactly. (A prefix that trips a limit stops there instead, and the complete parse
+must stop at the same item.) An **item** is a committed token *or* a lexer error the input layer
 raised — a refusal is a decision about bytes exactly as a token is, and appending can turn one
 into the other. That is the check that catches a lexer which is unfaithful under truncation — and
 truncation is exactly what a stream does to you.

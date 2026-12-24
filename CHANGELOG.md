@@ -468,6 +468,22 @@ method by name.
   `emit_skipped_region` then stopped short of tokens it should wrap. A rollback can no longer lower
   that floor below an earlier commit either, which let a hole wrap tokens already committed. The
   sink's mark now holds the floor (see [above](#unreleased-changed-breaking)).
+- **A resume stops at the first terminal item, and the conformance kit no longer asks for more
+  (#398).** A terminal item is a lexer error on which `Lexer::check` fails. `Lexer::with_state`
+  starts a scan and carries no stop, so the caller that resumes has to stop there, as `InputRef`
+  does. The rustdoc of `Lexer`, `LogosLexer` and `InputRef` now says so.
+  - `conformance::Harness::run` compared a resumed lexer with the original past that item, and so
+    failed a `LogosLexer` over a source that trips a limit before an unread closer. Its resume
+    check now ends at the terminal item, which it still compares, and does not resume from the
+    pair recorded with one. It also fails a resumed lexer that yields the same items and disagrees
+    on whether the last one is terminal.
+  - `Harness::run` compared the raw tokens past a trip with a committed stream that stops there,
+    and so failed every lexer that scans on after a terminal item and then yields a token. It now
+    compares the tokens before the terminal item.
+  - `Harness::run_partial` failed every source whose prefix trips a limit. It now accepts a prefix
+    that stops at the terminal item the complete parse stops at.
+
+  No lexer or parser behaviour changes.
 - **`input::TokenBudget`'s docs say when a read is charged again with no rollback (#380).** A read
   lexes again what an earlier read lexed past the newest token the input holds: a token the cache
   had no room for, or a run of lexer errors with no token after it. So a run of lexer errors at the
