@@ -55,7 +55,7 @@ struct Mode {
   blocks: u8,
 }
 
-fn plain<K>(kind: K, start: Offset, end: Offset) -> Scan<K> {
+fn plain<K>(kind: K, start: usize, end: usize) -> Scan<K> {
   Scan::Token { kind, start, end }
 }
 
@@ -63,6 +63,7 @@ fn plain<K>(kind: K, start: Offset, end: Offset) -> Scan<K> {
 struct Sum;
 
 impl<'inp> Lexer<'inp> for Sum {
+  type Offset = usize;
   type Source = str;
   type Token = Tok<'inp>;
   type State = Mode;
@@ -71,7 +72,7 @@ impl<'inp> Lexer<'inp> for Sum {
 
   fn scan(
     src: &'inp str,
-    mut at: Offset,
+    mut at: usize,
     mode: &mut Mode,
     out: &mut Aside<Tok<'inp>, Bad>,
     (): &mut (),
@@ -91,7 +92,7 @@ impl<'inp> Lexer<'inp> for Sum {
         let digits = bytes[at..].iter().take_while(|b| b.is_ascii_digit());
         let end = at + digits.count();
         out.token(Tok::Number(src[at..end].parse().expect("digits")));
-        plain(Kind::Number, at, end).far(end)
+        plain(Kind::Number, at, end).far(ReadFrontier::ReadTo(end))
       }
       Some(b'(') if mode.depth == 2 => out.halt(Bad::Deep, at),
       Some(b'(') => {
@@ -111,7 +112,7 @@ impl<'inp> Lexer<'inp> for Sum {
   }
 }
 
-type Seen<'a> = (Offset, Offset, Result<Tok<'a>, Bad>);
+type Seen<'a> = (usize, usize, Result<Tok<'a>, Bad>);
 
 fn seen<'a>(item: Spanned<Lexed<'a, Tok<'a>>, SimpleSpan>) -> Seen<'a> {
   (item.span.start(), item.span.end(), item.data.into())
@@ -146,7 +147,7 @@ fn a_limit_of_the_lexer_is_told_once_and_ends_it() {
   let items: Vec<_> = tokens.by_ref().map(seen).collect();
   assert_eq!(items.len(), 3);
   assert_eq!(items[2], (2, 2, Err(Bad::Deep)));
-  assert_eq!(tokens.halt(), Some(Halt::Lexer { at: 2 }));
+  assert_eq!(tokens.halt(), Some(&Halt::Lexer { at: 2 }));
   assert!(tokens.next().is_none());
 }
 
@@ -156,13 +157,13 @@ fn it_goes_on_from_any_place() {
   for src in ["12 + (3 ~ ? + ((( 4", "~~", "", "  ", "(((", "? ?"] {
     let mut whole = Tokens::<Sum>::new(src);
     loop {
-      let mut rest = Tokens::<Sum>::resume(src, whole.offset(), *whole.state());
+      let mut rest = Tokens::<Sum>::resume(src, *whole.offset(), *whole.state());
       let theirs: Vec<_> = rest.by_ref().map(seen).collect();
       let Some(item) = whole.next() else { break };
       assert_eq!(theirs.first(), Some(&seen(item)), "{src:?}");
     }
     if let Some(halt) = whole.halt() {
-      let mut again = Tokens::<Sum>::resume(src, whole.offset(), *whole.state());
+      let mut again = Tokens::<Sum>::resume(src, *whole.offset(), *whole.state());
       assert!(again.next().is_some(), "the limit is told again");
       assert_eq!(again.halt(), Some(halt), "the same place stops again");
     }
@@ -181,6 +182,7 @@ fn tokens_without_a_width_are_tokens() {
 struct Stands;
 
 impl<'inp> Lexer<'inp> for Stands {
+  type Offset = usize;
   type Source = str;
   type Token = Tok<'inp>;
   type State = ();
@@ -189,7 +191,7 @@ impl<'inp> Lexer<'inp> for Stands {
 
   fn scan(
     _: &'inp str,
-    at: Offset,
+    at: usize,
     (): &mut (),
     _: &mut Aside<Tok<'inp>, Bad>,
     (): &mut (),
@@ -206,8 +208,8 @@ impl<'inp> Lexer<'inp> for Stands {
 fn a_lexer_that_does_not_advance_is_stopped() {
   let mut tokens = Tokens::<Stands>::new("abc");
   let n = tokens.by_ref().count();
-  assert!(n > 3 && n < 100, "{n}");
-  assert_eq!(tokens.halt(), Some(Halt::Stuck { at: 0 }));
+  assert_eq!(n, MOST_EMPTIES + 1);
+  assert_eq!(tokens.halt(), Some(&Halt::Stuck { at: 0 }));
 }
 
 #[test]
@@ -216,18 +218,21 @@ fn far_keeps_what_was_found() {
     kind: 'a',
     start: 1,
     end: 2,
-    read_to: 9,
+    read: ReadFrontier::ReadTo(9),
   };
-  assert_eq!(plain('a', 1, 2).far(9), far);
-  assert_eq!(far.far(9), far);
-  assert_eq!(Scan::<char>::End { at: 4 }.far(9), Scan::End { at: 4 });
+  assert_eq!(plain('a', 1, 2).far(ReadFrontier::ReadTo(9)), far);
+  assert_eq!(far.far(ReadFrontier::ReadTo(9)), far);
+  assert_eq!(
+    Scan::<char>::End { at: 4 }.far(ReadFrontier::ReadTo(9)),
+    Scan::End { at: 4 }
+  );
   let mut out = Aside::<(), _>::Empty;
   assert!(out.is_empty());
-  let scan: Scan<char> = out.error("no", 1, 3).far(9);
+  let scan: Scan<char> = out.error("no", 1, 3).far(ReadFrontier::ReadTo(9));
   let refused = Scan::Error {
     start: 1,
     end: 3,
-    read_to: 9,
+    read: ReadFrontier::ReadTo(9),
   };
   assert_eq!(scan, refused);
   assert_eq!(out, Aside::Error("no"));
@@ -281,6 +286,7 @@ impl Span for Global {
 struct Based;
 
 impl<'inp> Lexer<'inp> for Based {
+  type Offset = usize;
   type Source = str;
   type Token = Tok<'inp>;
   type State = Mode;
@@ -289,7 +295,7 @@ impl<'inp> Lexer<'inp> for Based {
 
   fn scan(
     src: &'inp str,
-    at: Offset,
+    at: usize,
     mode: &mut Mode,
     out: &mut Aside<Tok<'inp>, Bad>,
     scratch: &mut (),
@@ -301,7 +307,7 @@ impl<'inp> Lexer<'inp> for Based {
     Sum::token(kind, text)
   }
 
-  fn span(src: &'inp str, start: Offset, end: Offset) -> Global {
+  fn span(src: &'inp str, start: usize, end: usize) -> Global {
     let base = 1000 * src.len();
     Global(base + start, base + end)
   }
@@ -317,6 +323,7 @@ fn a_span_may_know_its_source() {
 struct Cuts;
 
 impl<'inp> Lexer<'inp> for Cuts {
+  type Offset = usize;
   type Source = str;
   type Token = Tok<'inp>;
   type State = ();
@@ -325,7 +332,7 @@ impl<'inp> Lexer<'inp> for Cuts {
 
   fn scan(
     _: &'inp str,
-    at: Offset,
+    at: usize,
     (): &mut (),
     _: &mut Aside<Tok<'inp>, Bad>,
     (): &mut (),

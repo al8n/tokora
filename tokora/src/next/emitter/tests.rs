@@ -40,6 +40,7 @@ impl Token<'_> for Tok {
 struct Lex;
 
 impl<'inp> Lexer<'inp> for Lex {
+  type Offset = usize;
   type Source = str;
   type Token = Tok;
   type State = ();
@@ -48,7 +49,7 @@ impl<'inp> Lexer<'inp> for Lex {
 
   fn scan(
     _: &'inp str,
-    at: Offset,
+    at: usize,
     (): &mut (),
     _: &mut Aside<Tok, Refused>,
     (): &mut (),
@@ -152,7 +153,7 @@ fn verbose_keeps_what_was_told_and_forgets_what_came_after_a_mark() {
     (1, 1)
   );
 
-  Emitter::<Lex, E>::rewind(&mut verbose, 0, mark);
+  Emitter::<Lex, E>::rewind(&mut verbose, &0, mark);
   assert_eq!(
     errors(&verbose),
     all,
@@ -176,7 +177,7 @@ impl<'inp, L: Lexer<'inp>, E> Emitter<'inp, L, E> for Hears {
     self.0.len()
   }
 
-  fn rewind(&mut self, _: Offset, _: usize) {
+  fn rewind(&mut self, _: &L::Offset, _: usize) {
     self.0.push("rewind");
   }
 
@@ -220,11 +221,11 @@ impl<'inp, L: Lexer<'inp>, E> Emitter<'inp, L, E> for Hears {
     self.0.push("bind");
   }
 
-  fn token(&mut self, _: KindOf<'inp, L>, _: Range<Offset>) {
+  fn token(&mut self, _: KindOf<'inp, L>, _: &L::Offset, _: &L::Offset) {
     self.0.push("token");
   }
 
-  fn refused(&mut self, _: Range<Offset>) {
+  fn refused(&mut self, _: &L::Offset, _: &L::Offset) {
     self.0.push("refused");
   }
 }
@@ -239,9 +240,9 @@ fn each_once<M: Emitter<'static, Lex, Wrong>>(mut emitter: M) {
   assert_eq!(emitter.skipped(at(0), 1), Ok(()));
   emitter.enter_label("");
   emitter.exit_label();
-  emitter.token(Kind, 0..1);
-  emitter.refused(0..1);
-  emitter.rewind(0, mark);
+  emitter.token(Kind, &0, &1);
+  emitter.refused(&0, &1);
+  emitter.rewind(&0, mark);
 }
 
 #[test]

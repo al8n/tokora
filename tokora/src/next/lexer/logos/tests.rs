@@ -6,7 +6,6 @@ use crate::{
   lexer::Lexed,
   logos,
   next::{fail::Halt, lexer::Tokens},
-  span::Span as _,
   state::{Probe, RecursionLimitExceeded, RecursionLimiter},
 };
 
@@ -112,17 +111,17 @@ fn a_limit_is_met_again_from_the_same_place() {
   let state = RecursionLimiter::with_limitation(2);
   let mut tokens = Tokens::<LogosLexer<'_, Tok<'_>>>::resume(src, 0, state);
   let n = tokens.by_ref().count();
-  let halt = tokens.halt();
+  let halt = tokens.halt().cloned();
   assert!(
     matches!(halt, Some(Halt::Lexer { .. })),
     "{halt:?} after {n}"
   );
-  let (at, state) = (tokens.offset(), *tokens.state());
+  let (at, state) = (*tokens.offset(), *tokens.state());
   let mut again = Tokens::<LogosLexer<'_, Tok<'_>>>::resume(src, at, state);
   let told = again.next().map(|item| item.data);
   assert!(matches!(told, Some(Lexed::Error(Bad::Deep))));
   assert!(again.next().is_none());
-  assert_eq!(again.halt(), halt);
+  assert_eq!(again.halt(), halt.as_ref());
 }
 
 /// Tells how far it looked, once for all and by a record of one callback.
@@ -178,16 +177,16 @@ fn it_says_how_far_logos_looked() {
     let (mut state, mut out) = (Looked::default(), Aside::Empty);
     LogosLexer::<Long>::scan(src, 0, &mut state, &mut out, &mut ())
   };
-  let far = |kind, read_to| Scan::Far {
+  let far = |kind, read| Scan::Far {
     kind,
     start: 0,
     end: 2,
-    read_to,
+    read,
   };
-  assert_eq!(long("12abc"), far(Kind::Number, 4));
+  assert_eq!(long("12abc"), far(Kind::Number, ReadFrontier::ReadTo(4)));
   assert_eq!(
     long("ab1"),
-    far(Kind::Word, Offset::MAX),
+    far(Kind::Word, ReadFrontier::Unbounded),
     "the vocabulary does not say"
   );
   let (mut state, mut out) = (RecursionLimiter::new(), Aside::Empty);

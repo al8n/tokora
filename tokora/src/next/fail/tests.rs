@@ -40,7 +40,7 @@ fn a_grammar_s_error_becomes_one_by_itself() {
 fn an_error_and_a_stop_stay_apart() {
   let stop: Fail<Own> = Fail::Halt(Halt::Depth { at: 3 });
   let error: Fail<Own> = Own("e".into()).into();
-  assert_eq!(stop.halt(), Some(Halt::Depth { at: 3 }));
+  assert_eq!(stop.halt(), Some(&Halt::Depth { at: 3 }));
   assert_eq!(error.halt(), None);
   assert_eq!(stop.clone().error(), None);
   assert_eq!(error.clone().error(), Some(Own("e".into())));
@@ -67,12 +67,13 @@ fn each_stop_says_what_and_where() {
     Halt::Stopped { at: 6 },
   ];
   for (i, halt) in all.into_iter().enumerate() {
-    assert_eq!(halt.at(), i + 1);
+    assert_eq!(*halt.at(), i + 1);
     assert_eq!(halt.is_incomplete(), i == 2);
     assert!(halt.to_string().ends_with(&(i + 1).to_string()));
     let fail: Fail<Own> = Fail::Halt(halt);
     assert_eq!(fail.to_string(), halt.to_string());
     assert!(core::error::Error::source(&fail).is_none());
   }
-  assert_eq!(Fail::Error(Own("e".into())).to_string(), "e");
+  let error: Fail<Own> = Fail::Error(Own("e".into()));
+  assert_eq!(error.to_string(), "e");
 }

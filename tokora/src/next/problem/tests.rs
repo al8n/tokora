@@ -47,9 +47,10 @@ struct Words<Text: ?Sized>(PhantomData<Text>);
 
 impl<'inp, Text> Lexer<'inp> for Words<Text>
 where
-  Text: Source<Offset> + ?Sized + 'inp,
+  Text: Source<usize> + ?Sized + 'inp,
   Text::Slice<'inp>: Clone,
 {
+  type Offset = usize;
   type Source = Text;
   type Token = Word<Text::Slice<'inp>>;
   type State = ();
@@ -58,7 +59,7 @@ where
 
   fn scan(
     _: &'inp Text,
-    at: Offset,
+    at: usize,
     (): &mut (),
     _: &mut Aside<Self::Token, Refused>,
     (): &mut (),
@@ -78,7 +79,7 @@ trait Dialect<'inp>:
   Context<
     'inp,
     Lang = Latin,
-    Lexer: Lexer<'inp, Token = Word<Self::Text>, Span = SimpleSpan>,
+    Lexer: Lexer<'inp, Token = Word<Self::Text>, Offset = usize, Span = SimpleSpan>,
     Error: From<UnexpectedTokenOf<'inp, Self>>
              + From<UnclosedOf<'inp, Self>>
              + From<MissingSeparatorOf<'inp, Self>>
@@ -101,7 +102,7 @@ const AT: SimpleSpan = SimpleSpan::const_new(1, 2);
 
 fn expects<'inp, C>(emitter: &mut C::Emitter) -> Told<'inp, C>
 where
-  C: Context<'inp, Lexer: Lexer<'inp, Span = SimpleSpan>>,
+  C: Context<'inp, Lexer: Lexer<'inp, Offset = usize, Span = SimpleSpan>>,
   C::Error: From<UnexpectedTokenOf<'inp, C>>,
 {
   emitter.problem(AT, UnexpectedToken::of(AT))
@@ -109,7 +110,7 @@ where
 
 fn separates<'inp, C, At: Position>(emitter: &mut C::Emitter) -> Told<'inp, C>
 where
-  C: Context<'inp, Lexer: Lexer<'inp, Span = SimpleSpan>>,
+  C: Context<'inp, Lexer: Lexer<'inp, Offset = usize, Span = SimpleSpan>>,
   C::Error: From<MissingSeparatorOf<'inp, C, At>>,
 {
   let missing = MissingSeparator::new(CowStr::from_static(","), MissingToken::of(1));
@@ -118,7 +119,7 @@ where
 
 fn closes<'inp, C>(emitter: &mut C::Emitter) -> Told<'inp, C>
 where
-  C: Context<'inp, Lexer: Lexer<'inp, Span = SimpleSpan>>,
+  C: Context<'inp, Lexer: Lexer<'inp, Offset = usize, Span = SimpleSpan>>,
   C::Error: From<UnclosedOf<'inp, C>>,
 {
   let name = CowStr::from_static("()");
@@ -203,7 +204,7 @@ where
 
   fn mark(&mut self) {}
 
-  fn rewind(&mut self, _: Offset, (): ()) {}
+  fn rewind(&mut self, _: &L::Offset, (): ()) {}
 
   fn error(&mut self, _: L::Span, _: E) -> Result<(), E> {
     Ok(())
@@ -222,7 +223,7 @@ where
       return Ok(());
     }
     self.kinds.push(P::KIND);
-    self.error(span, E::from(problem))
+    Emitter::<'inp, L, E>::error(self, span, E::from(problem))
   }
 }
 
@@ -267,7 +268,7 @@ fn a_position_is_a_type_and_a_value() {
     positions.map(|position| Err(Wrong::Separator(position)))
   );
   let kinds = |missing: Option<ProblemKind>, unexpected: Option<ProblemKind>| (missing, unexpected);
-  type Missing<At> = MissingSeparator<'static, Kind, At>;
+  type Missing<At> = MissingSeparator<'static, Kind, usize, At>;
   type Unexpected<At> = UnexpectedSeparator<'static, (), Kind, SimpleSpan, At>;
   assert_eq!(
     [
@@ -294,11 +295,11 @@ fn a_position_is_a_type_and_a_value() {
 
 #[test]
 fn a_separator_s_problem_keeps_its_parts() {
-  let missing = MissingSeparator::<'_, _, Trailing>::new(
+  let missing = MissingSeparator::<'_, _, _, Trailing>::new(
     CowStr::from_static("comma"),
     MissingToken::expected_one(7, Kind::Word),
   );
-  assert_eq!((missing.offset(), missing.name().as_ref()), (7, "comma"));
+  assert_eq!((missing.offset(), missing.name().as_ref()), (&7, "comma"));
   assert_eq!(missing.position(), SeparatorPosition::Trailing);
   assert_eq!(missing.token().offset(), 7);
   assert!(format!("{missing:?}").contains("Trailing"));
