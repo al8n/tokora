@@ -765,7 +765,7 @@ fn parse_in(src: &str, limits: Limits) -> Parsed {
 
   let (cst, parsed) = parse_lossless::<Recording<'_>, _, _>(
     src,
-    Default::default(),
+    (),
     Verbose::<Diag>::new(),
     profile,
     limits,
