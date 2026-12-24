@@ -68,6 +68,7 @@ mod pratt_limit;
 mod pratt_limit_unit_sink;
 mod pratt_prefix_progress;
 mod pratt_progress_guard;
+mod pratt_table_channels;
 mod pratt_unsized_lang;
 mod punct;
 mod recover;
