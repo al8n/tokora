@@ -1,12 +1,4 @@
-use std::{
-  boxed::Box,
-  cell::Cell,
-  collections::VecDeque,
-  format,
-  panic::{AssertUnwindSafe, catch_unwind},
-  rc::Rc,
-  vec::Vec,
-};
+use std::{collections::VecDeque, format};
 
 use super::*;
 
@@ -67,44 +59,58 @@ fn a_refusal_does_not_ask_for_the_item() {
   assert!(!Memory::<u32>::push(&mut (), || unreachable!()));
 }
 
-/// Panics when it is dropped, once.
-struct Bomb(Rc<Cell<bool>>);
+/// What unwinds, which takes the standard library to catch.
+#[cfg(feature = "std")]
+mod unwinding {
+  use core::cell::Cell;
+  use std::{
+    boxed::Box,
+    panic::{AssertUnwindSafe, catch_unwind},
+    rc::Rc,
+    vec::Vec,
+  };
 
-impl Drop for Bomb {
-  fn drop(&mut self) {
-    if self.0.replace(false) {
-      std::panic::resume_unwind(Box::new("bomb"));
+  use super::*;
+
+  /// Panics when it is dropped, once.
+  struct Bomb(Rc<Cell<bool>>);
+
+  impl Drop for Bomb {
+    fn drop(&mut self) {
+      if self.0.replace(false) {
+        std::panic::resume_unwind(Box::new("bomb"));
+      }
     }
   }
-}
 
-/// An item whose `Drop` panics is gone, and those that stay are the right ones.
-fn stays_right<W: Memory<Bomb>>(items: usize) {
-  for keep in 0..items {
-    for armed in keep..items {
-      let mut memory = W::default();
-      let fuses: Vec<_> = (0..items).map(|_| Rc::new(Cell::new(false))).collect();
-      for fuse in &fuses {
-        assert!(memory.push(|| Bomb(fuse.clone())));
+  /// An item whose `Drop` panics is gone, and those that stay are the right ones.
+  fn stays_right<W: Memory<Bomb>>(items: usize) {
+    for keep in 0..items {
+      for armed in keep..items {
+        let mut memory = W::default();
+        let fuses: Vec<_> = (0..items).map(|_| Rc::new(Cell::new(false))).collect();
+        for fuse in &fuses {
+          assert!(memory.push(|| Bomb(fuse.clone())));
+        }
+        fuses[armed].set(true);
+        assert!(catch_unwind(AssertUnwindSafe(|| memory.truncate(keep))).is_err());
+        let left = memory.len();
+        for (i, fuse) in fuses.iter().enumerate().take(left) {
+          let item = memory.get_mut(i).expect("an item");
+          assert!(Rc::ptr_eq(&item.0, fuse));
+        }
+        assert!(memory.get_mut(left).is_none());
+        memory.truncate(keep);
+        assert_eq!(memory.len(), keep);
       }
-      fuses[armed].set(true);
-      assert!(catch_unwind(AssertUnwindSafe(|| memory.truncate(keep))).is_err());
-      let left = memory.len();
-      for (i, fuse) in fuses.iter().enumerate().take(left) {
-        let item = memory.get_mut(i).expect("an item");
-        assert!(Rc::ptr_eq(&item.0, fuse));
-      }
-      assert!(memory.get_mut(left).is_none());
-      memory.truncate(keep);
-      assert_eq!(memory.len(), keep);
     }
   }
-}
 
-#[test]
-fn a_panic_leaves_the_queue_right() {
-  stays_right::<Ring<Bomb, 4>>(4);
-  stays_right::<Heap<Bomb>>(6);
+  #[test]
+  fn a_panic_leaves_the_queue_right() {
+    stays_right::<Ring<Bomb, 4>>(4);
+    stays_right::<Heap<Bomb>>(6);
+  }
 }
 
 #[test]
