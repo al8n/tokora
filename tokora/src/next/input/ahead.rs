@@ -103,7 +103,7 @@ impl<'inp, C: Context<'inp>> Ahead<'_, 'inp, C> {
     let walk = match &mut self.walk {
       Some(walk) => walk,
       none => {
-        if inp.cold.open == 0 {
+        if inp.cold.open == back::Level::NONE {
           inp.forget_behind();
         }
         none.insert(Walk {

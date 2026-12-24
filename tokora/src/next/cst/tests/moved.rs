@@ -1803,13 +1803,7 @@ fn a_mapper_that_leaks_the_reserved_kind_is_refused_in_every_build() {
     } else {
       sink.finish(K_ROOT)
     };
-    assert_eq!(
-      green,
-      Err(FinishError::InvalidDialectKind {
-        index: 0,
-        kind: TOMBSTONE
-      })
-    );
+    assert_eq!(green, Err(FinishError::ReservedKind { index: 0 }));
   }
 }
 

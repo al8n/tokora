@@ -8,6 +8,7 @@ use core::{
 use super::*;
 use crate::parse::ParseAttempt;
 
+mod level;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod points;
 mod policy;
@@ -22,14 +23,18 @@ pub use {
   stacked::{SavepointId, StackedTransaction},
 };
 
+pub(super) use level::Level;
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub(super) use points::Points;
 
 /// A place to come back to: a value, with the head in it.
 ///
-/// It is settled with [`Input::restore`] or [`Input::commit`]. To settle one settles those that were
-/// made after it. For the input a checkpoint is harmless in any order: a place is always a place.
-/// What an emitter makes of a mark that comes back late is the emitter's to say.
+/// It is settled with [`Input::restore`] or [`Input::commit`]. To go back to one settles those that
+/// were made after it, and the end of an attempt those that were made in it. One that nobody settles
+/// costs time and memory: the input goes on keeping what it lexes.
+///
+/// For the input a checkpoint is harmless in any order: a place is always a place. What an emitter
+/// makes of a mark that comes back late is the emitter's to say.
 #[must_use = "a checkpoint is settled with `restore` or `commit`"]
 pub struct Checkpoint<'inp, C: Context<'inp>> {
   head: Head<Kind<'inp, C>>,
@@ -46,8 +51,8 @@ pub struct Checkpoint<'inp, C: Context<'inp>> {
   number: u64,
   branch: u64,
   empties: Empties,
-  /// How many checkpoints were open with this one: its level.
-  open: usize,
+  /// What was open with this one.
+  open: Level,
   mark: Mark<'inp, C>,
 }
 
@@ -58,6 +63,17 @@ impl<'inp, C: Context<'inp>> fmt::Debug for Checkpoint<'inp, C> {
       .field("taken", &self.taken)
       .field("level", &self.open)
       .finish_non_exhaustive()
+  }
+}
+
+impl<'inp, C: Context<'inp>> Cold<'inp, C> {
+  /// What was begun as `one` at `level` is over, and all that was begun after it. It was over before
+  /// if something older was settled meanwhile.
+  #[inline(always)]
+  fn settle(&mut self, level: Level, one: Level) {
+    if self.open >= level {
+      self.open = level.without(one);
+    }
   }
 }
 
@@ -72,8 +88,13 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// [`attempt`](Self::attempt) and [`begin`](Self::begin) settle by themselves on every way out.
   #[inline]
   pub fn save(&mut self) -> Checkpoint<'inp, C> {
+    self.save_as(Level::BY_HAND)
+  }
+
+  #[inline(always)]
+  fn save_as(&mut self, one: Level) -> Checkpoint<'inp, C> {
     self.cool();
-    self.cold.open += 1;
+    self.cold.open = self.cold.open.and(one);
     Checkpoint {
       head: self.head,
       start: self.start.clone(),
@@ -105,11 +126,23 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// Stays here. The checkpoint is spent.
   #[inline]
   pub fn commit(&mut self, checkpoint: Checkpoint<'inp, C>) {
-    self.cold.open = self.cold.open.min(checkpoint.open).saturating_sub(1);
     #[cfg(any(feature = "std", feature = "alloc"))]
-    self.points_stay();
+    if checkpoint.open < self.cold.open {
+      return self.settle_below(checkpoint.open);
+    }
+    self.stay(checkpoint, Level::BY_HAND);
+  }
+
+  /// The checkpoint is over, with all that was begun after it, and the input stays here.
+  #[inline(always)]
+  fn stay(&mut self, to: Checkpoint<'inp, C>, one: Level) {
+    self.cold.settle(to.open, one);
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    if self.cold.points.are_met(self.cold.open) {
+      return self.stay_with_points(to);
+    }
     self.close();
-    drop(checkpoint);
+    drop(to);
   }
 
   /// The last checkpoint is gone: what lies behind the head goes, and with nothing before it the
@@ -117,7 +150,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   #[inline]
   fn close(&mut self) {
     let c = &mut self.cold;
-    if c.open == 0 {
+    if c.open == Level::NONE {
       // The hot path does not count its items. So a checkpoint that outlived the others must not
       // find its number again.
       c.branches += 1;
@@ -136,19 +169,19 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// is taken back too.
   #[inline]
   pub fn restore(&mut self, to: Checkpoint<'inp, C>) {
-    self.leave(to, false);
+    self.leave(to, Level::BY_HAND, false);
   }
 
-  /// Goes back to `to`. With `stays`, a stop that was met since then is still one: the next read
-  /// gives it.
+  /// The checkpoint is over, with all that was begun after it, and the input goes back to it. With
+  /// `stays`, a stop that was met since then is still one: the next read gives it.
   #[inline]
-  fn leave(&mut self, to: Checkpoint<'inp, C>, stays: bool) {
-    self.cold.open = self.cold.open.min(to.open).saturating_sub(1);
+  fn leave(&mut self, to: Checkpoint<'inp, C>, one: Level, stays: bool) {
+    self.cold.settle(to.open, one);
     #[cfg(any(feature = "std", feature = "alloc"))]
-    let points = self.points_go();
+    if self.cold.points.are_met(self.cold.open) {
+      return self.leave_with_points(to, stays);
+    }
     self.go_back(to, stays);
-    #[cfg(any(feature = "std", feature = "alloc"))]
-    drop(points);
   }
 
   /// The input is whole again before any code of the user's runs: the place is installed from the
@@ -243,9 +276,9 @@ struct Began<'inp, C: Context<'inp>> {
   taken: Offset<'inp, C>,
   empties: Empties,
   halt: Option<Halt<Offset<'inp, C>>>,
-  open: usize,
+  open: Level,
   #[cfg(any(feature = "std", feature = "alloc"))]
-  older: usize,
+  older: u64,
   mark: Mark<'inp, C>,
 }
 
@@ -255,7 +288,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// Runs `f`. If a panic ends it, the input goes back to where `f` began.
   ///
   /// No checkpoint is open meanwhile, so nothing is kept of what is read: it is lexed again then, and
-  /// paid for again. A point that was begun before `f` cannot be settled in it.
+  /// paid for again. In `f`, nobody goes back to a point that was begun before it.
   #[inline]
   pub(in crate::next) fn whole<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
     struct Whole<'a, 'inp, C: Context<'inp>> {
@@ -320,8 +353,8 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     self.cold.open = self.cold.open.min(began.open);
     #[cfg(any(feature = "std", feature = "alloc"))]
     let points = {
-      self.cold.points.older = began.older;
-      self.points_go()
+      let older = mem::replace(&mut self.cold.points.older, began.older);
+      self.take_younger(older)
     };
     let aside = self.aside.take();
     let c = &mut self.cold;
@@ -420,7 +453,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// Begins a branch that is settled later. `P` says what a drop does: [`Rollback`] or [`Commit`].
   #[inline]
   pub fn begin_with<P: DropPolicy>(&mut self) -> Transaction<'_, 'inp, C, P> {
-    let to = self.save();
+    let to = self.save_as(Level::GUARD);
     Transaction {
       input: self,
       to: Some(to),
@@ -461,7 +494,7 @@ impl<'inp, C: Context<'inp>, P: DropPolicy> Transaction<'_, 'inp, C, P> {
   #[inline]
   pub fn commit(mut self) {
     if let Some(to) = self.to.take() {
-      self.input.commit(to);
+      self.input.stay(to, Level::GUARD);
     }
   }
 
@@ -470,7 +503,7 @@ impl<'inp, C: Context<'inp>, P: DropPolicy> Transaction<'_, 'inp, C, P> {
   #[inline]
   pub fn rollback(mut self) {
     if let Some(to) = self.to.take() {
-      self.input.restore(to);
+      self.input.leave(to, Level::GUARD, false);
     }
   }
 
@@ -479,7 +512,7 @@ impl<'inp, C: Context<'inp>, P: DropPolicy> Transaction<'_, 'inp, C, P> {
   #[inline]
   pub(in crate::next) fn back_out(mut self) {
     if let Some(to) = self.to.take() {
-      self.input.leave(to, true);
+      self.input.leave(to, Level::GUARD, true);
     }
   }
 }
@@ -489,9 +522,9 @@ impl<'inp, C: Context<'inp>, P: DropPolicy> Drop for Transaction<'_, 'inp, C, P>
   fn drop(&mut self) {
     if let Some(to) = self.to.take() {
       if P::GOES_BACK || policy::unwinding() {
-        self.input.leave(to, true);
+        self.input.leave(to, Level::GUARD, true);
       } else {
-        self.input.commit(to);
+        self.input.stay(to, Level::GUARD);
       }
     }
   }

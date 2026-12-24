@@ -396,6 +396,78 @@ fn a_point_outlives_the_guard_that_it_was_begun_in() {
   assert_eq!(inp.offset(), 1);
 }
 
+/// A point may be kept in a branch that was begun after it, and that stands whatever becomes of the
+/// branch. The branch goes back to where it began, and what was begun in it goes.
+#[test]
+fn a_point_is_kept_in_a_younger_branch() {
+  for keep in [false, true] {
+    let mut inp = Input::<Cx<'_>>::new("a b c d", Fatal);
+    let point = inp.begin_point();
+    drop(inp.next());
+    let _ = inp.attempt(|inp| {
+      drop(inp.next());
+      inp.commit_point(point);
+      assert_eq!(inp.points(), 0);
+      let _left_open = inp.begin_point();
+      keep.then_some(())
+    });
+    assert_eq!(
+      (inp.points(), inp.offset()),
+      if keep { (1, 3) } else { (0, 1) }
+    );
+    assert!(message(|| inp.commit_point(point)).starts_with("stale session point"));
+    let is_open = inp.cold.open != back::Level::NONE;
+    assert_eq!(is_open, keep, "nothing else keeps what is lexed");
+  }
+}
+
+/// A savepoint of a branch goes with an older point of the same branch.
+#[test]
+fn a_savepoint_goes_with_an_older_point() {
+  let mut inp = Input::<Cx<'_>>::new("a b c d", Fatal);
+  let mut txn = inp.begin_stacked();
+  let kept = txn.savepoint();
+  let point = txn.begin_point();
+  drop(txn.next());
+  let gone = txn.savepoint();
+  drop(txn.next());
+  txn.rollback_point(point);
+  assert!(message(|| txn.rollback_to(gone)).contains("is stale"));
+  assert_eq!(txn.offset(), 0);
+  let point = txn.begin_point();
+  drop(txn.next());
+  let younger = txn.savepoint();
+  drop(txn.next());
+  txn.commit_point(point);
+  txn.rollback_to(younger);
+  assert_eq!(txn.offset(), 1, "a point that is kept takes nothing along");
+  txn.rollback_to(kept);
+  assert_eq!(txn.offset(), 0);
+}
+
+/// An older point is kept in something that a panic takes back as a whole: it stays so, and what was
+/// begun in there goes.
+#[cfg(feature = "pratt")]
+#[test]
+fn a_panic_leaves_no_point_of_what_it_takes_back() {
+  let mut inp = Input::<Cx<'_>>::new("a b c d", Fatal);
+  let point = inp.begin_point();
+  drop(inp.next());
+  let went = catch_unwind(AssertUnwindSafe(|| {
+    inp.whole(|inp| {
+      assert!(message(|| inp.rollback_point(point)).contains("an expression that was begun after"));
+      inp.commit_point(point);
+      let _left_open = inp.begin_point();
+      drop(inp.next());
+      let _left_open = inp.begin_point();
+      panic!("out of here");
+    })
+  }));
+  assert!(went.is_err());
+  assert_eq!((inp.points(), inp.offset()), (0, 1));
+  assert_eq!(inp.cold.open, back::Level::NONE);
+}
+
 #[test]
 fn a_savepoint_is_refused_once_it_is_gone() {
   let mut inp = Input::<Cx<'_>>::new("a b c d", Fatal);
