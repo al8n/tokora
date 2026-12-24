@@ -97,7 +97,7 @@ impl<Expr: ?Sized, Power, Operand, Folds, S, C> FlatFold<Expr, Power, Operand, F
   }
 
   /// Keeps the pending operators in `stack`. An operator that finds no room there stops the parse with
-  /// [`Halt::Depth`].
+  /// [`Halt::Depth`](crate::next::Halt::Depth).
   ///
   /// What the stack holds is dropped by the first parse.
   #[must_use]

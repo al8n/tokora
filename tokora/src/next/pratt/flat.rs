@@ -140,7 +140,7 @@ pub struct Flat<Expr: ?Sized, Power, Operand, Mode = Checked<Power>> {
 /// - Two operators that do not associate, side by side and of one precedence, are the error
 ///   [`NonAssociativeChain`].
 /// - More pending operators than there is room for are nested too deeply, and stop the parse with
-///   [`Halt::Depth`].
+///   [`Halt::Depth`](crate::next::Halt::Depth).
 #[inline]
 pub fn flat<Expr, Power, Operand>(
   table: PrattTable<Expr, Power>,
