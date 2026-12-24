@@ -66,6 +66,8 @@ mod place;
 mod pratt_adjacent;
 mod pratt_end;
 mod pratt_flat;
+#[cfg(feature = "rowan_0_17")]
+mod pratt_flat_cst;
 mod pratt_flat_depth;
 mod pratt_flat_differential;
 mod pratt_floor;

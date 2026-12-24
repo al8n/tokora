@@ -19,7 +19,16 @@ Expectations are not changed. "Gone" means that the subject does not exist in th
   - `tombstone_mapper_asserts_at_emission_in_every_build`: expected a panic "reserved tombstone
     kind" when the token is told; got none (the mapper runs when the tree is made).
 
+- `pratt_flat_cst::an_error_of_the_loop_leaves_no_node` (the full stack half): expected
+  `Ok(Err(Halted(Depth { at: 4 })))` and then the rest of the input drained; got `Err(Halted(Depth
+  { at: 4 }))` from the drain: the stop of a full stack stays, though section 4 of the design says
+  that `Halt::Depth` does not.
+
 ## Not moved
+
+- `pratt_flat_cst::a_stop_met_crossing_leading_trivia_is_terminal`: a scanner trip is no terminal
+  error any more.
+- `cst_resource_trips` (6): they read the count of trips, which is gone.
 
 - `cst/sink/tests.rs`, 130 of 191:
   - 72 read the events or the sink's private counts: the new log is private to `next/cst/log.rs`.
@@ -35,6 +44,8 @@ Expectations are not changed. "Gone" means that the subject does not exist in th
   no view of the emitter.
 
 ## Changed in form
+
+- `pratt_flat_cst::an_error_of_the_loop_leaves_no_node`: `Fail::Full` is `Halt::Depth` (1).
 
 - `parser_node`: the raw bracket calls are `inp.cst_*` (they went through `ParseState`, which has
   none now).
