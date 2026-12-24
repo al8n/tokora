@@ -17,9 +17,13 @@ pub use state::ParseState;
 pub use crate::parse::ParseAttempt;
 
 #[cfg(any(feature = "std", feature = "alloc"))]
-use super::combinator::RFold;
+use super::combinator::{
+  RFold,
+  repetition::{List, Separated1},
+};
 use super::{
   combinator::Decide,
+  combinator::repetition::{Adjacent, By, Declines, Refuse, Repetition, Unbounded, While},
   combinator::{
     Accepted, AndThen, AndThenWith, AsLong, ByRef, Fold, IgnoreThen, Ignored, InPlace, InSpan,
     InText, InplaceRecover, Labelled, Map, MapWith, Opt, Padded, PaddedLeft, PaddedRight, PeekThen,
@@ -33,7 +37,10 @@ use super::{
 use crate::{
   input::DelimClass,
   next::combinator::{self, Between},
-  punct::{Angle, Brace, Bracket, Paren},
+  punct::{
+    Ampersand, Angle, Arrow, At, Backslash, Brace, Bracket, Colon, Comma, Dollar, Dot, DoubleColon,
+    FatArrow, Hash, Hyphen, Paren, Percent, Pipe, Semicolon, Slash, Tilde, Underscore,
+  },
   span::Spanned,
 };
 
@@ -55,6 +62,33 @@ macro_rules! pairs {
       Self: Sized,
     {
       combinator::try_delimited(self)
+    }
+  )+};
+}
+
+macro_rules! separated_by {
+  (@while $($mark:literal $name:ident $sep:ident;)+) => {$(
+    #[doc = concat!("[`separated_while`](Self::separated_while) with a `", $mark, "` between two outputs.")]
+    #[inline(always)]
+    fn $name<D>(
+      self,
+      decide: D,
+    ) -> Repetition<Self, By<$sep>, Unbounded, Refuse, Refuse, While<D>>
+    where
+      Self: Sized,
+      D: Decide<'inp, C>,
+    {
+      Repetition::new(self, While(decide))
+    }
+  )+};
+  ($($mark:literal $name:ident $sep:ident;)+) => {$(
+    #[doc = concat!("[`separated`](Self::separated) with a `", $mark, "` between two outputs.")]
+    #[inline(always)]
+    fn $name(self) -> Repetition<Self, By<$sep>>
+    where
+      Self: Sized,
+    {
+      Repetition::new(self, Declines)
     }
   )+};
 }
@@ -393,6 +427,87 @@ pub trait ParseInput<'inp, C: Context<'inp>> {
     RFold { parser, init, f }
   }
 
+  // ── several of them ───────────────────────────────────────────────────────────────────────────
+
+  /// The parser again and again, as long as `decide` says so.
+  ///
+  /// The look decides, so the parser need not be one that declines: what it finds wrong ends the
+  /// whole. See [`Repetition`].
+  #[inline(always)]
+  fn repeated_while<D>(
+    self,
+    decide: D,
+  ) -> Repetition<Self, Adjacent, Unbounded, Refuse, Refuse, While<D>>
+  where
+    Self: Sized,
+    D: Decide<'inp, C>,
+  {
+    Repetition::new(self, While(decide))
+  }
+
+  /// The parser again and again with a `Sep` between two of its outputs, as long as `decide` says
+  /// so: `.separated_while::<Comma, _>(until(Kind::Close))`.
+  ///
+  /// `decide` is asked in front of an element, never in front of a separator, nor at the end of the
+  /// source. See [`Repetition`].
+  #[inline(always)]
+  fn separated_while<Sep, D>(
+    self,
+    decide: D,
+  ) -> Repetition<Self, By<Sep>, Unbounded, Refuse, Refuse, While<D>>
+  where
+    Self: Sized,
+    D: Decide<'inp, C>,
+  {
+    Repetition::new(self, While(decide))
+  }
+
+  separated_by! {
+    @while
+    "," separated_by_comma_while Comma;
+    ";" separated_by_semicolon_while Semicolon;
+    "." separated_by_dot_while Dot;
+    ":" separated_by_colon_while Colon;
+    "|" separated_by_pipe_while Pipe;
+    "&" separated_by_ampersand_while Ampersand;
+    "-" separated_by_hyphen_while Hyphen;
+    "_" separated_by_underscore_while Underscore;
+    "::" separated_by_double_colon_while DoubleColon;
+    "->" separated_by_arrow_while Arrow;
+    "=>" separated_by_fat_arrow_while FatArrow;
+    "~" separated_by_tilde_while Tilde;
+    "/" separated_by_slash_while Slash;
+    "\\" separated_by_backslash_while Backslash;
+    "%" separated_by_percent_while Percent;
+    "$" separated_by_dollar_while Dollar;
+    "#" separated_by_hash_while Hash;
+    "@" separated_by_at_while At;
+  }
+
+  /// [`list`](combinator::list()) of this parser: until `until` accepts the next token.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+  #[inline(always)]
+  fn list_until<F>(self, until: F) -> List<Self, F, Self::Output>
+  where
+    Self: Sized,
+    F: FnMut(&Tok<'inp, C>) -> bool,
+  {
+    combinator::list(self, until)
+  }
+
+  /// [`separated1`](combinator::separated1()) of this parser: `.separated1_by::<Comma, _>(peek)`.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+  #[inline(always)]
+  fn separated1_by<Sep, F>(self, peek: F) -> Separated1<Self, Sep, F, Self::Output>
+  where
+    Self: Sized,
+    F: FnMut(&Tok<'inp, C>) -> bool,
+  {
+    combinator::separated1(self, peek)
+  }
+
   // ── the place ─────────────────────────────────────────────────────────────────────────────────
 
   /// The output with its span, from the first token that was taken to the last.
@@ -524,6 +639,48 @@ pub trait TryParseInput<'inp, C: Context<'inp>> {
     Self: Sized,
   {
     Opt(self)
+  }
+
+  /// The parser again and again, until it declines. See [`Repetition`].
+  ///
+  /// The error of an output that is broken goes to the emitter: if that goes on, so does the
+  /// repetition, behind what the parser has taken.
+  #[inline(always)]
+  fn repeated(self) -> Repetition<Self>
+  where
+    Self: Sized,
+  {
+    Repetition::new(self, Declines)
+  }
+
+  /// [`repeated`](Self::repeated) with a `Sep` between two outputs: `.separated::<Comma>()`.
+  #[inline(always)]
+  fn separated<Sep>(self) -> Repetition<Self, By<Sep>>
+  where
+    Self: Sized,
+  {
+    Repetition::new(self, Declines)
+  }
+
+  separated_by! {
+    "," separated_by_comma Comma;
+    ";" separated_by_semicolon Semicolon;
+    "." separated_by_dot Dot;
+    ":" separated_by_colon Colon;
+    "|" separated_by_pipe Pipe;
+    "&" separated_by_ampersand Ampersand;
+    "-" separated_by_hyphen Hyphen;
+    "_" separated_by_underscore Underscore;
+    "::" separated_by_double_colon DoubleColon;
+    "->" separated_by_arrow Arrow;
+    "=>" separated_by_fat_arrow FatArrow;
+    "~" separated_by_tilde Tilde;
+    "/" separated_by_slash Slash;
+    "\\" separated_by_backslash Backslash;
+    "%" separated_by_percent Percent;
+    "$" separated_by_dollar Dollar;
+    "#" separated_by_hash Hash;
+    "@" separated_by_at At;
   }
 
   /// Runs the parser until it declines, and folds the outputs from the left.

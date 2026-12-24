@@ -17,7 +17,7 @@ pub use crate::parse::Action;
 /// Whether something goes on, decided by a look as far as it takes. It takes no token.
 ///
 /// A closure from `&mut Ahead<'_, 'inp, C>` to [`Action`] is one, and so are [`while_kind`],
-/// [`while_head`] and [`until`], which look at the next token alone.
+/// [`while_head`], [`until`] and [`until_head`], which look at the next token alone.
 pub trait Decide<'inp, C: Context<'inp>> {
   /// Looks, and says.
   fn decide(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, Action, C>;
@@ -51,6 +51,10 @@ pub struct Until<K>(K);
 #[derive(Debug, Clone, Copy)]
 pub struct WhileHead<F>(F);
 
+/// See [`until_head`].
+#[derive(Debug, Clone, Copy)]
+pub struct UntilHead<F>(F);
+
 /// As long as the next token is of this kind.
 #[inline]
 pub const fn while_kind<K>(kind: K) -> WhileKind<K> {
@@ -67,6 +71,12 @@ pub const fn until<K>(kind: K) -> Until<K> {
 #[inline]
 pub const fn while_head<F>(pred: F) -> WhileHead<F> {
   WhileHead(pred)
+}
+
+/// As long as there is a next token and `pred` does not accept it.
+#[inline]
+pub const fn until_head<F>(pred: F) -> UntilHead<F> {
+  UntilHead(pred)
 }
 
 impl<'inp, C: Context<'inp>> Decide<'inp, C> for WhileKind<Kind<'inp, C>> {
@@ -92,6 +102,18 @@ where
   #[inline(always)]
   fn decide(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, Action, C> {
     inp.head_satisfies(&mut self.0).map(go_on)
+  }
+}
+
+impl<'inp, C, F> Decide<'inp, C> for UntilHead<F>
+where
+  C: Context<'inp>,
+  F: FnMut(&Tok<'inp, C>) -> bool,
+{
+  #[inline(always)]
+  fn decide(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, Action, C> {
+    let stop = inp.peek_head_map(|token| (self.0)(token.data))?;
+    Ok(go_on(stop == Some(false)))
   }
 }
 

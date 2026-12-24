@@ -12,6 +12,7 @@ mod map;
 mod peek;
 mod place;
 mod recover;
+pub mod repetition;
 mod then;
 mod token;
 
@@ -26,11 +27,14 @@ pub use fold::{AsLong, Fold, TryFold, TryFoldWith};
 pub use label::{Labelled, labelled};
 pub use map::{AndThen, AndThenWith, Ignored, Map, MapWith, Unwrapped, Validate, ValidateWith};
 pub use peek::{
-  Action, Decide, DispatchOnKind, FusedDispatchOnKind, PeekThen, PeekThenChoice, Until, WhileHead,
-  WhileKind, until, while_head, while_kind,
+  Action, Decide, DispatchOnKind, FusedDispatchOnKind, PeekThen, PeekThenChoice, Until, UntilHead,
+  WhileHead, WhileKind, until, until_head, while_head, while_kind,
 };
 pub use place::{InPlace, InSpan, InText, Padded, PaddedLeft, PaddedRight};
 pub use recover::{InplaceRecover, Recover, SkipThenRetry};
+pub use repetition::{Collect, Repetition, try_ident_list};
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub use repetition::{list, separated1};
 pub use then::{ByRef, IgnoreThen, Then, ThenIgnore, ThenValue};
 pub use token::{
   Any, Expect, Just, Mark, Name, Word, any, dispatch_take, expect, ident, ident_except, just,

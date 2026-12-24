@@ -1,0 +1,801 @@
+//! The rules of a repetition, each as a type.
+//!
+//! What a rule can find wrong stands in the `where` clause of its own impl. So a grammar whose list
+//! has no maximum never has to say how it reports one element too many.
+
+use core::marker::PhantomData;
+
+use hybrid_arraydeque::{ArrayDeque, ArraySize};
+
+use super::*;
+use crate::{
+  error::{FullContainer, MissingSyntax, MissingToken, TooFew, TooMany, UnexpectedToken},
+  next::{
+    combinator::peek::{Action, Decide},
+    problem::{
+      self, Edge, FullContainerOf, MissingElementOf, MissingSeparatorOf, Position, TooFewOf,
+      TooManyOf, UnexpectedSeparatorOf,
+    },
+  },
+};
+
+// ── how many ───────────────────────────────────────────────────────────────────────────────────
+
+/// How many elements there may be: [`Unbounded`], [`AtLeast`], [`AtMost`] or [`Bounded`].
+#[diagnostic::on_unimplemented(
+  message = "the error of `{C}` does not cover what `{Self}` finds wrong",
+  note = "`AtLeast` needs `From<TooFewOf<'_, C>>`, `AtMost` needs `From<TooManyOf<'_, C>>`, and `Bounded` needs both"
+)]
+pub trait Count<'inp, C: Context<'inp>> {
+  /// Another element was parsed, behind `n` others. It is not in the container yet.
+  #[inline(always)]
+  fn element(
+    &self,
+    n: usize,
+    start: &Offset<'inp, C>,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, (), C> {
+    let _ = (n, start, inp);
+    Ok(())
+  }
+
+  /// These were all.
+  #[inline(always)]
+  fn end(
+    &self,
+    n: usize,
+    start: &Offset<'inp, C>,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, (), C> {
+    let _ = (n, start, inp);
+    Ok(())
+  }
+}
+
+/// Any number of elements, also none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Unbounded;
+
+/// At least so many elements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AtLeast(pub(super) usize);
+
+/// At most so many elements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AtMost(pub(super) usize);
+
+/// At least so many elements, and at most so many.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Bounded(pub(super) AtLeast, pub(super) AtMost);
+
+impl<'inp, C: Context<'inp>> Count<'inp, C> for Unbounded {}
+
+impl<'inp, C> Count<'inp, C> for AtLeast
+where
+  C: Context<'inp>,
+  C::Error: From<TooFewOf<'inp, C>>,
+{
+  #[inline(always)]
+  fn end(
+    &self,
+    n: usize,
+    start: &Offset<'inp, C>,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, (), C> {
+    if n >= self.0 {
+      return Ok(());
+    }
+    let span = inp.since(start.clone());
+    inp.problem::<TooFewOf<'inp, C>>(span.clone(), TooFew::of(span, n, self.0))
+  }
+}
+
+impl<'inp, C> Count<'inp, C> for AtMost
+where
+  C: Context<'inp>,
+  C::Error: From<TooManyOf<'inp, C>>,
+{
+  /// The first one too many is told, and no other.
+  #[inline(always)]
+  fn element(
+    &self,
+    n: usize,
+    start: &Offset<'inp, C>,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, (), C> {
+    if n != self.0 {
+      return Ok(());
+    }
+    let span = inp.since(start.clone());
+    inp.problem::<TooManyOf<'inp, C>>(span.clone(), TooMany::of(span, n + 1, n))
+  }
+}
+
+impl<'inp, C> Count<'inp, C> for Bounded
+where
+  C: Context<'inp>,
+  AtLeast: Count<'inp, C>,
+  AtMost: Count<'inp, C>,
+{
+  #[inline(always)]
+  fn element(
+    &self,
+    n: usize,
+    start: &Offset<'inp, C>,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, (), C> {
+    self.1.element(n, start, inp)
+  }
+
+  #[inline(always)]
+  fn end(
+    &self,
+    n: usize,
+    start: &Offset<'inp, C>,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, (), C> {
+    self.0.end(n, start, inp)
+  }
+}
+
+// ── a separator at an end of the list ──────────────────────────────────────────────────────────
+
+/// Whether a separator stands at the end `At` of a list, which is [`Leading`](problem::Leading) or
+/// [`Trailing`](problem::Trailing): [`Refuse`], [`Allow`] or [`Require`].
+#[diagnostic::on_unimplemented(
+  message = "the error of `{C}` does not cover what `{Self}` finds wrong with a separator",
+  note = "`Refuse` needs `From<UnexpectedSeparatorOf<'_, C, {At}>>`, and `Require` needs `From<MissingSeparatorOf<'_, C, {At}>>`"
+)]
+pub trait AtEdge<'inp, C: Context<'inp>, At: Edge> {
+  /// Does it ask for the token of a separator that stands there?
+  const REFUSES: bool = false;
+
+  /// A separator stands there.
+  #[inline(always)]
+  fn stands(
+    name: fn() -> CowStr,
+    separator: Mark<'inp, C>,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, (), C> {
+    let _ = (name, separator, inp);
+    Ok(())
+  }
+
+  /// None stands there, and `at` is where it would.
+  #[inline(always)]
+  fn is_missing(
+    name: fn() -> CowStr,
+    at: Offset<'inp, C>,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, (), C> {
+    let _ = (name, at, inp);
+    Ok(())
+  }
+}
+
+/// A separator there is one too many.
+pub enum Refuse {}
+
+/// A separator may stand there.
+pub enum Allow {}
+
+/// A separator has to stand there, if there is an element.
+pub enum Require {}
+
+impl<'inp, C, At> AtEdge<'inp, C, At> for Refuse
+where
+  C: Context<'inp>,
+  C::Error: From<UnexpectedSeparatorOf<'inp, C, At>>,
+  At: Edge,
+{
+  const REFUSES: bool = true;
+
+  #[inline(always)]
+  fn stands(
+    name: fn() -> CowStr,
+    separator: Mark<'inp, C>,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, (), C> {
+    let token = UnexpectedToken::of(separator.span.clone()).maybe_found(separator.data);
+    inp.problem(
+      separator.span,
+      UnexpectedSeparatorOf::<C, At>::new(name(), token),
+    )
+  }
+}
+
+impl<'inp, C: Context<'inp>, At: Edge> AtEdge<'inp, C, At> for Allow {}
+
+impl<'inp, C, At> AtEdge<'inp, C, At> for Require
+where
+  C: Context<'inp>,
+  C::Error: From<MissingSeparatorOf<'inp, C, At>>,
+  At: Edge,
+{
+  #[inline(always)]
+  fn is_missing(
+    name: fn() -> CowStr,
+    at: Offset<'inp, C>,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, (), C> {
+    missing::<C, At>(name, at, inp)
+  }
+}
+
+/// Tells that a separator is missing.
+#[inline]
+fn missing<'inp, C, At>(
+  name: fn() -> CowStr,
+  at: Offset<'inp, C>,
+  inp: &mut Input<'inp, C>,
+) -> PResult<'inp, (), C>
+where
+  C: Context<'inp>,
+  C::Error: From<MissingSeparatorOf<'inp, C, At>>,
+  At: Position,
+{
+  let span = LexerOf::<'inp, C>::span(inp.source(), at.clone(), at.clone());
+  inp.problem(
+    span,
+    MissingSeparatorOf::<C, At>::new(name(), MissingToken::of(at)),
+  )
+}
+
+// ── between two elements ───────────────────────────────────────────────────────────────────────
+
+/// What stands between two elements: nothing, [`Adjacent`], or a separator, [`By<Sep>`](By).
+///
+/// `L` and `T` are the rules for a separator before the first element and behind the last, and `K` is
+/// the container, which may want to see separators.
+pub trait Separation<'inp, C: Context<'inp>, L, T, K> {
+  /// Is there a separator at all?
+  const SEPARATES: bool;
+
+  /// What stood in front of the next element.
+  type Row;
+
+  /// Nothing yet.
+  fn begin() -> Self::Row;
+
+  /// Is this the separator's kind?
+  fn is(kind: Kind<'inp, C>) -> bool;
+
+  /// Takes the separator at the head.
+  fn separator(
+    row: &mut Self::Row,
+    kind: Kind<'inp, C>,
+    into: &mut K,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, (), C>;
+
+  /// An element begins at `at`.
+  fn element(
+    row: &mut Self::Row,
+    at: &Offset<'inp, C>,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, (), C>;
+
+  /// Nothing comes any more.
+  fn end(row: Self::Row, inp: &mut Input<'inp, C>) -> PResult<'inp, (), C>;
+}
+
+/// One element directly behind the other.
+pub enum Adjacent {}
+
+/// A separator `Sep` between two elements.
+pub struct By<Sep>(PhantomData<fn(Sep)>);
+
+impl<'inp, C: Context<'inp>, L, T, K> Separation<'inp, C, L, T, K> for Adjacent {
+  const SEPARATES: bool = false;
+
+  type Row = ();
+
+  #[inline(always)]
+  fn begin() {}
+
+  #[inline(always)]
+  fn is(_: Kind<'inp, C>) -> bool {
+    false
+  }
+
+  #[inline(always)]
+  fn separator(
+    (): &mut (),
+    _: Kind<'inp, C>,
+    _: &mut K,
+    _: &mut Input<'inp, C>,
+  ) -> PResult<'inp, (), C> {
+    Ok(())
+  }
+
+  #[inline(always)]
+  fn element((): &mut (), _: &Offset<'inp, C>, _: &mut Input<'inp, C>) -> PResult<'inp, (), C> {
+    Ok(())
+  }
+
+  #[inline(always)]
+  fn end((): (), _: &mut Input<'inp, C>) -> PResult<'inp, (), C> {
+    Ok(())
+  }
+}
+
+/// A separator that was taken: its span, and its token where somebody asks for it.
+pub type Mark<'inp, C> = Spanned<Option<Tok<'inp, C>>, Sp<'inp, C>>;
+
+/// What stands in front of the next element of a list with separators.
+#[derive(Debug)]
+pub enum Row<M> {
+  /// Nothing: it is the first.
+  Nothing,
+  /// Another element, and no separator behind it.
+  Element,
+  /// A separator, and nothing before that one.
+  Leading(M),
+  /// A separator behind an element, or behind another separator.
+  Separator(M),
+}
+
+impl<'inp, C, Sep, L, T, K> Separation<'inp, C, L, T, K> for By<Sep>
+where
+  C: Context<'inp>,
+  C::Error: From<MissingElementOf<'inp, C>> + From<MissingSeparatorOf<'inp, C>>,
+  Sep: Punct<'inp, Tok<'inp, C>>,
+  L: AtEdge<'inp, C, problem::Leading>,
+  T: AtEdge<'inp, C, problem::Trailing>,
+  K: SeparatorHandler<'inp, C>,
+{
+  const SEPARATES: bool = true;
+
+  type Row = Row<Mark<'inp, C>>;
+
+  #[inline(always)]
+  fn begin() -> Self::Row {
+    Row::Nothing
+  }
+
+  #[inline(always)]
+  fn is(kind: Kind<'inp, C>) -> bool {
+    kind == Sep::kind()
+  }
+
+  #[inline(always)]
+  fn separator(
+    row: &mut Self::Row,
+    kind: Kind<'inp, C>,
+    into: &mut K,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, (), C> {
+    let first = matches!(row, Row::Nothing);
+    let mark = if T::REFUSES || K::OBSERVES_SEPARATORS || first && L::REFUSES {
+      let token = inp.take_token(kind)?;
+      Spanned::new(token.span, Some(token.data))
+    } else {
+      Spanned::new(inp.take(), None)
+    };
+    match row {
+      Row::Element => {}
+      Row::Nothing => L::stands(Sep::name, mark.clone(), inp)?,
+      Row::Leading(_) | Row::Separator(_) => {
+        no_element::<C>(mark.span.start_ref().clone(), inp)?;
+      }
+    }
+    if K::OBSERVES_SEPARATORS
+      && let Some(token) = &mark.data
+    {
+      into.on_separator(Spanned::new(mark.span.clone(), token.clone()));
+    }
+    *row = match row {
+      Row::Nothing => Row::Leading(mark),
+      _ => Row::Separator(mark),
+    };
+    Ok(())
+  }
+
+  #[inline(always)]
+  fn element(
+    row: &mut Self::Row,
+    at: &Offset<'inp, C>,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, (), C> {
+    match core::mem::replace(row, Row::Element) {
+      Row::Leading(_) | Row::Separator(_) => Ok(()),
+      Row::Nothing => L::is_missing(Sep::name, at.clone(), inp),
+      Row::Element => missing::<C, problem::Between>(Sep::name, at.clone(), inp),
+    }
+  }
+
+  #[inline(always)]
+  fn end(row: Self::Row, inp: &mut Input<'inp, C>) -> PResult<'inp, (), C> {
+    match row {
+      Row::Nothing => Ok(()),
+      Row::Element => T::is_missing(Sep::name, inp.offset(), inp),
+      Row::Separator(mark) => T::stands(Sep::name, mark, inp),
+      // Where none may lead, this one was told already.
+      Row::Leading(_) if L::REFUSES => Ok(()),
+      Row::Leading(mark) => no_element::<C>(mark.span.end_ref().clone(), inp),
+    }
+  }
+}
+
+/// Tells that a separator has no element beside it.
+#[cold]
+fn no_element<'inp, C>(at: Offset<'inp, C>, inp: &mut Input<'inp, C>) -> PResult<'inp, (), C>
+where
+  C: Context<'inp>,
+  C::Error: From<MissingElementOf<'inp, C>>,
+{
+  let span = LexerOf::<'inp, C>::span(inp.source(), at.clone(), at.clone());
+  inp.problem::<MissingElementOf<'inp, C>>(span, MissingSyntax::of(at))
+}
+
+// ── the elements ───────────────────────────────────────────────────────────────────────────────
+
+/// Who says whether another element comes: the element's own parser, [`Declines`], or a look in
+/// front of it, [`While<D>`](While).
+pub trait Elements<'inp, C: Context<'inp>, P> {
+  /// What an element is.
+  type Output;
+
+  /// Is it known before an element that there is one?
+  ///
+  /// If it is, what is wrong in front of an element is told before it is parsed, and its error ends
+  /// the repetition. If it is not, that is told once an element was found, and the error of one that
+  /// is broken goes to the emitter: if that goes on, so does the repetition, behind what the element
+  /// has taken.
+  const DECIDES: bool;
+
+  /// Does another element come? Where it is not known before, `true`.
+  fn goes_on(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, bool, C>;
+
+  /// The next element.
+  fn element(
+    &mut self,
+    parser: &mut P,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, ParseAttempt<Self::Output>, C>;
+}
+
+/// The repetition ends where its element declines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Declines;
+
+/// The repetition ends where a look says so. See [`Decide`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct While<D>(pub(in crate::next) D);
+
+impl<'inp, C, P> Elements<'inp, C, P> for Declines
+where
+  C: Context<'inp>,
+  P: TryParseInput<'inp, C>,
+{
+  type Output = P::Output;
+
+  const DECIDES: bool = false;
+
+  #[inline(always)]
+  fn goes_on(&mut self, _: &mut Input<'inp, C>) -> PResult<'inp, bool, C> {
+    Ok(true)
+  }
+
+  #[inline(always)]
+  fn element(
+    &mut self,
+    parser: &mut P,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, ParseAttempt<P::Output>, C> {
+    parser.try_parse_input(inp)
+  }
+}
+
+impl<'inp, C, P, D> Elements<'inp, C, P> for While<D>
+where
+  C: Context<'inp>,
+  P: ParseInput<'inp, C>,
+  D: Decide<'inp, C>,
+{
+  type Output = P::Output;
+
+  const DECIDES: bool = true;
+
+  #[inline(always)]
+  fn goes_on(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, bool, C> {
+    let action = self.0.decide(inp)?;
+    Ok(matches!(action, Action::Continue))
+  }
+
+  #[inline(always)]
+  fn element(
+    &mut self,
+    parser: &mut P,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, ParseAttempt<P::Output>, C> {
+    parser.parse_input(inp).map(ParseAttempt::Accept)
+  }
+}
+
+// ── around the whole ───────────────────────────────────────────────────────────────────────────
+
+/// What encloses a repetition: nothing, [`Bare`], or a pair of marks, [`Within<D>`](Within).
+pub trait Enclosure<'inp, C: Context<'inp>, K> {
+  /// The opening mark.
+  type Open;
+
+  /// Takes the opening mark.
+  fn open(into: &mut K, inp: &mut Input<'inp, C>) -> PResult<'inp, Self::Open, C>;
+
+  /// Is this the kind of the closing mark?
+  fn closes(kind: Kind<'inp, C>) -> bool;
+
+  /// Takes the closing mark.
+  fn close(open: Self::Open, into: &mut K, inp: &mut Input<'inp, C>) -> PResult<'inp, (), C>;
+}
+
+/// Nothing encloses the repetition.
+pub enum Bare {}
+
+/// The marks of pair `D` enclose the repetition.
+pub struct Within<D>(PhantomData<fn(D)>);
+
+impl<'inp, C: Context<'inp>, K> Enclosure<'inp, C, K> for Bare {
+  type Open = ();
+
+  #[inline(always)]
+  fn open(_: &mut K, _: &mut Input<'inp, C>) -> PResult<'inp, (), C> {
+    Ok(())
+  }
+
+  #[inline(always)]
+  fn closes(_: Kind<'inp, C>) -> bool {
+    false
+  }
+
+  #[inline(always)]
+  fn close((): (), _: &mut K, _: &mut Input<'inp, C>) -> PResult<'inp, (), C> {
+    Ok(())
+  }
+}
+
+impl<'inp, C, D, K> Enclosure<'inp, C, K> for Within<D>
+where
+  C: Context<'inp>,
+  C::Error:
+    From<UnexpectedTokenOf<'inp, C>> + From<UnexpectedEndOf<'inp, C>> + From<UnclosedOf<'inp, C>>,
+  D: Pair<'inp, Tok<'inp, C>>,
+  K: DelimiterHandler<'inp, C>,
+{
+  /// `None` if it was not there, and the emitter went on.
+  type Open = Option<Sp<'inp, C>>;
+
+  #[inline(always)]
+  fn open(into: &mut K, inp: &mut Input<'inp, C>) -> PResult<'inp, Self::Open, C> {
+    let kind = D::Open::kind();
+    if inp.at(kind)? {
+      return mark(kind, K::on_open_delimiter, into, inp).map(Some);
+    }
+    if inp.is_end()? {
+      return Err(inp.unexpected(kind));
+    }
+    unexpected_mark(kind, inp).map(|()| None)
+  }
+
+  #[inline(always)]
+  fn closes(kind: Kind<'inp, C>) -> bool {
+    kind == D::Close::kind()
+  }
+
+  #[inline(always)]
+  fn close(open: Self::Open, into: &mut K, inp: &mut Input<'inp, C>) -> PResult<'inp, (), C> {
+    let kind = D::Close::kind();
+    if inp.at(kind)? {
+      return mark(kind, K::on_close_delimiter, into, inp).map(drop);
+    }
+    if !inp.is_end()? {
+      return unexpected_mark(kind, inp);
+    }
+    match open {
+      Some(open) => {
+        let problem = Unclosed::of(open.clone(), D::KIND, D::name());
+        inp.problem::<UnclosedOf<'inp, C>>(open, problem)
+      }
+      None => Ok(()),
+    }
+  }
+}
+
+/// Takes the mark at the head, and shows it to a container that wants to see it.
+#[inline(always)]
+fn mark<'inp, C, K>(
+  kind: Kind<'inp, C>,
+  show: fn(&mut K, Spanned<Tok<'inp, C>, Sp<'inp, C>>),
+  into: &mut K,
+  inp: &mut Input<'inp, C>,
+) -> PResult<'inp, Sp<'inp, C>, C>
+where
+  C: Context<'inp>,
+  K: DelimiterHandler<'inp, C>,
+{
+  if !K::OBSERVES_DELIMITERS {
+    return Ok(inp.take());
+  }
+  let token = inp.take_token(kind)?;
+  let span = token.span.clone();
+  show(into, token);
+  Ok(span)
+}
+
+/// Another token stands where a mark is wanted. It stays.
+#[cold]
+#[inline(never)]
+fn unexpected_mark<'inp, C>(wanted: Kind<'inp, C>, inp: &mut Input<'inp, C>) -> PResult<'inp, (), C>
+where
+  C: Context<'inp>,
+  C::Error: From<UnexpectedTokenOf<'inp, C>>,
+{
+  let found = inp.peek_head_map(|token| Spanned::new(token.span.clone(), token.data.clone()))?;
+  let Some(found) = found else { return Ok(()) };
+  let problem = UnexpectedToken::with_expected_of(found.span.clone(), Expected::one(wanted));
+  inp.problem::<UnexpectedTokenOf<'inp, C>>(found.span, problem.with_found(found.data))
+}
+
+// ── where the elements go ──────────────────────────────────────────────────────────────────────
+
+/// A container that wants to see the separators of a list with separators.
+///
+/// The ready-made ones do not. One of one's own that does not either has an empty
+/// [`on_separator`](Self::on_separator) and says `const OBSERVES_SEPARATORS: bool = false`: then no
+/// token is made for it.
+pub trait SeparatorHandler<'inp, C: Context<'inp>> {
+  /// Does it look at them?
+  const OBSERVES_SEPARATORS: bool = true;
+
+  /// A separator was taken.
+  fn on_separator(&mut self, separator: Spanned<Tok<'inp, C>, Sp<'inp, C>>);
+}
+
+/// A container that wants to see the marks which enclose a repetition.
+///
+/// The ready-made ones do not: see [`SeparatorHandler`].
+pub trait DelimiterHandler<'inp, C: Context<'inp>> {
+  /// Does it look at them?
+  const OBSERVES_DELIMITERS: bool = true;
+
+  /// The opening mark was taken.
+  fn on_open_delimiter(&mut self, open: Spanned<Tok<'inp, C>, Sp<'inp, C>>);
+
+  /// The closing mark was taken.
+  fn on_close_delimiter(&mut self, close: Spanned<Tok<'inp, C>, Sp<'inp, C>>);
+}
+
+/// Whether a container can be full.
+///
+/// A repetition into one that can asks the grammar's error for [`FullContainerOf`]. Into one that
+/// cannot, it does not.
+pub trait Capacity {
+  /// [`Limited`] or [`Endless`].
+  type Room;
+}
+
+/// There is an end to the room: see [`Capacity`].
+pub enum Limited {}
+
+/// There is always room for another element: see [`Capacity`].
+pub enum Endless {}
+
+/// What happens when a container has no room for an element.
+#[diagnostic::on_unimplemented(
+  message = "the error of `{C}` does not cover a container that is full",
+  note = "it needs `From<FullContainerOf<'_, C>>`, or a container without an end such as `Vec`"
+)]
+pub trait Room<'inp, C: Context<'inp>> {
+  /// The container refused element `n`, counted from one.
+  fn is_full(
+    n: usize,
+    capacity: usize,
+    start: &Offset<'inp, C>,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, (), C>;
+}
+
+impl<'inp, C> Room<'inp, C> for Limited
+where
+  C: Context<'inp>,
+  C::Error: From<FullContainerOf<'inp, C>>,
+{
+  #[cold]
+  fn is_full(
+    n: usize,
+    capacity: usize,
+    start: &Offset<'inp, C>,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, (), C> {
+    let span = inp.since(start.clone());
+    let problem = FullContainer::of(span.clone(), n, capacity);
+    inp.problem::<FullContainerOf<'inp, C>>(span, problem)
+  }
+}
+
+impl<'inp, C: Context<'inp>> Room<'inp, C> for Endless {
+  #[cold]
+  fn is_full(
+    n: usize,
+    capacity: usize,
+    _: &Offset<'inp, C>,
+    _: &mut Input<'inp, C>,
+  ) -> PResult<'inp, (), C> {
+    panic!("a container that is `Endless` refused element {n}, and holds {capacity}")
+  }
+}
+
+macro_rules! sees_no_marks {
+  ($([$($generics:tt)*] $ty:ty $(where [$($bound:tt)+])?: $room:ident;)+) => {$(
+    impl<'inp, C: Context<'inp>, $($generics)*> SeparatorHandler<'inp, C> for $ty $(where $($bound)+)? {
+      const OBSERVES_SEPARATORS: bool = false;
+
+      #[inline(always)]
+      fn on_separator(&mut self, _: Spanned<Tok<'inp, C>, Sp<'inp, C>>) {}
+    }
+
+    impl<'inp, C: Context<'inp>, $($generics)*> DelimiterHandler<'inp, C> for $ty $(where $($bound)+)? {
+      const OBSERVES_DELIMITERS: bool = false;
+
+      #[inline(always)]
+      fn on_open_delimiter(&mut self, _: Spanned<Tok<'inp, C>, Sp<'inp, C>>) {}
+
+      #[inline(always)]
+      fn on_close_delimiter(&mut self, _: Spanned<Tok<'inp, C>, Sp<'inp, C>>) {}
+    }
+
+    impl<$($generics)*> Capacity for $ty $(where $($bound)+)? {
+      type Room = $room;
+    }
+  )+};
+}
+
+sees_no_marks! {
+  [] (): Endless;
+  [O] PhantomData<O>: Endless;
+  [O] crate::utils::Ignored<O>: Endless;
+  [O] Option<O>: Limited;
+  [O, N] ArrayDeque<O, N> where [N: ArraySize]: Limited;
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+sees_no_marks! {
+  [O] std::vec::Vec<O>: Endless;
+  [O] std::collections::VecDeque<O>: Endless;
+}
+
+impl<'inp, C, K> SeparatorHandler<'inp, C> for &mut K
+where
+  C: Context<'inp>,
+  K: SeparatorHandler<'inp, C>,
+{
+  const OBSERVES_SEPARATORS: bool = K::OBSERVES_SEPARATORS;
+
+  #[inline(always)]
+  fn on_separator(&mut self, separator: Spanned<Tok<'inp, C>, Sp<'inp, C>>) {
+    (**self).on_separator(separator);
+  }
+}
+
+impl<'inp, C, K> DelimiterHandler<'inp, C> for &mut K
+where
+  C: Context<'inp>,
+  K: DelimiterHandler<'inp, C>,
+{
+  const OBSERVES_DELIMITERS: bool = K::OBSERVES_DELIMITERS;
+
+  #[inline(always)]
+  fn on_open_delimiter(&mut self, open: Spanned<Tok<'inp, C>, Sp<'inp, C>>) {
+    (**self).on_open_delimiter(open);
+  }
+
+  #[inline(always)]
+  fn on_close_delimiter(&mut self, close: Spanned<Tok<'inp, C>, Sp<'inp, C>>) {
+    (**self).on_close_delimiter(close);
+  }
+}
+
+impl<K: Capacity> Capacity for &mut K {
+  type Room = K::Room;
+}
