@@ -34,7 +34,7 @@ pub mod punct;
 pub use context::{Context, FatalContext, ParserContext};
 pub use emitter::{CstEmitter, Emitter, Fatal, Silent};
 pub use failure::{Failure, FailureOf, Halt, PResult};
-pub use input::{Ahead, Checkpoint, Input, Limits, Transaction};
+pub use input::{Ahead, Input, Limits, Transaction};
 pub use lexer::{Aside, KindOf, LexErrorOf, Lexer, OffsetOf, Scan, SliceOf, Tokens};
 pub use memory::{DefaultMemory, Memory, Ring, Slot};
 pub use parse::{ParseAttempt, ParseInput, ParseState, TryParseInput};
@@ -42,3 +42,7 @@ pub use problem::{Problem, ProblemKind};
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use memory::Heap;
+
+#[cfg(feature = "unstable-raw")]
+#[cfg_attr(docsrs, doc(cfg(feature = "unstable-raw")))]
+pub use input::Checkpoint;

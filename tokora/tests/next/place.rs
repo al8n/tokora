@@ -184,7 +184,7 @@ fn a_token_that_is_held_back_is_no_start() {
   // in one piece.
   let mut inp = new();
   assert_eq!(place(&mut inp), Err(Failure::Halt(stop)));
-  inp.seal();
+  inp = inp.seal();
   assert_eq!(place(&mut inp), Ok(at(2, 2)));
 }
 

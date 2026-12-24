@@ -942,6 +942,32 @@ impl<S: Subject> Model<S> {
         there.verbose = true;
         there.read()
       };
+      // Now and then the token is looked at first, which changes nothing.
+      let looks = rng.below(4);
+      if looks < 2 {
+        let shown = if looks == 0 {
+          real(|| ahead.peek()).map(drop)
+        } else {
+          let shown = real(|| {
+            let head = ahead.head()?;
+            Ok(head.map(|head| (head.token(), head.text(), head.span())))
+          });
+          if let (Ok(shown), Seen::Token(token, start, end)) = (&shown, &seen) {
+            let text = text(self.oracle.src, start, end);
+            let span = self.span(start.clone(), end.clone());
+            assert_eq!(shown, &Some((token.clone(), text, span)));
+          }
+          shown.map(drop)
+        };
+        if self.budget && matches!(shown, Err(Failure::Halt(Halt::Budget { .. }))) {
+          return Err(Spent { stopped: false });
+        }
+        if let Seen::Fail(failure) = &seen {
+          assert_eq!(shown.as_ref(), Err(failure));
+          return Ok(());
+        }
+        assert_eq!(shown, Ok(()));
+      }
       let mine = real(|| ahead.next());
       if self.budget && matches!(mine, Err(Failure::Halt(Halt::Budget { .. }))) {
         return Err(Spent { stopped: false });
@@ -1274,7 +1300,7 @@ where
     }
     if rng.below(16) == 0 && !model.oracle.whole {
       // The rest of the source came, and it was nothing.
-      inp.seal();
+      inp = inp.seal();
       model.seal();
     }
     if rng.below(16) == 0 && model.points.is_empty() {

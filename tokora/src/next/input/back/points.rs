@@ -173,7 +173,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     by: fn(Checkpoint<'inp, C>) -> Holder<'inp, C>,
   ) -> u64 {
     self.cold.points.kept.reserve(1);
-    let to = self.save();
+    let to = self.save_as(Level::BY_HAND);
     let points = &mut self.cold.points;
     points.numbers += u64::from(number.is_none());
     let number = number.unwrap_or(points.numbers);
@@ -191,7 +191,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     if let Holder::Point(mut to) | Holder::Save(mut to) = mem::replace(&mut kept.by, Holder::Nobody)
     {
       to.open = kept.level;
-      self.restore(to);
+      self.leave(to, Level::BY_HAND, false);
     }
   }
 
@@ -216,6 +216,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   }
 
   /// The checkpoint at `level` is over, and something younger is not.
+  #[cfg(any(feature = "unstable-raw", test))]
   #[cold]
   #[inline(never)]
   pub(super) fn settle_below(&mut self, level: Level) {

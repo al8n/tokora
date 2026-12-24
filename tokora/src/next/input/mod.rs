@@ -27,7 +27,11 @@ mod skip;
 use core::{fmt, mem};
 
 pub use ahead::Ahead;
-pub use back::{Checkpoint, Commit, DropPolicy, Rollback, Transaction};
+pub use back::{Commit, DropPolicy, Rollback, Transaction};
+
+#[cfg(any(feature = "unstable-raw", test))]
+#[cfg_attr(docsrs, doc(cfg(feature = "unstable-raw")))]
+pub use back::Checkpoint;
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use back::{SavepointId, SessionPointId, StackedTransaction};
 #[cfg(feature = "pratt")]
@@ -55,6 +59,7 @@ pub(super) type Tok<'inp, C> = <LexerOf<'inp, C> as Lexer<'inp>>::Token;
 pub(super) type Kind<'inp, C> = KindOf<'inp, LexerOf<'inp, C>>;
 pub(super) type Text<'inp, C> = SliceOf<'inp, LexerOf<'inp, C>>;
 type LexError<'inp, C> = LexErrorOf<'inp, LexerOf<'inp, C>>;
+type AsideOf<'inp, C> = Aside<Tok<'inp, C>, LexError<'inp, C>>;
 type Mark<'inp, C> = <<C as Context<'inp>>::Emitter as Emitter<
   'inp,
   LexerOf<'inp, C>,
@@ -119,7 +124,7 @@ pub struct Input<'inp, C: Context<'inp>> {
   state: State<'inp, C>,
   /// Where the head was read from.
   before: (Offset<'inp, C>, State<'inp, C>),
-  aside: Aside<Tok<'inp, C>, LexError<'inp, C>>,
+  aside: AsideOf<'inp, C>,
   scratch: Scratch<'inp, C>,
   emitter: C::Emitter,
   cold: Cold<'inp, C>,

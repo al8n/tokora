@@ -9,10 +9,13 @@ use crate::{
   utils::Expected,
 };
 
-/// The next token as it lies in the input.
+/// A token as it lies in the input: the next one, or one further on.
 pub struct HeadRef<'a, 'inp, C: Context<'inp>> {
-  input: &'a Input<'inp, C>,
-  kind: Kind<'inp, C>,
+  pub(super) src: &'inp Src<'inp, C>,
+  pub(super) kind: Kind<'inp, C>,
+  pub(super) start: &'a Offset<'inp, C>,
+  pub(super) end: &'a Offset<'inp, C>,
+  pub(super) aside: &'a AsideOf<'inp, C>,
 }
 
 impl<'inp, C: Context<'inp>> HeadRef<'_, 'inp, C> {
@@ -25,13 +28,22 @@ impl<'inp, C: Context<'inp>> HeadRef<'_, 'inp, C> {
   /// Its span.
   #[inline(always)]
   pub fn span(&self) -> Sp<'inp, C> {
-    self.input.head_span()
+    LexerOf::<'inp, C>::span(self.src, self.start.clone(), self.end.clone())
   }
 
   /// Its text.
   #[inline(always)]
   pub fn text(&self) -> Text<'inp, C> {
-    text(self.input.src, &self.input.start, &self.input.end)
+    text(self.src, self.start, self.end)
+  }
+
+  /// The token itself: made of its kind and text, or a copy of the one that the lexer left aside.
+  #[inline]
+  pub fn token(&self) -> Tok<'inp, C> {
+    match self.aside {
+      Aside::Token(token) => token.clone(),
+      _ => LexerOf::<'inp, C>::token(self.kind, self.text()),
+    }
   }
 }
 
@@ -83,13 +95,22 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     Ok(false)
   }
 
-  /// The next token as it lies there: its kind, its span and its text.
+  /// The next token as it lies there: its kind, its span, its text, and the token itself.
   #[inline]
   pub fn head(&mut self) -> PResult<'inp, Option<HeadRef<'_, 'inp, C>>, C> {
-    Ok(match self.peek()? {
-      Some(kind) => Some(HeadRef { input: self, kind }),
-      None => None,
-    })
+    let Some(kind) = self.peek()? else {
+      return Ok(None);
+    };
+    if self.cold.lost {
+      self.regain()?;
+    }
+    Ok(Some(HeadRef {
+      src: self.src,
+      kind,
+      start: &self.start,
+      end: &self.end,
+      aside: &self.aside,
+    }))
   }
 
   /// Shows the next token to `f`. It is made from its kind and its text, or is the one that the
@@ -529,12 +550,25 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   }
 
   /// Nothing more comes behind the source. A parse that stopped at its end can go on.
-  pub fn seal(&mut self) {
+  ///
+  /// It takes the input itself, so only the one who owns it can say so. A parser has it borrowed, and
+  /// a source does not end because a parser wants it to:
+  ///
+  /// ```compile_fail,E0507
+  /// use tokora::next::{Context, Input};
+  ///
+  /// fn parser<'inp, C: Context<'inp>>(inp: &mut Input<'inp, C>) {
+  ///   *inp = inp.seal();
+  /// }
+  /// ```
+  #[must_use = "the input is given back"]
+  pub fn seal(mut self) -> Self {
     self.cold.is_final = true;
     if let Some(Failure::Halt(Halt::Incomplete { .. })) = self.cold.failure {
       self.unread();
     }
     self.heat();
+    self
   }
 }
 

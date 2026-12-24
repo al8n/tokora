@@ -572,7 +572,7 @@ fn a_token_that_looked_at_nothing_is_not_held_back() {
   inp.take();
   assert_eq!(inp.eat(K::Dot), Ok(Some(SimpleSpan::new(1, 2))));
   assert_eq!(inp.peek(), Err(Failure::Halt(Halt::Incomplete { at: 2 })));
-  inp.seal();
+  inp = inp.seal();
   assert_eq!((inp.is_final(), inp.peek()), (true, Ok(None)));
 }
 

@@ -12,6 +12,9 @@ mod level;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod points;
 mod policy;
+#[cfg(any(feature = "unstable-raw", test))]
+#[cfg_attr(docsrs, doc(cfg(feature = "unstable-raw")))]
+mod raw;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod stacked;
 
@@ -29,9 +32,9 @@ pub(super) use points::Points;
 
 /// A place to come back to: a value, with the head in it.
 ///
-/// It is settled with [`Input::restore`] or [`Input::commit`]. To go back to one settles those that
-/// were made after it, and the end of an attempt those that were made in it. One that nobody settles
-/// costs time and memory: the input goes on keeping what it lexes.
+/// It is settled with `Input::restore` or `Input::commit`. To go back to one settles those that were
+/// made after it, and the end of an attempt those that were made in it. One that nobody settles costs
+/// time and memory: the input goes on keeping what it lexes.
 ///
 /// For the input a checkpoint is harmless in any order: a place is always a place. What an emitter
 /// makes of a mark that comes back late is the emitter's to say.
@@ -77,20 +80,9 @@ impl<'inp, C: Context<'inp>> Cold<'inp, C> {
   }
 }
 
-/// # Going back: checkpoints
-///
-/// While one is open the input keeps what it lexes, as far as its memory goes, so that nothing is
-/// lexed twice.
 impl<'inp, C: Context<'inp>> Input<'inp, C> {
-  /// Marks this place, to come back to it with [`restore`](Self::restore), or to stay with
-  /// [`commit`](Self::commit).
-  ///
-  /// [`attempt`](Self::attempt) and [`begin`](Self::begin) settle by themselves on every way out.
-  #[inline]
-  pub fn save(&mut self) -> Checkpoint<'inp, C> {
-    self.save_as(Level::BY_HAND)
-  }
-
+  /// Marks this place. While one is marked the input keeps what it lexes, as far as its memory goes,
+  /// so that nothing is lexed twice.
   #[inline(always)]
   fn save_as(&mut self, one: Level) -> Checkpoint<'inp, C> {
     self.cool();
@@ -123,16 +115,6 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     told.or(self.cold.stop.as_ref()).cloned()
   }
 
-  /// Stays here. The checkpoint is spent.
-  #[inline]
-  pub fn commit(&mut self, checkpoint: Checkpoint<'inp, C>) {
-    #[cfg(any(feature = "std", feature = "alloc"))]
-    if checkpoint.open < self.cold.open {
-      return self.settle_below(checkpoint.open);
-    }
-    self.stay(checkpoint, Level::BY_HAND);
-  }
-
   /// The checkpoint is over, with all that was begun after it, and the input stays here.
   #[inline(always)]
   fn stay(&mut self, to: Checkpoint<'inp, C>, one: Level) {
@@ -160,16 +142,6 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       }
       self.heat();
     }
-  }
-
-  /// Goes back to `to`.
-  ///
-  /// Items that were read since then come again, and are not paid for twice, unless the memory did
-  /// not hold them. The emitter forgets what it was told since then. A stop that was met since then
-  /// is taken back too.
-  #[inline]
-  pub fn restore(&mut self, to: Checkpoint<'inp, C>) {
-    self.leave(to, Level::BY_HAND, false);
   }
 
   /// The checkpoint is over, with all that was begun after it, and the input goes back to it. With

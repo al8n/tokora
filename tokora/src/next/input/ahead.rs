@@ -2,7 +2,22 @@
 
 use super::*;
 
-/// A look at the items behind the head, as far as one likes. It tells nothing and moves nothing.
+/// A look at the tokens that come, as far as one likes. It tells nothing and moves nothing.
+///
+/// It goes on with the words of the input itself: [`peek`](Self::peek) and [`head`](Self::head) show
+/// the next token, and [`next`](Self::next) passes it.
+///
+/// ```ignore
+/// // `is not distinct from`, where all four are plain words
+/// let mut ahead = inp.ahead();
+/// for word in ["is", "not", "distinct", "from"] {
+///   if ahead.head()?.is_none_or(|token| token.text() != word) {
+///     return Ok(None);
+///   }
+///   ahead.next()?;
+/// }
+/// ahead.accept(4)?;
+/// ```
 ///
 /// What it lexes stays in the window, so the parser gets it from there. Behind the end of a small
 /// memory it goes on without keeping, and those items are lexed again when the parser comes there.
@@ -10,6 +25,8 @@ pub struct Ahead<'a, 'inp, C: Context<'inp>> {
   input: &'a mut Input<'inp, C>,
   /// How many tokens were given.
   given: usize,
+  /// The next one, if it was looked at and not given yet.
+  next: Option<Kind<'inp, C>>,
   /// Where the walk stands, once something behind the head was asked for.
   walk: Option<Walk<'inp, C>>,
   end: bool,
@@ -19,10 +36,15 @@ struct Walk<'inp, C: Context<'inp>> {
   /// The number of the next item, and where its scan starts.
   number: u64,
   at: Offset<'inp, C>,
+  /// Where the last item begins.
+  start: Offset<'inp, C>,
   empties: Empties,
-  /// The state there, once the walk is behind what the memory holds.
-  beyond: Option<State<'inp, C>>,
+  /// Once the walk is behind what the memory holds: the state behind the last item, and what that
+  /// left aside.
+  beyond: Option<Beyond<'inp, C>>,
 }
+
+type Beyond<'inp, C> = (State<'inp, C>, AsideOf<'inp, C>);
 
 /// # Looking further
 impl<'inp, C: Context<'inp>> Input<'inp, C> {
@@ -32,6 +54,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     Ahead {
       input: self,
       given: 0,
+      next: None,
       walk: None,
       end: false,
     }
@@ -52,31 +75,56 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
 }
 
 impl<'inp, C: Context<'inp>> Ahead<'_, 'inp, C> {
-  /// The kind of the next token. A text that the lexer refuses is passed over.
+  /// The kind of the next token, which the look passes. A text that the lexer refuses is passed over.
+  #[inline]
   #[allow(clippy::should_implement_trait)]
   pub fn next(&mut self) -> PResult<'inp, Option<Kind<'inp, C>>, C> {
+    let next = match self.next.take() {
+      None => self.find()?,
+      next => next,
+    };
+    self.given += usize::from(next.is_some());
+    Ok(next)
+  }
+
+  /// The kind of the next token. The look stays in front of it.
+  #[inline]
+  pub fn peek(&mut self) -> PResult<'inp, Option<Kind<'inp, C>>, C> {
+    if self.next.is_none() {
+      self.next = self.find()?;
+    }
+    Ok(self.next)
+  }
+
+  /// The next token as it lies there: its kind, its span, its text, and the token itself. The look
+  /// stays in front of it.
+  pub fn head(&mut self) -> PResult<'inp, Option<HeadRef<'_, 'inp, C>>, C> {
+    let Some(kind) = self.peek()? else {
+      return Ok(None);
+    };
+    if self.given == 0 {
+      return self.input.head();
+    }
+    self.input.head_of(self.walk.as_ref(), kind)
+  }
+
+  fn find(&mut self) -> PResult<'inp, Option<Kind<'inp, C>>, C> {
     if self.end {
       return Ok(None);
     }
-    if self.given == 0 {
-      let head = self.input.peek()?;
-      self.end = head.is_none();
-      self.given = usize::from(!self.end);
-      return Ok(head);
-    }
-    loop {
-      match self.step()? {
-        What::Token(kind) => {
-          self.given += 1;
-          return Ok(Some(kind));
+    let next = if self.given == 0 {
+      self.input.peek()?
+    } else {
+      loop {
+        match self.step()? {
+          What::Token(kind) => break Some(kind),
+          What::End => break None,
+          What::Error => {}
         }
-        What::End => {
-          self.end = true;
-          return Ok(None);
-        }
-        What::Error => {}
       }
-    }
+    };
+    self.end = next.is_none();
+    Ok(next)
   }
 
   /// How many tokens were given so far.
@@ -109,6 +157,7 @@ impl<'inp, C: Context<'inp>> Ahead<'_, 'inp, C> {
         none.insert(Walk {
           number: inp.cold.next,
           at: inp.end.clone(),
+          start: inp.start.clone(),
           empties: inp.cold.empties,
           beyond: None,
         })
@@ -125,33 +174,38 @@ impl<'inp, C: Context<'inp>> Ahead<'_, 'inp, C> {
       c.first = walk.number;
     }
     let i = (walk.number - c.first) as usize;
-    let (what, end) = match c.window.get_mut(i) {
-      Some(slot) if walk.beyond.is_none() => (slot.what, slot.end.clone()),
+    let (what, start, end) = match c.window.get_mut(i) {
+      Some(slot) if walk.beyond.is_none() => (slot.what, slot.start.clone(), slot.end.clone()),
       _ => {
         // The state behind the item before: of the last scan, of the last slot, or of the head.
         let state = match walk.beyond.take() {
-          Some(state) => state,
+          Some((state, _)) => state,
           None => match i.checked_sub(1).and_then(|i| c.window.get_mut(i)) {
             Some(last) => last.state.clone(),
             None => inp.state.clone(),
           },
         };
-        let (what, end, beyond) = inp.look_at(walk.at.clone(), state, i == len)?;
-        walk.beyond = beyond;
-        (what, end)
+        let seen = inp.look_at(walk.at.clone(), state, i == len)?;
+        walk.beyond = seen.beyond;
+        (seen.what, seen.start, seen.end)
       }
     };
     if what != What::End {
       walk.empties = walk.empties.then(&walk.at, &end);
     }
-    walk.at = end;
+    (walk.start, walk.at) = (start, end);
     walk.number += 1;
     Ok(what)
   }
 }
 
-/// What a scan ahead found, where that ends, and the state behind it if the window did not keep it.
-type Seen<'inp, C> = (What<Kind<'inp, C>>, Offset<'inp, C>, Option<State<'inp, C>>);
+/// What a scan ahead found, and what the window did not keep of it.
+struct Seen<'inp, C: Context<'inp>> {
+  what: What<Kind<'inp, C>>,
+  start: Offset<'inp, C>,
+  end: Offset<'inp, C>,
+  beyond: Option<Beyond<'inp, C>>,
+}
 
 impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// Scans from `at` on, and keeps the item if it is the window's next. The head stays.
@@ -203,13 +257,69 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     let kept = is_next
       && self.cold.window.push(|| Slot {
         what,
-        start,
+        start: start.clone(),
         end: end.clone(),
         state: state.clone(),
         had_aside,
-        aside,
+        aside: aside.take(),
       });
-    Ok((what, end, if kept { None } else { Some(state) }))
+    let beyond = if kept { None } else { Some((state, aside)) };
+    Ok(Seen {
+      what,
+      start,
+      end,
+      beyond,
+    })
+  }
+
+  /// The token of kind `kind` that the walk read last.
+  fn head_of<'a>(
+    &'a mut self,
+    walk: Option<&'a Walk<'inp, C>>,
+    kind: Kind<'inp, C>,
+  ) -> PResult<'inp, Option<HeadRef<'a, 'inp, C>>, C> {
+    let Some(walk) = walk else {
+      return Ok(None);
+    };
+    let src = self.src;
+    let aside = match &walk.beyond {
+      Some((_, aside)) => aside,
+      None => self.aside_at(walk.number - 1)?,
+    };
+    Ok(Some(HeadRef {
+      src,
+      kind,
+      start: &walk.start,
+      end: &walk.at,
+      aside,
+    }))
+  }
+
+  /// What the item of this number left aside, which the window holds. If it was given away, and a
+  /// rollback wants it again, it is scanned again and paid for.
+  fn aside_at(&mut self, number: u64) -> PResult<'inp, &AsideOf<'inp, C>, C> {
+    let i = (number - self.cold.first) as usize;
+    let is_lost = match self.cold.window.get_mut(i) {
+      Some(slot) => slot.had_aside && slot.aside.is_empty(),
+      None => false,
+    };
+    if is_lost {
+      self.charge().map_err(Failure::Halt)?;
+      let before = i
+        .checked_sub(1)
+        .and_then(|i| self.cold.window.get_mut(i))
+        .map(|last| (last.end.clone(), last.state.clone()));
+      let (at, mut state) = before.unwrap_or_else(|| (self.end.clone(), self.state.clone()));
+      let mut aside = Aside::Empty;
+      let _ = LexerOf::<'inp, C>::scan(self.src, at, &mut state, &mut aside, &mut self.scratch);
+      if let Some(slot) = self.cold.window.get_mut(i) {
+        slot.aside = aside;
+      }
+    }
+    Ok(match self.cold.window.get_mut(i) {
+      Some(slot) => &slot.aside,
+      None => &self.aside,
+    })
   }
 }
 

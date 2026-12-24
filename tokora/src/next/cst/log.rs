@@ -253,7 +253,7 @@ impl<S: Span, K> Log<S, K> {
   ///
   /// # Panics
   ///
-  /// If the mark is dead. Only a raw [`restore`](crate::next::Input::restore) of a younger
+  /// If the mark is dead. Only a raw `restore` of a younger
   /// checkpoint after an older one can do that.
   pub(super) fn rewind(&mut self, mark: LogMark) -> bool {
     let len = self.events.len() as u64;
