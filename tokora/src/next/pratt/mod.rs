@@ -1,0 +1,143 @@
+//! Expressions with operators, by precedence.
+//!
+//! | | reads | gives |
+//! |---|---|---|
+//! | [`Input::pratt`](super::Input::pratt) | tokens that say themselves what they are, by [`PrattToken`] | one token |
+//! | [`pratt()`] | two parsers: one for operands and prefix operators, one for the others | what the folds make, on the call stack |
+//! | [`flat()`] | a parser for operands, and tokens that say what an operator is | the same on a stack of its own, or the items one by one for a [`PrattHandler`] |
+//!
+//! [`PrattTable`] makes the two parsers for [`pratt()`] out of [`PrattToken`].
+//!
+//! What an expression can find wrong is an operator without its operand, and two operators side by
+//! side that do not associate. A parser that names an operator and takes none has
+//! [`Halt::Stuck`](super::Halt::Stuck) as its answer: it would do so for ever.
+
+use super::{
+  context::Context,
+  failure::{Failure, FailureOf, Halt, PResult},
+  input::{Input, Offset, Sp, Tok},
+  parse::{ParseAttempt, ParseInput, TryParseInput},
+};
+use crate::span::Spanned;
+
+mod expr;
+mod table;
+mod token;
+
+pub use crate::{
+  pratt::{
+    DefaultPrattStack, PrattFrame, PrattInfix, PrattInfixReduction, PrattLHS, PrattOffer,
+    PrattPending, PrattPoll, PrattPostfixReduction, PrattPower, PrattPrefixReduction, PrattRHS,
+    PrattReduction, PrattRefusal, PrattRefused, PrattResolver, PrattStack, Precedenced,
+  },
+  token::PrattToken,
+};
+pub use expr::{Pratt, pratt};
+pub use table::{PrattTable, PrattTableLHS, PrattTableRHS};
+
+/// A token with its span.
+type Spelled<'inp, C> = Spanned<Tok<'inp, C>, Sp<'inp, C>>;
+
+/// Makes an expression of a prefix operator and its operand.
+///
+/// A function `(&mut Input, operand, operator)` is one.
+pub trait PrattFoldPrefix<'inp, Power, Operator, O, C: Context<'inp>> {
+  /// Folds.
+  fn fold_prefix(
+    &mut self,
+    inp: &mut Input<'inp, C>,
+    operand: O,
+    operator: Precedenced<Operator, Power>,
+  ) -> PResult<'inp, O, C>;
+}
+
+/// Makes an expression of an operator between two operands.
+///
+/// A function `(&mut Input, left, right, operator)` is one.
+pub trait PrattFoldInfix<'inp, Power, Left, Right, Neither, O, C: Context<'inp>> {
+  /// Folds.
+  fn fold_infix(
+    &mut self,
+    inp: &mut Input<'inp, C>,
+    left: O,
+    right: O,
+    operator: Precedenced<PrattInfix<Left, Right, Neither>, Power>,
+  ) -> PResult<'inp, O, C>;
+}
+
+/// Makes an expression of an operand and a postfix operator.
+///
+/// A function `(&mut Input, operand, operator)` is one.
+pub trait PrattFoldPostfix<'inp, Power, Operator, O, C: Context<'inp>> {
+  /// Folds.
+  fn fold_postfix(
+    &mut self,
+    inp: &mut Input<'inp, C>,
+    operand: O,
+    operator: Precedenced<Operator, Power>,
+  ) -> PResult<'inp, O, C>;
+}
+
+impl<'inp, F, Power, Operator, O, C> PrattFoldPrefix<'inp, Power, Operator, O, C> for F
+where
+  C: Context<'inp>,
+  F: FnMut(&mut Input<'inp, C>, O, Precedenced<Operator, Power>) -> PResult<'inp, O, C>,
+{
+  #[inline(always)]
+  fn fold_prefix(
+    &mut self,
+    inp: &mut Input<'inp, C>,
+    operand: O,
+    operator: Precedenced<Operator, Power>,
+  ) -> PResult<'inp, O, C> {
+    self(inp, operand, operator)
+  }
+}
+
+impl<'inp, F, Power, Left, Right, Neither, O, C>
+  PrattFoldInfix<'inp, Power, Left, Right, Neither, O, C> for F
+where
+  C: Context<'inp>,
+  F: FnMut(
+    &mut Input<'inp, C>,
+    O,
+    O,
+    Precedenced<PrattInfix<Left, Right, Neither>, Power>,
+  ) -> PResult<'inp, O, C>,
+{
+  #[inline(always)]
+  fn fold_infix(
+    &mut self,
+    inp: &mut Input<'inp, C>,
+    left: O,
+    right: O,
+    operator: Precedenced<PrattInfix<Left, Right, Neither>, Power>,
+  ) -> PResult<'inp, O, C> {
+    self(inp, left, right, operator)
+  }
+}
+
+impl<'inp, F, Power, Operator, O, C> PrattFoldPostfix<'inp, Power, Operator, O, C> for F
+where
+  C: Context<'inp>,
+  F: FnMut(&mut Input<'inp, C>, O, Precedenced<Operator, Power>) -> PResult<'inp, O, C>,
+{
+  #[inline(always)]
+  fn fold_postfix(
+    &mut self,
+    inp: &mut Input<'inp, C>,
+    operand: O,
+    operator: Precedenced<Operator, Power>,
+  ) -> PResult<'inp, O, C> {
+    self(inp, operand, operator)
+  }
+}
+
+/// A parser named an operator and took no token for it. That is a mistake in the grammar, and it
+/// would be made again for ever.
+#[cold]
+#[inline(never)]
+fn stuck<'inp, C: Context<'inp>>(inp: &Input<'inp, C>, what: &str) -> FailureOf<'inp, C> {
+  debug_assert!(false, "pratt: {what}");
+  Failure::Halt(Halt::Stuck { at: inp.offset() })
+}

@@ -136,7 +136,8 @@ pub enum Halt<O = usize> {
     /// Where the lexer stopped.
     at: O,
   },
-  /// The lexer gives items without end that take nothing from the source.
+  /// The parse does not advance: the lexer gives items without end that take nothing from the source,
+  /// or a parser says that it took an operator, and took none.
   Stuck {
     /// Where it stands.
     at: O,
@@ -176,7 +177,7 @@ impl<O: fmt::Debug> fmt::Display for Halt<O> {
       Self::Depth { .. } => "the text is nested too deeply",
       Self::Incomplete { .. } => "the text is not complete",
       Self::Lexer { .. } => "the lexer has met a limit of its own",
-      Self::Stuck { .. } => "the lexer does not advance",
+      Self::Stuck { .. } => "the parse does not advance",
       Self::Stopped { .. } => "the parse was stopped",
     };
     write!(f, "{what} at {:?}", self.at())

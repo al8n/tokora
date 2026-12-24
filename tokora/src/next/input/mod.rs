@@ -30,6 +30,7 @@ pub use ahead::Ahead;
 pub use back::{Checkpoint, Commit, DropPolicy, Rollback, Transaction};
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use back::{SavepointId, SessionPointId, StackedTransaction};
+pub(in crate::next) use look::Step;
 pub use look::{HeadMark, HeadRef};
 pub use session::{Budget, PartialSession, Resume};
 pub use skip::Missed;

@@ -23,6 +23,9 @@ pub mod input;
 pub mod lexer;
 pub mod memory;
 pub mod parse;
+#[cfg(feature = "pratt")]
+#[cfg_attr(docsrs, doc(cfg(feature = "pratt")))]
+pub mod pratt;
 pub mod problem;
 pub mod punct;
 
