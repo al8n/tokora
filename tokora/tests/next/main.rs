@@ -35,6 +35,8 @@ mod dispatch;
 mod end_state_parity;
 mod expect;
 mod expect_with_cache;
+#[cfg(feature = "rowan_0_17")]
+mod expr_recovery;
 #[cfg(feature = "pratt")]
 mod flat_fixture;
 #[cfg(feature = "pratt")]
@@ -75,6 +77,8 @@ mod pratt_limit;
 mod pratt_limit_unit_sink;
 mod pratt_prefix_progress;
 mod pratt_progress_guard;
+#[cfg(feature = "rowan_0_17")]
+mod pratt_recovery;
 mod pratt_table_channels;
 mod pratt_txn_retention;
 mod pratt_unsized_lang;
