@@ -127,6 +127,11 @@ impl<T, N: ArraySize> Container<T> for PrattStack<T, N> {
     } else {
       item
     };
+    if self.spill.capacity() == 0 {
+      // An expression that is deeper than the inline frames is often much deeper: one growth less for
+      // each doubling up to here.
+      self.spill.reserve(28);
+    }
     self.spill.push(item);
     Ok(())
   }

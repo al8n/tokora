@@ -15,8 +15,8 @@
 //! A checked driver, and a driver made by `folding`, keep their first four pending operators
 //! inline, and allocate nothing while no more than four are pending. A bare driver keeps no stack
 //! and never allocates. A kept driver keeps the storage it grew: its first parse past four
-//! allocates, and the same parse again does not. A driver built afresh for each call grows afresh,
-//! and allocates each time.
+//! allocates, and the same parse again does not; one made by `folding` does so if it is given a
+//! stack to keep. A driver built afresh for each call grows afresh, and allocates each time.
 //!
 //! Only the parse is counted. The operand parser, the handler and the folds allocate nothing, and
 //! the lexer's log is given room before each parse.
@@ -298,12 +298,14 @@ fn a_folding_driver_allocates_nothing_while_four_are_pending() {
   }
 }
 
-/// One kept driver made by `folding` parses a chain that keeps nine operators pending, twice. The
-/// first parse grows its storage, and the second finds it grown.
+/// One kept driver made by `folding`, over a stack that is kept with it, parses a chain that keeps
+/// nine operators pending, twice. The first parse grows the stack, and the second finds it grown.
 #[test]
 fn a_kept_folding_driver_allocates_on_its_first_parse_alone() {
   let nine = chain('^', 9);
-  let mut driver = flat(TABLE, Digit).folding(keep, add, keep);
+  let mut driver = flat(TABLE, Digit)
+    .folding(keep, add, keep)
+    .with_stack(tokora::pratt::DefaultPrattStack::new());
   let (result, _, first) = measured(&nine, |input, _| driver.parse_input(input).map(|_| ()));
   assert_eq!(result, Ok(()));
   assert!(first > 0, "the first parse grows the storage");

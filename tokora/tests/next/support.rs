@@ -1,6 +1,6 @@
 //! What the moved tests have in common.
 
-#![allow(unused_imports)]
+#![allow(unused_imports, unused_macros)]
 
 pub use tokora::{
   ScanLookahead, Token as TokenT,

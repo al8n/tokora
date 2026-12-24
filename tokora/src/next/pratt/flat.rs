@@ -176,6 +176,10 @@ impl<Expr: ?Sized, Power, Operand, B> Flat<Expr, Power, Operand, Checked<Power, 
   }
 
   /// A parser that makes one expression of the whole, by the folds of [`pratt()`].
+  ///
+  /// Each parse has a stack of its own, which allocates nothing for four pending operators. A parser
+  /// that is kept, and meets deeper texts again and again, can be given one to keep, with
+  /// [`with_stack`](FlatFold::with_stack).
   #[inline]
   pub fn folding<Prefix, Infix, Postfix>(
     self,
