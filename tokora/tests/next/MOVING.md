@@ -8,7 +8,26 @@ Expectations are not changed. "Gone" means that the subject does not exist in th
   INTERLEAVE instead of nesting"; got "cst_demote below a closing event this mark's node did not
   open: the node was finished or demoted already, or one around it was demoted first".
 
+- `src/next/cst/tests/moved.rs` (from `cst/sink/tests.rs`, 61 moved, 6 fail):
+  - `a_second_demote_of_one_mark_panics_in_debug`: expected "a DOUBLE demote";
+    `demote_of_a_finished_start_panics_in_debug`: expected "already took its SUCCESS exit"; both got
+    "cst_demote below a closing event this mark's node did not open: ...".
+  - `start_at_on_a_demoted_start_mark_panics`, `start_at_on_an_up_front_start_mark_panics`: expected
+    "came from `cst_start`", got "stale EventMark: this mark no longer names a live tombstone. ...".
+  - `cst_finish_debug_asserts_on_genuine_global_underflow_across_a_checkpoint`: expected "global
+    underflow", got "cst_finish with no open node: its start was rolled back, or there was none".
+  - `tombstone_mapper_asserts_at_emission_in_every_build`: expected a panic "reserved tombstone
+    kind" when the token is told; got none (the mapper runs when the tree is made).
+
 ## Not moved
+
+- `cst/sink/tests.rs`, 130 of 191:
+  - 72 read the events or the sink's private counts: the new log is private to `next/cst/log.rs`.
+    They go on running over the old sink, whose `finish` the new log shares.
+  - 21 go through the old input or channels of the old emitter, and 10 stand on fixtures of the old
+    input or of other lexers (7 floors and ways back, 2 byte sources, 1 profile): not ported yet.
+  - 26 censuses, mark journals, the emitter kit, forwarding and public-bound cells, and 1 over the
+    old `Marker` typestate.
 
 - `parser_node::pratt_with_cst_kinds_*` (2): the new expression engines have no `with_cst_kinds`.
 - `parser_node::a_handle_raised_lexer_error_reports_without_licensing_the_gap`: the input has no door

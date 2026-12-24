@@ -10,6 +10,8 @@ use std::{
   vec::Vec,
 };
 
+mod moved;
+
 use rowan::{GreenNode, NodeOrToken};
 
 use super::*;
