@@ -696,7 +696,7 @@ const _: () = {
 
     #[inline]
     fn iter(&self) -> Self::Iter<'_> {
-      self.as_slice().iter()
+      <[E]>::iter(self)
     }
 
     #[inline]

@@ -820,11 +820,11 @@ where
   // idiom for a doc reference to a feature-gated item.
   #[cfg_attr(
     any(feature = "std", feature = "alloc"),
-    doc = "   and a [session point](crate::InputRef::begin_point) any hook opened and abandoned inside"
+    doc = "  and a [session point](crate::InputRef::begin_point) any hook opened and abandoned inside"
   )]
   #[cfg_attr(
     not(any(feature = "std", feature = "alloc")),
-    doc = "   and a session point any hook opened and abandoned inside"
+    doc = "  and a session point any hook opened and abandoned inside"
   )]
   ///   this expression is exactly such a pin. The reconciling one abandons every point younger
   ///   than the base (unpinned, lineage entry dropped, emitter mark dropped) and the restore
