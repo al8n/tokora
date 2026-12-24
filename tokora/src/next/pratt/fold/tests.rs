@@ -483,6 +483,7 @@ mod against_the_heap_loop {
   };
 
   use super::{super::Growth, *};
+  use crate::next::TryParseInput;
 
   /// How many sources each leg generates. Miri interprets each parse, so it reads a few.
   const CASES: usize = if cfg!(miri) { 3 } else { 400 };
@@ -872,7 +873,6 @@ mod a_parked_head_across_look_aheads {
 
   use super::*;
   use crate::next::ParserContext;
-  use crate::next::TryParseInput;
 
   thread_local! {
     /// The right-hand sides the counting table has classified on this thread.
