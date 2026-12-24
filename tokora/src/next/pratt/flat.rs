@@ -2,7 +2,12 @@
 
 use core::marker::PhantomData;
 
-use super::{fold::FlatFold, table::PrattTable, *};
+use super::{
+  cst::{FlatCst, NoCst, WithCstKind},
+  fold::{FlatFold, Fresh},
+  table::PrattTable,
+  *,
+};
 use crate::{
   error::{NonAssociativeChain, UnexpectedEoLhs, UnexpectedEoRhs},
   next::problem::{NonAssociativeChainOf, UnexpectedEndOfLhsOf, UnexpectedEndOfRhsOf},
@@ -120,9 +125,10 @@ where
 
 /// See [`flat()`].
 #[derive(Debug)]
-pub struct Flat<Expr: ?Sized, Power, Operand, Mode = Checked<Power>> {
+pub struct Flat<Expr: ?Sized, Power, Operand, Mode = Checked<Power>, Cst = NoCst> {
   operand: Operand,
   mode: Mode,
+  cst: Cst,
   _table: PhantomData<fn() -> (*const Expr, Power)>,
 }
 
@@ -153,25 +159,29 @@ where
   Flat {
     operand,
     mode: Checked::new(),
+    cst: NoCst,
     _table: PhantomData,
   }
 }
 
-impl<Expr: ?Sized, Power, Operand, B> Flat<Expr, Power, Operand, Checked<Power, B>> {
+impl<Expr: ?Sized, Power, Operand, B, Cst> Flat<Expr, Power, Operand, Checked<Power, B>, Cst> {
   /// An operator that binds more weakly ends the expression, and stays.
   #[inline]
   #[must_use]
   pub fn min_precedence(
     self,
     min_precedence: Power,
-  ) -> Flat<Expr, Power, Operand, Checked<Power, Bounded>> {
+  ) -> Flat<Expr, Power, Operand, Checked<Power, Bounded>, Cst> {
     self.mode(|mode| mode.with_floor(min_precedence))
   }
 
   /// At most so many operators may be pending at once.
   #[inline]
   #[must_use]
-  pub fn max_depth(self, max_depth: usize) -> Flat<Expr, Power, Operand, Checked<Power, Bounded>> {
+  pub fn max_depth(
+    self,
+    max_depth: usize,
+  ) -> Flat<Expr, Power, Operand, Checked<Power, Bounded>, Cst> {
     self.mode(|mode| mode.with_cap(max_depth))
   }
 
@@ -186,28 +196,42 @@ impl<Expr: ?Sized, Power, Operand, B> Flat<Expr, Power, Operand, Checked<Power, 
     prefix: Prefix,
     infix: Infix,
     postfix: Postfix,
-  ) -> FlatFold<Expr, Power, Operand, (Prefix, Infix, Postfix)> {
+  ) -> FlatFold<Expr, Power, Operand, (Prefix, Infix, Postfix), Fresh, Cst> {
     let bounds = self.mode.into_bounds();
-    FlatFold::new(self.operand, (prefix, infix, postfix), bounds)
+    FlatFold::new(self.operand, (prefix, infix, postfix), bounds, self.cst)
   }
 }
 
-impl<Expr: ?Sized, Power, Operand> Flat<Expr, Power, Operand, Checked<Power, Open>> {
+impl<Expr: ?Sized, Power, Operand, Cst> Flat<Expr, Power, Operand, Checked<Power, Open>, Cst> {
   /// Without a look at precedences: the handler hears each operator that the table names, and what
   /// binds to what is the handler's to say. For a handler that has a stack of its own.
   #[inline]
   #[must_use]
-  pub fn bare(self) -> Flat<Expr, Power, Operand, Bare> {
+  pub fn bare(self) -> Flat<Expr, Power, Operand, Bare, Cst> {
     self.mode(|_| Bare)
   }
 }
 
-impl<Expr: ?Sized, Power, Operand, Mode> Flat<Expr, Power, Operand, Mode> {
+impl<Expr: ?Sized, Power, Operand, Mode, Cst> Flat<Expr, Power, Operand, Mode, Cst> {
   #[inline]
-  fn mode<M>(self, f: impl FnOnce(Mode) -> M) -> Flat<Expr, Power, Operand, M> {
+  fn mode<M>(self, f: impl FnOnce(Mode) -> M) -> Flat<Expr, Power, Operand, M, Cst> {
     Flat {
       operand: self.operand,
       mode: f(self.mode),
+      cst: self.cst,
+      _table: PhantomData,
+    }
+  }
+
+  /// The whole expression is one node of `kind`, also an operand alone. Trivia in front of it stay
+  /// outside.
+  #[inline]
+  #[must_use]
+  pub fn with_cst_kind(self, kind: u16) -> Flat<Expr, Power, Operand, Mode, WithCstKind> {
+    Flat {
+      operand: self.operand,
+      mode: self.mode,
+      cst: WithCstKind(kind),
       _table: PhantomData,
     }
   }
@@ -230,10 +254,13 @@ impl<Expr: ?Sized, Power, Operand, Mode> Flat<Expr, Power, Operand, Mode> {
     Operand: TryParseInput<'inp, C>,
     H: PrattHandler<'inp, Power, Operand::Output, C> + ?Sized,
     Mode: FlatMode<Power>,
+    Cst: FlatCst<'inp, C>,
   {
+    let node = self.cst.open(inp)?;
     let mut run = <Mode as ModeSteps<Power>>::begin(&mut self.mode);
     let out = Self::items(&mut self.operand, &mut run, inp, handler);
     run.end();
+    self.cst.close(node, out.is_ok(), inp);
     out
   }
 

@@ -13,18 +13,19 @@ use crate::{
 
 /// See [`pratt()`].
 #[derive(Debug, Clone, Copy)]
-pub struct Pratt<Lhs, Rhs, Prefix, Infix, Postfix, Power> {
-  parts: Parts<Lhs, Rhs, Prefix, Infix, Postfix>,
+pub struct Pratt<Lhs, Rhs, Prefix, Infix, Postfix, Power, Cst = NoCst> {
+  parts: Parts<Lhs, Rhs, Prefix, Infix, Postfix, Cst>,
   floor: Power,
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Parts<Lhs, Rhs, Prefix, Infix, Postfix> {
+struct Parts<Lhs, Rhs, Prefix, Infix, Postfix, Cst> {
   lhs: Lhs,
   rhs: Rhs,
   prefix: Prefix,
   infix: Infix,
   postfix: Postfix,
+  cst: Cst,
 }
 
 /// An expression: `lhs` reads an operand or a prefix operator, `rhs` what comes behind an operand,
@@ -59,20 +60,24 @@ where
       prefix,
       infix,
       postfix,
+      cst: NoCst,
     },
     floor: Power::default(),
   }
 }
 
-impl<Lhs, Rhs, Prefix, Infix, Postfix, Power> Pratt<Lhs, Rhs, Prefix, Infix, Postfix, Power> {
+impl<Lhs, Rhs, Prefix, Infix, Postfix, Power, Cst>
+  Pratt<Lhs, Rhs, Prefix, Infix, Postfix, Power, Cst>
+{
   /// Another fold for prefix operators.
   #[inline]
-  pub fn prefix<F>(self, prefix: F) -> Pratt<Lhs, Rhs, F, Infix, Postfix, Power> {
+  pub fn prefix<F>(self, prefix: F) -> Pratt<Lhs, Rhs, F, Infix, Postfix, Power, Cst> {
     let Parts {
       lhs,
       rhs,
       infix,
       postfix,
+      cst,
       ..
     } = self.parts;
     Pratt {
@@ -82,6 +87,7 @@ impl<Lhs, Rhs, Prefix, Infix, Postfix, Power> Pratt<Lhs, Rhs, Prefix, Infix, Pos
         prefix,
         infix,
         postfix,
+        cst,
       },
       floor: self.floor,
     }
@@ -89,12 +95,13 @@ impl<Lhs, Rhs, Prefix, Infix, Postfix, Power> Pratt<Lhs, Rhs, Prefix, Infix, Pos
 
   /// Another fold for operators between two operands.
   #[inline]
-  pub fn infix<F>(self, infix: F) -> Pratt<Lhs, Rhs, Prefix, F, Postfix, Power> {
+  pub fn infix<F>(self, infix: F) -> Pratt<Lhs, Rhs, Prefix, F, Postfix, Power, Cst> {
     let Parts {
       lhs,
       rhs,
       prefix,
       postfix,
+      cst,
       ..
     } = self.parts;
     Pratt {
@@ -104,6 +111,7 @@ impl<Lhs, Rhs, Prefix, Infix, Postfix, Power> Pratt<Lhs, Rhs, Prefix, Infix, Pos
         prefix,
         infix,
         postfix,
+        cst,
       },
       floor: self.floor,
     }
@@ -111,12 +119,13 @@ impl<Lhs, Rhs, Prefix, Infix, Postfix, Power> Pratt<Lhs, Rhs, Prefix, Infix, Pos
 
   /// Another fold for postfix operators.
   #[inline]
-  pub fn postfix<F>(self, postfix: F) -> Pratt<Lhs, Rhs, Prefix, Infix, F, Power> {
+  pub fn postfix<F>(self, postfix: F) -> Pratt<Lhs, Rhs, Prefix, Infix, F, Power, Cst> {
     let Parts {
       lhs,
       rhs,
       prefix,
       infix,
+      cst,
       ..
     } = self.parts;
     Pratt {
@@ -126,6 +135,7 @@ impl<Lhs, Rhs, Prefix, Infix, Postfix, Power> Pratt<Lhs, Rhs, Prefix, Infix, Pos
         prefix,
         infix,
         postfix,
+        cst,
       },
       floor: self.floor,
     }
@@ -137,10 +147,41 @@ impl<Lhs, Rhs, Prefix, Infix, Postfix, Power> Pratt<Lhs, Rhs, Prefix, Infix, Pos
     self.floor = min_precedence;
     self
   }
+
+  /// Makes a node of each fold that `kinds` gives a kind for: around the operator and its operands.
+  ///
+  /// The folds hear nothing of it. `1 + 2 * 3` becomes `[1 + [2 * 3]]`. `kinds` is a function
+  /// `(PrattFoldOp) -> Option<u16>`, and the grammar needs an emitter that is a
+  /// [`CstEmitter`](crate::next::emitter::CstEmitter).
+  #[inline]
+  pub fn with_cst_kinds<F>(
+    self,
+    kinds: F,
+  ) -> Pratt<Lhs, Rhs, Prefix, Infix, Postfix, Power, WithCstKinds<F>> {
+    let Parts {
+      lhs,
+      rhs,
+      prefix,
+      infix,
+      postfix,
+      ..
+    } = self.parts;
+    Pratt {
+      parts: Parts {
+        lhs,
+        rhs,
+        prefix,
+        infix,
+        postfix,
+        cst: WithCstKinds(kinds),
+      },
+      floor: self.floor,
+    }
+  }
 }
 
-impl<'inp, C, O, Pre, Left, Right, Neither, Post, Power, Lhs, Rhs, Prefix, Infix, Postfix>
-  ParseInput<'inp, C> for Pratt<Lhs, Rhs, Prefix, Infix, Postfix, Power>
+impl<'inp, C, O, Pre, Left, Right, Neither, Post, Power, Lhs, Rhs, Prefix, Infix, Postfix, Cst>
+  ParseInput<'inp, C> for Pratt<Lhs, Rhs, Prefix, Infix, Postfix, Power, Cst>
 where
   C: Context<'inp>,
   C::Error: From<NonAssociativeChainOf<'inp, C>>,
@@ -150,6 +191,7 @@ where
   Prefix: PrattFoldPrefix<'inp, Power, Pre, O, C>,
   Infix: PrattFoldInfix<'inp, Power, Left, Right, Neither, O, C>,
   Postfix: PrattFoldPostfix<'inp, Power, Post, O, C>,
+  Cst: PrattCst<'inp, C, Pre, Left, Right, Neither, Post>,
 {
   type Output = O;
 
@@ -161,7 +203,7 @@ where
   }
 }
 
-impl<Lhs, Rhs, Prefix, Infix, Postfix> Parts<Lhs, Rhs, Prefix, Infix, Postfix> {
+impl<Lhs, Rhs, Prefix, Infix, Postfix, Cst> Parts<Lhs, Rhs, Prefix, Infix, Postfix, Cst> {
   /// One operand, and the operators behind it that `floor` admits. The operand stands on the `right`
   /// of an infix operator, or in front. `owed` is the place behind the last operator that is not
   /// written and has no operand yet.
@@ -181,9 +223,11 @@ impl<Lhs, Rhs, Prefix, Infix, Postfix> Parts<Lhs, Rhs, Prefix, Infix, Postfix> {
     Prefix: PrattFoldPrefix<'inp, Power, Pre, O, C>,
     Infix: PrattFoldInfix<'inp, Power, Left, Right, Neither, O, C>,
     Postfix: PrattFoldPostfix<'inp, Power, Post, O, C>,
+    Cst: PrattCst<'inp, C, Pre, Left, Right, Neither, Post>,
   {
     inp.descend(|inp| {
       crate::native_stack::maybe_grow(|| {
+        let node = Cst::mark(inp);
         let before = inp.step()?;
         inp.set_right(right);
         let mut expression = match self.lhs.parse_input(inp)? {
@@ -195,8 +239,11 @@ impl<Lhs, Rhs, Prefix, Infix, Postfix> Parts<Lhs, Rhs, Prefix, Infix, Postfix> {
             let (operator, power) = prefix.into_components();
             let operand =
               self.expression(inp, PrattFloor::Inclusive(power.clone()), false, owed)?;
+            let kind = self.cst.kind(PrattFoldOp::Prefix(&operator));
             let operator = Precedenced::new(operator, power);
-            self.prefix.fold_prefix(inp, operand, operator)?
+            let folded = self.prefix.fold_prefix(inp, operand, operator)?;
+            Cst::wrap(inp, node, kind);
+            folded
           }
         };
         // The precedence of the last operator, if it does not associate.
@@ -221,7 +268,9 @@ impl<Lhs, Rhs, Prefix, Infix, Postfix> Parts<Lhs, Rhs, Prefix, Infix, Postfix> {
                 return Err(inp.stuck("`rhs` named a postfix operator and took nothing"));
               }
               branch.commit();
+              let kind = self.cst.kind(PrattFoldOp::Postfix(postfix.token_ref()));
               expression = self.postfix.fold_postfix(inp, expression, postfix)?;
+              Cst::wrap(inp, node, kind);
             }
             PrattRHS::Infix(infix) => {
               let power = infix.precedence();
@@ -246,7 +295,9 @@ impl<Lhs, Rhs, Prefix, Infix, Postfix> Parts<Lhs, Rhs, Prefix, Infix, Postfix> {
                 }
               };
               let right = self.expression(inp, below, true, owed)?;
+              let kind = self.cst.kind(PrattFoldOp::Infix(infix.token_ref()));
               expression = self.infix.fold_infix(inp, expression, right, infix)?;
+              Cst::wrap(inp, node, kind);
               neither = next;
             }
             PrattRHS::Adjacent(adjacent) => {
@@ -274,7 +325,9 @@ impl<Lhs, Rhs, Prefix, Infix, Postfix> Parts<Lhs, Rhs, Prefix, Infix, Postfix> {
                 );
               }
               let infix = Precedenced::new(PrattInfix::Left(operator), power);
+              let kind = self.cst.kind(PrattFoldOp::Infix(infix.token_ref()));
               expression = self.infix.fold_infix(inp, expression, right, infix)?;
+              Cst::wrap(inp, node, kind);
               neither = None;
             }
           }

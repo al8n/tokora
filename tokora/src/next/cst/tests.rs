@@ -767,3 +767,185 @@ fn a_stopped_parse_leaves_its_tree() {
   ];
   assert_eq!(model_of(&tree), T::Node(ROOT, tokens));
 }
+
+// ── expressions ──
+
+#[cfg(feature = "pratt")]
+mod expressions {
+  use super::*;
+  use crate::next::pratt::{
+    PrattFoldOp, PrattInfix, PrattLHS, PrattRHS, PrattTable, PrattToken, Precedenced, Spelled,
+    SpelledInfix, flat, pratt,
+  };
+
+  struct Expr;
+
+  /// `;` stands between two operands, `(` in front of one, and `)` behind one.
+  const TABLE: PrattTable<Expr, u8> = PrattTable::new();
+
+  impl PrattToken<'_, Expr, u8> for Tok {
+    fn try_pratt_lhs(&self) -> Option<PrattLHS<(), (), u8>> {
+      match self.0 {
+        K::Word => Some(PrattLHS::Operand(())),
+        K::Open => Some(PrattLHS::Prefix(Precedenced::new((), 2))),
+        _ => None,
+      }
+    }
+
+    fn try_pratt_rhs(&self) -> Option<PrattRHS<(), (), (), (), u8>> {
+      match self.0 {
+        K::Semi => {
+          let left = Precedenced::new(PrattInfix::Left(()), 1);
+          Some(PrattRHS::Infix(left))
+        }
+        K::Close => Some(PrattRHS::Postfix(Precedenced::new((), 3))),
+        _ => None,
+      }
+    }
+  }
+
+  type C<'a> = Cx<'a, Fatal>;
+  type I<'a> = In<'a, Fatal>;
+  type R<'a, V> = Out<'a, V, Fatal>;
+
+  const BINARY: u16 = NODE;
+  const PREFIX: u16 = NODE + 1;
+  const POSTFIX: u16 = NODE + 2;
+
+  fn operand<'a>(inp: &mut I<'a>) -> R<'a, ParseAttempt<T>> {
+    let word = inp.try_expect(|token| token.data.0 == K::Word)?;
+    Ok(word.map_or(ParseAttempt::Decline, |word| {
+      ParseAttempt::Accept(T::Token(WORD, inp.text(&word.span).to_owned()))
+    }))
+  }
+
+  fn mark(text: &str) -> T {
+    T::Token(MARK, text.to_owned())
+  }
+
+  fn on_prefix<'a>(_: &mut I<'a>, x: T, _: Precedenced<Spelled<'a, C<'a>>, u8>) -> R<'a, T> {
+    Ok(T::Node(PREFIX, vec![mark("("), x]))
+  }
+
+  fn on_infix<'a>(
+    _: &mut I<'a>,
+    left: T,
+    right: T,
+    _: Precedenced<SpelledInfix<'a, C<'a>>, u8>,
+  ) -> R<'a, T> {
+    Ok(T::Node(BINARY, vec![left, mark(";"), right]))
+  }
+
+  fn on_postfix<'a>(_: &mut I<'a>, x: T, _: Precedenced<Spelled<'a, C<'a>>, u8>) -> R<'a, T> {
+    Ok(T::Node(POSTFIX, vec![x, mark(")")]))
+  }
+
+  /// The tree without its blanks, and without what nobody read behind the expression.
+  fn bare(tree: T) -> T {
+    match tree {
+      T::Node(kind, children) => {
+        let nothing = |child: &T| matches!(child, T::Token(BLANK | GAP, _));
+        let children = children.into_iter().filter(|child| !nothing(child));
+        T::Node(kind, children.map(bare).collect())
+      }
+      token => token,
+    }
+  }
+
+  fn texts() -> impl Iterator<Item = String> {
+    const PARTS: [&str; 6] = ["a", "b", " ", ";", "(", ")"];
+    (0..20_000_u64).map(|seed| {
+      let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+      let mut text = String::new();
+      for _ in 0..rng.below(12) {
+        text.push_str(PARTS[rng.below(6) as usize]);
+      }
+      text
+    })
+  }
+
+  /// What the folds make of an expression is what the tree holds, without its blanks: `kinds` gives
+  /// each operator its node.
+  #[test]
+  fn a_tree_holds_what_the_folds_made() {
+    let mut expressions = 0;
+    for text in texts() {
+      let kinds = |op: PrattFoldOp<'_, Spelled<'_, C<'_>>, _, _, _, Spelled<'_, C<'_>>>| {
+        let _: &PrattInfix<Spelled<'_, C<'_>>, Spelled<'_, C<'_>>, Spelled<'_, C<'_>>> = match op {
+          PrattFoldOp::Prefix(_) => return Some(PREFIX),
+          PrattFoldOp::Postfix(_) => return Some(POSTFIX),
+          PrattFoldOp::Infix(infix) => infix,
+        };
+        Some(BINARY)
+      };
+      let parser = pratt(
+        TABLE.lhs(operand),
+        TABLE.rhs(),
+        on_prefix,
+        on_infix,
+        on_postfix,
+      )
+      .with_cst_kinds(kinds);
+      let (cst, out) = lossless(&text, Fatal, Limits::DEFAULT, parser);
+      let tree = cst.finish_partial(ROOT).0;
+      let Ok(folded) = out else {
+        continue;
+      };
+      expressions += 1;
+      let tree = tree.expect("a tree");
+      assert_eq!(tree.to_string(), text);
+      let T::Node(ROOT, held) = bare(model_of(&tree)) else {
+        unreachable!("the root")
+      };
+      assert_eq!(held, [folded], "{text:?}");
+    }
+    assert!(expressions > 2_000, "{expressions}");
+  }
+
+  /// An expression over a stack of its own is one node, without the blanks in front of it. One that
+  /// fails is none.
+  #[test]
+  fn an_expression_of_flat_is_one_node() {
+    let mut expressions = 0;
+    for text in texts() {
+      for folds in [false, true] {
+        let parser = |inp: &mut I<'_>| {
+          let expression = flat(TABLE, operand).with_cst_kind(BINARY);
+          if folds {
+            expression
+              .folding(on_prefix, on_infix, on_postfix)
+              .parse_input(inp)
+              .map(drop)
+          } else {
+            let mut expression = expression;
+            expression.parse_into(inp, &mut ())
+          }
+        };
+        let (cst, out) = lossless(&text, Fatal, Limits::DEFAULT, parser);
+        let tree = cst.finish_partial(ROOT).0;
+        let Ok(tree) = tree else {
+          assert!(out.is_err());
+          continue;
+        };
+        assert_eq!(tree.to_string(), text);
+        let T::Node(ROOT, held) = model_of(&tree) else {
+          unreachable!("the root")
+        };
+        let nodes = held.iter().filter(|child| matches!(child, T::Node(..)));
+        assert_eq!(nodes.count(), usize::from(out.is_ok()), "{text:?}");
+        if out.is_ok() {
+          expressions += 1;
+          let at = held.iter().position(|child| matches!(child, T::Node(..)));
+          let front = &held[..at.expect("the node")];
+          assert!(
+            front
+              .iter()
+              .all(|child| matches!(child, T::Token(BLANK, _))),
+            "{text:?}"
+          );
+        }
+      }
+    }
+    assert!(expressions > 4_000, "{expressions}");
+  }
+}
