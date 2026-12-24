@@ -489,6 +489,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   pub fn state_mut(&mut self) -> &mut State<'inp, C> {
     self.unread();
     let c = &mut self.cold;
+    c.changes += 1;
     c.branches += 1;
     c.branch = c.branches;
     // What was read further was read under the old state. It goes before the numbers change: the
@@ -562,7 +563,7 @@ pub(in crate::next) struct Step<O> {
 #[derive(Debug)]
 pub struct HeadMark<O> {
   step: Step<O>,
-  branch: u64,
+  changes: u64,
 }
 
 impl<'inp, C: Context<'inp>> Input<'inp, C> {
@@ -571,15 +572,15 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   pub(in crate::next) fn mark_head(&mut self) -> PResult<'inp, HeadMark<Offset<'inp, C>>, C> {
     Ok(HeadMark {
       step: self.step()?,
-      branch: self.cold.branch,
+      changes: self.cold.changes,
     })
   }
 
   /// Is the head still that one? It is, if no token was taken since, and nobody changed how the
-  /// source is lexed.
+  /// source is lexed, not even for a while.
   #[inline]
   pub(in crate::next) fn is_same_head(&self, mark: &HeadMark<Offset<'inp, C>>) -> bool {
-    self.cold.branch == mark.branch && !self.moved(&mark.step)
+    self.cold.changes == mark.changes && !self.moved(&mark.step)
   }
 
   /// Reads the head, and remembers the place.

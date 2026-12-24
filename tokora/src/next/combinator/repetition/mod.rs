@@ -332,9 +332,13 @@ impl<P, S, N, L, T, U, D> Repetition<P, S, N, L, T, U, D> {
         Err(failure) => return Err(failure),
       }
     }
+    let behind = inp.offset();
     D::close(open, into, inp)?;
-    S::end(row, inp)?;
+    S::end(row, behind, inp)?;
     self.count.end(n, &start, inp)?;
     Ok(inp.since(start))
   }
 }
+
+#[cfg(all(test, any(feature = "std", feature = "alloc")))]
+mod tests;

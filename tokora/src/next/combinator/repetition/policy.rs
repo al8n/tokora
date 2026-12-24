@@ -275,8 +275,8 @@ pub trait Separation<'inp, C: Context<'inp>, L, T, K> {
     inp: &mut Input<'inp, C>,
   ) -> PResult<'inp, (), C>;
 
-  /// Nothing comes any more.
-  fn end(row: Self::Row, inp: &mut Input<'inp, C>) -> PResult<'inp, (), C>;
+  /// Nothing comes any more. The last element or separator ends at `at`.
+  fn end(row: Self::Row, at: Offset<'inp, C>, inp: &mut Input<'inp, C>) -> PResult<'inp, (), C>;
 }
 
 /// One element directly behind the other.
@@ -314,7 +314,7 @@ impl<'inp, C: Context<'inp>, L, T, K> Separation<'inp, C, L, T, K> for Adjacent 
   }
 
   #[inline(always)]
-  fn end((): (), _: &mut Input<'inp, C>) -> PResult<'inp, (), C> {
+  fn end((): (), _: Offset<'inp, C>, _: &mut Input<'inp, C>) -> PResult<'inp, (), C> {
     Ok(())
   }
 }
@@ -405,14 +405,14 @@ where
   }
 
   #[inline(always)]
-  fn end(row: Self::Row, inp: &mut Input<'inp, C>) -> PResult<'inp, (), C> {
+  fn end(row: Self::Row, at: Offset<'inp, C>, inp: &mut Input<'inp, C>) -> PResult<'inp, (), C> {
     match row {
       Row::Nothing => Ok(()),
-      Row::Element => T::is_missing(Sep::name, inp.offset(), inp),
+      Row::Element => T::is_missing(Sep::name, at, inp),
       Row::Separator(mark) => T::stands(Sep::name, mark, inp),
       // Where none may lead, this one was told already.
       Row::Leading(_) if L::REFUSES => Ok(()),
-      Row::Leading(mark) => no_element::<C>(mark.span.end_ref().clone(), inp),
+      Row::Leading(_) => no_element::<C>(at, inp),
     }
   }
 }

@@ -1,0 +1,882 @@
+//! Each rule alone, with each other, and against a model that reads the text instead of running a
+//! loop. What today's drivers do is in `tests/next/`.
+
+use std::{
+  format,
+  string::{String, ToString},
+  vec,
+  vec::Vec,
+};
+
+use super::*;
+use crate::{
+  ScanLookahead, SimpleSpan, Token,
+  emitter::Verbose,
+  error::{
+    FullContainer, MissingSyntax, SeparatorPosition, TooFew, TooMany, UnexpectedEot,
+    UnexpectedToken,
+  },
+  next::{
+    combinator::{Action, just, until, while_head},
+    context::{FatalContext, ParserContext},
+    emitter::Fatal,
+    input::Ahead,
+    lexer::{Aside, Scan},
+    problem::{Edge, MissingSeparator, Position, UnexpectedSeparator},
+  },
+  punct::{CloseParen, Comma, OpenParen},
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum K {
+  Word,
+  /// An element that is broken: its parser takes it and fails.
+  Bad,
+  Comma,
+  Open,
+  Close,
+  Other,
+}
+
+impl K {
+  fn of(byte: u8) -> Self {
+    match byte {
+      b'w' => Self::Word,
+      b'b' => Self::Bad,
+      b',' => Self::Comma,
+      b'(' => Self::Open,
+      b')' => Self::Close,
+      _ => Self::Other,
+    }
+  }
+}
+
+impl fmt::Display for K {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(f, "{self:?}")
+  }
+}
+
+impl From<Comma> for K {
+  fn from(_: Comma) -> Self {
+    Self::Comma
+  }
+}
+
+impl From<OpenParen> for K {
+  fn from(_: OpenParen) -> Self {
+    Self::Open
+  }
+}
+
+impl From<CloseParen> for K {
+  fn from(_: CloseParen) -> Self {
+    Self::Close
+  }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Tok<'a>(K, &'a str);
+
+impl<'a> Token<'a> for Tok<'a> {
+  type Kind = K;
+  type Error = ();
+
+  const SCAN_LOOKAHEAD: ScanLookahead = ScanLookahead::WithinSpan;
+
+  fn kind(&self) -> K {
+    self.0
+  }
+
+  fn is_trivia(&self) -> bool {
+    false
+  }
+}
+
+/// A token is one byte, and blanks are skipped. In state `true` each token is an [`K::Other`].
+struct Lex;
+
+impl<'inp> Lexer<'inp> for Lex {
+  type Offset = usize;
+  type Source = str;
+  type Token = Tok<'inp>;
+  type State = bool;
+  type Scratch = ();
+  type Span = SimpleSpan;
+
+  fn scan(
+    src: &'inp str,
+    mut at: usize,
+    others: &mut bool,
+    _: &mut Aside<Tok<'inp>, ()>,
+    (): &mut (),
+  ) -> Scan<K> {
+    while src.as_bytes().get(at) == Some(&b' ') {
+      at += 1;
+    }
+    match src.as_bytes().get(at) {
+      None => Scan::End { at },
+      Some(byte) => Scan::Token {
+        kind: if *others { K::Other } else { K::of(*byte) },
+        start: at,
+        end: at + 1,
+      },
+    }
+  }
+
+  fn token(kind: K, text: &'inp str) -> Tok<'inp> {
+    Tok(kind, text)
+  }
+}
+
+type At = (usize, usize);
+
+/// What was told, with all that it says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Told {
+  Lexer,
+  /// An element's own.
+  Broken(At),
+  Unexpected(K, Option<K>, At),
+  End(usize),
+  Unclosed(String, At),
+  TooFew(usize, usize, At),
+  TooMany(usize, usize, At),
+  Full(usize, usize, At),
+  NoElement(usize),
+  NoSeparator(SeparatorPosition, String, usize),
+  Separator(SeparatorPosition, String, Option<K>, At),
+}
+
+fn at(span: &SimpleSpan) -> At {
+  (span.start(), span.end())
+}
+
+fn one(expected: Option<&Expected<'_, K>>) -> K {
+  match expected {
+    Some(Expected::One(kind)) => *kind,
+    other => panic!("one kind is wanted: {other:?}"),
+  }
+}
+
+impl From<()> for Told {
+  fn from((): ()) -> Self {
+    Self::Lexer
+  }
+}
+
+impl<'a> From<UnexpectedToken<'_, Tok<'a>, K>> for Told {
+  fn from(e: UnexpectedToken<'_, Tok<'a>, K>) -> Self {
+    Self::Unexpected(
+      one(e.expected()),
+      e.found().map(|token| token.0),
+      at(e.span_ref()),
+    )
+  }
+}
+
+impl From<UnexpectedEot<usize, (), K>> for Told {
+  fn from(e: UnexpectedEot<usize, (), K>) -> Self {
+    Self::End(e.offset())
+  }
+}
+
+impl<D> From<Unclosed<D, SimpleSpan>> for Told {
+  fn from(e: Unclosed<D, SimpleSpan>) -> Self {
+    Self::Unclosed(e.name_ref().to_string(), at(e.span_ref()))
+  }
+}
+
+impl From<TooFew<SimpleSpan>> for Told {
+  fn from(e: TooFew<SimpleSpan>) -> Self {
+    Self::TooFew(e.nums(), e.limit(), at(e.span_ref()))
+  }
+}
+
+impl From<TooMany<SimpleSpan>> for Told {
+  fn from(e: TooMany<SimpleSpan>) -> Self {
+    Self::TooMany(e.nums(), e.limit(), at(e.span_ref()))
+  }
+}
+
+impl From<FullContainer<SimpleSpan>> for Told {
+  fn from(e: FullContainer<SimpleSpan>) -> Self {
+    Self::Full(e.nums(), e.capacity(), at(e.span()))
+  }
+}
+
+impl From<MissingSyntax<usize>> for Told {
+  fn from(e: MissingSyntax<usize>) -> Self {
+    Self::NoElement(e.offset())
+  }
+}
+
+impl<P: Position> From<MissingSeparator<'_, K, usize, P>> for Told {
+  fn from(e: MissingSeparator<'_, K, usize, P>) -> Self {
+    Self::NoSeparator(e.position(), e.name().as_str().into(), *e.offset())
+  }
+}
+
+impl<'a, E: Edge> From<UnexpectedSeparator<'_, Tok<'a>, K, SimpleSpan, E>> for Told {
+  fn from(e: UnexpectedSeparator<'_, Tok<'a>, K, SimpleSpan, E>) -> Self {
+    let found = e.token().found().map(|token| token.0);
+    Self::Separator(
+      e.position(),
+      e.name().as_str().into(),
+      found,
+      at(e.token().span_ref()),
+    )
+  }
+}
+
+type Strict<'a> = FatalContext<'a, Lex, Told>;
+type Lenient<'a> = ParserContext<'a, Lex, Told, Verbose<Told>>;
+
+fn told<'a>(inp: &Input<'a, Lenient<'a>>) -> Vec<Told> {
+  inp
+    .emitter()
+    .diagnostics()
+    .filter_map(|d| d.payload().cloned())
+    .collect()
+}
+
+/// A word gives the place where it starts. A broken one is taken and fails.
+fn word<'a, C>(inp: &mut Input<'a, C>) -> PResult<'a, usize, C>
+where
+  C: Context<'a, Lexer = Lex, Error = Told, Lang = ()>,
+{
+  let start = inp.here()?;
+  match inp.peek()? {
+    Some(K::Word) => Ok(inp.take().start()),
+    Some(K::Bad) => Err(Failure::Error(Told::Broken(at(&inp.take())))),
+    _ => Err(Failure::Error(Told::Broken((start, start)))),
+  }
+}
+
+/// The same, and it declines another token.
+fn maybe<'a, C>(inp: &mut Input<'a, C>) -> PResult<'a, ParseAttempt<usize>, C>
+where
+  C: Context<'a, Lexer = Lex, Error = Told, Lang = ()>,
+{
+  match inp.peek()? {
+    Some(K::Word | K::Bad) => word(inp).map(ParseAttempt::Accept),
+    _ => Ok(ParseAttempt::Decline),
+  }
+}
+
+// ── the model ──────────────────────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+  Refused,
+  Allowed,
+  Required,
+}
+
+/// The rules of a repetition as values.
+#[derive(Debug, Clone, Copy)]
+struct Rules {
+  /// With separators, and with these ends.
+  separated: Option<(End, End)>,
+  min: usize,
+  max: usize,
+  within: bool,
+  /// A look says whether an element comes.
+  looks: bool,
+}
+
+/// What a repetition makes of a text: what it tells, and either its elements, the end of the last
+/// token that it takes and its own place, or the error that ends it.
+#[derive(Debug, PartialEq, Eq)]
+struct Read {
+  told: Vec<Told>,
+  out: Result<(Vec<usize>, usize, At), Told>,
+}
+
+/// Reads tokens of which each is a byte with a blank behind it: token `i` stands at `2 * i`.
+fn read(rules: Rules, text: &[K]) -> Read {
+  use SeparatorPosition::{Element, Leading, Trailing};
+  const COMMA: &str = "COMMA";
+  let place = |i: usize| (2 * i, 2 * i + 1);
+  let end_of_text = (2 * text.len()).saturating_sub(1);
+  let mut told = vec![];
+  let begin = match (rules.within, text.first()) {
+    (true, None) => {
+      let out = Err(Told::End(end_of_text));
+      return Read { told, out };
+    }
+    (true, Some(K::Open)) => 1,
+    (true, Some(other)) => {
+      told.push(Told::Unexpected(K::Open, Some(*other), place(0)));
+      0
+    }
+    _ => 0,
+  };
+  // The elements and separators are one run of tokens, and each has one before it.
+  let belongs = |kind: &&K| match kind {
+    K::Word | K::Bad => true,
+    K::Comma => rules.separated.is_some(),
+    _ => false,
+  };
+  let run = text[begin..].iter().take_while(belongs).count();
+  let whole = |end: usize| {
+    if end == 0 {
+      (0, 0)
+    } else {
+      (0, place(end - 1).1)
+    }
+  };
+  let (mut elements, mut before) = (vec![], None);
+  for i in begin..begin + run {
+    let (start, end) = place(i);
+    let found = Some(K::Comma);
+    match (text[i], before, rules.separated) {
+      (K::Comma, None, Some((End::Refused, _))) => {
+        told.push(Told::Separator(Leading, COMMA.into(), found, (start, end)));
+      }
+      (K::Comma, Some(K::Comma), _) => told.push(Told::NoElement(start)),
+      (K::Word, None, Some((End::Required, _))) => {
+        told.push(Told::NoSeparator(Leading, COMMA.into(), start));
+      }
+      (K::Word, Some(K::Word), Some(_)) => {
+        told.push(Told::NoSeparator(Element, COMMA.into(), start));
+      }
+      (K::Bad, _, separated) => {
+        if !rules.looks {
+          told.push(Told::Broken((start, end)));
+          continue;
+        }
+        match (before, separated) {
+          (None, Some((End::Required, _))) => {
+            told.push(Told::NoSeparator(Leading, COMMA.into(), start));
+          }
+          (Some(K::Word), Some(_)) => told.push(Told::NoSeparator(Element, COMMA.into(), start)),
+          _ => {}
+        }
+        let out = Err(Told::Broken((start, end)));
+        return Read { told, out };
+      }
+      _ => {}
+    }
+    if text[i] == K::Word {
+      if elements.len() == rules.max {
+        told.push(Told::TooMany(rules.max + 1, rules.max, whole(i + 1)));
+      }
+      elements.push(start);
+    }
+    before = Some(text[i]);
+  }
+  let behind = begin + run;
+  let mut taken = behind;
+  if rules.within {
+    match (text.get(behind), begin) {
+      (Some(K::Close), _) => taken += 1,
+      // It was told already, where the opening mark is wanted.
+      (Some(_), 0) if run == 0 => {}
+      (Some(other), _) => {
+        told.push(Told::Unexpected(K::Close, Some(*other), place(behind)));
+      }
+      (None, 0) => {}
+      (None, _) => told.push(Told::Unclosed("()".into(), place(0))),
+    }
+  }
+  let commas = text[begin..behind].iter().filter(|kind| **kind == K::Comma);
+  let last = (begin..behind)
+    .rev()
+    .find(|i| text[*i] == K::Comma)
+    .map(place);
+  match (before, rules.separated) {
+    (Some(K::Word), Some((_, End::Required))) => {
+      told.push(Told::NoSeparator(Trailing, COMMA.into(), whole(behind).1));
+    }
+    (Some(K::Comma), Some((leading, trailing))) => {
+      if elements.is_empty() && commas.count() == 1 {
+        if leading != End::Refused {
+          told.push(Told::NoElement(whole(behind).1));
+        }
+      } else if trailing == End::Refused {
+        let last = last.expect("there is one");
+        told.push(Told::Separator(
+          Trailing,
+          COMMA.into(),
+          Some(K::Comma),
+          last,
+        ));
+      }
+    }
+    _ => {}
+  }
+  if elements.len() < rules.min {
+    told.push(Told::TooFew(elements.len(), rules.min, whole(taken)));
+  }
+  let out = Ok((elements, whole(taken).1, whole(taken)));
+  Read { told, out }
+}
+
+/// Each text of up to four tokens.
+fn texts() -> Vec<Vec<K>> {
+  let kinds = [K::Word, K::Comma, K::Close, K::Other, K::Bad];
+  let mut all = vec![vec![]];
+  let mut from = 0;
+  for _ in 0..4 {
+    let to = all.len();
+    for i in from..to {
+      for kind in kinds {
+        let mut text = all[i].clone();
+        text.push(kind);
+        all.push(text);
+      }
+    }
+    from = to;
+  }
+  let opened: Vec<_> = all
+    .iter()
+    .map(|text| {
+      core::iter::once(K::Open)
+        .chain(text.iter().copied())
+        .collect()
+    })
+    .collect();
+  all.extend(opened);
+  all
+}
+
+fn written(text: &[K]) -> String {
+  let bytes = text.iter().map(|kind| match kind {
+    K::Word => "w",
+    K::Bad => "b",
+    K::Comma => ",",
+    K::Open => "(",
+    K::Close => ")",
+    K::Other => "x",
+  });
+  bytes.collect::<Vec<_>>().join(" ")
+}
+
+/// Runs both sides over each text, with an emitter that goes on and with one that does not.
+fn check<R, Q>(rules: Rules, texts: &[(Vec<K>, String)], lenient: R, strict: Q)
+where
+  R: for<'a> Fn(&mut Input<'a, Lenient<'a>>) -> PResult<'a, Vec<usize>, Lenient<'a>>,
+  Q: for<'a> Fn(&mut Input<'a, Strict<'a>>) -> PResult<'a, Vec<usize>, Strict<'a>>,
+{
+  for (text, src) in texts {
+    let src = src.as_str();
+    let model = read(rules, text);
+    let mut inp = Input::<Lenient<'_>>::new(src, Verbose::new());
+    let out = lenient(&mut inp).map(|elements| {
+      let end = inp.offset();
+      (elements, end, at(&inp.since(0)))
+    });
+    let mine = Read {
+      told: told(&inp),
+      out: out.map_err(|failure| failure.error().expect("no stop")),
+    };
+    assert_eq!(mine, model, "{src:?} by {rules:?}");
+    // The first thing that is told is the error of a parse that does not go on.
+    let first = match model.told.into_iter().next() {
+      Some(first) => Err(first),
+      None => model.out.map(|(elements, ..)| elements),
+    };
+    let out = strict(&mut Input::new(src, Fatal));
+    assert_eq!(
+      out.map_err(|failure| failure.error().expect("no stop")),
+      first,
+      "{src:?} by {rules:?}, and the emitter ends the parse"
+    );
+  }
+}
+
+/// One rule after the other: the ends, how many, and what is around it.
+macro_rules! rules {
+  (@run $texts:ident, $rules:expr, [$($made:tt)*]) => {
+    check(
+      $rules,
+      &$texts,
+      |inp| $($made)*.collect().parse_input(inp),
+      |inp| $($made)*.collect().parse_input(inp),
+    );
+  };
+  (@around $texts:ident, $rules:expr, [$($made:tt)*]) => {
+    rules!(@run $texts, $rules, [$($made)*]);
+    rules!(@run $texts, Rules { within: true, ..$rules }, [$($made)*.delimited_by_parens()]);
+  };
+  (@count $texts:ident, $rules:expr, [$($made:tt)*]) => {
+    rules!(@around $texts, $rules, [$($made)*]);
+    rules!(@around $texts, Rules { min: 2, ..$rules }, [$($made)*.at_least(2)]);
+    rules!(@around $texts, Rules { max: 1, ..$rules }, [$($made)*.at_most(1)]);
+    rules!(@around $texts, Rules { min: 1, max: 2, ..$rules }, [$($made)*.bounded(1, 2)]);
+  };
+  (@trailing $texts:ident, $rules:expr, $leading:expr, [$($made:tt)*]) => {
+    rules!(@count $texts, Rules { separated: Some(($leading, End::Refused)), ..$rules }, [$($made)*]);
+    rules!(@count $texts, Rules { separated: Some(($leading, End::Allowed)), ..$rules }, [$($made)*.allow_trailing()]);
+    rules!(@count $texts, Rules { separated: Some(($leading, End::Required)), ..$rules }, [$($made)*.require_trailing()]);
+  };
+  (@leading $texts:ident, $rules:expr, [$($made:tt)*]) => {
+    rules!(@trailing $texts, $rules, End::Refused, [$($made)*]);
+    rules!(@trailing $texts, $rules, End::Allowed, [$($made)*.allow_leading()]);
+    rules!(@trailing $texts, $rules, End::Required, [$($made)*.require_leading()]);
+  };
+}
+
+const PLAIN: Rules = Rules {
+  separated: None,
+  min: 0,
+  max: usize::MAX,
+  within: false,
+  looks: false,
+};
+
+fn prepared() -> Vec<(Vec<K>, String)> {
+  texts()
+    .into_iter()
+    .map(|text| {
+      let src = written(&text);
+      (text, src)
+    })
+    .collect()
+}
+
+fn is_element(token: &Tok<'_>) -> bool {
+  matches!(token.0, K::Word | K::Bad)
+}
+
+#[test]
+fn each_rule_with_each_other_without_a_separator() {
+  let texts = prepared();
+  rules!(@count texts, PLAIN, [maybe.repeated()]);
+  let looks = Rules {
+    looks: true,
+    ..PLAIN
+  };
+  rules!(@count texts, looks, [word.repeated_while(while_head(is_element))]);
+}
+
+#[test]
+fn each_rule_with_each_other_with_a_separator() {
+  let texts = prepared();
+  rules!(@leading texts, PLAIN, [maybe.separated::<Comma>()]);
+}
+
+#[test]
+fn each_rule_with_each_other_with_a_separator_and_a_look() {
+  let texts = prepared();
+  let looks = Rules {
+    looks: true,
+    ..PLAIN
+  };
+  rules!(@leading texts, looks, [word.separated_by_comma_while(while_head(is_element))]);
+}
+
+// ── what a type says ───────────────────────────────────────────────────────────────────────────
+
+/// The chain may be written in any order: the type is the same, and so is what it holds.
+#[test]
+fn the_order_of_the_rules_is_nothing() {
+  fn same<R: fmt::Debug>(one: R, other: R) {
+    assert_eq!(format!("{one:?}"), format!("{other:?}"));
+  }
+  let list = || just::<_, Strict<'_>>(K::Word).separated_by_comma();
+  same(
+    list()
+      .at_least(1)
+      .at_most(3)
+      .allow_trailing()
+      .delimited_by_parens(),
+    list().delimited_by_parens().allow_trailing().bounded(1, 3),
+  );
+  same(
+    list()
+      .require_leading()
+      .at_most(3)
+      .require_trailing()
+      .at_least(1),
+    list()
+      .at_least(1)
+      .require_trailing()
+      .require_leading()
+      .at_most(3),
+  );
+}
+
+/// An error that covers nothing at all is enough for a list that can find nothing wrong: only what a
+/// rule tells asks for a conversion.
+#[test]
+fn a_rule_asks_for_its_own_problem_alone() {
+  fn plain<'a, C, P>(item: P, inp: &mut Input<'a, C>) -> PResult<'a, Vec<P::Output>, C>
+  where
+    C: Context<'a>,
+    P: TryParseInput<'a, C>,
+  {
+    item.repeated().collect().parse_input(inp)
+  }
+
+  fn at_most<'a, C, P>(item: P, inp: &mut Input<'a, C>) -> PResult<'a, (), C>
+  where
+    C: Context<'a, Error: From<crate::next::problem::TooManyOf<'a, C>>>,
+    P: TryParseInput<'a, C>,
+  {
+    item.repeated().at_most(1).collect().parse_input(inp)
+  }
+
+  fn separated<'a, C, P>(item: P, inp: &mut Input<'a, C>) -> PResult<'a, Vec<P::Output>, C>
+  where
+    C: Context<'a>,
+    C::Error: From<crate::next::problem::MissingElementOf<'a, C>>
+      + From<crate::next::problem::MissingSeparatorOf<'a, C>>,
+    KindOf<'a, C::Lexer>: From<Comma>,
+    P: TryParseInput<'a, C>,
+  {
+    let list = item.separated_by_comma().allow_leading().allow_trailing();
+    list.collect().parse_input(inp)
+  }
+
+  use crate::next::lexer::KindOf;
+  let new = || Input::<Strict<'_>>::new("w w", Fatal);
+  assert_eq!(plain(maybe, &mut new()), Ok(vec![0, 2]));
+  let too_many = Told::TooMany(2, 1, (0, 3));
+  assert_eq!(at_most(maybe, &mut new()), Err(Failure::Error(too_many)));
+  let mut inp = Input::<Strict<'_>>::new(", w , w ,", Fatal);
+  assert_eq!(separated(maybe, &mut inp), Ok(vec![2, 6]));
+}
+
+// ── where the elements go ──────────────────────────────────────────────────────────────────────
+
+/// A container that is full is told once, the elements go on being parsed and counted, and one too
+/// many is told before that it does not fit.
+#[test]
+fn a_container_may_be_full() {
+  fn run<K>(src: &str) -> (Option<K>, Vec<Told>)
+  where
+    K: Container<usize> + Capacity<Room: for<'a> Room<'a, Lenient<'a>>> + Default,
+  {
+    let mut inp = Input::<Lenient<'_>>::new(src, Verbose::new());
+    let list = maybe.repeated().bounded(4, 1);
+    let out = list.collect().parse_input(&mut inp).ok();
+    (out, told(&inp))
+  }
+  let full = |n, capacity, end| Told::Full(n, capacity, (0, end));
+  let many = Told::TooMany(2, 1, (0, 3));
+  let few = Told::TooFew(3, 4, (0, 5));
+  let two = run::<crate::utils::ArrayDeque<usize, crate::utils::typenum::U2>>("w w w");
+  assert_eq!(two.1, [many.clone(), full(3, 2, 5), few.clone()]);
+  assert_eq!(two.0.map(|two| two.into_iter().collect()), Some(vec![0, 2]));
+  let one = run::<Option<usize>>("w w w");
+  assert_eq!(
+    one,
+    (
+      Some(Some(0)),
+      vec![many.clone(), full(2, 1, 3), few.clone()]
+    )
+  );
+  assert_eq!(run::<()>("w w w"), (Some(()), vec![many, few]));
+}
+
+/// What a container sees of the marks, if it wants to.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Seen(Vec<(char, usize)>);
+
+impl Container<usize> for Seen {
+  fn push(&mut self, item: usize) -> Result<(), usize> {
+    self.0.push(('w', item));
+    Ok(())
+  }
+
+  fn first(&self) -> Option<&usize> {
+    self.0.first().map(|(_, at)| at)
+  }
+
+  fn last(&self) -> Option<&usize> {
+    self.0.last().map(|(_, at)| at)
+  }
+
+  fn len(&self) -> usize {
+    self.0.len()
+  }
+
+  fn max_capacity(&self) -> usize {
+    usize::MAX
+  }
+}
+
+impl Capacity for Seen {
+  type Room = Endless;
+}
+
+impl<'a, C: Context<'a, Lexer = Lex>> SeparatorHandler<'a, C> for Seen {
+  fn on_separator(&mut self, separator: Spanned<Tok<'a>, SimpleSpan>) {
+    assert_eq!(separator.data, Tok(K::Comma, ","));
+    self.0.push((',', separator.span.start()));
+  }
+}
+
+impl<'a, C: Context<'a, Lexer = Lex>> DelimiterHandler<'a, C> for Seen {
+  fn on_open_delimiter(&mut self, open: Spanned<Tok<'a>, SimpleSpan>) {
+    assert_eq!(open.data, Tok(K::Open, "("));
+    self.0.push(('(', open.span.start()));
+  }
+
+  fn on_close_delimiter(&mut self, close: Spanned<Tok<'a>, SimpleSpan>) {
+    assert_eq!(close.data, Tok(K::Close, ")"));
+    self.0.push((')', close.span.start()));
+  }
+}
+
+#[test]
+fn a_container_may_look_at_the_marks() {
+  let list = || {
+    maybe
+      .separated_by_comma()
+      .allow_trailing()
+      .delimited_by_parens()
+  };
+  let mut inp = Input::<Strict<'_>>::new("( w , w , )", Fatal);
+  let all = vec![('(', 0), ('w', 2), (',', 4), ('w', 6), (',', 8), (')', 10)];
+  assert_eq!(
+    list().collect().parse_input(&mut inp),
+    Ok(Seen(all.clone()))
+  );
+  // The same into a container that stays the caller's, also when the list fails.
+  let (mut list, mut seen) = (list(), Seen::default());
+  let mut inp = Input::<Strict<'_>>::new("( w , w , )", Fatal);
+  let whole = Collect::new(&mut list, &mut seen).parse_input(&mut inp);
+  assert_eq!((whole, &seen.0), (Ok(SimpleSpan::new(0, 11)), &all));
+  let mut inp = Input::<Strict<'_>>::new("( w w )", Fatal);
+  assert!(
+    Collect::new(&mut list, &mut seen)
+      .parse_input(&mut inp)
+      .is_err()
+  );
+  assert_eq!(seen.0[all.len()..], [('(', 0), ('w', 2)]);
+}
+
+#[test]
+fn a_container_is_taken_by_the_first_run() {
+  let mut list = maybe.repeated().at_most(2).collect_with(vec![7]);
+  let mut inp = Input::<Strict<'_>>::new("w x w", Fatal);
+  assert_eq!(list.parse_input(&mut inp), Ok(vec![7, 0]));
+  drop(inp.next());
+  assert_eq!(
+    list.parse_input(&mut inp),
+    Ok(vec![4]),
+    "and the next one begins anew"
+  );
+}
+
+// ── the end ────────────────────────────────────────────────────────────────────────────────────
+
+/// An element that takes nothing comes once, whoever says that there is one.
+#[test]
+fn an_element_that_takes_nothing_ends_it() {
+  fn nothing<'a>(_: &mut Input<'a, Strict<'a>>) -> PResult<'a, ParseAttempt<()>, Strict<'a>> {
+    Ok(ParseAttempt::Accept(()))
+  }
+  fn sure<'a>(_: &mut Input<'a, Strict<'a>>) -> PResult<'a, (), Strict<'a>> {
+    Ok(())
+  }
+  fn go_on<'a>(_: &mut Ahead<'_, 'a, Strict<'a>>) -> PResult<'a, Action, Strict<'a>> {
+    Ok(Action::Continue)
+  }
+  let new = || Input::<Strict<'_>>::new("w", Fatal);
+  let mut inp = new();
+  let mut list = nothing.repeated().collect::<Vec<_>>();
+  assert_eq!(list.parse_input(&mut inp), Ok(vec![()]));
+  let mut list = sure.repeated_while(go_on).collect::<Vec<_>>();
+  assert_eq!(list.parse_input(&mut inp), Ok(vec![()]));
+  let mut list = nothing.separated_by_comma().collect::<Vec<_>>();
+  assert_eq!(list.parse_input(&mut inp), Ok(vec![()]));
+  assert_eq!(inp.offset(), 0);
+}
+
+/// Without separators the look, or the element, is asked at the end of the source too. So the end can
+/// be an error of the element: `repeated_while` a closing word has not come.
+#[test]
+fn who_is_asked_at_the_end_of_the_source() {
+  fn not_yet<'a>(ahead: &mut Ahead<'_, 'a, Strict<'a>>) -> PResult<'a, Action, Strict<'a>> {
+    let closed = ahead.next()? == Some(K::Other);
+    Ok(if closed {
+      Action::Stop
+    } else {
+      Action::Continue
+    })
+  }
+  let mut list = word.repeated_while(not_yet).collect::<Vec<_>>();
+  let mut inp = Input::<Strict<'_>>::new("w w x", Fatal);
+  assert_eq!(list.parse_input(&mut inp), Ok(vec![0, 2]));
+  let mut inp = Input::<Strict<'_>>::new("w w", Fatal);
+  let failed = list.parse_input(&mut inp);
+  assert_eq!(failed, Err(Failure::Error(Told::Broken((3, 3)))));
+  // With separators the end of the source is the end of the list.
+  let mut list = word.separated_by_comma_while(not_yet).collect::<Vec<_>>();
+  let mut inp = Input::<Strict<'_>>::new("w , w", Fatal);
+  assert_eq!(list.parse_input(&mut inp), Ok(vec![0, 4]));
+}
+
+/// The token that stands for the opening mark is told once, and not again where the closing mark is
+/// wanted, unless it is another token by then.
+#[test]
+fn a_wrong_opening_mark_is_told_once() {
+  let new = || Input::<Lenient<'_>>::new("x", Verbose::new());
+  let open = Told::Unexpected(K::Open, Some(K::Other), (0, 1));
+  let mut inp = new();
+  let mut list = maybe.repeated().delimited_by_parens().collect::<Vec<_>>();
+  assert!(list.parse_input(&mut inp).is_ok());
+  assert_eq!(told(&inp), std::slice::from_ref(&open));
+  // An element that takes it, and gives it back.
+  let mut inp = new();
+  fn undone<'a>(inp: &mut Input<'a, Lenient<'a>>) -> PResult<'a, ParseAttempt<()>, Lenient<'a>> {
+    inp.look_ahead(|inp| inp.next())?;
+    Ok(ParseAttempt::Decline)
+  }
+  let mut list = undone.repeated().delimited_by_parens().collect::<Vec<_>>();
+  assert!(list.parse_input(&mut inp).is_ok());
+  assert_eq!(told(&inp), std::slice::from_ref(&open));
+  // One that changes the lexer's state: the token is read again, and is told as what it is now.
+  let mut inp = Input::<Lenient<'_>>::new("w", Verbose::new());
+  fn changed<'a>(inp: &mut Input<'a, Lenient<'a>>) -> PResult<'a, ParseAttempt<()>, Lenient<'a>> {
+    inp.set_state(true);
+    Ok(ParseAttempt::Decline)
+  }
+  let mut list = changed.repeated().delimited_by_parens().collect::<Vec<_>>();
+  assert!(list.parse_input(&mut inp).is_ok());
+  let open = Told::Unexpected(K::Open, Some(K::Word), (0, 1));
+  let close = Told::Unexpected(K::Close, Some(K::Other), (0, 1));
+  assert_eq!(told(&inp), [open, close]);
+}
+
+// ── the ready-made lists ───────────────────────────────────────────────────────────────────────
+
+#[test]
+fn lists_in_one_call() {
+  let mut inp = Input::<Strict<'_>>::new("w w )", Fatal);
+  let mut words = list(word, |token: &Tok<'_>| token.0 == K::Close);
+  assert_eq!(words.parse_input(&mut inp), Ok(vec![0, 2]));
+  assert_eq!(words.parse_input(&mut inp), Ok(vec![]), "the `)` stays");
+  let mut again = word::<Strict<'_>>.list_until(|token: &Tok<'_>| token.0 == K::Close);
+  assert_eq!(
+    again.parse_input(&mut Input::new("w w", Fatal)),
+    Ok(vec![0, 2])
+  );
+  let mut inp = Input::<Strict<'_>>::new("w w )", Fatal);
+  let mut until_close = word.repeated_while(until(K::Close)).collect::<Vec<_>>();
+  assert_eq!(until_close.parse_input(&mut inp), Ok(vec![0, 2]));
+
+  let run = |src: &'static str| {
+    let mut inp = Input::<Strict<'_>>::new(src, Fatal);
+    let one = separated1::<Comma, _, _, _>(word, is_element).parse_input(&mut inp);
+    let mut inp = Input::<Strict<'_>>::new(src, Fatal);
+    let other = word::<Strict<'_>>
+      .separated1_by::<Comma, _>(is_element)
+      .parse_input(&mut inp);
+    assert_eq!(one, other, "{src}");
+    one.map_err(|failure| failure.error().expect("no stop"))
+  };
+  assert_eq!(run(", w , w x"), Ok(vec![2, 6]));
+  let trailing = Told::Separator(
+    SeparatorPosition::Trailing,
+    "COMMA".into(),
+    Some(K::Comma),
+    (2, 3),
+  );
+  assert_eq!(run("w , x"), Err(trailing));
+  assert_eq!(run("x"), Err(Told::TooFew(0, 1, (0, 0))));
+}

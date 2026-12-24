@@ -149,6 +149,8 @@ struct Cold<'inp, C: Context<'inp>> {
   /// Which course of states the numbers belong to: a change of the state begins a new one.
   branch: u64,
   branches: u64,
+  /// How often the state was changed from outside.
+  changes: u64,
   /// The head left something aside, and that was given away before a rollback.
   lost: bool,
   #[cfg(any(feature = "std", feature = "alloc"))]
@@ -211,6 +213,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         next: 0,
         branch: 0,
         branches: 0,
+        changes: 0,
         lost: false,
         #[cfg(any(feature = "std", feature = "alloc"))]
         points: back::Points::default(),
