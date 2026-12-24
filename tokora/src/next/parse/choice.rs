@@ -40,14 +40,26 @@ pub trait ParseChoice<'inp, C: Context<'inp>> {
     }
   }
 
-  /// Lets `pick` look ahead and say which one: see [`PeekThenChoice`].
-  ///
-  /// `pick` gives an [`Id`](Self::Id), or an `Option` of one: then the parser that this makes
-  /// declines where it is `None`.
+  /// Lets `pick` look ahead, as far as it likes, and say which one.
   #[inline(always)]
   fn peek_then_choice<F>(self, pick: F) -> PeekThenChoice<Self, F>
   where
     Self: Sized,
+    F: FnMut(&mut Ahead<'_, 'inp, C>) -> PResult<'inp, Self::Id, C>,
+  {
+    PeekThenChoice {
+      choices: self,
+      pick,
+    }
+  }
+
+  /// [`peek_then_choice`](Self::peek_then_choice) whose `pick` may say none: then the parser that
+  /// this makes declines.
+  #[inline(always)]
+  fn peek_then_try_choice<F>(self, pick: F) -> PeekThenChoice<Self, F>
+  where
+    Self: Sized,
+    F: FnMut(&mut Ahead<'_, 'inp, C>) -> PResult<'inp, Option<Self::Id>, C>,
   {
     PeekThenChoice {
       choices: self,

@@ -29,7 +29,7 @@ pub use tokora::{
   utils::Expected,
 };
 
-pub use crate::common::{Token, TokenKind};
+pub use crate::common::{E, Token, TokenKind};
 
 pub type TestLexer<'a> = LogosLexer<'a, Token>;
 
@@ -61,3 +61,25 @@ where
       Failure::Halt(halt) => panic!("{halt}"),
     })
 }
+
+/// Runs a parser with an emitter that lets it go on.
+pub fn run_verbose<'inp, E, P>(mut parser: P, src: &'inp str) -> Result<P::Output, E>
+where
+  E: From<()> + 'inp,
+  P: ParseInput<'inp, ParserContext<'inp, TestLexer<'inp>, E, Verbose<E>>>,
+{
+  let mut inp =
+    Input::<ParserContext<'inp, TestLexer<'inp>, E, Verbose<E>>>::new(src, Verbose::new());
+  parser
+    .parse_input(&mut inp)
+    .map_err(|failure| failure.error().expect("no stop"))
+}
+
+/// Runs a parser with an emitter that hears nothing.
+macro_rules! ignored_parser {
+  ($parser:expr, $src:expr) => {
+    $parser(&mut Input::<ParserContext<'_, TestLexer<'_>, _, Silent>>::new($src, Silent))
+      .map_err(|failure| failure.error().expect("no stop"))
+  };
+}
+pub(crate) use ignored_parser;

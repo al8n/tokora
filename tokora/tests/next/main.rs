@@ -10,7 +10,11 @@
 mod common;
 mod support;
 
+mod combinators;
+mod dispatch;
+mod expect;
 mod fold;
+mod misc_parsers;
 mod padded;
 mod recover;
 mod small;
