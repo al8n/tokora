@@ -3,17 +3,6 @@
 
 use crate::support::*;
 
-fn extract_num<S>(token: Spanned<Token, S>) -> i64 {
-  match token.into_data() {
-    Token::Num(n) => n,
-    _ => 0,
-  }
-}
-
-// `E` and `ctx` are exercised only by the `unstable-raw`-gated cache-rewind
-// tests below; gate the import to match, keeping the valve-off build clean.
-#[cfg(feature = "unstable-raw")]
-
 // ── helpers ─────────────────────────────────────────────────────────────────
 
 fn extract_num<S>(tok: Spanned<Token, S>) -> i64 {
