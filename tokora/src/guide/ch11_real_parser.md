@@ -15,8 +15,8 @@ text while allocating collection nodes; a C expression parser builds an AST. Tha
 determines whether a parser is manual recursive descent, token-level Pratt, AST-level Pratt, or
 a combinator composition.
 
-Keep parser functions generic over `Ctx`. The grammar only requires the capabilities it uses,
-while the caller chooses a fail-fast or collecting emitter and the cache policy. The small
+Keep parser functions generic over the context. The grammar asks only for what it uses, while the
+caller chooses a fail-fast or a collecting emitter and the memory for lexed tokens. The small
 binding parser below shows the complete plumbing without becoming a second full example.
 
 ```rust
@@ -54,65 +54,71 @@ binding parser below shows the complete plumbing without becoming a second full 
 #   }
 #   fn is_trivia(&self) -> bool { false }
 # }
-# type BindingLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
+# type BindingLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
 # #[derive(Debug, PartialEq)]
 # enum ParseError { Lex, Unexpected, End }
 # impl From<LexError> for ParseError { fn from(_: LexError) -> Self { Self::Lex } }
-# impl<O, Lang: ?Sized, Set: Clone + 'static> From<tokora::error::UnexpectedEot<O, Lang, Set>> for ParseError { fn from(_: tokora::error::UnexpectedEot<O, Lang, Set>) -> Self { Self::End } }
-# impl<'inp, L: tokora::Lexer<'inp>, Lang: ?Sized> tokora::emitter::FromUnclosed<'inp, L, Lang> for ParseError { fn from_unclosed<D>(_: tokora::error::Unclosed<D, L::Span, Lang>) -> Self { Self::End } }
-# impl<'inp> From<tokora::error::UnexpectedTokenOf<'inp, BindingLexer<'inp>>> for ParseError {
-#   fn from(_: tokora::error::UnexpectedTokenOf<'inp, BindingLexer<'inp>>) -> Self { Self::Unexpected }
+# impl<O, G: ?Sized, K: Clone + 'static> From<tokora::error::UnexpectedEot<O, G, K>> for ParseError {
+#   fn from(_: tokora::error::UnexpectedEot<O, G, K>) -> Self { Self::End }
 # }
-use tokora::{Emitter, InputRef, Parse, ParseContext, Parser};
+# impl<'a, T, K: Clone, S, G: ?Sized> From<tokora::error::UnexpectedToken<'a, T, K, S, G>> for ParseError {
+#   fn from(_: tokora::error::UnexpectedToken<'a, T, K, S, G>) -> Self { Self::Unexpected }
+# }
+use tokora::next::{Context, FatalContext, Input, PResult, parse::parse};
 
-fn parse_binding<'inp, Ctx>(
-  input: &mut InputRef<'inp, '_, BindingLexer<'inp>, Ctx>,
-) -> Result<(&'inp str, i64), ParseError>
-where
-  Ctx: ParseContext<'inp, BindingLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, BindingLexer<'inp>, Error = ParseError>,
+/// What the grammar asks of its context: its lexer and its error, said once.
+trait Binding<'inp>: Context<'inp, Lexer = BindingLexer<'inp>, Error = ParseError> {}
+impl<'inp, C> Binding<'inp> for C where
+  C: Context<'inp, Lexer = BindingLexer<'inp>, Error = ParseError>
 {
-  if input.try_expect(|token| matches!(token.data(), Tok::Let))?.is_none() {
-    return Err(ParseError::Unexpected);
+}
+
+fn parse_binding<'inp, C: Binding<'inp>>(
+  input: &mut Input<'inp, C>,
+) -> PResult<'inp, (&'inp str, i64), C> {
+  if input.try_expect(|token| matches!(token.data, Tok::Let))?.is_none() {
+    return Err(ParseError::Unexpected.into());
   }
-  if input.try_expect(|token| matches!(token.data(), Tok::Ident))?.is_none() {
-    return Err(ParseError::Unexpected);
-  }
-  let name = input.slice();
-  if input.try_expect(|token| matches!(token.data(), Tok::Assign))?.is_none() {
-    return Err(ParseError::Unexpected);
+  let Some(name) = input.try_expect(|token| matches!(token.data, Tok::Ident))? else {
+    return Err(ParseError::Unexpected.into());
+  };
+  let name = input.text(&name.span);
+  if input.try_expect(|token| matches!(token.data, Tok::Assign))?.is_none() {
+    return Err(ParseError::Unexpected.into());
   }
   let value = match input.next()? {
-    Some(token) => match token.into_data() {
+    Some(token) => match token.data {
       Tok::Int(value) => value,
-      _ => return Err(ParseError::Unexpected),
+      _ => return Err(ParseError::Unexpected.into()),
     },
-    None => return Err(ParseError::End),
+    None => return Err(ParseError::End.into()),
   };
-  if input.try_expect(|token| matches!(token.data(), Tok::Semi))?.is_none() {
-    return Err(ParseError::Unexpected);
+  if input.try_expect(|token| matches!(token.data, Tok::Semi))?.is_none() {
+    return Err(ParseError::Unexpected.into());
   }
   Ok((name, value))
 }
 
+type Cx<'inp> = FatalContext<'inp, BindingLexer<'inp>, ParseError>;
+
 assert_eq!(
-  Parser::new().apply(parse_binding).parse_str("let answer = 42;"),
+  parse::<Cx<'_>, _>(parse_binding, "let answer = 42;"),
   Ok(("answer", 42)),
 );
 ```
 
-The public surface used here is `Token`, `Lexer`, `lexer::LogosLexer`, `InputRef`,
-[`InputRef::next`](crate::InputRef::next), [`InputRef::try_expect`](crate::InputRef::try_expect),
-[`InputRef::slice`](crate::InputRef::slice), `ParseContext`, `Emitter`, `ParseInput`,
-`TryParseInput`, [`Parser::new`](crate::Parser::new), [`Parser::apply`](crate::Parser::apply),
-and [`Parse::parse_str`](crate::Parse::parse_str). Values returned from the input are spanned,
-so a real parser can retain source locations as well as data.
+The public surface used here is `Token`, `next::Lexer`, `next::lexer::logos::LogosLexer`,
+[`Input`](crate::next::Input), [`Input::next`](crate::next::Input::next),
+[`Input::try_expect`](crate::next::Input::try_expect),
+[`Input::text`](crate::next::Input::text), [`Context`](crate::next::Context),
+[`parse`](crate::next::parse::parse), `ParseInput` and `TryParseInput`. Values that the input gives
+come with their spans, so a real parser can keep places in the source as well as data.
 
 ## Build the lexical layer
 
 Give the token enum payloads only where parsing needs values. Pair it with a payload-free kind
 enum for dispatch and diagnostics, and convert lexer and structured parser errors into one
-application error type. A Logos lexer is a good default; a custom `Lexer` is the variation point
+application error type. A Logos lexer is a good default; a hand-written `Lexer` is the way out
 when a language needs stateful or non-Logos scanning.
 
 ## Choose a parser shape
@@ -124,10 +130,10 @@ separate tree. Each shape can call the others—there is no all-or-nothing parse
 
 ## Wire the entry point
 
-The executable boundary is deliberately boring: `Parser::new().apply(entry).parse_str(source)`.
-Put the user-visible conversion from `Result` to reporting or evaluation there, not inside
-low-level parser functions. This keeps the grammar reusable in tests, a CLI, and a language
-server.
+The boundary of the program is deliberately boring: `parse::<Cx, _>(entry, source)`. Turn the
+result into a report or a value there, not inside the parser functions below it. A stop
+(`Failure::Halt`) and an error of the grammar (`Failure::Error`) are told apart there too. This
+keeps the grammar usable in tests, a command line and a language server.
 
 ## Test the complete program
 
