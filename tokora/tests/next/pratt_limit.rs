@@ -2525,7 +2525,7 @@ fn a_panic_on_a_segment_unwinds_and_releases_every_level() {
       let deep = |_inp: &mut Input<'inp, Ctx>,
                   operand: String,
                   op: Precedenced<&'static str, Power>|
-       -> Result<String, LimErr> {
+       -> PResult<'inp, String, Ctx> {
         let d = operand.matches('-').count();
         DEEPEST.fetch_max(d, Ordering::Relaxed);
         assert!(d < FAR_PAST_THE_CEILING / 2, "the fold panics on a segment");
