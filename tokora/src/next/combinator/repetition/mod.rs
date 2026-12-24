@@ -34,7 +34,7 @@ use crate::{
   container::Container,
   error::Unclosed,
   next::{
-    input::{Kind, LexerOf, Offset, Sp, Tok},
+    input::{HeadMark, Kind, LexerOf, Offset, Sp, Tok},
     lexer::Lexer,
     problem::{UnclosedOf, UnexpectedEndOf, UnexpectedTokenOf},
     punct::{Pair, Punct},

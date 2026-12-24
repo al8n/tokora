@@ -1,19 +1,5 @@
 use crate::support::*;
 
-/// The next token, which has to be of `kind`.
-fn token<'inp, Ctx: TestCx<'inp>>(
-  inp: &mut Input<'inp, Ctx>,
-  kind: TokenKind,
-) -> PResult<'inp, Token, Ctx> {
-  expect(|t: &Token| {
-    if t.kind() == kind {
-      Ok(())
-    } else {
-      Err(Expected::one(kind))
-    }
-  })
-  .parse_input(inp)
-}
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
 fn parse_num<'inp, Ctx: TestCx<'inp>>(inp: &mut Input<'inp, Ctx>) -> PResult<'inp, i64, Ctx> {

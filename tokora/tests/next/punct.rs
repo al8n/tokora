@@ -6,7 +6,7 @@ use crate::support::*;
 
 #[test]
 fn a_mark_has_a_name_and_a_kind() {
-  assert_eq!(<Comma as Punct<'_, Token>>::name().as_str(), ",");
+  assert_eq!(<Comma as Punct<'_, Token>>::name().as_str(), "COMMA");
   assert_eq!(<Comma as Punct<'_, Token>>::kind(), TokenKind::Comma);
   assert_eq!(<Paren as Pair<'_, Token>>::name().as_str(), "()");
 }

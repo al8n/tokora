@@ -88,7 +88,7 @@ def signatures(text):
         return f"fn {name}<'inp, Ctx: {cx}<'inp{of}>{extra}>({args}) -> {out}{where}{{"
 
     pattern = re.compile(
-        r"fn\s+(?P<name>\$?\w+)<'inp,(?:\s*'cx,)?\s*Ctx(?P<extra>(?:,\s*[^>]*?)?)>\s*\((?P<args>[^{]*?)\)\s*->\s*(?P<out>[^{]*?)"
+        r"fn\s+(?P<name>\$?\w+|\[<[^>]*>\])<'inp,(?:\s*'cx,)?\s*Ctx(?P<extra>(?:,\s*[^>]*?)?)>\s*\((?P<args>[^{]*?)\)\s*->\s*(?P<out>[^{]*?)"
         r"\s*where\s*(?P<where>[^{]*?)\{",
         re.S,
     )
@@ -137,6 +137,31 @@ def test_emitter(text):
     )
 
 
+METHODS = {
+    "AtLeast": "at_least",
+    "AtMost": "at_most",
+    "AllowLeading": "allow_leading",
+    "AllowTrailing": "allow_trailing",
+    "RequireLeading": "require_leading",
+    "RequireTrailing": "require_trailing",
+}
+
+
+def built(text):
+    """A repetition put together from the inside out: `AllowLeading::new(AtLeast::new(sep, 2))`."""
+    inner = r"(?:\$|\b)[a-z]\w*(?:\.\w+(?:::<[^()]*>)?\([^()]*\))*"
+    text = re.sub(r"\bSeparated::new::<(\w+)>\(&mut (\w+)\)", r"\2.separated::<\1>()", text)
+    before = None
+    while before != text:
+        before = text
+        for name, method in METHODS.items():
+            text = re.sub(rf"\b{name}::new\(\s*({inner}),\s*(\d+),?\s*\)", rf"\1.{method}(\2)", text)
+            text = re.sub(rf"\b{name}::new\(\s*({inner}),?\s*\)", rf"\1.{method}()", text)
+        text = re.sub(rf"\bBounded::new\(\s*({inner}),\s*(\d+),\s*(\d+),?\s*\)", r"\1.bounded(\3, \2)", text)
+        text = re.sub(rf"\bDelimitedBy::<_, ([^()]*?(?:<[^>]*>)?)>::new\(\s*({inner}),?\s*\)", r"\2.delimited::<\1>()", text)
+    return text
+
+
 def spans(text):
     """`With::new(parser, PhantomSpan::PHANTOM)` is `parser.spanned()`."""
     at = 0
@@ -156,17 +181,21 @@ def spans(text):
 
 def own_contexts(old, text):
     """Runs over a context that a function of the file makes: with what kind of emitter?"""
-    for m in re.finditer(r"fn (\w+)\(\)\s*->\s*ParserContext<[^{]*\{\s*ParserContext::new\((\w+)", old):
-        name, emitter = m[1], m[2]
+    names = dict(re.findall(r"type (\w+)(?:<'\w+>)? =\s*(ParserContext<[^;]*);", old))
+    for m in re.finditer(r"fn (\w+)(?:<'\w+>)?\(\)\s*->\s*([^{]*?)\s*\{\s*ParserContext::new\((\w+)", old):
+        name, context, emitter = m[1], m[2], m[3]
+        context = names.get(context.split("<")[0], context)
         body = re.search(rf"\nimpl<'inp> Emitter<'inp, [^{{]* for {emitter} \{{\n.*?\n\}}\n", old, re.S)
         run = {"Fatal": "run", "Verbose": "run_verbose", "Silent": "run_silent"}.get(emitter)
         if run is None and body:
             told = re.findall(r"fn emit_\w+\(.*?\n  \}\n", body[0], re.S)
             ends = [bool(re.search(r"\bErr\(", one)) for one in told]
             run = "run" if all(ends) else "run_silent" if not any(ends) else None
+        if run and re.search(r",\s*\(\)>$", context.strip()):
+            run += "_with_no_memory"
         if run:
             text = re.sub(
-                rf"Parser::with_context\({name}\(\)\)\s*\.apply\((?P<f>\w+(?:::<[^()]*>)?)\)\s*\.parse_str\((?P<s>" + TEXT + r")\)",
+                rf"Parser::with_context\({name}\(\)\)\s*\.apply\((?P<f>\$?\w+(?:::<[^()]*>)?|\[<[^>]*>\])\)\s*\.parse_str\((?P<s>" + TEXT + r")\)",
                 run + r"(\g<f>, \g<s>)",
                 text,
                 flags=re.S,
@@ -197,7 +226,7 @@ def drivers(text):
         )
     for context, run in (("full_ctx|fatal_ctx", "run"), ("verbose_ctx", "run_verbose"), ("recovering_ctx|silent_ctx", "run_silent")):
         text = re.sub(
-            r"Parser::with_context\((?:" + context + r")\(\)\)\s*\.apply\((?P<f>\w+(?:::<[^()]*>)?)\)\s*\.parse_str\((?P<s>" + TEXT + r")\)",
+            r"Parser::with_context\((?:" + context + r")\(\)\)\s*\.apply\((?P<f>\$?\w+(?:::<[^()]*>)?|\[<[^>]*>\])\)\s*\.parse_str\((?P<s>" + TEXT + r")\)",
             run + r"(\g<f>, \g<s>)",
             text,
             flags=re.S,
@@ -268,12 +297,16 @@ NAMES = [
     (r"\bIdent::try_parse\(inp\)", "ident().try_parse_input(inp)"),
     (r"\b(Comma|Semicolon|OpenParen|CloseParen)::parse\(inp\)", r"punct::<\1, _>().parse_input(inp)"),
     (r"\b(Comma|Semicolon|OpenParen|CloseParen)::try_parse\(inp\)", r"punct::<\1, _>().try_parse_input(inp)"),
-    (r"(?m)^(?![^\n]*\b(?:assert|matches))([^\n]*)\bErr\((\(\)|[A-Z]\w*Error|E\w*|[A-Z]\w*::\w+)\)(?!\s*=>)", r"\1Err(\2.into())"),
+    (r"(?m)^(?![^\n]*\b(?:assert|matches))([^\n]*)\bErr\((\(\)|[A-Z]\w*Error|E\w*|[A-Z]\w*::\w+(?:\(\))?)\)(?!\s*=>)", r"\1Err(\2.into())"),
     (r"\.(\w+_while)::<_, (?:tokora::utils::typenum::)?U\d+>\(", r".\1("),
     (r"\.separated_while::<([^;(]*?), _, U\d+>\(", r".separated_while::<\1, _>("),
     (r"\.emitter_ref\(\)", ".emitter()"),
     (r"assert_eq!\((\w+(?:\.unwrap\(\))?), vec!\[\]\)", r"assert_eq!(\1, Vec::<i64>::new())"),
     (r"<\w+Lexer<'inp> as Lexer<'inp>>::Span", "SimpleSpan"),
+    (r"\*inp\.offset\(\)", "inp.offset()"),
+    (r"let (\w+) = \*?inp\.cursor\(\)(?:\.clone\(\))?;", r"let \1 = inp.here()?;"),
+    (r"\binp\.span_since\(&(\w+)\)", r"inp.since(\1)"),
+    (r"\binp\.slice_since\(&(\w+)\)", r"Some(inp.text_since(&\1))"),
     (r"\binp\.is_eoi\(\)", "matches!(inp.is_end(), Ok(true))"),
     (r"\binp\.emitter_ref\(\)", "inp.emitter()"),
     (r"\*cursor\.as_inner\(\)", "start"),
@@ -395,7 +428,7 @@ def inputs(text):
         tail = text[end:]
         if error:
             tail = re.sub(
-                rf"^(,?\s*[)|]\s*->\s*)Result<([^{{]*?),\s*{error}>(\s*\{{)", rf"\1Result<\2, Failure<{error}>>\3", tail, count=1, flags=re.S
+                rf"^(,?\s*[)|]\s*->\s*)Result<([^{{]*?),\s*{error},?\s*>(\s*\{{)", rf"\1Result<\2, Failure<{error}>>\3", tail, count=1, flags=re.S
             )
         text = f"{text[:at]}Input<{parts[0]}, {parts[3]}>{tail}"
     return text
@@ -426,7 +459,7 @@ def uses(text):
     text = re.sub(r"\nmod common;", "", text)
     inner = r"\n +use tokora::\{(?:\s*(?:Emitter|InputRef|Parse|ParseContext|Parser|ParserContext|ParseInput|TryParseInput),?)+\s*\};\n"
     text = re.sub(inner, "\n", text)
-    text = re.sub(r"#!\[cfg\([^\n]*\)\]\n", "", text)
+    text = re.sub(r"#!\[cfg\(.*?\)\]\n", "", text, count=1, flags=re.S)
     text = re.sub(r"#!\[allow\([^\n]*\)\]\n", "", text)
     docs = re.match(r"\s*((?://![^\n]*\n)*)", text)
     return f"{docs[1]}\nuse crate::support::*;\n" + text[docs.end():]
@@ -437,7 +470,7 @@ LATER = re.compile(r"with_parser::<|parse::Parser<|\bpratt|\.node\(|Cst|cst_|\bw
 
 
 # What ends with its cause: nobody takes tokens out of a cache.
-GONE = re.compile(r"consume_(?:cached|all_cached)|<&mut \w*Emitter as|= &mut emitter;")
+GONE = re.compile(r"consume_(?:cached|all_cached)|SeparatedEmitter(?:::|<'_, \w+<'_>>>::)|<&mut \w*Emitter as|= &mut emitter;|\.cache\(\)|\binp\.lexer\(\)|\.(?:span|slice)_(?:from|range)\(|= inp\.span\(\);|Ok\(inp\.slice\(\)\)|Silent<\(\)>")
 
 
 def without_later(text):
@@ -470,7 +503,7 @@ def without_later(text):
 def main():
     old, new = sys.argv[1:3]
     text = open(old, encoding="utf-8").read()
-    text, left, gone = without_later(drivers(spans(own_contexts(text, test_emitter(text)))))
+    text, left, gone = without_later(drivers(built(spans(own_contexts(text, test_emitter(text))))))
     text = uses(accepted(names(closed_looks(errors(inputs(contexts(decisions(one_context(closures(looks(signatures(text))))))))))))
     open(new, "w", encoding="utf-8").write(text)
     seen = {}

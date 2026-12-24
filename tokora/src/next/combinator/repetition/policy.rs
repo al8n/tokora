@@ -563,19 +563,19 @@ where
   D: Pair<'inp, Tok<'inp, C>>,
   K: DelimiterHandler<'inp, C>,
 {
-  /// `None` if it was not there, and the emitter went on.
-  type Open = Option<Sp<'inp, C>>;
+  type Open = Opening<'inp, C>;
 
   #[inline(always)]
   fn open(into: &mut K, inp: &mut Input<'inp, C>) -> PResult<'inp, Self::Open, C> {
     let kind = D::Open::kind();
     if inp.at(kind)? {
-      return mark(kind, K::on_open_delimiter, into, inp).map(Some);
+      return mark(kind, K::on_open_delimiter, into, inp).map(Opening::There);
     }
     if inp.is_end()? {
       return Err(inp.unexpected(kind));
     }
-    unexpected_mark(kind, inp).map(|()| None)
+    unexpected_mark(kind, inp)?;
+    Ok(Opening::Missing(inp.mark_head()?))
   }
 
   #[inline(always)]
@@ -589,17 +589,26 @@ where
     if inp.at(kind)? {
       return mark(kind, K::on_close_delimiter, into, inp).map(drop);
     }
-    if !inp.is_end()? {
-      return unexpected_mark(kind, inp);
-    }
     match open {
-      Some(open) => {
+      // The token that stood for the opening mark still stands there, and was told then.
+      Opening::Missing(head) if inp.is_same_head(&head) => Ok(()),
+      _ if !inp.is_end()? => unexpected_mark(kind, inp),
+      Opening::There(open) => {
         let problem = Unclosed::of(open.clone(), D::KIND, D::name());
         inp.problem::<UnclosedOf<'inp, C>>(open, problem)
       }
-      None => Ok(()),
+      Opening::Missing(_) => Ok(()),
     }
   }
+}
+
+/// An opening mark.
+#[derive(Debug)]
+pub enum Opening<'inp, C: Context<'inp>> {
+  /// It was taken.
+  There(Sp<'inp, C>),
+  /// Another token stood there, and the emitter went on.
+  Missing(HeadMark<Offset<'inp, C>>),
 }
 
 /// Takes the mark at the head, and shows it to a container that wants to see it.

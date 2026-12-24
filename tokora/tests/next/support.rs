@@ -66,6 +66,21 @@ impl<'inp, C> AnyCx<'inp> for C where C: Context<'inp, Lexer = TestLexer<'inp>, 
 /// The context that most of them run in.
 pub type Cx<'inp, E = ()> = FatalContext<'inp, TestLexer<'inp>, E>;
 
+/// The next token, which has to be of `kind`.
+pub fn token<'inp, Ctx: TestCx<'inp>>(
+  inp: &mut Input<'inp, Ctx>,
+  kind: TokenKind,
+) -> PResult<'inp, Token, Ctx> {
+  expect(|t: &Token| {
+    if t.kind() == kind {
+      Ok(())
+    } else {
+      Err(Expected::one(kind))
+    }
+  })
+  .parse_input(inp)
+}
+
 /// Runs a parser over a text. None of these tests comes to a stop.
 pub fn run<'inp, E, P>(mut parser: P, src: &'inp str) -> Result<P::Output, E>
 where
@@ -106,6 +121,28 @@ where
     .map_err(|failure| failure.error().expect("no stop"))
 }
 
+/// [`run`] over a memory that keeps nothing.
+pub fn run_with_no_memory<'inp, E, P>(mut parser: P, src: &'inp str) -> Result<P::Output, E>
+where
+  E: From<()> + 'inp,
+  P: ParseInput<'inp, ParserContext<'inp, TestLexer<'inp>, E, Fatal, (), ()>>,
+{
+  parser
+    .parse_input(&mut Input::new(src, Fatal))
+    .map_err(|failure| failure.error().expect("no stop"))
+}
+
+/// [`run_verbose`] over a memory that keeps nothing.
+pub fn run_verbose_with_no_memory<'inp, E, P>(mut parser: P, src: &'inp str) -> Result<P::Output, E>
+where
+  E: From<()> + 'inp,
+  P: ParseInput<'inp, ParserContext<'inp, TestLexer<'inp>, E, Verbose<E>, (), ()>>,
+{
+  parser
+    .parse_input(&mut Input::new(src, Verbose::new()))
+    .map_err(|failure| failure.error().expect("no stop"))
+}
+
 impl<'a, K: Clone, O, At: Position, Lang: ?Sized> From<MissingSeparator<'a, K, O, At, Lang>> for E {
   fn from(_: MissingSeparator<'a, K, O, At, Lang>) -> Self {
     E
@@ -140,3 +177,22 @@ macro_rules! small_window {
   };
 }
 pub(crate) use small_window;
+
+/// Over an emitter that hears nothing.
+macro_rules! silent_parser {
+  ($parser:expr, $src:expr) => {
+    run_silent($parser, $src)
+  };
+}
+pub(crate) use silent_parser;
+
+/// Over a memory that keeps nothing.
+macro_rules! blackhole_parser {
+  ($parser:expr, $src:expr) => {
+    $parser(&mut Input::<
+      ParserContext<'_, TestLexer<'_>, (), Silent, (), ()>,
+    >::new($src, Silent))
+    .map_err(|failure: Failure<()>| failure.error().expect("no stop"))
+  };
+}
+pub(crate) use blackhole_parser;

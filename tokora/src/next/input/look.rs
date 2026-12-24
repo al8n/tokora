@@ -552,12 +552,36 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
 }
 
 /// Where a loop stood before an element, to see whether the element took a token.
+#[derive(Debug)]
 pub(in crate::next) struct Step<O> {
   taken: O,
   empties: Empties,
 }
 
+/// The head at some time, to see whether it is still the same one.
+#[derive(Debug)]
+pub struct HeadMark<O> {
+  step: Step<O>,
+  branch: u64,
+}
+
 impl<'inp, C: Context<'inp>> Input<'inp, C> {
+  /// Reads the head, and names it.
+  #[inline]
+  pub(in crate::next) fn mark_head(&mut self) -> PResult<'inp, HeadMark<Offset<'inp, C>>, C> {
+    Ok(HeadMark {
+      step: self.step()?,
+      branch: self.cold.branch,
+    })
+  }
+
+  /// Is the head still that one? It is, if no token was taken since, and nobody changed how the
+  /// source is lexed.
+  #[inline]
+  pub(in crate::next) fn is_same_head(&self, mark: &HeadMark<Offset<'inp, C>>) -> bool {
+    self.cold.branch == mark.branch && !self.moved(&mark.step)
+  }
+
   /// Reads the head, and remembers the place.
   #[inline]
   pub(in crate::next) fn step(&mut self) -> PResult<'inp, Step<Offset<'inp, C>>, C> {
