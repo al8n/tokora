@@ -5373,9 +5373,10 @@ where
   /// The budget authorized the step and the lexer produced an item, which has been charged.
   Item(Spanned<Lexed<'inp, L::Token>, L::Span>),
   /// No item, and no terminal fact of this step's own: either the poison boundary was already
-  /// reached, or the lexer is exhausted. The step does not say which. Each driver asks once, behind
-  /// its loop, with `reached_boundary`: [`scan_with`](InputRef::scan_with) answers a boundary with
-  /// [`Scan::Tripped`], and the peek fill reports its short window terminal.
+  /// reached, or the lexer is exhausted. The step does not say which. Each driver asks once, with
+  /// `reached_boundary`: [`scan_with`](InputRef::scan_with) behind its loop, where a boundary is
+  /// answered with [`Scan::Tripped`], and the peek fill in its arm for this variant, where a
+  /// boundary makes its short window terminal.
   ///
   /// A **met ceiling reaches it too**, whenever the ceiling was met at a position that has no item
   /// after it: the end of the source, or a tail the lexer skips. That is the point — a budget that

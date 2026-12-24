@@ -517,8 +517,13 @@ where
             }
           }
         }
-        // Boundary already reached, or the lexer is exhausted: the fill simply stops short.
-        LexStep::Stop => break,
+        // A recorded boundary or no item left, and only the first is terminal. Nothing is
+        // truncated for it: every token staged so far was lexed below the boundary, so a later
+        // consume can lex it again.
+        LexStep::Stop => {
+          terminal = self.reached_boundary(&lex_at);
+          break;
+        }
         // The withheld-head memo answered for lexing from here: the fill stops short exactly as
         // at the `Withheld` arm above, without lexing the item or charging for it.
         LexStep::Withheld => break,
@@ -549,11 +554,6 @@ where
       // after several are staged alike.
       buf.truncate(buf_len);
       staged = 0;
-    } else if want > 0 {
-      // The fill stopped short. At a recorded boundary that is terminal. Nothing is truncated for
-      // it: every token staged so far was lexed below the boundary, so a later consume can lex it
-      // again.
-      terminal = self.reached_boundary(at_slot);
     }
 
     // Fill the buffer from the front of the stream (this covers a parked token, the cached ones,
