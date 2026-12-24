@@ -191,6 +191,7 @@ impl<Expr: ?Sized, Power, Operand, B> Flat<Expr, Power, Operand, Checked<Power, 
     Operand,
     (Prefix, Infix, Postfix),
     DefaultPrattStack<Frame<'inp, C, Operand::Output, Power>>,
+    C,
   >
   where
     C: Context<'inp>,
@@ -348,7 +349,8 @@ impl<Expr: ?Sized, Power, Operand, Mode> Flat<Expr, Power, Operand, Mode> {
           (PrattOffer::Take, PrattRHS::Postfix(postfix)) => {
             Some(Behind::Postfix(postfix.into_precedence()))
           }
-          (PrattOffer::Take, PrattRHS::Adjacent(_)) => {
+          // No operator is written here, so none can be one too many.
+          (PrattOffer::Take | PrattOffer::Chain, PrattRHS::Adjacent(_)) => {
             ending = Ending::Adjacent;
             None
           }

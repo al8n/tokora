@@ -1,8 +1,9 @@
 //! Expressions over two parsers, on the call stack.
 
-use super::*;
+use super::{flat::chain, *};
+#[cfg(doc)]
+use crate::error::NonAssociativeChain;
 use crate::{
-  error::NonAssociativeChain,
   next::{
     input::{Commit, Step},
     problem::NonAssociativeChainOf,
@@ -40,7 +41,7 @@ struct Parts<Lhs, Rhs, Prefix, Infix, Postfix> {
 /// Two operators that do not associate, side by side and of one precedence, are the error
 /// [`NonAssociativeChain`].
 #[inline]
-pub fn pratt<'inp, C, O, Pre, Left, Right, Neither, Post, Power, Lhs, Rhs, Prefix, Infix, Postfix>(
+pub fn pratt<Lhs, Rhs, Prefix, Infix, Postfix, Power>(
   lhs: Lhs,
   rhs: Rhs,
   prefix: Prefix,
@@ -48,10 +49,7 @@ pub fn pratt<'inp, C, O, Pre, Left, Right, Neither, Post, Power, Lhs, Rhs, Prefi
   postfix: Postfix,
 ) -> Pratt<Lhs, Rhs, Prefix, Infix, Postfix, Power>
 where
-  C: Context<'inp>,
   Power: PrattPower,
-  Lhs: ParseInput<'inp, C, Output = PrattLHS<O, Pre, Power>>,
-  Rhs: ParseInput<'inp, C, Output = PrattRHS<Left, Right, Neither, Post, Power>>,
 {
   Pratt {
     parts: Parts {
@@ -157,17 +155,19 @@ where
   #[inline]
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, O, C> {
     let floor = PrattFloor::Inclusive(self.floor.clone());
-    self.parts.expression(inp, floor, None)
+    self.parts.expression(inp, floor, false, None)
   }
 }
 
 impl<Lhs, Rhs, Prefix, Infix, Postfix> Parts<Lhs, Rhs, Prefix, Infix, Postfix> {
-  /// One operand with the operators that bind more tightly than `floor` lets go. `owed` is the place
-  /// behind the last operator that was not written and has no operand yet.
+  /// One operand, and the operators behind it that `floor` admits. The operand stands on the `right`
+  /// of an infix operator, or in front. `owed` is the place behind the last operator that is not
+  /// written and has no operand yet.
   fn expression<'inp, C, O, Pre, Left, Right, Neither, Post, Power>(
     &mut self,
     inp: &mut Input<'inp, C>,
     floor: PrattFloor<Power>,
+    right: bool,
     owed: Option<&Step<Offset<'inp, C>>>,
   ) -> PResult<'inp, O, C>
   where
@@ -183,6 +183,7 @@ impl<Lhs, Rhs, Prefix, Infix, Postfix> Parts<Lhs, Rhs, Prefix, Infix, Postfix> {
     inp.descend(|inp| {
       crate::native_stack::maybe_grow(|| {
         let before = inp.step()?;
+        inp.set_right(right);
         let mut expression = match self.lhs.parse_input(inp)? {
           PrattLHS::Operand(operand) => operand,
           PrattLHS::Prefix(prefix) => {
@@ -190,7 +191,8 @@ impl<Lhs, Rhs, Prefix, Infix, Postfix> Parts<Lhs, Rhs, Prefix, Infix, Postfix> {
               return Err(stuck(inp, "`lhs` named a prefix operator and took none"));
             }
             let (operator, power) = prefix.into_components();
-            let operand = self.expression(inp, PrattFloor::Inclusive(power.clone()), owed)?;
+            let operand =
+              self.expression(inp, PrattFloor::Inclusive(power.clone()), false, owed)?;
             let operator = Precedenced::new(operator, power);
             self.prefix.fold_prefix(inp, operand, operator)?
           }
@@ -241,7 +243,7 @@ impl<Lhs, Rhs, Prefix, Infix, Postfix> Parts<Lhs, Rhs, Prefix, Infix, Postfix> {
                   (PrattFloor::Exclusive(power.clone()), Some(power.clone()))
                 }
               };
-              let right = self.expression(inp, below, owed)?;
+              let right = self.expression(inp, below, true, owed)?;
               expression = self.infix.fold_infix(inp, expression, right, infix)?;
               neither = next;
             }
@@ -263,7 +265,7 @@ impl<Lhs, Rhs, Prefix, Infix, Postfix> Parts<Lhs, Rhs, Prefix, Infix, Postfix> {
               branch.commit();
               let behind = inp.step()?;
               let below = PrattFloor::Exclusive(power.clone());
-              let right = self.expression(inp, below, Some(&behind))?;
+              let right = self.expression(inp, below, true, Some(&behind))?;
               if !inp.moved(&behind) {
                 return Err(stuck(
                   inp,
@@ -279,15 +281,4 @@ impl<Lhs, Rhs, Prefix, Infix, Postfix> Parts<Lhs, Rhs, Prefix, Infix, Postfix> {
       })
     })
   }
-}
-
-/// Two operators side by side that do not associate.
-#[cold]
-#[inline(never)]
-fn chain<'inp, C>(inp: &Input<'inp, C>) -> FailureOf<'inp, C>
-where
-  C: Context<'inp>,
-  C::Error: From<NonAssociativeChainOf<'inp, C>>,
-{
-  Failure::new::<NonAssociativeChainOf<'inp, C>>(NonAssociativeChain::of(inp.offset()))
 }

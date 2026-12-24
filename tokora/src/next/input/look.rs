@@ -610,3 +610,19 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         }
   }
 }
+
+#[cfg(feature = "pratt")]
+impl<'inp, C: Context<'inp>> Input<'inp, C> {
+  /// Tells the parser of an operand on which side of an infix operator it stands, so that it can
+  /// name a missing one.
+  #[inline(always)]
+  pub(in crate::next) fn set_right(&mut self, right: bool) {
+    self.cold.right = right;
+  }
+
+  /// Does the operand that is read now stand on the right of an infix operator?
+  #[inline(always)]
+  pub(in crate::next) fn is_right(&self) -> bool {
+    self.cold.right
+  }
+}

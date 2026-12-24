@@ -1,8 +1,8 @@
 //! Expressions whose tokens say what they are, folded into one token.
 
-use super::{table::associated, *};
+use super::{flat::chain, table::associated, *};
 use crate::{
-  error::{NonAssociativeChain, UnexpectedEoLhs, UnexpectedEoRhs},
+  error::{UnexpectedEoLhs, UnexpectedEoRhs},
   next::{
     input::LexerOf,
     lexer::Lexer,
@@ -160,25 +160,20 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
             if !floor.admits(&power) {
               return None;
             }
+            let Some(associativity) = associativity else {
+              ending = Ending::Adjacent;
+              return None;
+            };
             if neither.as_ref() == Some(&power) {
               ending = Ending::Chain;
               return None;
             }
-            match associativity {
-              Some(associativity) => Some(Behind::Infix(associativity, power)),
-              None => {
-                ending = Ending::Adjacent;
-                None
-              }
-            }
+            Some(Behind::Infix(associativity, power))
           })?;
           let Some((what, token)) = behind else {
             match ending {
               Ending::Here => {}
-              Ending::Chain => {
-                let chain = NonAssociativeChain::of(inp.offset());
-                return Err(Failure::new::<NonAssociativeChainOf<'inp, C>>(chain));
-              }
+              Ending::Chain => return Err(chain(inp)),
               Ending::Adjacent => no_right(inp)?,
             }
             return Ok(Some(expression));
