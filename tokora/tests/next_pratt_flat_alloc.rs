@@ -24,7 +24,7 @@
 //! Moved from `tests/pratt_flat_alloc.rs`. It counts through a global allocator, so it stays a test
 //! binary of its own.
 
-#![allow(dead_code, unused_imports)]
+#![allow(dead_code, unused_imports, clippy::unit_arg)]
 
 #[path = "common/mod.rs"]
 mod common;
