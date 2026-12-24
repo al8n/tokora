@@ -10,10 +10,12 @@
 //! | [`emitter`] | where errors go, and whether a parse goes on after one |
 //! | [`context`] | all of that under one name |
 //! | [`memory`] | where lexed items stay while something may ask for them again |
+//! | [`input`] | the next token, looks and takes, going back, looking further |
 
 pub mod context;
 pub mod emitter;
 pub mod failure;
+pub mod input;
 pub mod lexer;
 pub mod memory;
 pub mod problem;
@@ -21,6 +23,7 @@ pub mod problem;
 pub use context::{Context, FatalContext, ParserContext};
 pub use emitter::{Emitter, Fatal, Silent};
 pub use failure::{Failure, FailureOf, Halt, PResult};
+pub use input::{Ahead, Checkpoint, Input, Limits, Transaction};
 pub use lexer::{Aside, KindOf, LexErrorOf, Lexer, OffsetOf, Scan, SliceOf, Tokens};
 pub use memory::{DefaultMemory, Memory, Ring, Slot};
 pub use problem::{Problem, ProblemKind};

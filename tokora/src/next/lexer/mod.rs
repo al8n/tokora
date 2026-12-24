@@ -253,6 +253,19 @@ impl<T, E> Aside<T, E> {
   pub const fn is_empty(&self) -> bool {
     matches!(self, Self::Empty)
   }
+
+  #[inline(always)]
+  pub(super) fn take(&mut self) -> Self {
+    core::mem::replace(self, Self::Empty)
+  }
+
+  /// Most scans leave nothing: then nothing is written.
+  #[inline(always)]
+  pub(super) fn clear(&mut self) {
+    if !self.is_empty() {
+      drop(self.take());
+    }
+  }
 }
 
 /// The items of a source, for those who only lex.
@@ -418,6 +431,12 @@ impl Empties {
       // It went back, and may do so for ever, by turns with going on.
       Ordering::Less => Self(Self::MOST),
     }
+  }
+
+  /// The last item is not read after all.
+  #[inline(always)]
+  pub(super) const fn without_one(self) -> Self {
+    Self(self.0.saturating_sub(1))
   }
 
   /// The lexer stands still: it is not asked again.

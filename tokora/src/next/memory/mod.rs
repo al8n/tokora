@@ -3,7 +3,6 @@
 use super::lexer::{Aside, KindOf, LexErrorOf, Lexer};
 
 /// What an item of the window is.
-#[expect(dead_code, reason = "the input makes them")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum What<K> {
   Token(K),
@@ -18,7 +17,6 @@ pub struct Slot<'inp, L: Lexer<'inp>> {
   pub(super) what: What<KindOf<'inp, L>>,
   pub(super) start: L::Offset,
   pub(super) end: L::Offset,
-  #[expect(dead_code, reason = "the input reads it")]
   pub(super) state: L::State,
   /// The scan left something aside. It is in `aside`, unless it was given away.
   pub(super) had_aside: bool,

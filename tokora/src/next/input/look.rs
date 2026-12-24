@@ -1,0 +1,534 @@
+//! Looks and takes, places, errors, the state, and levels.
+
+use super::*;
+use crate::{
+  Span,
+  error::{TokenHint, UnexpectedEot, UnexpectedToken},
+  next::problem::{Problem, UnexpectedEndOf, UnexpectedTokenOf},
+  parse::Check,
+  utils::Expected,
+};
+
+/// The next token as it lies in the input.
+pub struct HeadRef<'a, 'inp, C: Context<'inp>> {
+  input: &'a Input<'inp, C>,
+  kind: Kind<'inp, C>,
+}
+
+impl<'inp, C: Context<'inp>> HeadRef<'_, 'inp, C> {
+  /// Its kind.
+  #[inline(always)]
+  pub const fn kind(&self) -> Kind<'inp, C> {
+    self.kind
+  }
+
+  /// Its span.
+  #[inline(always)]
+  pub fn span(&self) -> Sp<'inp, C> {
+    self.input.head_span()
+  }
+
+  /// Its text.
+  #[inline(always)]
+  pub fn text(&self) -> Text<'inp, C> {
+    text(self.input.src, &self.input.start, &self.input.end)
+  }
+}
+
+impl<'inp, C: Context<'inp>> fmt::Debug for HeadRef<'_, 'inp, C> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("HeadRef")
+      .field("kind", &self.kind)
+      .field("span", &self.span())
+      .finish()
+  }
+}
+
+/// A token with its span.
+type Spelled<'inp, C> = Spanned<Tok<'inp, C>, Sp<'inp, C>>;
+
+/// A token that is shown, with its span.
+type Shown<'a, 'inp, C> = Spanned<&'a Tok<'inp, C>, &'a Sp<'inp, C>>;
+
+/// # Looks
+///
+/// Once the next token is read, a look is a compare. `None` and `false` are answers: the token is
+/// not there. A stop, and an error of the lexer's that the emitter did not take, is an `Err`.
+impl<'inp, C: Context<'inp>> Input<'inp, C> {
+  /// The kind of the next token. `None` is the end of the source and nothing else.
+  #[inline(always)]
+  pub fn peek(&mut self) -> PResult<'inp, Option<Kind<'inp, C>>, C> {
+    if self.head == Head::Unread {
+      self.read();
+    }
+    match self.head {
+      Head::Token(kind) => Ok(Some(kind)),
+      Head::End => Ok(None),
+      Head::Unread | Head::Broken => Err(self.fail()),
+    }
+  }
+
+  /// Is the next token of this kind?
+  #[inline(always)]
+  pub fn at(&mut self, kind: Kind<'inp, C>) -> PResult<'inp, bool, C> {
+    if self.head == Head::Unread {
+      self.read();
+    }
+    if self.head == Head::Token(kind) {
+      return Ok(true);
+    }
+    if self.head == Head::Broken {
+      return Err(self.fail());
+    }
+    Ok(false)
+  }
+
+  /// The next token as it lies there: its kind, its span and its text.
+  #[inline]
+  pub fn head(&mut self) -> PResult<'inp, Option<HeadRef<'_, 'inp, C>>, C> {
+    Ok(match self.peek()? {
+      Some(kind) => Some(HeadRef { input: self, kind }),
+      None => None,
+    })
+  }
+
+  /// Shows the next token to `f`. It is made from its kind and its text, or is the one that the
+  /// lexer left aside.
+  #[inline]
+  pub fn peek_head_map<O>(
+    &mut self,
+    f: impl FnOnce(Shown<'_, 'inp, C>) -> O,
+  ) -> PResult<'inp, Option<O>, C> {
+    Ok(match self.peek()? {
+      Some(kind) => Some(self.show(kind, f)?),
+      None => None,
+    })
+  }
+
+  /// Does the next token satisfy `pred`?
+  #[inline]
+  pub fn head_satisfies(
+    &mut self,
+    pred: impl FnOnce(&Tok<'inp, C>) -> bool,
+  ) -> PResult<'inp, bool, C> {
+    Ok(
+      self
+        .peek_head_map(|token| pred(token.data))?
+        .unwrap_or(false),
+    )
+  }
+
+  /// Is this the end of the source?
+  #[inline(always)]
+  pub fn is_end(&mut self) -> PResult<'inp, bool, C> {
+    Ok(self.peek()?.is_none())
+  }
+
+  #[inline(always)]
+  pub(super) fn show<O>(
+    &mut self,
+    kind: Kind<'inp, C>,
+    f: impl FnOnce(Shown<'_, 'inp, C>) -> O,
+  ) -> PResult<'inp, O, C> {
+    if self.cold.lost {
+      self.recall().map_err(Failure::Halt)?;
+    }
+    let span = self.head_span();
+    Ok(match &self.aside {
+      Aside::Token(token) => f(Spanned::new(&span, token)),
+      _ => f(Spanned::new(&span, &self.token_of(kind))),
+    })
+  }
+
+  /// The token that is made of the head's kind and text.
+  #[inline(always)]
+  fn token_of(&self, kind: Kind<'inp, C>) -> Tok<'inp, C> {
+    LexerOf::<'inp, C>::token(kind, text(self.src, &self.start, &self.end))
+  }
+
+  /// Hands out the failure that waits at the head. An error is told once, and the stream goes on
+  /// behind it. A stop stays.
+  #[cold]
+  #[inline(never)]
+  fn fail(&mut self) -> FailureOf<'inp, C> {
+    match self.cold.failure.take() {
+      Some(Failure::Error(error)) => {
+        match self.cold.stop.take() {
+          Some(halt) => self.cold.failure = Some(Failure::Halt(halt)),
+          None => self.head = Head::Unread,
+        }
+        Failure::Error(error)
+      }
+      Some(Failure::Halt(halt)) => {
+        self.cold.failure = Some(Failure::Halt(halt.clone()));
+        Failure::Halt(halt)
+      }
+      None => Failure::Halt(Halt::Stopped {
+        at: self.taken.clone(),
+      }),
+    }
+  }
+}
+
+/// # Takes
+impl<'inp, C: Context<'inp>> Input<'inp, C> {
+  /// Takes the head and gives its span. To be called after a look that found a token; where none is
+  /// there, nothing moves.
+  #[inline(always)]
+  pub fn take(&mut self) -> Sp<'inp, C> {
+    if let Head::Token(kind) = self.head {
+      self.taking(kind);
+    }
+    self.head_span()
+  }
+
+  #[inline(always)]
+  fn taking(&mut self, kind: Kind<'inp, C>) {
+    self.emitter.token(kind, &self.start, &self.end);
+    self.taken = self.end.clone();
+    self.head = Head::Unread;
+  }
+
+  /// Takes the next token if it is of this kind.
+  #[inline(always)]
+  pub fn eat(&mut self, kind: Kind<'inp, C>) -> PResult<'inp, Option<Sp<'inp, C>>, C> {
+    if self.at(kind)? {
+      self.taking(kind);
+      Ok(Some(self.head_span()))
+    } else {
+      Ok(None)
+    }
+  }
+
+  /// Takes the next token, which has to be of this kind.
+  #[inline(always)]
+  pub fn expect(&mut self, kind: Kind<'inp, C>) -> PResult<'inp, Sp<'inp, C>, C>
+  where
+    C::Error: From<UnexpectedTokenOf<'inp, C>> + From<UnexpectedEndOf<'inp, C>>,
+  {
+    match self.eat(kind)? {
+      Some(span) => Ok(span),
+      None => Err(self.unexpected(kind)),
+    }
+  }
+
+  /// The error for a head that is not of this kind. The head stays.
+  #[cold]
+  #[inline(never)]
+  pub fn unexpected(&mut self, wanted: Kind<'inp, C>) -> FailureOf<'inp, C>
+  where
+    C::Error: From<UnexpectedTokenOf<'inp, C>> + From<UnexpectedEndOf<'inp, C>>,
+  {
+    let kind = match self.peek() {
+      Ok(Some(kind)) => kind,
+      Ok(None) => {
+        let (at, wanted) = (self.start.clone(), Expected::one(wanted));
+        let end = UnexpectedEot::maybe_expected_of(at, None, TokenHint, Some(wanted));
+        return Failure::new::<UnexpectedEndOf<'inp, C>>(end);
+      }
+      Err(failure) => return failure,
+    };
+    match self.show(kind, |token| token.data.clone()) {
+      Ok(found) => {
+        let token = UnexpectedToken::with_expected_of(self.head_span(), Expected::one(wanted));
+        Failure::new::<UnexpectedTokenOf<'inp, C>>(token.with_found(found))
+      }
+      Err(failure) => failure,
+    }
+  }
+
+  /// Takes the next token.
+  #[inline(always)]
+  #[allow(clippy::should_implement_trait)]
+  pub fn next(&mut self) -> PResult<'inp, Option<Spelled<'inp, C>>, C> {
+    match self.peek()? {
+      None => Ok(None),
+      Some(kind) => self.take_token(kind).map(Some),
+    }
+  }
+
+  #[inline(always)]
+  pub(super) fn take_token(&mut self, kind: Kind<'inp, C>) -> PResult<'inp, Spelled<'inp, C>, C> {
+    if self.cold.lost {
+      self.recall().map_err(Failure::Halt)?;
+    }
+    let token = match self.aside.take() {
+      Aside::Token(token) => token,
+      _ => self.token_of(kind),
+    };
+    self.taking(kind);
+    Ok(Spanned::new(self.head_span(), token))
+  }
+
+  /// Takes the next token if `pred` accepts it.
+  #[inline]
+  pub fn try_expect<P>(&mut self, pred: P) -> PResult<'inp, Option<Spelled<'inp, C>>, C>
+  where
+    P: FnOnce(Shown<'_, 'inp, C>) -> bool,
+  {
+    let Some(kind) = self.peek()? else {
+      return Ok(None);
+    };
+    Ok(if self.show(kind, pred)? {
+      Some(self.take_token(kind)?)
+    } else {
+      None
+    })
+  }
+
+  /// Takes the next token if it is the one that `what` stands for: `try_expect_is(Comma)`.
+  #[inline]
+  pub fn try_expect_is<P>(&mut self, what: P) -> PResult<'inp, Option<Spelled<'inp, C>>, C>
+  where
+    P: Check<Tok<'inp, C>, bool>,
+  {
+    self.try_expect(|token| what.check(token.data))
+  }
+
+  /// Takes the next token if `f` makes something of it.
+  #[inline]
+  pub fn try_expect_map<O, F>(&mut self, f: F) -> PResult<'inp, Option<(O, Spelled<'inp, C>)>, C>
+  where
+    F: FnOnce(Shown<'_, 'inp, C>) -> Option<O>,
+  {
+    let Some(kind) = self.peek()? else {
+      return Ok(None);
+    };
+    Ok(match self.show(kind, f)? {
+      Some(out) => Some((out, self.take_token(kind)?)),
+      None => None,
+    })
+  }
+
+  /// Takes the next token if `f` answers. Its error ends the look, and the token stays.
+  #[inline]
+  pub fn try_expect_and_then<O, F>(
+    &mut self,
+    f: F,
+  ) -> PResult<'inp, Option<(O, Spelled<'inp, C>)>, C>
+  where
+    F: FnOnce(Shown<'_, 'inp, C>) -> Option<Result<O, C::Error>>,
+  {
+    let Some(kind) = self.peek()? else {
+      return Ok(None);
+    };
+    match self.show(kind, f)? {
+      Some(Ok(out)) => Ok(Some((out, self.take_token(kind)?))),
+      Some(Err(error)) => Err(Failure::Error(error)),
+      None => Ok(None),
+    }
+  }
+
+  /// Takes the next token if `classify` accepts it, and hands it to `project` by value. An error of
+  /// `project` is an error and no refusal: the token is taken.
+  #[inline]
+  pub fn try_expect_take<O, F, P>(&mut self, classify: F, project: P) -> PResult<'inp, Option<O>, C>
+  where
+    F: FnOnce(Shown<'_, 'inp, C>) -> bool,
+    P: FnOnce(Spelled<'inp, C>) -> PResult<'inp, O, C>,
+  {
+    match self.try_expect(classify)? {
+      Some(token) => project(token).map(Some),
+      None => Ok(None),
+    }
+  }
+}
+
+/// # Places
+impl<'inp, C: Context<'inp>> Input<'inp, C> {
+  /// The source.
+  #[inline(always)]
+  pub const fn source(&self) -> &'inp Src<'inp, C> {
+    self.src
+  }
+
+  /// The end of the last token taken.
+  #[inline(always)]
+  pub fn offset(&self) -> Offset<'inp, C> {
+    self.taken.clone()
+  }
+
+  /// The start of the next token, or the end of the source.
+  #[inline(always)]
+  pub fn here(&mut self) -> PResult<'inp, Offset<'inp, C>, C> {
+    self.peek()?;
+    Ok(self.start.clone())
+  }
+
+  /// The span of the head, or of what was last read.
+  #[inline(always)]
+  pub(super) fn head_span(&self) -> Sp<'inp, C> {
+    LexerOf::<'inp, C>::span(self.src, self.start.clone(), self.end.clone())
+  }
+
+  /// From `start` to the end of the last token taken. Nothing taken since `start` is an empty span
+  /// there.
+  #[inline(always)]
+  pub fn since(&self, start: Offset<'inp, C>) -> Sp<'inp, C> {
+    let end = self.end_since(&start);
+    LexerOf::<'inp, C>::span(self.src, start, end)
+  }
+
+  #[inline(always)]
+  fn end_since(&self, start: &Offset<'inp, C>) -> Offset<'inp, C> {
+    if self.taken > *start {
+      self.taken.clone()
+    } else {
+      start.clone()
+    }
+  }
+
+  /// The text of a span.
+  #[inline(always)]
+  pub fn text(&self, span: &Sp<'inp, C>) -> Text<'inp, C> {
+    text(self.src, span.start_ref(), span.end_ref())
+  }
+
+  /// The text from `start` to the end of the last token taken.
+  #[inline(always)]
+  pub fn text_since(&self, start: &Offset<'inp, C>) -> Text<'inp, C> {
+    text(self.src, start, &self.end_since(start))
+  }
+
+  /// What `f` gives, with the span from the first token that it takes to the last.
+  #[inline]
+  pub fn spanning<T>(
+    &mut self,
+    f: impl FnOnce(&mut Self) -> PResult<'inp, T, C>,
+  ) -> PResult<'inp, Spanned<T, Sp<'inp, C>>, C> {
+    let start = self.here()?;
+    let out = f(self)?;
+    Ok(Spanned::new(self.since(start), out))
+  }
+}
+
+/// # What is told
+impl<'inp, C: Context<'inp>> Input<'inp, C> {
+  /// Tells an error that the parse can go on after, unless the emitter ends it.
+  #[inline]
+  pub fn emit(&mut self, span: Sp<'inp, C>, error: C::Error) -> PResult<'inp, (), C> {
+    self.emitter.error(span, error).map_err(Failure::Error)
+  }
+
+  /// Tells what a combinator found wrong with `span`, unless the emitter ends the parse with it.
+  #[inline]
+  pub fn problem<P: Problem>(&mut self, span: Sp<'inp, C>, problem: P) -> PResult<'inp, (), C>
+  where
+    C::Error: From<P>,
+  {
+    self.emitter.problem(span, problem).map_err(Failure::Error)
+  }
+
+  /// Tells something that is no error.
+  #[inline]
+  pub fn warn(&mut self, span: Sp<'inp, C>, warning: C::Error) -> PResult<'inp, (), C> {
+    self.emitter.warning(span, warning).map_err(Failure::Error)
+  }
+
+  /// What is told from here on is told inside of a named part of the text, until
+  /// [`exit_label`](Self::exit_label).
+  #[inline(always)]
+  pub fn enter_label(&mut self, label: &'static str) {
+    self.emitter.enter_label(label);
+  }
+
+  /// The innermost named part ends.
+  #[inline(always)]
+  pub fn exit_label(&mut self) {
+    self.emitter.exit_label();
+  }
+
+  /// What the emitter holds.
+  #[inline]
+  pub const fn emitter(&self) -> &C::Emitter {
+    &self.emitter
+  }
+
+  /// The emitter, at the end of the parse.
+  #[inline]
+  pub fn into_emitter(self) -> C::Emitter {
+    self.emitter
+  }
+}
+
+/// # The state and the end
+impl<'inp, C: Context<'inp>> Input<'inp, C> {
+  /// The lexer's state behind the last token taken.
+  #[inline]
+  pub const fn state(&self) -> &State<'inp, C> {
+    match self.head {
+      Head::Token(_) | Head::End => &self.before.1,
+      Head::Unread | Head::Broken => &self.state,
+    }
+  }
+
+  /// Changes how the source is lexed from here on. What was looked at is read again.
+  pub fn set_state(&mut self, state: State<'inp, C>) {
+    let old = mem::replace(self.state_mut(), state);
+    drop(old);
+  }
+
+  /// The state behind the last token taken, to be changed: see [`set_state`](Self::set_state).
+  pub fn state_mut(&mut self) -> &mut State<'inp, C> {
+    self.unread();
+    let c = &mut self.cold;
+    c.branches += 1;
+    c.branch = c.branches;
+    // What was read further was read under the old state.
+    let keep = c.next.saturating_sub(c.first) as usize;
+    if keep == 0 {
+      c.first = c.next;
+    }
+    self.aside.clear();
+    self.cold.window.truncate(keep);
+    &mut self.state
+  }
+
+  /// Is the source whole? If not, a parse that comes to its end stops with [`Halt::Incomplete`].
+  #[inline(always)]
+  pub const fn is_final(&self) -> bool {
+    self.cold.is_final
+  }
+
+  /// Nothing more comes behind the source. A parse that stopped at its end can go on.
+  pub fn seal(&mut self) {
+    self.cold.is_final = true;
+    if let Some(Failure::Halt(Halt::Incomplete { .. })) = self.cold.failure {
+      self.unread();
+    }
+    self.heat();
+  }
+}
+
+/// # Levels
+impl<'inp, C: Context<'inp>> Input<'inp, C> {
+  /// Runs `f` one level deeper. The level is given back on every way out.
+  #[inline(always)]
+  pub fn descend<T>(
+    &mut self,
+    f: impl FnOnce(&mut Self) -> PResult<'inp, T, C>,
+  ) -> PResult<'inp, T, C> {
+    struct Level<'a, 'inp, C: Context<'inp>>(&'a mut Input<'inp, C>);
+    impl<'inp, C: Context<'inp>> Drop for Level<'_, 'inp, C> {
+      #[inline(always)]
+      fn drop(&mut self) {
+        self.0.levels += 1;
+      }
+    }
+    if self.levels == 0 {
+      return Err(Failure::Halt(Halt::Depth {
+        at: self.taken.clone(),
+      }));
+    }
+    self.levels -= 1;
+    f(Level(self).0)
+  }
+
+  /// Stops the parse here, for a reason of the caller's.
+  #[cold]
+  pub fn stop(&mut self) -> FailureOf<'inp, C> {
+    Failure::Halt(Halt::Stopped {
+      at: self.taken.clone(),
+    })
+  }
+}

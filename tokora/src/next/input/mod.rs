@@ -1,0 +1,646 @@
+//! The input of a parse.
+//!
+//! # How it goes
+//!
+//! The next token lies at the head: a kind and two borders. A look compares it, a take moves two
+//! offsets, and [`Input::read`] scans the next item when a look finds the head unread.
+//!
+//! `fuel` counts the scans that may run before the cold path is asked. It is the one test of the
+//! hot path, and it stands for all that is rare: a spent budget, a lexer that gives an empty item, a
+//! source that may go on, an open checkpoint, and items in the window. In each of these cases
+//! `fuel` is zero and its rest is parked in `hold`. Then a read goes through [`Input::read_short`]
+//! or [`Input::read_cold`], which gives an item from the window if it is there, and scans and keeps
+//! it if not.
+//!
+//! A checkpoint holds the head by value. So an attempt that declines at its first token copies a few
+//! words and touches no window.
+//!
+//! An item is named by its number in the window. An offset names nothing: two items may stand at one
+//! place. The input compares and clones offsets, and computes none.
+
+mod ahead;
+mod back;
+mod look;
+
+use core::{fmt, mem};
+
+pub use ahead::Ahead;
+pub use back::{Checkpoint, Commit, DropPolicy, Rollback, Transaction};
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub use back::{SavepointId, SessionPointId, StackedTransaction};
+
+use super::{
+  context::Context,
+  emitter::Emitter,
+  failure::{Failure, FailureOf, Halt, PResult},
+  lexer::{Aside, Empties, KindOf, LexErrorOf, Lexer, Scan, SliceOf, text},
+  memory::{Memory, Slot, What},
+};
+use crate::{Source, lexer::ReadFrontier, span::Spanned};
+
+type LexerOf<'inp, C> = <C as Context<'inp>>::Lexer;
+type Offset<'inp, C> = <LexerOf<'inp, C> as Lexer<'inp>>::Offset;
+type State<'inp, C> = <LexerOf<'inp, C> as Lexer<'inp>>::State;
+type Scratch<'inp, C> = <LexerOf<'inp, C> as Lexer<'inp>>::Scratch;
+type Src<'inp, C> = <LexerOf<'inp, C> as Lexer<'inp>>::Source;
+type Sp<'inp, C> = <LexerOf<'inp, C> as Lexer<'inp>>::Span;
+type Tok<'inp, C> = <LexerOf<'inp, C> as Lexer<'inp>>::Token;
+type Kind<'inp, C> = KindOf<'inp, LexerOf<'inp, C>>;
+type Text<'inp, C> = SliceOf<'inp, LexerOf<'inp, C>>;
+type LexError<'inp, C> = LexErrorOf<'inp, LexerOf<'inp, C>>;
+type Mark<'inp, C> = <<C as Context<'inp>>::Emitter as Emitter<
+  'inp,
+  LexerOf<'inp, C>,
+  <C as Context<'inp>>::Error,
+>>::Mark;
+
+/// What a parse may use, and whether its source is whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+  /// How many items may be scanned. `usize::MAX` is no limit.
+  pub items: usize,
+  /// How many levels [`Input::descend`] may open at once.
+  pub levels: usize,
+  /// `false` says that more may come behind the source's end.
+  pub is_final: bool,
+}
+
+impl Limits {
+  /// No budget of items, the crate's default of levels, a whole source.
+  pub const DEFAULT: Self = Self {
+    items: usize::MAX,
+    levels: crate::state::RecursionLimiter::PARSE_DEFAULT_DEPTH,
+    is_final: true,
+  };
+}
+
+impl Default for Limits {
+  #[inline]
+  fn default() -> Self {
+    Self::DEFAULT
+  }
+}
+
+/// The front of the stream. What is no token is an item of the same slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Head<K> {
+  Token(K),
+  /// Not read yet: the next scan starts at `end`, in `state`.
+  Unread,
+  End,
+  /// A failure waits in `Cold::failure`. Beside it, `end` and `state` are where a scan would start
+  /// again.
+  Broken,
+}
+
+/// The input of a parse: a source, a lexer's place in it, and an emitter.
+///
+/// It is a value and borrows nothing but the source. A parse that is kept open is an input that is
+/// kept.
+pub struct Input<'inp, C: Context<'inp>> {
+  src: &'inp Src<'inp, C>,
+  head: Head<Kind<'inp, C>>,
+  /// The borders of the head. The next scan starts at `end`.
+  start: Offset<'inp, C>,
+  end: Offset<'inp, C>,
+  /// The end of the last token taken.
+  taken: Offset<'inp, C>,
+  /// Scans until the cold path has to be asked.
+  fuel: usize,
+  levels: usize,
+  /// The lexer's state behind the head.
+  state: State<'inp, C>,
+  /// Where the head was read from.
+  before: (Offset<'inp, C>, State<'inp, C>),
+  aside: Aside<Tok<'inp, C>, LexError<'inp, C>>,
+  scratch: Scratch<'inp, C>,
+  emitter: C::Emitter,
+  cold: Cold<'inp, C>,
+}
+
+/// What the hot path does not touch.
+struct Cold<'inp, C: Context<'inp>> {
+  failure: Option<FailureOf<'inp, C>>,
+  /// The stop that stays once `failure`, the error that told of it, was handed out.
+  stop: Option<Halt<Offset<'inp, C>>>,
+
+  /// `fuel`, parked while every read has to pass the cold path.
+  hold: usize,
+  /// The budget. `usize::MAX` is no limit.
+  items: usize,
+  /// The one scan beyond the budget was made: it asks whether the source ends just there.
+  probed: bool,
+  is_final: bool,
+  /// Not zero only while `fuel` is: the hot path counts no empty items.
+  empties: Empties,
+
+  /// How many checkpoints are open.
+  open: usize,
+  /// Items behind the head: read under an open checkpoint, or looked at from afar.
+  window: C::Memory,
+  /// The number of the window's first item, and of the next item to be read.
+  first: u64,
+  next: u64,
+  /// Which course of states the numbers belong to: a change of the state begins a new one.
+  branch: u64,
+  branches: u64,
+  /// The head left something aside, and that was given away before a rollback.
+  lost: bool,
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  points: back::Points<'inp, C>,
+}
+
+impl<'inp, C: Context<'inp>> Input<'inp, C> {
+  /// An input over `src` in the lexer's first state, with [`Limits::DEFAULT`].
+  #[inline]
+  pub fn new(src: &'inp Src<'inp, C>, emitter: C::Emitter) -> Self
+  where
+    State<'inp, C>: Default,
+  {
+    Self::with(src, State::<'inp, C>::default(), emitter, Limits::DEFAULT)
+  }
+
+  /// An input over `src` that begins in `state` and stays within `limits`.
+  #[inline]
+  pub fn with(
+    src: &'inp Src<'inp, C>,
+    state: State<'inp, C>,
+    emitter: C::Emitter,
+    limits: Limits,
+  ) -> Self {
+    Self::starting_at(src, Offset::<'inp, C>::default(), state, emitter, limits)
+  }
+
+  fn starting_at(
+    src: &'inp Src<'inp, C>,
+    at: Offset<'inp, C>,
+    state: State<'inp, C>,
+    mut emitter: C::Emitter,
+    limits: Limits,
+  ) -> Self {
+    emitter.bind(src);
+    let mut input = Self {
+      src,
+      head: Head::Unread,
+      start: at.clone(),
+      end: at.clone(),
+      taken: at.clone(),
+      fuel: 0,
+      levels: limits.levels,
+      before: (at, state.clone()),
+      state,
+      aside: Aside::Empty,
+      scratch: Scratch::<'inp, C>::default(),
+      emitter,
+      cold: Cold {
+        failure: None,
+        stop: None,
+        hold: limits.items,
+        items: limits.items,
+        probed: false,
+        is_final: limits.is_final,
+        empties: Empties::NONE,
+        open: 0,
+        window: C::Memory::default(),
+        first: 0,
+        next: 0,
+        branch: 0,
+        branches: 0,
+        lost: false,
+        #[cfg(any(feature = "std", feature = "alloc"))]
+        points: back::Points::default(),
+      },
+    };
+    input.heat();
+    input
+  }
+
+  // ── reading: the one place that lexes, counts and stops ─────────────────────────────────────
+
+  /// Reads the next item into the head.
+  #[inline(never)]
+  fn read(&mut self) {
+    if self.fuel != 0 {
+      self.fuel -= 1;
+      self.aside.clear();
+      match self.scan() {
+        Scan::Token { kind, start, end }
+        | Scan::Looked {
+          kind, start, end, ..
+        } if end > self.before.0 => {
+          self.start = start;
+          self.end = end;
+          self.head = Head::Token(kind);
+          return;
+        }
+        scan => self.settle(scan),
+      }
+      if self.head != Head::Unread {
+        return self.refund();
+      }
+    } else if self.read_short() {
+      return;
+    }
+    self.read_cold();
+  }
+
+  /// Scans from `end` on, and remembers where that was. A lexer that panics leaves the state as it
+  /// was.
+  #[inline(always)]
+  fn scan(&mut self) -> Scan<Kind<'inp, C>, Offset<'inp, C>> {
+    struct Undo<'a, S: Clone>(&'a mut S, &'a S);
+    impl<S: Clone> Drop for Undo<'_, S> {
+      fn drop(&mut self) {
+        *self.0 = self.1.clone();
+      }
+    }
+    self.before = (self.end.clone(), self.state.clone());
+    let at = self.end.clone();
+    let undo = Undo(&mut self.state, &self.before.1);
+    let scan = LexerOf::<'inp, C>::scan(self.src, at, undo.0, &mut self.aside, &mut self.scratch);
+    mem::forget(undo);
+    scan
+  }
+
+  /// The usual read where something is rare, but not here: a checkpoint is open, or more may come
+  /// behind the source. A plain token is scanned, and kept if somebody may come back for it.
+  #[inline(always)]
+  fn read_short(&mut self) -> bool {
+    let c = &mut self.cold;
+    let len = c.window.len();
+    if len == 0 {
+      c.first = c.next;
+    }
+    // Nothing to replay, and the last item left nothing aside that its slot wants back.
+    let at_the_end = c.next.wrapping_sub(c.first) == len as u64;
+    let usual = if c.open != 0 {
+      at_the_end
+    } else {
+      len == 0 && !c.is_final
+    };
+    if !usual || c.hold == 0 || c.empties != Empties::NONE || !self.aside.is_empty() {
+      return false;
+    }
+    c.hold -= 1;
+    let scan = self.scan();
+    let (kind, start, end) = match scan {
+      Scan::Token { kind, start, end }
+        if end > self.before.0 && (self.cold.is_final || end < self.src.len()) =>
+      {
+        (kind, start, end)
+      }
+      Scan::Looked {
+        kind, start, end, ..
+      } if end > self.before.0 && self.cold.is_final => (kind, start, end),
+      scan => {
+        self.settle(scan);
+        self.refund();
+        return self.head != Head::Unread;
+      }
+    };
+    self.start = start;
+    self.end = end;
+    self.head = Head::Token(kind);
+    if self.cold.open != 0 {
+      self.keep(What::Token(kind));
+    }
+    self.cold.next += 1;
+    self.cold.lost = false;
+    true
+  }
+
+  /// Everything rare about a read.
+  #[cold]
+  #[inline(never)]
+  fn read_cold(&mut self) {
+    self.cool();
+    self.give_back();
+    while self.head == Head::Unread {
+      if self.cold.empties.too_many() {
+        self.halt(Halt::Stuck {
+          at: self.end.clone(),
+        });
+        break;
+      }
+      if self.cold.open == 0 {
+        self.forget_behind();
+      }
+      if self.replay() {
+        continue;
+      }
+      if let Err(halt) = self.charge() {
+        if !self.ends_here(&halt) {
+          self.halt(halt);
+        }
+        break;
+      }
+      self.aside.clear();
+      let scan = self.scan();
+      self.settle(scan);
+      self.refund();
+    }
+    self.heat();
+  }
+
+  /// Installs what a scan found, if it is not a plain token on the hot path.
+  #[inline(never)]
+  fn settle(&mut self, scan: Scan<Kind<'inp, C>, Offset<'inp, C>>) {
+    let (what, start, end, read) = match scan {
+      Scan::Token { kind, start, end } => (What::Token(kind), start, end, ReadFrontier::SpanEnd),
+      Scan::Looked {
+        kind,
+        start,
+        end,
+        read,
+      } => (What::Token(kind), start, end, read),
+      Scan::Error { start, end, read } => (What::Error, start, end, read),
+      Scan::End { at } => (What::End, at.clone(), at, ReadFrontier::Unbounded),
+      Scan::Halt { at: stop } => {
+        // The place stays: the same scan stops again, whoever asks.
+        (self.end, self.state) = self.before.clone();
+        let halt = Halt::Lexer { at: stop.clone() };
+        self.halt(halt.clone());
+        if let Aside::Error(error) = self.aside.take()
+          && let Err(error) = self.report(error, stop.clone(), stop)
+        {
+          self.cold.stop = Some(halt);
+          self.fail_with(Failure::Error(error));
+        }
+        return;
+      }
+    };
+    if !self.cold.is_final && self.may_change(&end, &read) {
+      // It was not read, and what it left aside is nobody's.
+      (self.end, self.state) = self.before.clone();
+      self.halt(Halt::Incomplete {
+        at: self.end.clone(),
+      });
+      return self.aside.clear();
+    }
+    self.cold.empties = match what {
+      What::End => Empties::NONE,
+      _ => self.cold.empties.then(&self.before.0, &end),
+    };
+    if self.cold.empties != Empties::NONE {
+      self.cool();
+    }
+    (self.start, self.end) = (start, end);
+    let c = &mut self.cold;
+    if c.open != 0 {
+      if c.window.len() == 0 {
+        c.first = c.next;
+      }
+      if c.next.wrapping_sub(c.first) == c.window.len() as u64 {
+        self.keep(what);
+      }
+    }
+    self.cold.next += 1;
+    self.cold.lost = false;
+    self.place(what);
+  }
+
+  /// Would more text behind the source change the item that ends at `end`?
+  #[inline]
+  fn may_change(&self, end: &Offset<'inp, C>, read: &ReadFrontier<Offset<'inp, C>>) -> bool {
+    match read {
+      ReadFrontier::SpanEnd => *end >= self.src.len(),
+      ReadFrontier::ReadTo(at) => *at >= self.src.len(),
+      ReadFrontier::Unbounded => true,
+    }
+  }
+
+  /// Puts the item that was just read into the window. The caller knows that it is the next there.
+  #[inline(always)]
+  fn keep(&mut self, what: What<Kind<'inp, C>>) {
+    let (start, end, state) = (&self.start, &self.end, &self.state);
+    let had_aside = !self.aside.is_empty();
+    self.cold.window.push(|| Slot {
+      what,
+      start: start.clone(),
+      end: end.clone(),
+      state: state.clone(),
+      had_aside,
+      aside: Aside::Empty,
+    });
+  }
+
+  /// The head is this item, and its borders are there. An error is told, and the stream goes on
+  /// behind it unless the emitter ends the parse.
+  fn place(&mut self, what: What<Kind<'inp, C>>) {
+    match what {
+      What::Token(kind) => self.head = Head::Token(kind),
+      What::End => self.head = Head::End,
+      What::Error => {
+        if let Aside::Error(error) = self.aside.take()
+          && let Err(error) = self.report(error, self.start.clone(), self.end.clone())
+        {
+          return self.fail_with(Failure::Error(error));
+        }
+        self.emitter.refused(&self.start, &self.end);
+      }
+    }
+  }
+
+  fn report(
+    &mut self,
+    error: LexError<'inp, C>,
+    start: Offset<'inp, C>,
+    end: Offset<'inp, C>,
+  ) -> Result<(), C::Error> {
+    let span = LexerOf::<'inp, C>::span(self.src, start, end);
+    self.emitter.lexer_error(span, error)
+  }
+
+  fn halt(&mut self, halt: Halt<Offset<'inp, C>>) {
+    self.fail_with(Failure::Halt(halt));
+  }
+
+  fn fail_with(&mut self, failure: FailureOf<'inp, C>) {
+    self.head = Head::Broken;
+    self.cold.failure = Some(failure);
+  }
+
+  // ── the budget ──────────────────────────────────────────────────────────────────────────────
+
+  /// Every read passes the cold path from here on.
+  #[inline(always)]
+  fn cool(&mut self) {
+    self.cold.hold += mem::take(&mut self.fuel);
+  }
+
+  /// If nothing is rare any more, the next read is hot.
+  #[inline(always)]
+  fn heat(&mut self) {
+    let c = &mut self.cold;
+    if c.open == 0 && c.is_final && c.empties == Empties::NONE && c.window.is_empty() {
+      self.fuel += mem::take(&mut c.hold);
+    }
+  }
+
+  /// Pays for one scan on the cold path.
+  fn charge(&mut self) -> Result<(), Halt<Offset<'inp, C>>> {
+    self.cool();
+    if self.cold.hold == 0 {
+      if self.cold.items != usize::MAX {
+        return Err(Halt::Budget {
+          at: self.end.clone(),
+        });
+      }
+      // No limit, and more scans than a `usize` counts.
+      self.cold.hold = usize::MAX;
+    }
+    self.cold.hold -= 1;
+    Ok(())
+  }
+
+  /// A spent budget at the very end of the source is no stop. One scan may ask, once a parse.
+  #[inline]
+  fn may_probe(&mut self, halt: &Halt<Offset<'inp, C>>) -> bool {
+    let spent = matches!(halt, Halt::Budget { .. });
+    spent && self.cold.is_final && !mem::replace(&mut self.cold.probed, true)
+  }
+
+  fn ends_here(&mut self, halt: &Halt<Offset<'inp, C>>) -> bool {
+    if !self.may_probe(halt) {
+      return false;
+    }
+    self.aside.clear();
+    let scan = self.scan();
+    let ends = matches!(scan, Scan::End { .. });
+    if ends {
+      self.cold.probed = false;
+      self.settle(scan);
+    } else {
+      self.state = self.before.1.clone();
+      self.aside.clear();
+    }
+    ends
+  }
+
+  /// The end is no item: finding it costs nothing.
+  #[inline]
+  fn refund(&mut self) {
+    if self.head == Head::End {
+      self.cold.hold += 1;
+    }
+  }
+
+  /// How many items were scanned. A rollback gives none back, and an item that is given once more
+  /// without a scan counts for nothing.
+  #[inline]
+  pub const fn spent(&self) -> usize {
+    self
+      .cold
+      .items
+      .wrapping_sub(self.fuel)
+      .wrapping_sub(self.cold.hold)
+  }
+
+  // ── the window ──────────────────────────────────────────────────────────────────────────────
+
+  /// Nobody can go back any more: what lies before the next item goes.
+  #[inline(always)]
+  fn forget_behind(&mut self) {
+    let c = &mut self.cold;
+    while c.first < c.next && !c.window.is_empty() {
+      // The number first: a token whose `Drop` panics leaves a window that is right.
+      c.first += 1;
+      drop(c.window.pop_front());
+    }
+  }
+
+  /// Gives the next item from the window, if it is there. It was paid for when it was scanned.
+  fn replay(&mut self) -> bool {
+    let c = &mut self.cold;
+    if c.window.is_empty() {
+      return false;
+    }
+    let place = c.next.checked_sub(c.first);
+    let Some(slot) = place.and_then(|i| c.window.get_mut(i as usize)) else {
+      return false;
+    };
+    let what = slot.what;
+    let (start, end, state) = (slot.start.clone(), slot.end.clone(), slot.state.clone());
+    let aside = slot.aside.take();
+    c.lost = slot.had_aside && aside.is_empty();
+    c.next += 1;
+    c.empties = match what {
+      What::End => Empties::NONE,
+      _ => c.empties.then(&self.end, &end),
+    };
+    self.start = start;
+    let before = (
+      mem::replace(&mut self.end, end),
+      mem::replace(&mut self.state, state),
+    );
+    let old = (
+      mem::replace(&mut self.before, before),
+      mem::replace(&mut self.aside, aside),
+    );
+    if what == What::Error
+      && self.cold.lost
+      && let Err(halt) = self.recall()
+    {
+      // Not read after all: the error is told by whoever can pay for it.
+      (self.end, self.state) = self.before.clone();
+      self.cold.next -= 1;
+      self.halt(halt);
+    } else {
+      self.place(what);
+    }
+    drop(old);
+    true
+  }
+
+  /// What the last item left aside and nobody took goes back to its slot.
+  fn give_back(&mut self) {
+    if self.aside.is_empty() {
+      return;
+    }
+    let c = &mut self.cold;
+    let place = c.next.checked_sub(1 + c.first);
+    if let Some(slot) = place.and_then(|i| c.window.get_mut(i as usize)) {
+      let old = mem::replace(&mut slot.aside, self.aside.take());
+      drop(old);
+    }
+  }
+
+  /// Scans the head once more, for what it left aside and gave away. It is paid for again.
+  #[cold]
+  #[inline(never)]
+  fn recall(&mut self) -> Result<(), Halt<Offset<'inp, C>>> {
+    self.charge()?;
+    let (at, mut state) = self.before.clone();
+    self.cold.lost = false;
+    let _ = LexerOf::<'inp, C>::scan(self.src, at, &mut state, &mut self.aside, &mut self.scratch);
+    Ok(())
+  }
+
+  /// The head is as good as unread again: the place before it is where the next scan starts.
+  fn unread(&mut self) {
+    match self.head {
+      Head::Token(_) | Head::End => {
+        self.give_back();
+        (self.end, self.state) = self.before.clone();
+        self.cold.empties = self.cold.empties.without_one();
+        self.cold.next = self.cold.next.saturating_sub(1);
+        self.head = Head::Unread;
+      }
+      Head::Broken => {
+        self.head = Head::Unread;
+        self.cold.stop = None;
+        drop(self.cold.failure.take());
+      }
+      Head::Unread => {}
+    }
+  }
+}
+
+impl<'inp, C: Context<'inp>> fmt::Debug for Input<'inp, C> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("Input")
+      .field("head", &self.head)
+      .field("taken", &self.taken)
+      .finish_non_exhaustive()
+  }
+}
