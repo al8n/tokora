@@ -64,6 +64,7 @@ mod pratt_adjacent;
 mod pratt_end;
 mod pratt_flat;
 mod pratt_flat_depth;
+mod pratt_flat_differential;
 mod pratt_floor;
 mod pratt_limit;
 mod pratt_limit_unit_sink;
