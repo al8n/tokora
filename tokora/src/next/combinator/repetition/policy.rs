@@ -275,6 +275,9 @@ pub trait Separation<'inp, C: Context<'inp>, L, T, K> {
     inp: &mut Input<'inp, C>,
   ) -> PResult<'inp, (), C>;
 
+  /// An element was there, and it was broken.
+  fn broken(row: &mut Self::Row);
+
   /// Nothing comes any more. The last element or separator ends at `at`.
   fn end(row: Self::Row, at: Offset<'inp, C>, inp: &mut Input<'inp, C>) -> PResult<'inp, (), C>;
 }
@@ -312,6 +315,9 @@ impl<'inp, C: Context<'inp>, L, T, K> Separation<'inp, C, L, T, K> for Adjacent 
   fn element((): &mut (), _: &Offset<'inp, C>, _: &mut Input<'inp, C>) -> PResult<'inp, (), C> {
     Ok(())
   }
+
+  #[inline(always)]
+  fn broken((): &mut ()) {}
 
   #[inline(always)]
   fn end((): (), _: Offset<'inp, C>, _: &mut Input<'inp, C>) -> PResult<'inp, (), C> {
@@ -402,6 +408,11 @@ where
       Row::Nothing => L::is_missing(Sep::name, at.clone(), inp),
       Row::Element => missing::<C, problem::Between>(Sep::name, at.clone(), inp),
     }
+  }
+
+  #[inline(always)]
+  fn broken(row: &mut Self::Row) {
+    *row = Row::Element;
   }
 
   #[inline(always)]

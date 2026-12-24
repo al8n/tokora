@@ -326,7 +326,10 @@ fn over_within<'inp, T>(
     levels,
     ..Limits::DEFAULT
   };
-  let mut inp = Ir::<'inp, CountCtx<'inp>>::with(src, CountedState, Fatal, limits);
+  // `default` counts the state that it makes.
+  #[allow(clippy::default_constructed_unit_structs)]
+  let first = CountedState::default();
+  let mut inp = Ir::<'inp, CountCtx<'inp>>::with(src, first, Fatal, limits);
   f(&mut inp).map_err(Failure::into_error)
 }
 

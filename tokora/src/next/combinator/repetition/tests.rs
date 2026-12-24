@@ -326,7 +326,7 @@ fn read(rules: Rules, text: &[K]) -> Read {
       (0, place(end - 1).1)
     }
   };
-  let (mut elements, mut before) = (vec![], None);
+  let (mut elements, mut before, mut broken) = (vec![], None, 0);
   for (i, &kind) in text.iter().enumerate().skip(begin).take(run) {
     let (start, end) = place(i);
     let found = Some(K::Comma);
@@ -341,30 +341,33 @@ fn read(rules: Rules, text: &[K]) -> Read {
       (K::Word, Some(K::Word), Some(_)) => {
         told.push(Told::NoSeparator(Element, COMMA.into(), start));
       }
-      (K::Bad, _, separated) => {
-        if !rules.looks {
-          told.push(Told::Broken((start, end)));
-          continue;
-        }
-        match (before, separated) {
-          (None, Some((End::Required, _))) => {
-            told.push(Told::NoSeparator(Leading, COMMA.into(), start));
-          }
-          (Some(K::Word), Some(_)) => told.push(Told::NoSeparator(Element, COMMA.into(), start)),
-          _ => {}
-        }
-        let out = Err(Told::Broken((start, end)));
-        return Read { told, out };
+      (K::Bad, None, Some((End::Required, _))) if rules.looks => {
+        told.push(Told::NoSeparator(Leading, COMMA.into(), start));
+      }
+      (K::Bad, Some(K::Word), Some(_)) if rules.looks => {
+        told.push(Told::NoSeparator(Element, COMMA.into(), start));
       }
       _ => {}
     }
-    if kind == K::Word {
-      if elements.len() == rules.max {
-        told.push(Told::TooMany(rules.max + 1, rules.max, whole(i + 1)));
-      }
-      elements.push(start);
+    if kind == K::Bad && rules.looks {
+      let out = Err(Told::Broken((start, end)));
+      return Read { told, out };
     }
-    before = Some(kind);
+    match kind {
+      // An element was there. It is told as broken, and leads to no other report.
+      K::Bad => {
+        told.push(Told::Broken((start, end)));
+        broken += 1;
+      }
+      K::Word => {
+        if elements.len() == rules.max {
+          told.push(Told::TooMany(rules.max + 1, rules.max, whole(i + 1)));
+        }
+        elements.push(start);
+      }
+      _ => {}
+    }
+    before = Some(if kind == K::Bad { K::Word } else { kind });
   }
   let behind = begin + run;
   let mut taken = behind;
@@ -390,7 +393,7 @@ fn read(rules: Rules, text: &[K]) -> Read {
       told.push(Told::NoSeparator(Trailing, COMMA.into(), whole(behind).1));
     }
     (Some(K::Comma), Some((leading, trailing))) => {
-      if elements.is_empty() && commas.count() == 1 {
+      if elements.is_empty() && broken == 0 && commas.count() == 1 {
         if leading != End::Refused {
           told.push(Told::NoElement(whole(behind).1));
         }
@@ -406,8 +409,9 @@ fn read(rules: Rules, text: &[K]) -> Read {
     }
     _ => {}
   }
-  if elements.len() < rules.min {
-    told.push(Told::TooFew(elements.len(), rules.min, whole(taken)));
+  if elements.len() + broken < rules.min {
+    let n = elements.len() + broken;
+    told.push(Told::TooFew(n, rules.min, whole(taken)));
   }
   let out = Ok((elements, whole(taken).1, whole(taken)));
   Read { told, out }
@@ -879,4 +883,104 @@ fn lists_in_one_call() {
   );
   assert_eq!(run("w , x"), Err(trailing));
   assert_eq!(run("x"), Err(Told::TooFew(0, 1, (0, 0))));
+}
+
+// ── what is right for a reader ──
+
+/// What a list tells of a text, by an emitter that lets it go on.
+macro_rules! tells {
+  ($src:literal, $list:expr) => {{
+    let mut inp = Input::<Lenient<'_>>::new($src, Verbose::new());
+    let out: PResult<'_, Vec<usize>, Lenient<'_>> = $list.collect().parse_input(&mut inp);
+    assert!(out.is_ok(), "{:?}: {out:?}", $src);
+    told(&inp)
+  }};
+}
+
+const COMMA: &str = "COMMA";
+
+#[test]
+fn one_mistake_is_told_once() {
+  use SeparatorPosition::Leading;
+  let alone = |allowed| {
+    let lone = Told::Separator(Leading, COMMA.into(), Some(K::Comma), (0, 1));
+    assert_eq!(allowed, [lone], "one comma, and nothing beside it");
+  };
+  alone(tells!(",", maybe.separated_by_comma()));
+  alone(tells!(",", maybe.separated_by_comma().allow_trailing()));
+  alone(tells!(",", maybe.separated_by_comma().require_trailing()));
+  alone(tells!(
+    ",",
+    maybe.separated_by_comma().require_trailing().at_least(0)
+  ));
+}
+
+#[test]
+fn a_missing_element_is_told_where_it_would_stand_behind_the_separator() {
+  let behind_the_comma = [Told::NoElement(1)];
+  assert_eq!(
+    tells!(",", maybe.separated_by_comma().allow_leading()),
+    behind_the_comma
+  );
+  let both = maybe.separated_by_comma().allow_leading().allow_trailing();
+  assert_eq!(tells!(",", both), behind_the_comma);
+  // Between two commas, it is where the second one begins: there an element would.
+  assert_eq!(
+    tells!("w , , w", maybe.separated_by_comma()),
+    [Told::NoElement(4)]
+  );
+}
+
+#[test]
+fn the_closing_mark_is_looked_for_before_an_element_is() {
+  // Every token is an element here, the closing mark too.
+  fn any<'a>(inp: &mut Input<'a, Lenient<'a>>) -> PResult<'a, ParseAttempt<usize>, Lenient<'a>> {
+    Ok(match inp.next()? {
+      Some(token) => ParseAttempt::Accept(token.span.start()),
+      None => ParseAttempt::Decline,
+    })
+  }
+  fn sure<'a>(inp: &mut Input<'a, Lenient<'a>>) -> PResult<'a, usize, Lenient<'a>> {
+    let start = inp.here()?;
+    inp.next().map(|_| start)
+  }
+  fn go_on<'a>(_: &mut Ahead<'_, 'a, Lenient<'a>>) -> PResult<'a, Action, Lenient<'a>> {
+    Ok(Action::Continue)
+  }
+  let nothing: [Told; 0] = [];
+  assert_eq!(
+    tells!("( w w )", any.repeated().delimited_by_parens()),
+    nothing
+  );
+  assert_eq!(
+    tells!("( w w )", sure.repeated_while(go_on).delimited_by_parens()),
+    nothing
+  );
+  assert_eq!(
+    tells!("( w , w )", any.separated_by_comma().delimited_by_parens()),
+    nothing
+  );
+  let look = sure.separated_by_comma_while(go_on);
+  assert_eq!(tells!("( w , w )", look.delimited_by_parens()), nothing);
+}
+
+#[test]
+fn a_missing_trailing_separator_is_told_behind_the_last_element() {
+  let list = maybe.separated_by_comma().require_trailing();
+  let missing = Told::NoSeparator(SeparatorPosition::Trailing, COMMA.into(), 5);
+  assert_eq!(tells!("w , w", list.clone()), [missing]);
+  // Not behind the closing mark, and not in front of it either.
+  let missing = Told::NoSeparator(SeparatorPosition::Trailing, COMMA.into(), 7);
+  assert_eq!(tells!("( w , w )", list.delimited_by_parens()), [missing]);
+}
+
+#[test]
+fn a_broken_element_leads_to_no_other_report() {
+  let broken = [Told::Broken((4, 5))];
+  assert_eq!(tells!("w , b , w", maybe.separated_by_comma()), broken);
+  assert_eq!(
+    tells!("w , b", maybe.separated_by_comma().at_least(2)),
+    broken
+  );
+  assert_eq!(tells!("w w b", maybe.repeated().at_least(3)), broken);
 }
