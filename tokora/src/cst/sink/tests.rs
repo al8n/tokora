@@ -294,6 +294,13 @@ fn rewind(sink: &mut VerboseSink<'_>, mark: u64) {
   Emitter::<MiniLexer<'_>>::rewind(sink, Cursor::from_ref(&origin), mark);
 }
 
+/// Takes a capture and settles it at once: its value names no live row any more.
+fn spent_capture(sink: &mut JournalingSink<'_>) -> u64 {
+  let spent = Emitter::<MiniLexer<'_>>::checkpoint(sink);
+  Emitter::<MiniLexer<'_>>::release(sink, spent);
+  spent
+}
+
 fn emit_error(sink: &mut VerboseSink<'_>, at: usize, tag: u8) {
   Emitter::<MiniLexer<'_>>::emit_error(sink, Spanned::new(span(at, at + 1), TestErr::Custom(tag)))
     .expect("verbose emitters collect");
@@ -1335,7 +1342,11 @@ fn rewind_reverses_the_forward_parent_write() {
     "the journaled forward_parent write survived the rewind (F-A2's dangling pointer)"
   );
   assert_eq!(sink.journal_len(), 0);
-  assert_eq!(sink.events().len(), ckp as usize);
+  assert_eq!(
+    sink.events().len(),
+    3,
+    "the log is back at the capture's length"
+  );
 }
 
 /// F-A3 (the steal): after the decline, the retry opens an unrelated node and parses on.
@@ -1633,18 +1644,18 @@ fn labels_forward_without_diag_slots() {
   assert_eq!(labels[&span(0, 1)][0], std::vec!["field"]);
 }
 
-/// An out-of-range mark is ignored outright — a total no-op, never a panic. (It must NOT
-/// clamp: clamping to the length would spend a live row at the current mark;
-/// see `out_of_range_rewind_spends_no_live_row`.)
+/// A value that no capture was given is ignored outright — a total no-op, never a panic. (It
+/// must not be read as the current position, which would spend the live row there; see
+/// `an_unissued_value_spends_no_live_row`.)
 #[test]
-fn rewind_ignores_out_of_range_marks() {
+fn rewind_ignores_a_value_no_capture_was_given() {
   let mut sink = verbose_sink("a");
   sink.record_token(&MiniTok(b'a'), &span(0, 1));
   rewind(&mut sink, u64::MAX);
   assert_eq!(
     sink.events().len(),
     1,
-    "an out-of-range rewind truncates nothing"
+    "a rewind to no capture truncates nothing"
   );
 }
 
@@ -1670,6 +1681,7 @@ fn rewind_to_current_mark_is_truncation_free() {
 #[test]
 fn checkpoint_rows_freeze_derived_depth() {
   let mut sink = verbose_sink("");
+  sink.cst_start(K_LIST);
   let first = Emitter::<MiniLexer<'_>>::checkpoint(&mut sink);
   sink.cst_start(K_NODE);
   let second = Emitter::<MiniLexer<'_>>::checkpoint(&mut sink);
@@ -1682,7 +1694,7 @@ fn checkpoint_rows_freeze_derived_depth() {
 
   // The released rows became the derived-depth floor; the balance still closes.
   sink.cst_finish(K_NODE);
-  assert_eq!(sink.events().len(), 2);
+  assert_eq!(sink.events().len(), 3);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -2167,6 +2179,221 @@ fn hole_wrap_floors_at_the_released_floor_too() {
     &before[..],
     "the surviving live row rewinds exactly"
   );
+}
+
+/// A decline, through each of the input layer's doors that abandon a session point left open.
+const DECLINING_DOORS: [&str; 3] = ["attempt", "attempt_parse", "look_ahead"];
+
+type FloorInput<'inp, 'closure> =
+  crate::InputRef<'inp, 'closure, MiniLexer<'inp>, StackedCtx<'inp>>;
+
+/// Runs `body` in a scope that `door` opens and always rolls back.
+fn declined<'inp, 'closure>(
+  door: &str,
+  inp: &mut FloorInput<'inp, 'closure>,
+  body: impl FnOnce(&mut FloorInput<'inp, 'closure>),
+) {
+  match door {
+    "attempt" => {
+      let declined: Option<()> = inp.attempt(|inp| {
+        body(inp);
+        None
+      });
+      assert!(declined.is_none());
+    }
+    "attempt_parse" => {
+      let declined: Result<crate::ParseAttempt<()>, ()> = inp.attempt_parse(|inp| {
+        body(inp);
+        Ok(crate::ParseAttempt::Decline)
+      });
+      assert!(matches!(declined, Ok(crate::ParseAttempt::Decline)));
+    }
+    "look_ahead" => inp.look_ahead(body),
+    other => unreachable!("no such door: {other}"),
+  }
+}
+
+/// Runs `script` over `"abcd"`, then reports a hole over everything it consumed. Returns the
+/// index at which the hole's error node starts, which is the floor when the floor binds; `None`
+/// when the floor left no token to wrap.
+fn wrap_start_after(
+  script: impl for<'inp, 'closure> FnOnce(&mut FloorInput<'inp, 'closure>),
+) -> Option<usize> {
+  let mut input = Input::<'_, MiniLexer<'_>, StackedCtx<'_>, ()>::with_state_and_context(
+    "abcd",
+    (),
+    crate::input::InputContext::new(
+      verbose_sink("abcd"),
+      DefaultCache::<'_, MiniLexer<'_>>::default(),
+    ),
+  );
+  {
+    let mut inp = input.as_ref();
+    script(&mut inp);
+    let consumed = *crate::Span::end_ref(inp.span());
+    inp
+      .emit_skipped_region(span(0, consumed), consumed)
+      .expect("verbose collects");
+  }
+  assert_eq!(input.emitter().rows_len(), 0, "every capture is settled");
+  input
+    .emitter()
+    .events()
+    .iter()
+    .position(|event| matches!(event, Event::StartNode { kind: K_ERR, .. }))
+}
+
+fn consume(inp: &mut FloorInput<'_, '_>) {
+  let _ = inp.next().expect("verbose collects").expect("a token");
+}
+
+/// A point opened inside a scope and left open is abandoned by the scope's rollback, which
+/// releases it. The release dies with the branch. The mistake: a rewind that keeps a floor equal
+/// to its own mark, which leaves the abandoned point's floor over the token before the scope.
+#[test]
+fn a_point_abandoned_in_a_declined_scope_does_not_raise_the_floor() {
+  for door in DECLINING_DOORS {
+    let start = wrap_start_after(|inp| {
+      consume(inp);
+      declined(door, inp, |inp| {
+        let _abandoned = inp.begin_point();
+      });
+      assert_eq!(inp.points(), 0, "{door}: the rollback abandoned the point");
+    });
+    assert_eq!(start, Some(0), "{door}: the hole wraps the token before it");
+  }
+}
+
+/// The other order at one mark: a point opened just **before** the scope and committed inside it.
+/// That commit stands whatever the scope decides. The mistake: a floor recorded at the scope's
+/// capture and never raised, which the rollback puts back and so forgets the commit.
+#[test]
+fn a_point_committed_in_a_declined_scope_keeps_the_floor_it_raised() {
+  for door in DECLINING_DOORS {
+    let start = wrap_start_after(|inp| {
+      consume(inp);
+      let point = inp.begin_point();
+      declined(door, inp, |inp| inp.commit_point(point));
+    });
+    assert_eq!(start, None, "{door}: the committed token is not wrapped");
+  }
+}
+
+/// Three captures at one mark: a scope in a scope, and a point abandoned in the inner one. The
+/// mistake: a release that takes the oldest row of a shared mark, which is right for two
+/// captures and takes the outer scope's row here.
+#[test]
+fn a_point_abandoned_in_nested_declined_scopes_does_not_raise_the_floor() {
+  for outer in DECLINING_DOORS {
+    for inner in DECLINING_DOORS {
+      let start = wrap_start_after(|inp| {
+        consume(inp);
+        declined(outer, inp, |inp| {
+          declined(inner, inp, |inp| {
+            let _abandoned = inp.begin_point();
+          });
+        });
+      });
+      assert_eq!(start, Some(0), "{inner} in {outer}");
+    }
+  }
+}
+
+/// An inner accept with nothing recorded, in an outer decline: the accept is undone with the
+/// branch. The mistake is the abandoned point's, reached with no point at all.
+#[test]
+fn an_empty_accept_in_a_declined_scope_does_not_raise_the_floor() {
+  for door in DECLINING_DOORS {
+    let start = wrap_start_after(|inp| {
+      consume(inp);
+      declined(door, inp, |inp| {
+        assert!(inp.attempt(|_| Some(())).is_some());
+      });
+    });
+    assert_eq!(start, Some(0), "{door}");
+  }
+}
+
+/// A commit before the scope and one inside it, above the scope's mark. The rollback undoes the
+/// second and not the first. The mistake: a floor reset to the newest live row, or to `0` with
+/// none, which falls below the commit that stands.
+#[test]
+fn a_rollback_does_not_lower_the_floor_below_an_earlier_commit() {
+  for door in DECLINING_DOORS {
+    let start = wrap_start_after(|inp| {
+      consume(inp);
+      let point = inp.begin_point();
+      inp.commit_point(point);
+      consume(inp);
+      declined(door, inp, |inp| {
+        consume(inp);
+        assert!(inp.attempt(|_| Some(())).is_some());
+      });
+    });
+    assert_eq!(start, Some(1), "{door}: only the first token was committed");
+  }
+}
+
+/// An older capture released while a younger one, at a higher mark, is live: a rewind to the
+/// younger keeps the older one's floor. The mistake: a release that raises the live floor and not
+/// the one the younger row restores.
+#[test]
+fn a_release_out_of_order_raises_the_floor_a_younger_row_restores() {
+  let mut sink = verbose_sink("abc");
+  sink.record_token(&MiniTok(b'a'), &span(0, 1));
+  let older = Emitter::<MiniLexer<'_>>::checkpoint(&mut sink);
+  sink.record_token(&MiniTok(b'b'), &span(1, 2));
+  let younger = Emitter::<MiniLexer<'_>>::checkpoint(&mut sink);
+  sink.record_token(&MiniTok(b'c'), &span(2, 3));
+
+  Emitter::<MiniLexer<'_>>::release(&mut sink, older);
+  rewind(&mut sink, younger);
+  Emitter::<MiniLexer<'_>>::emit_skipped_region(&mut sink, span(0, 2), 2).expect("collects");
+  assert!(
+    matches!(sink.events()[1], Event::StartNode { kind: K_ERR, .. }),
+    "the wrap starts at the committed mark: {:?}",
+    sink.events()
+  );
+}
+
+/// Two captures with nothing recorded between them have two values, and a second settle of one
+/// leaves the other's row alone. The mistake: a row found by its mark, which hands the second
+/// release the other capture's row, and its rewind then finds none.
+#[test]
+fn a_double_release_does_not_spend_another_capture_at_the_same_mark() {
+  let mut sink = verbose_sink("ab");
+  sink.record_token(&MiniTok(b'a'), &span(0, 1));
+  let first = Emitter::<MiniLexer<'_>>::checkpoint(&mut sink);
+  let second = Emitter::<MiniLexer<'_>>::checkpoint(&mut sink);
+  assert_ne!(first, second);
+
+  Emitter::<MiniLexer<'_>>::release(&mut sink, second);
+  Emitter::<MiniLexer<'_>>::release(&mut sink, second);
+  assert_eq!(sink.rows_len(), 1, "the first capture is still live");
+
+  sink.record_token(&MiniTok(b'b'), &span(1, 2));
+  rewind(&mut sink, first);
+  assert_eq!(sink.events().len(), 1);
+}
+
+/// A capture of the empty log is the origin: its value is `0`, it holds no row, and a rewind to it
+/// is exact however often it is asked for. The mistake: a numbered origin capture, whose second
+/// rewind would be refused as spent.
+#[test]
+fn a_capture_of_the_empty_log_is_the_origin() {
+  let mut sink: JournalingSink<'_> = Sink::new("a", JournalingEmitter::default(), profile());
+  let origin = 0usize;
+  let start = Emitter::<MiniLexer<'_>>::checkpoint(&mut sink);
+  assert_eq!(start, 0);
+  assert_eq!(sink.rows_len(), 0);
+  for _ in 0..2 {
+    Emitter::<MiniLexer<'_>>::commit_token(&mut sink, &MiniTok(b'a'), &span(0, 1));
+    let _younger = Emitter::<MiniLexer<'_>>::checkpoint(&mut sink);
+    Emitter::<MiniLexer<'_>>::rewind(&mut sink, Cursor::from_ref(&origin), start);
+    assert!(sink.events().is_empty());
+    assert!(sink.inner_ref().journal.is_empty());
+    assert_eq!(sink.rows_len(), 0);
+  }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -4892,8 +5119,8 @@ fn no_row_base_rewind_restores_the_construction_reading() {
 // The inner is rewound only to a reading the sink knows EXACTLY
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// REGRESSION: a no-row rewind that truncates NOTHING — the mark is out of
-/// range above, or sits exactly at, the current log length — must be a no-op on EVERY
+/// REGRESSION: a no-row rewind that truncates NOTHING — the value was given to no capture, or
+/// to a spent one whose mark is provably the current log length — must be a no-op on EVERY
 /// channel, the inner
 /// included: the surviving events are the whole log, so every inner-side record they
 /// reference must survive with them (the trait's rewind-to-current law). A no-row fallback that
@@ -4903,11 +5130,11 @@ fn no_row_base_rewind_restores_the_construction_reading() {
 fn no_row_truncation_free_rewind_leaves_the_inner_untouched() {
   let mut sink: JournalingSink<'_> = Sink::new("ab", JournalingEmitter::default(), profile());
 
-  // One settled token, forwarded to the inner — and no checkpoint ever captured.
+  // One settled token, forwarded to the inner.
   Emitter::<MiniLexer<'_>>::commit_token(&mut sink, &MiniTok(b'a'), &span(0, 1));
   let origin = 0usize;
 
-  // Out of range above the log length: a total no-op — truncates nothing, moves nothing.
+  // No capture was given this value: a total no-op — truncates nothing, moves nothing.
   Emitter::<MiniLexer<'_>>::rewind(&mut sink, Cursor::from_ref(&origin), u64::MAX);
   assert_eq!(sink.events().len(), 1, "the event log keeps the token");
   assert_eq!(
@@ -4916,13 +5143,17 @@ fn no_row_truncation_free_rewind_leaves_the_inner_untouched() {
     "the inner keeps the token the log kept — a truncation-free rewind touches no channel"
   );
 
-  // Exactly at the length: the rewind-to-current law — in range, same observables.
-  Emitter::<MiniLexer<'_>>::rewind(&mut sink, Cursor::from_ref(&origin), 1);
+  // Spent, over a live older row at the length: its mark was the length too, so there is
+  // nothing to truncate. The same observables, and the live row is not the one it names.
+  let _live = Emitter::<MiniLexer<'_>>::checkpoint(&mut sink);
+  let spent = spent_capture(&mut sink);
+  Emitter::<MiniLexer<'_>>::rewind(&mut sink, Cursor::from_ref(&origin), spent);
   assert_eq!(sink.events().len(), 1);
+  assert_eq!(sink.rows_len(), 1);
   assert_eq!(sink.inner_ref().journal, std::vec![JEntry::Token]);
 }
 
-/// CONTRACT (mid-log no-row case): a truncating rewind to a mark no checkpoint ever captured
+/// CONTRACT (spent capture): a rewind to a capture that was already settled
 /// has NO exact inner reading anywhere — an **unpaired settle**, which is a parser bug and
 /// never an input-dependent condition. It panics at cause in **EVERY** build.
 ///
@@ -4932,13 +5163,14 @@ fn no_row_truncation_free_rewind_leaves_the_inner_untouched() {
 /// debug-only, so a release build would have no wall on either layer and the event log would
 /// silently shear away from the diagnostic log.
 #[test]
-#[should_panic(expected = "rewind to a mid-log mark with no captured row")]
-fn no_row_middle_rewind_panics_at_cause_in_every_build() {
+#[should_panic(expected = "rewind to a checkpoint with no captured row")]
+fn a_rewind_to_a_spent_capture_panics_at_cause_in_every_build() {
   let mut sink: JournalingSink<'_> = Sink::new("ab", JournalingEmitter::default(), profile());
   Emitter::<MiniLexer<'_>>::commit_token(&mut sink, &MiniTok(b'a'), &span(0, 1));
+  let spent = spent_capture(&mut sink);
   Emitter::<MiniLexer<'_>>::commit_token(&mut sink, &MiniTok(b'b'), &span(1, 2));
   let origin = 0usize;
-  Emitter::<MiniLexer<'_>>::rewind(&mut sink, Cursor::from_ref(&origin), 1);
+  Emitter::<MiniLexer<'_>>::rewind(&mut sink, Cursor::from_ref(&origin), spent);
 }
 
 /// The panic is a WALL, not a narration: it is raised before the rewind's first mutation, so a
@@ -4964,6 +5196,7 @@ fn caught_unpaired_settle_panic_leaves_the_sink_exactly_as_it_was() {
   // A live capture ABOVE the mark the bad rewind will name, so the row spend has something to
   // destroy, and a retro-wrap mark so the journal and the ledger do too.
   let tomb = CstEmitter::<MiniLexer<'_>, ()>::cst_mark(&mut sink);
+  let spent = spent_capture(&mut sink);
   Emitter::<MiniLexer<'_>>::commit_token(&mut sink, &MiniTok(b'a'), &span(0, 1));
   let live = Emitter::<MiniLexer<'_>>::checkpoint(&mut sink);
   Emitter::<MiniLexer<'_>>::commit_token(&mut sink, &MiniTok(b'b'), &span(1, 2));
@@ -4981,12 +5214,12 @@ fn caught_unpaired_settle_panic_leaves_the_sink_exactly_as_it_was() {
      {rows_before}, journal {journal_before}, forward_parent {forward_parent_before:?}"
   );
 
-  // Mark 1 is mid-log and no live row captured it — the unpaired settle. `live` sits above it
-  // and would be popped; the log would truncate to 1; the journal entry would reverse-replay;
+  // `spent` was captured at length 1 and settled — the unpaired settle. `live` is younger and
+  // would be dropped; the log would truncate to 1; the journal entry would reverse-replay;
   // the ledger would record a truncation.
   let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
     let origin = 0usize;
-    Emitter::<MiniLexer<'_>>::rewind(&mut sink, Cursor::from_ref(&origin), 1);
+    Emitter::<MiniLexer<'_>>::rewind(&mut sink, Cursor::from_ref(&origin), spent);
   }));
   let payload = caught.expect_err("an unpaired settle panics on the normal path");
   let message = payload
@@ -4994,7 +5227,7 @@ fn caught_unpaired_settle_panic_leaves_the_sink_exactly_as_it_was() {
     .cloned()
     .expect("the wall's payload is a formatted String");
   assert!(
-    message.contains("rewind to a mid-log mark with no captured row"),
+    message.contains("rewind to a checkpoint with no captured row"),
     "the wall must be what fired, not something downstream of it: {message}"
   );
 
@@ -5036,7 +5269,7 @@ fn caught_unpaired_settle_panic_leaves_the_sink_exactly_as_it_was() {
   let origin = 0usize;
   Emitter::<MiniLexer<'_>>::rewind(&mut sink, Cursor::from_ref(&origin), live);
   assert_eq!(sink.rows_len(), 0, "the surviving capture was spendable");
-  assert_eq!(sink.events().len(), live as usize);
+  assert_eq!(sink.events().len(), 2);
   assert_eq!(
     sink.inner_ref().journal,
     std::vec![JEntry::Token],
@@ -5054,11 +5287,12 @@ fn caught_unpaired_settle_panic_leaves_the_sink_exactly_as_it_was() {
 fn a_caught_unpaired_settle_panic_still_materializes_the_unsheared_tree() {
   let mut sink: JournalingSink<'_> = Sink::new("ab", JournalingEmitter::default(), profile());
   Emitter::<MiniLexer<'_>>::commit_token(&mut sink, &MiniTok(b'a'), &span(0, 1));
+  let spent = spent_capture(&mut sink);
   Emitter::<MiniLexer<'_>>::commit_token(&mut sink, &MiniTok(b'b'), &span(1, 2));
 
   let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
     let origin = 0usize;
-    Emitter::<MiniLexer<'_>>::rewind(&mut sink, Cursor::from_ref(&origin), 1);
+    Emitter::<MiniLexer<'_>>::rewind(&mut sink, Cursor::from_ref(&origin), spent);
   }));
   assert!(
     caught.is_err(),
@@ -5097,7 +5331,7 @@ fn a_caught_unpaired_settle_panic_still_materializes_the_unsheared_tree() {
 /// `std::thread::panicking()` is true.
 ///
 /// This test would ABORT rather than fail if the carve-out were removed, which is exactly the
-/// outcome it exists to prevent: it drives the no-row mid-log rewind from a `Drop` running
+/// outcome it exists to prevent: it drives the rewind to a spent capture from a `Drop` running
 /// under a live panic, and asserts the ORIGINAL panic is what `catch_unwind` observes.
 ///
 /// What the carve-out is *not* allowed to be is a quiet shear. Suppressing the report used to
@@ -5108,22 +5342,23 @@ fn a_caught_unpaired_settle_panic_still_materializes_the_unsheared_tree() {
 #[test]
 fn no_row_middle_rewind_degrades_to_nothing_mid_unwind_instead_of_aborting() {
   /// Settles the sink from a destructor, the way a rolling-back guard does.
-  struct RollbackOnDrop<'a, 'inp>(&'a mut JournalingSink<'inp>);
+  struct RollbackOnDrop<'a, 'inp>(&'a mut JournalingSink<'inp>, u64);
 
   impl Drop for RollbackOnDrop<'_, '_> {
     fn drop(&mut self) {
       let origin = 0usize;
-      // Mid-log, no row: the condition that panics on the normal path.
-      Emitter::<MiniLexer<'_>>::rewind(self.0, Cursor::from_ref(&origin), 1);
+      // A spent capture: the condition that panics on the normal path.
+      Emitter::<MiniLexer<'_>>::rewind(self.0, Cursor::from_ref(&origin), self.1);
     }
   }
 
   let mut sink: JournalingSink<'_> = Sink::new("ab", JournalingEmitter::default(), profile());
   Emitter::<MiniLexer<'_>>::commit_token(&mut sink, &MiniTok(b'a'), &span(0, 1));
+  let spent = spent_capture(&mut sink);
   Emitter::<MiniLexer<'_>>::commit_token(&mut sink, &MiniTok(b'b'), &span(1, 2));
 
   let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-    let _guard = RollbackOnDrop(&mut sink);
+    let _guard = RollbackOnDrop(&mut sink, spent);
     panic!("the original failure");
   }));
 
@@ -5173,12 +5408,12 @@ fn no_row_middle_rewind_degrades_to_nothing_mid_unwind_instead_of_aborting() {
 fn a_degraded_rewind_refuses_both_materialization_doors() {
   /// Drives the mid-unwind rewind, then hands the sink back so a door can be tried.
   fn degraded_sink<'inp>() -> JournalingSink<'inp> {
-    struct RollbackOnDrop<'a, 'inp>(&'a mut JournalingSink<'inp>);
+    struct RollbackOnDrop<'a, 'inp>(&'a mut JournalingSink<'inp>, u64);
 
     impl Drop for RollbackOnDrop<'_, '_> {
       fn drop(&mut self) {
         let origin = 0usize;
-        Emitter::<MiniLexer<'_>>::rewind(self.0, Cursor::from_ref(&origin), 1);
+        Emitter::<MiniLexer<'_>>::rewind(self.0, Cursor::from_ref(&origin), self.1);
         // A LATER, perfectly disciplined rewind must not launder the refusal away.
         Emitter::<MiniLexer<'_>>::rewind(self.0, Cursor::from_ref(&origin), 0);
       }
@@ -5186,9 +5421,10 @@ fn a_degraded_rewind_refuses_both_materialization_doors() {
 
     let mut sink: JournalingSink<'_> = Sink::new("ab", JournalingEmitter::default(), profile());
     Emitter::<MiniLexer<'_>>::commit_token(&mut sink, &MiniTok(b'a'), &span(0, 1));
+    let spent = spent_capture(&mut sink);
     Emitter::<MiniLexer<'_>>::commit_token(&mut sink, &MiniTok(b'b'), &span(1, 2));
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-      let _guard = RollbackOnDrop(&mut sink);
+      let _guard = RollbackOnDrop(&mut sink, spent);
       panic!("the original failure");
     }));
     assert!(caught.is_err(), "the original panic must propagate");
@@ -5218,19 +5454,18 @@ fn a_degraded_rewind_refuses_both_materialization_doors() {
 /// still live, and a harmless no-op ("no panic, in any build") when the mark is already gone.
 /// Hardening either would convert a documented guarantee into a crash.
 ///
-/// Also pins the structural claim that lets the asymmetry stand: a middle `remove` fires only
-/// when the top row's mark differs, so at least two rows are present and `rows` can never be
-/// emptied by it — the mark stack stays a superset of the live captures, never a subset.
+/// Also pins that a settle takes the row of the capture it names and no other, whatever the
+/// order: the mark stack stays a superset of the live captures, never a subset.
 #[test]
 fn release_of_a_non_innermost_mark_is_lawful_and_silent() {
   let mut sink = verbose_sink("abc");
 
   // An outer capture, some traffic, then an inner capture: two rows at distinct marks.
-  let outer = Emitter::<MiniLexer<'_>>::checkpoint(&mut sink);
   Emitter::<MiniLexer<'_>>::commit_token(&mut sink, &MiniTok(b'a'), &span(0, 1));
-  let inner = Emitter::<MiniLexer<'_>>::checkpoint(&mut sink);
+  let outer = Emitter::<MiniLexer<'_>>::checkpoint(&mut sink);
   Emitter::<MiniLexer<'_>>::commit_token(&mut sink, &MiniTok(b'b'), &span(1, 2));
-  assert!(outer < inner, "the captures sit at distinct marks");
+  let inner = Emitter::<MiniLexer<'_>>::checkpoint(&mut sink);
+  Emitter::<MiniLexer<'_>>::commit_token(&mut sink, &MiniTok(b'c'), &span(2, 3));
   assert_eq!(sink.rows_len(), 2);
 
   // Release the OUTER one first — out of stack order, which the settle contract permits
@@ -5248,7 +5483,7 @@ fn release_of_a_non_innermost_mark_is_lawful_and_silent() {
   assert_eq!(sink.rows_len(), 0);
   assert_eq!(
     sink.events().len(),
-    inner as usize,
+    2,
     "the inner capture rewinds exactly to its own mark"
   );
 
@@ -5307,8 +5542,7 @@ fn restore_unchecked_is_not_transactional_across_the_settle_wall() {
     inp.next().expect("collects").expect("a token");
     let _outer = inp.save();
     inp.next().expect("collects").expect("b token");
-    // The sink's mark IS the event-log length, so this is `doomed`'s emitter checkpoint.
-    let doomed_mark = inp.emitter().events().len() as u64;
+    let events_at_doomed = inp.emitter().events().len();
     let doomed = inp.save();
     inp.next().expect("collects").expect("c token");
     assert_eq!(inp.live_checkpoints_len(), 2, "both ids are live going in");
@@ -5317,7 +5551,7 @@ fn restore_unchecked_is_not_transactional_across_the_settle_wall() {
     // pair with it. That is exactly the state a double settle leaves behind — a live lineage id
     // whose emitter row is gone — and it is the only way this wall is reachable through the
     // input at all.
-    Emitter::<MiniLexer<'_>>::release(inp.emitter(), doomed_mark);
+    Emitter::<MiniLexer<'_>>::release(inp.emitter(), doomed.emitter_checkpoint);
     assert_eq!(
       inp.emitter().rows_len(),
       1,
@@ -5329,8 +5563,8 @@ fn restore_unchecked_is_not_transactional_across_the_settle_wall() {
     let rows_before = inp.emitter().rows_len();
     let inner_before = inp.emitter().inner_ref().journal.clone();
     assert!(
-      doomed_mark < events_before as u64,
-      "the rewind must TRUNCATE for the wall to apply: mark {doomed_mark} of {events_before}"
+      events_at_doomed < events_before,
+      "the rewind must TRUNCATE for the wall to apply: {events_at_doomed} of {events_before}"
     );
 
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -5338,7 +5572,7 @@ fn restore_unchecked_is_not_transactional_across_the_settle_wall() {
     }));
     assert!(
       caught.is_err(),
-      "the doubly-settled mark is mid-log with no live row: the wall must fire"
+      "the doubly-settled capture has no live row: the wall must fire"
     );
 
     // ── The emitter half: TRANSACTIONAL. The preflight decided before touching a cell. ──
@@ -5379,34 +5613,30 @@ fn restore_unchecked_is_not_transactional_across_the_settle_wall() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// Out-of-range marks are ignored BEFORE the row lookup
+// A value no capture was given spends nothing
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// REGRESSION: an out-of-range FUTURE mark (`checkpoint > len`) is a rewind to
-/// a point the log has not reached — a TOTAL no-op on every channel, the mark stack included.
-/// Clamping with `mark = checkpoint.min(len)` BEFORE the row lookup would let a future mark
-/// masquerade as a rewind-to-current and spend the live row of a REAL checkpoint taken at the
-/// current length; that checkpoint's own later rewind would then find no row — which, with the
-/// mid-log no-row wall unconditional, panics on a perfectly disciplined mark in every build. The
-/// wall being loud is exactly why this early-return has to stay exact rather than defensive.
+/// REGRESSION: a rewind to a value above every issued one names no capture — a TOTAL no-op on
+/// every channel, the mark stack included. Reading it as a rewind to the current position would
+/// spend the live row of a REAL checkpoint taken there, whose own later rewind would then find no
+/// row and panic on a perfectly disciplined settle.
 #[test]
-fn out_of_range_rewind_spends_no_live_row() {
+fn an_unissued_value_spends_no_live_row() {
   let mut sink: JournalingSink<'_> = Sink::new("ab", JournalingEmitter::default(), profile());
   let origin = 0usize;
 
   // One settled token, then a live checkpoint AT the current length: len == 1, row at 1.
   Emitter::<MiniLexer<'_>>::commit_token(&mut sink, &MiniTok(b'a'), &span(0, 1));
   let c = Emitter::<MiniLexer<'_>>::checkpoint(&mut sink);
-  assert_eq!(c, 1, "the checkpoint sits exactly at the current length");
   assert_eq!(sink.rows_len(), 1);
 
-  // Out of range, strictly above the length: a total no-op on EVERY channel.
+  // Given to no capture: a total no-op on EVERY channel.
   Emitter::<MiniLexer<'_>>::rewind(&mut sink, Cursor::from_ref(&origin), u64::MAX);
   assert_eq!(sink.events().len(), 1, "the event log keeps the token");
   assert_eq!(
     sink.rows_len(),
     1,
-    "the live row at len is NOT spent by an out-of-range mark"
+    "the live row at len is NOT spent by a value that is not its own"
   );
   assert_eq!(
     sink.inner_ref().journal,
@@ -5415,8 +5645,8 @@ fn out_of_range_rewind_spends_no_live_row() {
   );
 
   // The aftermath the clamp used to poison: more traffic, then the LEGITIMATE rewind of `c` —
-  // it must find its live row and restore both timelines to the mark (not trip the mid-log
-  // no-row witness on a disciplined mark).
+  // it must find its live row and restore both timelines to the mark (not trip the
+  // spent-capture wall on a disciplined settle).
   Emitter::<MiniLexer<'_>>::commit_token(&mut sink, &MiniTok(b'b'), &span(1, 2));
   Emitter::<MiniLexer<'_>>::rewind(&mut sink, Cursor::from_ref(&origin), c);
   assert_eq!(
@@ -5436,11 +5666,9 @@ fn out_of_range_rewind_spends_no_live_row() {
 // Every stacked savepoint's capture is settled on every abandon path
 // ═══════════════════════════════════════════════════════════════════════════════
 //
-// A savepoint's mark is the event-log length, so savepoints taken with no events between
-// them all read the SAME mark. A single rewind cannot name them: it drops rows strictly
-// above the mark plus the newest row at it, which leaves every older aliased row behind as
-// a dead row the stack still counts. The abandon paths therefore have to settle each
-// capture individually, newest-first, before the one rewind that returns to the target.
+// Savepoints taken with no events between them share one mark, and each has a row of its own.
+// The abandon paths settle each capture, newest-first, before the one rewind that returns to the
+// target, and every settle has to take the row of the capture it names.
 // The oracle is the row count: it must return to zero on every path.
 
 /// The type alias the stacked-settle probes share.
@@ -8399,13 +8627,13 @@ fn depth_restores_across_every_rewind_arm() {
   depth_matches_oracle(&sink, "a rewind-to-current");
   assert_eq!(sink.depth(), 1, "the still-open node stays open");
 
-  // (4) An out-of-range FUTURE mark: a total no-op on every channel, E5 included.
+  // (4) A value no capture was given: a total no-op on every channel, E5 included.
   let mut sink = verbose_sink("ab");
   sink.cst_start(K_LIST);
   sink.cst_start(K_NODE);
   rewind(&mut sink, 999);
-  depth_matches_oracle(&sink, "an out-of-range future mark");
-  assert_eq!(sink.depth(), 2, "a future mark rewinds nothing");
+  depth_matches_oracle(&sink, "a value no capture was given");
+  assert_eq!(sink.depth(), 2, "it rewinds nothing");
 
   // (5) TRUNCATE AND REOPEN — the arm a scalar depth cannot tell from arm (1), and the one
   // E7/E8 have to get right on their own. The node open at the mark is CLOSED above it and a

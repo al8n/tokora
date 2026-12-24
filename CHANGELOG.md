@@ -441,6 +441,17 @@ method by name.
 
 ### Fixed
 
+- **A session point abandoned inside a rolled-back scope no longer cuts a recovery hole's error
+  node short (#385).** A point opened in an `attempt`, an `attempt_parse` or a `look_ahead` with
+  nothing recorded since the scope began, and left open when it rolled back, kept the recording CST
+  sink's hole-wrap floor raised; so did an inner accept with nothing recorded. A later
+  `emit_skipped_region` then stopped short of tokens it should wrap. A rollback can no longer lower
+  that floor below an earlier commit either, which let a hole wrap tokens already committed. The
+  value that the sink's `Emitter::checkpoint` returns is now the capture's own number, with `0` for
+  the empty log, and not the event-log length. No signature changes, but a value computed from the
+  log's length no longer names a capture, and a rewind to a capture that was already settled is
+  refused also where its old mark was at or above the present length, unless the sink can tell that
+  nothing would be truncated. `FinishError::UnpairedSettle::mark` carries that checkpoint value.
 - **`input::TokenBudget`'s docs say when a read is charged again with no rollback (#380).** A read
   lexes again what an earlier read lexed past the newest token the input holds: a token the cache
   had no room for, or a run of lexer errors with no token after it. So a run of lexer errors at the

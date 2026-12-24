@@ -2859,7 +2859,7 @@ where
   /// | The source, its finality and the input's identity | Unchanged: none can change while a handle lives | None |
   /// | The cache, under a `Clone` that breaks its law | Outside | A clone that keeps an in-order prefix of the queue restores less: the read after the look-ahead lexes the rest again, as after an attempt, and the difference counts it. Any other breach, a clone that shares a read index among them, is unspecified-but-bounded |
   /// | Everything, on an unwind out of the look-ahead's own rollback | Outside | Nothing is installed and nothing is excluded: the input is as `attempt` leaves it on the same edge, and what `f` lexed stays in the difference |
-  /// | What an emitter keeps outside its rewind contract | Outside | It is the emitter's own. The recording CST sink's hole-wrap floor is one case: a session point `f` opens with nothing emitted since the look-ahead began, and leaves open, is abandoned by the rollback and leaves the floor raised, so a later `emit_skipped_region` can stop short of a token it should wrap (tokora issue #385) |
+  /// | What an emitter keeps outside its rewind contract | Outside | It is the emitter's own |
   /// | A lexer's effects outside its `State`, and the `trace` nesting depth | Outside | The `Lexer` determinism contract keeps the first out of what a scan reads, and the second only indents trace output, which goes out of band |
   ///
   /// # Nesting
@@ -4275,9 +4275,9 @@ where
   /// no-panic clause above is the input layer speaking for itself; a violation still reaches
   /// [`Emitter::rewind`], and an emitter that can *detect* the resulting unpaired settle is
   /// permitted to report it (see that method's mid-unwind contract). The recording CST
-  /// `Sink` (the `rowan` feature) does: a stale restore that lands on a mid-log mark whose row
-  /// was already spent panics there in **every** build, release included, rather than shear
-  /// the event log from the diagnostic log. Every built-in diagnostics emitter (`Verbose`,
+  /// `Sink` (the `rowan` feature) does: a stale restore whose capture was already spent
+  /// panics there in **every** build, release included, unless the sink can tell that there is
+  /// nothing to truncate, rather than shear the event log from the diagnostic log. Every built-in diagnostics emitter (`Verbose`,
   /// `Fatal`, `Silent`) has nothing to detect and stays silent as before.
   ///
   /// **A restore the emitter refuses is not rolled back either.** The emitter's own state is

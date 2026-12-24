@@ -171,8 +171,9 @@ declaring which class it is in and what a rewind must do to it.
 
 ### One timeline: events beside diagnostics
 
-The sink's [`checkpoint`](crate::Emitter::checkpoint) is simply the event-log length: one positional
-mark over one unified log, exactly `Verbose`'s architecture. Every diagnostic forwarded to the inner
+The sink's [`checkpoint`](crate::Emitter::checkpoint) captures the event-log length: one positional
+mark over one unified log. The value it returns is the capture's own number, not that length, so two
+captures with nothing recorded between them stay apart; `0` is the origin, the empty log. Every diagnostic forwarded to the inner
 emitter occupies a `Diag` slot *inside* the event buffer, appended by one census-marked helper on
 `Ok` and `Err` alike (record-then-propagate: a fatal unwind that skipped the slot on the `Err` edge
 would drop an `error_span` a later `finish` needs). So the whole of [`rewind`](crate::Emitter::rewind)
@@ -191,13 +192,17 @@ the [`Cst`](crate::cst::Cst) handle.
 Three cells carry the rewind machinery, and each has a *distinct* restore rule — the reason the
 census matters.
 
-The **mark stack** (`rows`) holds one `MarkRow` per live checkpoint capture. A row is three frozen
-facts: the captured `mark` (the event-log length), the derived open-node `depth` at capture time, and
-the **inner emitter's own checkpoint reading**, captured by value. Depth is a frozen fact about a
-prefix, never a live counter — there is no depth counter anywhere in the sink; every query recounts
-the events above the nearest frozen row (or the released *floor*, a memo of the newest settled row
-that keeps recounts short across commit-heavy loops). A cached counter would need its own restore
-rule; a derived one is restored by truncation for free. Each row is spent by *exactly one* of
+The **mark stack** (`rows`) holds one `MarkRow` per live checkpoint capture, found by the capture's
+number. A row holds facts about the prefix it names: the captured `mark` (the event-log length), the
+open-node `depth` and the start of the trailing `Diag` run at capture time, and the **inner emitter's
+own checkpoint reading**, captured by value. A rewind restores each by a copy. A capture of the empty
+log needs no row: every one of those facts is known.
+
+A row also holds the *floor*. A recovery hole wraps its tokens in an error node, and the wrap must not
+reach below a capture that is live or was committed: the sink keeps the highest committed mark as the
+floor of that scan. A rewind undoes the commits made inside the branch it abandons and no others, so
+it restores the floor its row holds; and the release of an *older* capture raises the floor of every
+younger row, because that commit stands whatever the younger branch decides. Each row is spent by *exactly one* of
 [`release`](crate::Emitter::release) (the branch was kept) or `rewind` (it was abandoned) — the
 settle discipline the input layer's release census locks.
 
@@ -262,29 +267,25 @@ layer's direct seam, where the settle discipline is 1:1.)
 The rule that keeps the two logs pinned together is that the sink rewinds the inner **only to a
 reading it knows exactly** — it never fabricates one. On a `rewind` to `mark`:
 
-- The sink spends the mark-stack captures at or above `mark`: everything strictly above dies with the
-  branch, and the newest capture *at exactly* `mark` is the row being rewound to — its stored inner
-  reading is the exact target. Every disciplined path (a guard, an [`attempt`](crate::InputRef::attempt),
+- The sink spends the row the capture's number names, and every younger row dies with the branch. The
+  row's stored inner reading is the exact target. Every disciplined path (a guard, an [`attempt`](crate::InputRef::attempt),
   the scan family, a correct raw save/restore) lands here.
 - If nothing was truncated — `mark` equals the current length — the inner is left **untouched**. The
   surviving events are the whole log, so every inner-side record they reference must survive too; this
   is the trait's rewind-to-current no-op law, upheld on every channel.
-- For a no-row unwind to the **origin** (`mark == 0`, an empty event log), the target is the inner's
+- For an unwind to the **origin** (`0`, an empty event log), which has no row, the target is the inner's
   **construction-time reading**. That reading is primed lazily at the first inner-advancing touch (a
   forwarded diagnostic or a settled token — the sink's only two advancing surfaces), and it *provably*
   equals the reading at construction: the sink exposes no `&mut` path to the inner, so the inner
   cannot advance before the sink's own first advancing call, and every advancing surface primes the
   base before forwarding. An empty event log therefore pairs with exactly the construction reading.
 
-Everything else is **refused rather than guessed**. An out-of-range *future* mark — one strictly
-*above* the current length, naming a log position that does not exist yet — is a **total no-op on
-every channel**: events, the mark stack, the floor, the journal, the era ledger, and the inner alike.
-(Clamping it to the current length instead — the pre-redesign behavior — would let a future mark spend
-the live row of a *real* checkpoint taken at that length, and that checkpoint's own later rewind would
-then find no row: the desync.) And a truncating rewind to a *mid-log* mark that **no live row
-captured** has no exact inner reading anywhere — the mark was never returned by `checkpoint`, or its
-capture was already spent. That is an **unpaired settle**: a parser bug, never something a document
-can provoke, so it **panics in every build**. The wall used to be `debug_assertions`-only, deferring
+Everything else is **refused rather than guessed**. A value that no capture was ever given is a **total
+no-op on every channel**: events, the mark stack, the floor, the journal, the era ledger, and the inner
+alike. And a rewind to a capture that an earlier settle already **spent** has no exact inner reading
+anywhere: it went with the row. That is an **unpaired settle**: a parser bug, never something a document
+can provoke, so, unless the sink can tell that nothing would be truncated, it **panics in every build**.
+The wall used to be `debug_assertions`-only, deferring
 to the input layer's LIFO witness one level up; that witness is itself debug-only, so a release build
 had no wall at all and the event log silently sheared away from the diagnostic log — bounded only
 because materialization reads the whole log at once, and a wrong tree the moment any of it is

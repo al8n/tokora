@@ -929,13 +929,11 @@ where
 ///
 /// # Why the promise is load bearing
 ///
-/// The recording CST sink requires it for **correctness**, not tidiness. It keys one mark-stack
-/// row per live capture on the event-log length, so captures taken with no events between them
-/// are *aliases*: same mark, same frozen depth, same inner reading. Its settles remove "the
-/// newest row at this mark", which is exact only because aliased rows are indistinguishable —
-/// removing any one of them leaves the same multiset of live rows. An inner whose reading varied
-/// per capture would break that algebra: the rows would differ, and spending the wrong one hands
-/// a later rewind an inner target that never described the surviving log. Separately, the sink's
+/// The recording CST sink requires it for **correctness**, not tidiness. It takes the inner's
+/// reading once before anything is recorded, and hands that same reading back at **every** rewind
+/// to the origin; and a capture of an empty log takes no reading at all, because that one already
+/// describes it. Both are exact only if the reading is a function of the state: an inner whose
+/// reading varied per capture could be handed one it had already spent. Separately, the sink's
 /// [`release`](Emitter::release) deliberately forwards nothing, so a table-keyed inner would
 /// strand one allocated row per committed capture with nothing able to reclaim it.
 ///

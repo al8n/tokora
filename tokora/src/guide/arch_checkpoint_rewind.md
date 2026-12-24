@@ -242,8 +242,10 @@ diagnostic vanished — the two channels sheared apart.
 The sink keeps them together with a **value-keyed inner** contract, and the discipline is worth
 naming at the architecture level (the lossless-CST chapter — chapter 16 — and the
 emitter reference carry the API detail). The sink's own mark is the event-log length; at each
-`checkpoint` it also freezes, on a small stack, the inner emitter's *own* checkpoint reading — a
-plain `u64`, captured by value, not a resource to reclaim. On `rewind` it truncates its event log
+`checkpoint` it freezes that mark, on a small stack, beside the inner emitter's *own* checkpoint
+reading — a plain `u64`, captured by value, not a resource to reclaim. The value `checkpoint` returns
+is neither: it is the capture's own number, because two captures with nothing recorded between them
+have one mark and a settle has to say which it means. On `rewind` the sink truncates its event log
 to the mark, replays its undo journal, and then rewinds the inner emitter **only to a reading it
 knows exactly**:
 
@@ -255,13 +257,11 @@ knows exactly**:
 - the inner's **construction-time** reading for a full unwind to the origin (an empty event log
   provably pairs with the reading the inner had at construction).
 
-Everything else is refused rather than guessed. An out-of-range *future* mark — one strictly above
-the current length, naming a log position that does not exist yet — is a **total no-op on every
-channel**: events, the mark stack, the journal, the era ledger, and the inner alike. (Clamping it
-to the current length instead — the pre-redesign behavior — would let a future mark spend the live
-row of a real checkpoint taken at that length, desyncing the two logs.) And a truncating rewind to
-a *mid-log* mark that no live row captured has no exact inner reading anywhere — an **unpaired
-settle**, which is a parser bug rather than anything a document can provoke — so it **panics in every
+Everything else is refused rather than guessed. A value that no capture was ever given is a
+**total no-op on every channel**: events, the mark stack, the journal, the era ledger, and the inner
+alike. And a rewind to a capture that an earlier settle already spent has no exact inner reading
+anywhere — an **unpaired settle**, which is a parser bug rather than anything a document can provoke
+— so, unless the sink can tell that nothing would be truncated, it **panics in every
 build**, release included, never fabricating a reading. It used to be a `debug_assertions`-only wall
 deferring to the input's LIFO witness above; that witness is itself debug-only, so release builds had
 no wall on either layer and the two logs sheared in silence. The verdict is a **preflight**: it is
