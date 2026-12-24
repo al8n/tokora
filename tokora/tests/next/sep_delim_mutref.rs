@@ -32,7 +32,7 @@ macro_rules! sep_delim_mutref_tests {
       fn [<$name _mr>]<'inp, Ctx: TestCx<'inp, E>>(
         inp: &mut Input<'inp, Ctx>,
       ) -> PResult<'inp, Vec<i64>, Ctx> {
-        let mut f = |inp: &mut Input<'inp, Ctx>| -> PResult<'inp, ParseAttempt<i64>, Ctx> {
+        let f = |inp: &mut Input<'inp, Ctx>| -> PResult<'inp, ParseAttempt<i64>, Ctx> {
           try_num(inp)
         };
         let sep = f.separated::<Comma>();

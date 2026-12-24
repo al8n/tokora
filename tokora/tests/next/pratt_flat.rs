@@ -9,10 +9,10 @@ use core::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 
 use crate::flat_fixture::{
-  BareCacheCtx, BareCacheIr, ByteCx, ByteLexer, Expr, Fail, FatalCtx, FatalIr, InfixOp, Landing,
-  LimitedIr, Lookahead, Marking, Mode, Operand, Rekeying, Rolling, Signed, Skip, TABLE, Tk, Tok,
-  TokCx, TwoDigits, VerboseIr, classified, fold_infix, fold_prefix, forget_classified,
-  forget_lexes, forget_skipped, landing, lexes, read_infix, read_postfix, read_prefix, skipped,
+  BareCacheCtx, BareCacheIr, ByteCx, Expr, Fail, FatalIr, InfixOp, Landing, LimitedIr, Marking,
+  Mode, Operand, Rolling, TABLE, Tk, Tok, TokCx, classified, fold_infix, fold_prefix,
+  forget_classified, forget_lexes, forget_skipped, landing, lexes, read_infix, read_postfix,
+  read_prefix, skipped,
 };
 use crate::flat_items::{Item, Items};
 use tokora::{
@@ -1109,8 +1109,8 @@ where
 fn a_staged_token_is_classified_once_across_the_folds_it_waits_behind() {
   for n in [16, 64] {
     let src = format!("{}1x", "-".repeat(n));
-    let cached = fatal::<true, _>(&src, |input| classifying(input));
-    let parked = uncached::<true, _>(&src, |input| classifying(input));
+    let cached = fatal::<true, _>(&src, classifying);
+    let parked = uncached::<true, _>(&src, classifying);
     for (cache, (result, calls)) in [("a cache with room", cached), ("no cache", parked)] {
       assert_eq!(result, Ok(String::from("1")), "{n}, {cache}");
       assert!(

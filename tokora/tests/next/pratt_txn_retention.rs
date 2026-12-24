@@ -326,7 +326,7 @@ fn over_within<'inp, T>(
     levels,
     ..Limits::DEFAULT
   };
-  let mut inp = Ir::<'inp, CountCtx<'inp>>::with(src, CountedState::default(), Fatal, limits);
+  let mut inp = Ir::<'inp, CountCtx<'inp>>::with(src, CountedState, Fatal, limits);
   f(&mut inp).map_err(Failure::into_error)
 }
 

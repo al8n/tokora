@@ -32,7 +32,7 @@ macro_rules! sep_mr {
       fn [<$name _mr>]<'inp, Ctx: TestCx<'inp, E>>(
         inp: &mut Input<'inp, Ctx>,
       ) -> PResult<'inp, Vec<i64>, Ctx> {
-        let mut f = try_num;
+        let f = try_num;
         let $s = f.separated::<Comma>();
         let mut inner = $build;
         let mut container = Vec::<i64>::new();

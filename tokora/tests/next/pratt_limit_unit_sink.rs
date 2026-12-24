@@ -415,7 +415,7 @@ const ROOMY: usize = 4_000;
 /// `RECOVERIES` at zero is a stronger statement than a `panic!` body, because it also proves the
 /// counter was wired up (the `NonAssociativeChain` cells drive the same function to 1).
 fn counting_recovery<'inp, Ctx: TestCx<'inp>>(
-  inp: &mut Input<'inp, Ctx>,
+  _inp: &mut Input<'inp, Ctx>,
   _err: (),
 ) -> PResult<'inp, String, Ctx> {
   RECOVERIES.with(|c| c.set(c.get() + 1));

@@ -1681,7 +1681,7 @@ fn separator_handler_ignored_via_parser() {
 fn delim_into_unit<'inp, Ctx: TestCx<'inp, Err>>(
   inp: &mut Input<'inp, Ctx>,
 ) -> PResult<'inp, (), Ctx> {
-  use tokora::{combinator::With, punct::Bracket};
+  use tokora::punct::Bracket;
   try_num_emitter
     .separated_by_comma()
     .delimited::<Bracket>()
@@ -1699,7 +1699,7 @@ fn delimiter_handler_unit_via_parser() {
 fn delim_into_phantom<'inp, Ctx: TestCx<'inp, Err>>(
   inp: &mut Input<'inp, Ctx>,
 ) -> PResult<'inp, core::marker::PhantomData<i64>, Ctx> {
-  use tokora::{combinator::With, punct::Bracket};
+  use tokora::punct::Bracket;
   try_num_emitter
     .separated_by_comma()
     .delimited::<Bracket>()
@@ -1716,7 +1716,7 @@ fn delimiter_handler_phantom_data_via_parser() {
 fn delim_into_gad<'inp, Ctx: TestCx<'inp, Err>>(
   inp: &mut Input<'inp, Ctx>,
 ) -> PResult<'inp, ArrayDeque<i64, U2>, Ctx> {
-  use tokora::{combinator::With, punct::Bracket};
+  use tokora::punct::Bracket;
   try_num_emitter
     .separated_by_comma()
     .delimited::<Bracket>()
@@ -1733,7 +1733,7 @@ fn delimiter_handler_gad_via_parser() {
 fn delim_into_ignored<'inp, Ctx: TestCx<'inp, Err>>(
   inp: &mut Input<'inp, Ctx>,
 ) -> PResult<'inp, Ignored<i64>, Ctx> {
-  use tokora::{combinator::With, punct::Bracket};
+  use tokora::punct::Bracket;
   try_num_emitter
     .separated_by_comma()
     .delimited::<Bracket>()
