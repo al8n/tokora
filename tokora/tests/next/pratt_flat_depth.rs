@@ -248,7 +248,10 @@ fn the_typed_driver_refuses_a_deep_right_chain_and_a_deep_prefix_chain() {
           .map_err(Failure::into_error),
       )
     });
-    assert!(matches!(got, Err(Fail::Limit { .. })), "{chain:?}: {got:?}");
+    assert!(
+      matches!(got, Err(Fail::Halted(Halt::Depth { .. }))),
+      "{chain:?}: {got:?}"
+    );
   }
 }
 
@@ -381,14 +384,13 @@ fn capped_chain() -> String {
   Chain::Right.source(70)
 }
 
-/// The 65th pending operator under `max_depth(64)` is `PrattStackFull`, terminal, at the end of
-/// that operator, reporting 64, and the trip is counted on the input session, under either adapter.
+/// The 65th pending operator under `max_depth(64)` stops the parse at the end of that operator,
+/// under either adapter.
 #[test]
 fn the_operator_past_a_cap_of_64_is_a_full_stack() {
   let src = capped_chain();
   for folding in [false, true] {
     let got = fatal::<true, _>(&src, |input| {
-      // The count of trips on the input session, which this cell also asserted, is gone.
       let result = if folding {
         flat(TABLE, One)
           .max_depth(64)
@@ -402,13 +404,8 @@ fn the_operator_past_a_cap_of_64_is_a_full_stack() {
       };
       Ok(result.map_err(Failure::into_error))
     });
-    let result = got;
-    let full = Fail::Full {
-      at: 130,
-      capacity: 64,
-    };
-    assert_eq!(result, Err(full.clone()), "folding: {folding}");
-    assert!(full.is_terminal());
+    let full = Fail::Halted(Halt::Depth { at: 130 });
+    assert_eq!(got, Err(full), "folding: {folding}");
   }
 }
 
@@ -456,10 +453,7 @@ fn recovery_re_raises_a_full_stack_under_a_delegating_error() {
     });
     assert_eq!(
       got,
-      Err(Fail::Full {
-        at: 130,
-        capacity: 64
-      }),
+      Err(Fail::Halted(Halt::Depth { at: 130 })),
       "folding: {folding}"
     );
   }

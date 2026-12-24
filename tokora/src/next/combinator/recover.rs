@@ -49,7 +49,7 @@ where
       Ok(Ok(out))
     }
     Err(Failure::Error(error)) => {
-      branch.rollback();
+      branch.back_out();
       Ok(Err(error))
     }
     Err(halt) => Err(halt),

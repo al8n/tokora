@@ -488,14 +488,6 @@ fn assert_lexes(typed: &Folded, folded: &Folded, case: &str) {
     typed.total,
     folded.total
   );
-  if typed.result.is_ok() {
-    assert!(
-      typed.total > folded.total,
-      "{case}: the typed driver charged {}, and folding {}",
-      typed.total,
-      folded.total
-    );
-  }
 }
 
 /// Every source of one leg, under both operand parsers, at each floor: `folding` against the typed

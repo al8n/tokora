@@ -140,7 +140,7 @@ fn u8_expr<'inp, Ctx: TestCx<'inp, GuardError>>(
 #[test]
 #[cfg_attr(
   debug_assertions,
-  should_panic(expected = "an Infix/Postfix report consumed nothing")
+  should_panic(expected = "`rhs` named a postfix operator and took nothing")
 )]
 fn unsigned_sentinel_at_the_entry_floor_terminates() {
   let outcome: Result<i64, GuardError> = run(u8_expr, "1 + 2");
@@ -154,7 +154,7 @@ fn unsigned_sentinel_at_the_entry_floor_terminates() {
 #[test]
 #[cfg_attr(
   debug_assertions,
-  should_panic(expected = "an Infix/Postfix report consumed nothing")
+  should_panic(expected = "`rhs` named a postfix operator and took nothing")
 )]
 fn unsigned_sentinel_at_the_entry_floor_terminates_under_trailing_trivia() {
   let outcome: Result<i64, GuardError> = run(u8_expr, "1 + 2 ");
@@ -237,7 +237,7 @@ fn signed_expr<'inp, Ctx: TestCx<'inp, GuardError>>(
 #[test]
 #[cfg_attr(
   debug_assertions,
-  should_panic(expected = "an Infix/Postfix report consumed nothing")
+  should_panic(expected = "`rhs` named a postfix operator and took nothing")
 )]
 fn signed_sentinel_under_a_lowered_min_precedence_terminates() {
   let outcome: Result<i64, GuardError> = run(signed_expr, "1 + 2");
@@ -252,7 +252,7 @@ fn signed_sentinel_under_a_lowered_min_precedence_terminates() {
 #[test]
 #[cfg_attr(
   debug_assertions,
-  should_panic(expected = "an Infix/Postfix report consumed nothing")
+  should_panic(expected = "`rhs` named a postfix operator and took nothing")
 )]
 fn signed_sentinel_under_a_lowered_min_precedence_terminates_under_trailing_trivia() {
   let outcome: Result<i64, GuardError> = run(signed_expr, "1 + 2 ");
@@ -337,7 +337,7 @@ fn peeking_infix_expr<'inp, Ctx: TestCx<'inp, GuardError>>(
 #[test]
 #[cfg_attr(
   debug_assertions,
-  should_panic(expected = "an Infix/Postfix report consumed nothing")
+  should_panic(expected = "`rhs` named an infix operator and took nothing")
 )]
 fn an_admitted_infix_report_that_consumed_nothing_is_refused_before_the_recursion() {
   INFIX_FOLDS.store(0, Ordering::Relaxed);
@@ -407,7 +407,7 @@ fn peeking_postfix_expr<'inp, Ctx: TestCx<'inp, GuardError>>(
 #[test]
 #[cfg_attr(
   debug_assertions,
-  should_panic(expected = "an Infix/Postfix report consumed nothing")
+  should_panic(expected = "`rhs` named a postfix operator and took nothing")
 )]
 fn an_admitted_postfix_report_that_consumed_nothing_is_refused_before_the_fold() {
   POSTFIX_FOLDS.store(0, Ordering::Relaxed);
@@ -490,7 +490,7 @@ fn repeating_right_expr<'inp, Ctx: TestCx<'inp, GuardError>>(
 #[test]
 #[cfg_attr(
   debug_assertions,
-  should_panic(expected = "an Infix/Postfix report consumed nothing")
+  should_panic(expected = "`rhs` named an infix operator and took nothing")
 )]
 fn a_recursion_repeating_a_zero_width_report_is_stopped_at_the_first_one() {
   DESCENTS.store(0, Ordering::Relaxed);

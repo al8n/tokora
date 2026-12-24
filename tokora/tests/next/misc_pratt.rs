@@ -39,11 +39,6 @@ impl From<UnexpectedEoRhs> for TestError {
     TestError
   }
 }
-impl From<RecursionLimitReached> for TestError {
-  fn from(_: RecursionLimitReached) -> Self {
-    TestError
-  }
-}
 impl From<NonAssociativeChain> for TestError {
   fn from(_: NonAssociativeChain) -> Self {
     TestError

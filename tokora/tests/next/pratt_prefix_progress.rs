@@ -179,7 +179,7 @@ fn peeking_prefix_expr<'inp, Ctx: TestCx<'inp, PrefixError>>(
 #[test]
 #[cfg_attr(
   debug_assertions,
-  should_panic(expected = "a Prefix report consumed nothing")
+  should_panic(expected = "`lhs` named a prefix operator and took nothing")
 )]
 fn a_zero_width_prefix_report_is_refused_before_the_recursion() {
   DESCENTS.store(0, Ordering::Relaxed);
@@ -248,7 +248,7 @@ fn once_prefix_expr<'inp, Ctx: TestCx<'inp, PrefixError>>(
 #[test]
 #[cfg_attr(
   debug_assertions,
-  should_panic(expected = "a Prefix report consumed nothing")
+  should_panic(expected = "`lhs` named a prefix operator and took nothing")
 )]
 fn a_zero_width_prefix_report_is_refused_before_the_fold() {
   CALLS.store(0, Ordering::Relaxed);

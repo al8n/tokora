@@ -20,10 +20,7 @@ use core::marker::PhantomData;
 use crate::{
   ScanLookahead, SimpleSpan, Token,
   container::Container,
-  error::{
-    NonAssociativeChain, PrattStackFull, UnexpectedEoLhs, UnexpectedEoRhs, UnexpectedEot,
-    UnexpectedToken,
-  },
+  error::{NonAssociativeChain, UnexpectedEoLhs, UnexpectedEoRhs, UnexpectedEot, UnexpectedToken},
   next::{
     Aside, Failure, FatalContext, Halt, Input, Lexer, ParseAttempt, ParseInput, ParserContext,
     Scan, TryParseInput,
@@ -178,10 +175,6 @@ enum Fail {
   Chain {
     at: usize,
   },
-  Full {
-    at: usize,
-    capacity: usize,
-  },
   /// A stop of the parse, which is no error of the grammar any more.
   Halted(Halt),
 }
@@ -225,15 +218,6 @@ impl<Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEoRhs<usize, Lang, Set>>
 impl<Lang: ?Sized> From<NonAssociativeChain<usize, Lang>> for Fail {
   fn from(e: NonAssociativeChain<usize, Lang>) -> Self {
     Fail::Chain { at: e.offset() }
-  }
-}
-
-impl<Lang: ?Sized> From<PrattStackFull<usize, Lang>> for Fail {
-  fn from(e: PrattStackFull<usize, Lang>) -> Self {
-    Fail::Full {
-      at: e.offset(),
-      capacity: e.capacity(),
-    }
   }
 }
 
@@ -327,10 +311,7 @@ fn folding_under_max_depth_100_holds_a_hundred_and_refuses_the_next() {
   assert_eq!(fold(&mut driver, text(&HUNDRED)), Ok(101));
   assert_eq!(
     fold(&mut driver, text(&PAST)),
-    Err(Fail::Full {
-      at: 101,
-      capacity: 100
-    })
+    Err(Fail::Halted(Halt::Depth { at: 101 }))
   );
   let deepest = if cfg!(any(feature = "std", feature = "alloc")) {
     0
@@ -353,10 +334,7 @@ fn a_storage_given_by_with_stack_refuses_when_it_is_full() {
   assert_eq!(fold(&mut driver, text(&SIXTEEN)), Ok(17));
   assert_eq!(
     fold(&mut driver, text(&PAST)),
-    Err(Fail::Full {
-      at: 17,
-      capacity: 16
-    })
+    Err(Fail::Halted(Halt::Depth { at: 17 }))
   );
   assert_eq!(
     driver.growth.grown, 0,
@@ -427,7 +405,7 @@ fn checked_under_max_depth_8_refuses_the_ninth_and_reports_8() {
   );
   assert_eq!(
     over::<true, _>(text(&PAST), |inp| driver.parse_into(inp, &mut ())),
-    Err(Fail::Full { at: 9, capacity: 8 })
+    Err(Fail::Halted(Halt::Depth { at: 9 }))
   );
 }
 
@@ -463,10 +441,7 @@ fn without_an_allocator_folding_holds_32_and_refuses_the_33rd() {
   assert_eq!(driver.growth.deepest, 7);
   assert_eq!(
     fold(&mut driver, text(&PAST)),
-    Err(Fail::Full {
-      at: 33,
-      capacity: 32
-    })
+    Err(Fail::Halted(Halt::Depth { at: 33 }))
   );
 }
 
@@ -477,10 +452,7 @@ fn without_an_allocator_folding_holds_32_and_refuses_the_33rd() {
 fn without_an_allocator_checked_refuses_the_33rd_and_reports_32() {
   static THIRTY_TWO: [u8; 34] = prefixed();
   static PAST: [u8; 35] = prefixed();
-  let full = Err(Fail::Full {
-    at: 33,
-    capacity: 32,
-  });
+  let full = Err(Fail::Halted(Halt::Depth { at: 33 }));
 
   let mut driver = flat(TABLE, digit);
   assert_eq!(
@@ -740,7 +712,8 @@ mod against_the_heap_loop {
     result: Result<String, Fail>,
     trace: Vec<(u8, usize, usize)>,
     handback: usize,
-    next: Option<(u8, usize)>,
+    /// The next token, or the stop that the parse ended with.
+    next: Result<Option<(u8, usize)>, Fail>,
     spent: usize,
   }
 
@@ -778,10 +751,8 @@ mod against_the_heap_loop {
       let trace = take_trace();
       let handback = input.offset();
       let spent = input.spent();
-      let next = input
-        .next()
-        .expect("the next token")
-        .map(|tok| (tok.data().0, tok.span().start()));
+      let next = input.next().map_err(Failure::into_error);
+      let next = next.map(|next| next.map(|tok| (tok.data().0, tok.span().start())));
       let parsed = Parsed {
         result,
         trace,

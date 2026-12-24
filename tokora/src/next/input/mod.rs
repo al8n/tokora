@@ -158,6 +158,10 @@ struct Cold<'inp, C: Context<'inp>> {
   /// The operand that is read next stands on the right of an infix operator.
   #[cfg(feature = "pratt")]
   right: bool,
+  /// What a parser of an expression did wrong. The expression says it with a panic once it has ended,
+  /// so that the input stands where it does without one.
+  #[cfg(all(feature = "pratt", debug_assertions))]
+  wrong: Option<&'static str>,
   #[cfg(any(feature = "std", feature = "alloc"))]
   points: back::Points<'inp, C>,
 }
@@ -221,6 +225,8 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         changes: 0,
         #[cfg(feature = "pratt")]
         right: false,
+        #[cfg(all(feature = "pratt", debug_assertions))]
+        wrong: None,
         lost: false,
         #[cfg(any(feature = "std", feature = "alloc"))]
         points: back::Points::default(),
@@ -481,6 +487,18 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     self.fail_with(Failure::Halt(halt));
   }
 
+  /// Stops the parse. Every read from here on gives `halt`, so that nobody can take it for the text
+  /// not being there.
+  #[cold]
+  #[inline(never)]
+  pub(in crate::next) fn stop_with(&mut self, halt: Halt<Offset<'inp, C>>) -> FailureOf<'inp, C> {
+    self.unread();
+    self.halt(halt.clone());
+    // What no slot took back is nobody's: it must not be found beside another head.
+    self.aside.clear();
+    Failure::Halt(halt)
+  }
+
   fn fail_with(&mut self, failure: FailureOf<'inp, C>) {
     self.head = Head::Broken;
     self.cold.failure = Some(failure);
@@ -674,6 +692,13 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     self.cold.lost = false;
     let _ = LexerOf::<'inp, C>::scan(self.src, at, &mut state, &mut self.aside, &mut self.scratch);
     Ok(())
+  }
+
+  /// [`recall`](Self::recall) for a token that is wanted now. Nobody pays for it: the parse stops.
+  #[cold]
+  #[inline(never)]
+  fn regain(&mut self) -> PResult<'inp, (), C> {
+    self.recall().map_err(|halt| self.stop_with(halt))
   }
 
   /// The head is as good as unread again: the place before it is where the next scan starts.

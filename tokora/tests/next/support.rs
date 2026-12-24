@@ -150,18 +150,9 @@ where
   parser.parse_input(&mut inp).map_err(Failure::into_error)
 }
 
-/// The nested levels in use: the limit of the parse less the ones that a descent can still enter.
-/// The input has no door that says it.
-pub fn levels_used<'inp, C: Context<'inp>>(inp: &mut Input<'inp, C>, limit: usize) -> usize {
-  fn left<'inp, C: Context<'inp>>(inp: &mut Input<'inp, C>) -> usize {
-    let mut under = 0;
-    let _ = inp.descend(|inp| {
-      under = 1 + left(inp);
-      Ok(())
-    });
-    under
-  }
-  limit - left(inp)
+/// The nested levels in use.
+pub fn levels_used<'inp, C: Context<'inp>>(inp: &Input<'inp, C>, limit: usize) -> usize {
+  limit - inp.levels_left()
 }
 
 /// Runs a parser with an emitter that lets it go on.

@@ -276,7 +276,7 @@ fn a_look_sees_the_end_behind_a_spent_budget() {
   }
 }
 
-/// A level is given back on every way out, and a refused one is no stop for good.
+/// A level is given back on every way out. A refused one stops the parse, until it goes back by hand.
 #[test]
 fn levels_come_back() {
   fn deep<'a>(inp: &mut Input<'a, Cx<'a>>, n: usize) -> PResult<'a, usize, Cx<'a>> {
@@ -292,7 +292,11 @@ fn levels_come_back() {
   };
   let mut inp = Input::<Cx<'_>>::with("a b c", Mode::default(), Fatal, limits);
   assert_eq!(deep(&mut inp, 2), Ok(0));
-  assert_eq!(deep(&mut inp, 3), Err(Failure::Halt(Halt::Depth { at: 0 })));
+  let too_deep = Failure::Halt(Halt::Depth { at: 0 });
+  let mut branch = inp.begin();
+  assert_eq!(deep(&mut branch, 3), Err(too_deep.clone()));
+  assert_eq!(branch.kinds::<1>(), Err(too_deep));
+  branch.rollback();
   let went = catch_unwind(AssertUnwindSafe(|| {
     let _ = inp.descend::<()>(|_| std::panic::resume_unwind(std::boxed::Box::new("bomb")));
   }));

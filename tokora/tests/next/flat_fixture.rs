@@ -13,7 +13,7 @@ use core::{
 use crate::support::*;
 use tokora::{
   ScanLookahead, Token,
-  error::{MaybeIncomplete, PrattStackFull},
+  error::MaybeIncomplete,
   next::{Aside, Lexer, Scan},
   state::{State, TokenLimiter},
 };
@@ -361,13 +361,6 @@ pub enum Fail {
   Chain {
     at: usize,
   },
-  Full {
-    at: usize,
-    capacity: usize,
-  },
-  Limit {
-    at: usize,
-  },
   /// An error a cell's own parser or handler raised.
   Own(&'static str),
   /// A stop of the parse, which is no error of the grammar any more.
@@ -432,21 +425,6 @@ impl<Lang: ?Sized> From<NonAssociativeChain<usize, Lang>> for Fail {
   }
 }
 
-impl<Lang: ?Sized> From<PrattStackFull<usize, Lang>> for Fail {
-  fn from(e: PrattStackFull<usize, Lang>) -> Self {
-    Fail::Full {
-      at: e.offset(),
-      capacity: e.capacity(),
-    }
-  }
-}
-
-impl<Lang: ?Sized> From<RecursionLimitReached<usize, Lang>> for Fail {
-  fn from(e: RecursionLimitReached<usize, Lang>) -> Self {
-    Fail::Limit { at: e.offset() }
-  }
-}
-
 /// Delegates: what the drivers marked terminal stays terminal.
 impl MaybeTerminal for Fail {
   fn is_terminal(&self) -> bool {
@@ -454,8 +432,8 @@ impl MaybeTerminal for Fail {
       Fail::Eot { terminal, .. } | Fail::EoLhs { terminal, .. } | Fail::EoRhs { terminal, .. } => {
         *terminal
       }
-      Fail::Full { .. } | Fail::Limit { .. } => true,
-      Fail::Lex | Fail::Unexpected | Fail::Chain { .. } | Fail::Own(_) | Fail::Halted(_) => false,
+      Fail::Halted(_) => true,
+      Fail::Lex | Fail::Unexpected | Fail::Chain { .. } | Fail::Own(_) => false,
     }
   }
 }
@@ -932,7 +910,11 @@ where
 {
   let handback = input.offset();
   let spent = input.spent();
-  let next = input.next()?.map(|tok| (tok.data().0, tok.span().start()));
+  // After a stop there is no next token.
+  let next = match input.next() {
+    Err(Failure::Halt(_)) => None,
+    next => next?.map(|tok| (tok.data().0, tok.span().start())),
+  };
   Ok(Landing {
     handback,
     next,

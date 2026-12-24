@@ -53,11 +53,6 @@ enum LimErr {
   },
   /// A diagnostic a grammar hook emitted on purpose, so a Verbose log can be asserted whole.
   Note(usize),
-  Limit {
-    at: usize,
-    depth: usize,
-    limitation: usize,
-  },
   NonAssoc {
     at: usize,
   },
@@ -75,10 +70,7 @@ impl From<Halt> for LimErr {
 /// re-raises it, and a non-associative repeat does not, so recovery may spend it.
 impl MaybeTerminal for LimErr {
   fn is_terminal(&self) -> bool {
-    matches!(
-      self,
-      LimErr::Limit { .. } | LimErr::EoRhs { terminal: true, .. }
-    )
+    matches!(self, LimErr::EoRhs { terminal: true, .. })
   }
 }
 
@@ -113,19 +105,6 @@ impl<Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEoRhs<usize, Lang, Set>>
     LimErr::EoRhs {
       at: e.offset(),
       terminal: e.is_terminal(),
-    }
-  }
-}
-impl<Lang: ?Sized> From<RecursionLimitReached<usize, Lang>> for LimErr {
-  fn from(e: RecursionLimitReached<usize, Lang>) -> Self {
-    assert!(
-      e.is_terminal(),
-      "every `RecursionLimitReached` is terminal by construction"
-    );
-    LimErr::Limit {
-      at: e.offset(),
-      depth: e.depth(),
-      limitation: e.limitation(),
     }
   }
 }
@@ -1116,7 +1095,10 @@ fn the_token_engine_ends_the_expression_at_the_first_trivia_token() {
 /// failed to advance past. Before the reorder this returned a non-terminal `NonAssoc` in both,
 /// describing the grammar's bug as the user's bad input.
 #[test]
-#[cfg_attr(debug_assertions, should_panic(expected = "consumed nothing"))]
+#[cfg_attr(
+  debug_assertions,
+  should_panic(expected = "`rhs` named an infix operator and took nothing")
+)]
 fn a_zero_width_same_power_report_after_a_neither_fold_is_the_stall_not_the_chain() {
   ZERO_WIDTH_CALLS.with(|c| c.set(0));
   let got: Outcome = run_limited(Limits::DEFAULT.levels, zero_width_probe, "1 ; 2").unwrap();
@@ -1804,11 +1786,7 @@ fn a_prefix_chain_trips_the_configured_limit_in_both_engines() {
   // consumed by then, and in `"- - - … 1"` the eighth ends at offset 15.
   assert_eq!(
     typed,
-    Err(LimErr::Limit {
-      at: 15,
-      depth: 9,
-      limitation: 8
-    }),
+    Err(LimErr::Halted(Halt::Depth { at: 15 })),
     "32 prefix operators against a limit of 8 trip at the ninth frame"
   );
 
@@ -1841,14 +1819,7 @@ fn a_right_associative_chain_trips_the_configured_limit_in_both_engines() {
   };
   assert_eq!(t, k, "both engines trip at the same depth and offset");
   assert!(
-    matches!(
-      t,
-      LimErr::Limit {
-        depth: 9,
-        limitation: 8,
-        ..
-      }
-    ),
+    matches!(t, LimErr::Halted(Halt::Depth { at: 31 })),
     "the ninth frame is the one refused; got {t:?}"
   );
 }
@@ -1901,7 +1872,7 @@ fn a_recoverer_re_raises_a_trip_instead_of_spending_it() {
     run_limited(8, probe, &src)
   });
   assert!(
-    matches!(got, Err(LimErr::Limit { depth: 9, .. })),
+    matches!(got, Err(LimErr::Halted(Halt::Depth { at: 15 }))),
     "the trip is re-raised untouched; got {got:?}"
   );
 }
@@ -1926,8 +1897,7 @@ fn skip_then_retry_re_raises_a_trip_without_skipping() {
       )
       .parse_input(inp)
       .map_err(Failure::into_error);
-    let front = inp.next()?.map(|t| tokora::span::Span::start(t.span_ref()));
-    Ok((out, front))
+    Ok((out, Some(inp.offset())))
   }
 
   let (out, front) = on_a_deep_stack(|| {
@@ -1936,7 +1906,7 @@ fn skip_then_retry_re_raises_a_trip_without_skipping() {
     run_limited(8, probe, &src).unwrap()
   });
   assert!(
-    matches!(out, Err(LimErr::Limit { depth: 9, .. })),
+    matches!(out, Err(LimErr::Halted(Halt::Depth { at: 15 }))),
     "the trip is re-raised, not spent; got {out:?}"
   );
   assert_eq!(
@@ -1972,7 +1942,7 @@ fn a_pre_trip_diagnostic_survives_the_trip() {
   let mut emitter = Verbose::<LimErr>::new();
   let got = run_into(3, probe, "- - - - - 1", &mut emitter).unwrap();
   assert!(
-    matches!(got, Err(LimErr::Limit { depth: 4, .. })),
+    matches!(got, Err(LimErr::Halted(Halt::Depth { .. }))),
     "the fourth frame trips; got {got:?}"
   );
   let notes: Vec<LimErr> = emitter.errors().values().flatten().cloned().collect();
@@ -1991,11 +1961,7 @@ fn the_degenerate_limits_pin_that_the_root_counts() {
   let zero: Outcome = run_limited(0, typed_probe, "1").unwrap();
   assert_eq!(
     zero,
-    Err(LimErr::Limit {
-      at: 0,
-      depth: 1,
-      limitation: 0
-    }),
+    Err(LimErr::Halted(Halt::Depth { at: 0 })),
     "with no budget at all even the root expression cannot be entered"
   );
 
@@ -2008,14 +1974,7 @@ fn the_degenerate_limits_pin_that_the_root_counts() {
 
   let recursing: Outcome = run_limited(1, typed_probe, "1 = 2").unwrap();
   assert!(
-    matches!(
-      recursing,
-      Err(LimErr::Limit {
-        depth: 2,
-        limitation: 1,
-        ..
-      })
-    ),
+    matches!(recursing, Err(LimErr::Halted(Halt::Depth { at: 3 }))),
     "the infix right operand is a second frame; got {recursing:?}"
   );
 }
@@ -2062,14 +2021,7 @@ fn two_composed_pratt_parsers_share_one_budget() {
 
   let too_deep: Result<String, LimErr> = run_limited(2, probe, "((1))").unwrap();
   assert!(
-    matches!(
-      too_deep,
-      Err(LimErr::Limit {
-        depth: 3,
-        limitation: 2,
-        ..
-      })
-    ),
+    matches!(too_deep, Err(LimErr::Halted(Halt::Depth { at: 2 }))),
     "the inner parsers do not each get their own budget; got {too_deep:?}"
   );
 }
@@ -2101,8 +2053,7 @@ fn the_default_budget_refuses_a_deeper_chain_and_unlimited_restores_it() {
   assert!(
     matches!(
       defaulted,
-      Err(LimErr::Limit { depth, limitation, .. })
-        if depth == default_depth + 1 && limitation == default_depth
+      Err(LimErr::Halted(Halt::Depth { at })) if at == 2 * default_depth - 1
     ),
     "the default budget is {default_depth} and the frame after it is refused; got {defaulted:?}"
   );
@@ -2129,8 +2080,7 @@ fn the_default_budget_refuses_a_deeper_chain_and_unlimited_restores_it() {
   assert!(
     matches!(
       token_defaulted,
-      Err(LimErr::Limit { depth, limitation, .. })
-        if depth == default_depth + 1 && limitation == default_depth
+      Err(LimErr::Halted(Halt::Depth { at })) if at == 2 * default_depth - 1
     ),
     "the token engine honours the same default; got {token_defaulted:?}"
   );
@@ -2298,7 +2248,7 @@ fn a_trip_leaves_the_depth_unchanged() {
       .parse_input(inp)
       .map_err(Failure::into_error);
     assert!(
-      matches!(tripped, Err(LimErr::Limit { .. })),
+      matches!(tripped, Err(LimErr::Halted(Halt::Depth { .. }))),
       "the parse must trip: {tripped:?}"
     );
     Ok((before, levels_used(inp, 2)))
@@ -2347,27 +2297,13 @@ fn a_configured_budget_holds_on_an_ordinary_thread_stack() {
   let src = prefix_chain(1_000);
   let got: Outcome = run_limited(32, typed_probe, &src).unwrap();
   assert!(
-    matches!(
-      got,
-      Err(LimErr::Limit {
-        depth: 33,
-        limitation: 32,
-        ..
-      })
-    ),
+    matches!(got, Err(LimErr::Halted(Halt::Depth { at: 63 }))),
     "the trip happens long before the stack does; got {got:?}"
   );
 
   let token: TokOutcome = run_limited(32, token_probe, &src).unwrap();
   assert!(
-    matches!(
-      token,
-      Err(LimErr::Limit {
-        depth: 33,
-        limitation: 32,
-        ..
-      })
-    ),
+    matches!(token, Err(LimErr::Halted(Halt::Depth { at: 63 }))),
     "the token engine too; got {token:?}"
   );
 }
@@ -2421,8 +2357,8 @@ fn a_chain_far_past_the_native_ceiling_comes_back_as_a_value_not_an_abort() {
   assert!(
     matches!(
       got,
-      Err(LimErr::Limit { limitation, .. })
-        if limitation == RecursionLimiter::PARSE_DEFAULT_DEPTH
+      Err(LimErr::Halted(Halt::Depth { at }))
+        if at == 2 * RecursionLimiter::PARSE_DEFAULT_DEPTH - 1
     ),
     "the default budget must refuse a {depth}-deep chain on a 2 MiB thread, as a value; got {got:?}"
   );
@@ -2464,9 +2400,7 @@ fn with_stacker_the_same_chain_parses_past_the_thread_it_runs_on() {
   assert!(
     matches!(
       refused,
-      Err(LimErr::Limit {
-        limitation, ..
-      }) if limitation == FAR_PAST_THE_CEILING - 1
+      Err(LimErr::Halted(Halt::Depth { at })) if at == 2 * (FAR_PAST_THE_CEILING - 1) - 1
     ),
     "the budget is what refuses, and it still does when segments are what carried the frames; \
      got {refused:?}"

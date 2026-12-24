@@ -503,8 +503,7 @@ fn a_discarding_sink_cannot_let_skip_then_retry_burn_input_on_a_trip() {
       )
       .parse_input(inp)
       .map_err(Failure::into_error);
-    let front = inp.next()?.map(|t| tokora::span::Span::start(t.span_ref()));
-    Ok((out, front))
+    Ok((out, Some(inp.offset())))
   }
 
   // `prefix_chain(32)` is 32 × `"- "` then `1`, so it ends at offset 64 and the source is
@@ -1128,10 +1127,12 @@ fn caught_ladder<'inp, Ctx: TestCx<'inp>>(
   out
 }
 
-/// **Grammar code that catches a trip itself and keeps parsing.** Consumes no input, so everything
-/// after it sees exactly the source an untripped parse would.
+/// **Grammar code that catches a trip itself and keeps parsing.** It goes back by hand, which takes
+/// the stop back, so everything after it sees exactly the source an untripped parse would.
 fn catch_a_trip<'inp, Ctx: TestCx<'inp>>(inp: &mut Input<'inp, Ctx>) {
-  let _ = caught_ladder(inp, 32);
+  let mut branch = inp.begin();
+  let _ = caught_ladder(&mut branch, 32);
+  branch.rollback();
 }
 
 /// `Recover` still recovers an **ordinary** failure that happens after a caught trip.
@@ -1243,8 +1244,7 @@ fn a_caught_trip_does_not_disable_a_later_skip_then_retry() {
       )
       .parse_input(inp)
       .map_err(Failure::into_error);
-    let front = inp.next()?.map(|t| tokora::span::Span::start(t.span_ref()));
-    Ok((out, front))
+    Ok((out, Some(inp.offset())))
   }
 
   let (tight, caught) = bounded(60, || {

@@ -131,7 +131,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     f: impl FnOnce(Shown<'_, 'inp, C>) -> O,
   ) -> PResult<'inp, O, C> {
     if self.cold.lost {
-      self.recall().map_err(Failure::Halt)?;
+      self.regain()?;
     }
     let span = self.head_span();
     Ok(match &self.aside {
@@ -253,7 +253,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     kind: Kind<'inp, C>,
   ) -> PResult<'inp, Spelled<'inp, C>, C> {
     if self.cold.lost {
-      self.recall().map_err(Failure::Halt)?;
+      self.regain()?;
     }
     let token = match self.aside.take() {
       Aside::Token(token) => token,
@@ -487,7 +487,15 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
 
   /// The state behind the last token taken, to be changed: see [`set_state`](Self::set_state).
   pub fn state_mut(&mut self) -> &mut State<'inp, C> {
-    self.unread();
+    // Another state can mend a stop of the lexer's, and one that comes again by itself needs no
+    // keeping.
+    let stays = matches!(
+      self.cold.failure,
+      Some(Failure::Halt(Halt::Depth { .. } | Halt::Stopped { .. }))
+    );
+    if !stays {
+      self.unread();
+    }
     let c = &mut self.cold;
     c.changes += 1;
     c.branches += 1;
@@ -535,20 +543,31 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       }
     }
     if self.levels == 0 {
-      return Err(Failure::Halt(Halt::Depth {
-        at: self.taken.clone(),
-      }));
+      return Err(self.too_deep());
     }
     self.levels -= 1;
     f(Level(self).0)
   }
 
+  /// How many levels [`descend`](Self::descend) can still open.
+  #[inline(always)]
+  pub const fn levels_left(&self) -> usize {
+    self.levels
+  }
+
+  /// Stops the parse: what is nested here is nested too deeply.
+  #[cold]
+  #[inline(never)]
+  pub(in crate::next) fn too_deep(&mut self) -> FailureOf<'inp, C> {
+    let at = self.taken.clone();
+    self.stop_with(Halt::Depth { at })
+  }
+
   /// Stops the parse here, for a reason of the caller's.
   #[cold]
   pub fn stop(&mut self) -> FailureOf<'inp, C> {
-    Failure::Halt(Halt::Stopped {
-      at: self.taken.clone(),
-    })
+    let at = self.taken.clone();
+    self.stop_with(Halt::Stopped { at })
   }
 }
 
@@ -593,6 +612,13 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     })
   }
 
+  /// Does the input stand where it stood then, or before that place?
+  #[cfg(feature = "pratt")]
+  #[inline(always)]
+  pub(in crate::next) fn is_behind(&self, since: &Step<Offset<'inp, C>>) -> bool {
+    self.taken < since.taken || !self.moved(since)
+  }
+
   /// Was a token taken since then?
   ///
   /// A token without a width does not move the offset. It does count as an empty item, and the head
@@ -618,6 +644,31 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   #[inline(always)]
   pub(in crate::next) fn set_right(&mut self, right: bool) {
     self.cold.right = right;
+  }
+
+  /// Stops the parse: a parser of an expression named an operator and took no token for it. That is a
+  /// mistake in the grammar, and it would be made again for ever.
+  #[cold]
+  #[inline(never)]
+  pub(in crate::next) fn stuck(&mut self, _wrong: &'static str) -> FailureOf<'inp, C> {
+    #[cfg(debug_assertions)]
+    {
+      self.cold.wrong = Some(_wrong);
+    }
+    let at = self.taken.clone();
+    self.stop_with(Halt::Stuck { at })
+  }
+
+  /// The end of an expression. In a debug build a mistake of its parsers is a panic here.
+  #[inline(always)]
+  pub(in crate::next) fn not_stuck<T>(&mut self, out: PResult<'inp, T, C>) -> PResult<'inp, T, C> {
+    #[cfg(debug_assertions)]
+    if let Err(Failure::Halt(Halt::Stuck { at })) = &out
+      && let Some(wrong) = self.cold.wrong.take()
+    {
+      panic!("pratt: {wrong}, at {at:?}");
+    }
+    out
   }
 
   /// Does the operand that is read now stand on the right of an infix operator?

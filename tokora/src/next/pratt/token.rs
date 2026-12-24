@@ -140,16 +140,16 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
           let below = match sign {
             Sign::End | Sign::Trivia => return Ok(Some(expression)),
             _ if !floor.admits(&power) => return Ok(Some(expression)),
-            Sign::Adjacent => {
-              no_right(inp)?;
-              return Ok(Some(expression));
-            }
             Sign::Postfix => {
               let operator = inp.take_token(kind)?;
               expression = postfix(expression, operator, inp)?;
               continue;
             }
             _ if neither.as_ref() == Some(&power) => return Err(chain(inp)),
+            Sign::Adjacent => {
+              no_right(inp)?;
+              return Ok(Some(expression));
+            }
             Sign::Right => PrattFloor::Inclusive(power),
             Sign::Left | Sign::Neither => PrattFloor::Exclusive(power),
           };

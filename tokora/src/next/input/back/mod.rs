@@ -97,7 +97,8 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
 
   #[cold]
   fn stopped(&self) -> Option<Halt<Offset<'inp, C>>> {
-    self.cold.failure.as_ref().and_then(Failure::halt).cloned()
+    let told = self.cold.failure.as_ref().and_then(Failure::halt);
+    told.or(self.cold.stop.as_ref()).cloned()
   }
 
   /// Stays here. The checkpoint is spent.
@@ -130,13 +131,21 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// Goes back to `to`.
   ///
   /// Items that were read since then come again, and are not paid for twice, unless the memory did
-  /// not hold them. The emitter forgets what it was told since then.
+  /// not hold them. The emitter forgets what it was told since then. A stop that was met since then
+  /// is taken back too.
   #[inline]
   pub fn restore(&mut self, to: Checkpoint<'inp, C>) {
+    self.leave(to, false);
+  }
+
+  /// Goes back to `to`. With `stays`, a stop that was met since then is still one: the next read
+  /// gives it.
+  #[inline]
+  fn leave(&mut self, to: Checkpoint<'inp, C>, stays: bool) {
     self.cold.open = self.cold.open.min(to.open).saturating_sub(1);
     #[cfg(any(feature = "std", feature = "alloc"))]
     let points = self.points_go();
-    self.go_back(to);
+    self.go_back(to, stays);
     #[cfg(any(feature = "std", feature = "alloc"))]
     drop(points);
   }
@@ -144,7 +153,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// The input is whole again before any code of the user's runs: the place is installed from the
   /// checkpoint, then the emitter goes back, and what the input let go of is dropped last.
   #[inline]
-  fn go_back(&mut self, to: Checkpoint<'inp, C>) {
+  fn go_back(&mut self, to: Checkpoint<'inp, C>, stays: bool) {
     let c = &mut self.cold;
     if c.branch == to.branch && self.taken == to.taken {
       let read = matches!(self.head, Head::Token(_) | Head::End);
@@ -170,7 +179,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       };
       self.install(to, aside);
     } else {
-      self.go_back_far(to);
+      self.go_back_far(to, stays);
     }
   }
 
@@ -192,7 +201,8 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// Back over a change of the state, over the edge of the memory, or out of a failure.
   #[cold]
   #[inline(never)]
-  fn go_back_far(&mut self, mut to: Checkpoint<'inp, C>) {
+  fn go_back_far(&mut self, mut to: Checkpoint<'inp, C>, stays: bool) {
+    let stop = if stays { self.stopped() } else { None };
     let c = &mut self.cold;
     if c.is_final && to.halt.as_ref().is_some_and(Halt::is_incomplete) {
       // The rest of the source came in the meantime.
@@ -202,7 +212,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     let same = mem::replace(&mut c.branch, to.branch) == to.branch;
     let mut aside = self.aside.take();
     let failure = mem::replace(&mut c.failure, to.halt.take().map(Failure::Halt));
-    let stop = c.stop.take();
+    let untold = c.stop.take();
     let mut window = None;
     if same && last == to.number {
       self.aside = aside.take();
@@ -217,13 +227,135 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       c.first = to.number;
       window = Some(mem::take(&mut c.window));
     }
-    self.install(to, (aside, failure, stop, window));
+    self.install(to, (aside, failure, untold, window));
+    if let Some(stop) = stop {
+      self.stop_with(stop);
+    }
+  }
+}
+
+/// Where something began that has to end whole, or not to have been.
+#[cfg(feature = "pratt")]
+struct Began<'inp, C: Context<'inp>> {
+  at: Offset<'inp, C>,
+  state: State<'inp, C>,
+  taken: Offset<'inp, C>,
+  empties: Empties,
+  halt: Option<Halt<Offset<'inp, C>>>,
+  open: usize,
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  older: usize,
+  mark: Mark<'inp, C>,
+}
+
+/// # Going back: out of a panic
+#[cfg(feature = "pratt")]
+impl<'inp, C: Context<'inp>> Input<'inp, C> {
+  /// Runs `f`. If a panic ends it, the input goes back to where `f` began.
+  ///
+  /// No checkpoint is open meanwhile, so nothing is kept of what is read: it is lexed again then, and
+  /// paid for again. A point that was begun before `f` cannot be settled in it.
+  #[inline]
+  pub(in crate::next) fn whole<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+    struct Whole<'a, 'inp, C: Context<'inp>> {
+      input: &'a mut Input<'inp, C>,
+      began: Option<Began<'inp, C>>,
+    }
+    impl<'inp, C: Context<'inp>> Drop for Whole<'_, 'inp, C> {
+      #[inline]
+      fn drop(&mut self) {
+        if let Some(began) = self.began.take() {
+          self.input.abandon(began);
+        }
+      }
+    }
+    let empties = self.cold.empties;
+    let (at, state, empties) = match self.head {
+      Head::Token(_) | Head::End => {
+        let (at, state) = &self.before;
+        (at.clone(), state.clone(), empties.without_one())
+      }
+      Head::Unread | Head::Broken => (self.end.clone(), self.state.clone(), empties),
+    };
+    let halt = if self.head == Head::Broken {
+      self.stopped()
+    } else {
+      None
+    };
+    let began = Began {
+      at,
+      state,
+      taken: self.taken.clone(),
+      empties,
+      halt,
+      open: self.cold.open,
+      mark: self.emitter.mark(),
+      #[cfg(any(feature = "std", feature = "alloc"))]
+      older: self.cold.points.close_older(),
+    };
+    let mut whole = Whole {
+      input: self,
+      began: Some(began),
+    };
+    let out = f(whole.input);
+    if let Some(began) = whole.began.take() {
+      #[cfg(any(feature = "std", feature = "alloc"))]
+      {
+        whole.input.cold.points.older = began.older;
+      }
+      drop(began);
+    }
+    out
+  }
+
+  /// Goes back out of a panic. The input is whole again before any code of the user's runs.
+  #[cold]
+  #[inline(never)]
+  fn abandon(&mut self, began: Began<'inp, C>) {
+    let is_final = self.cold.is_final;
+    let stop = self.stopped().or(began.halt);
+    let stop = stop.filter(|stop| !(is_final && stop.is_incomplete()));
+    self.cool();
+    self.cold.open = self.cold.open.min(began.open);
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    let points = {
+      self.cold.points.older = began.older;
+      self.points_go()
+    };
+    let aside = self.aside.take();
+    let c = &mut self.cold;
+    // What was read has no numbers that a place could be found by.
+    c.branches += 1;
+    c.branch = c.branches;
+    c.first = c.next;
+    c.empties = began.empties;
+    c.lost = false;
+    let gone = (
+      mem::take(&mut c.window),
+      c.failure.take(),
+      c.stop.take(),
+      mem::replace(&mut self.state, began.state),
+      aside,
+    );
+    self.head = Head::Unread;
+    (self.end, self.taken) = (began.at, began.taken);
+    if let Some(stop) = stop {
+      self.halt(stop);
+    }
+    self.heat();
+    self.emitter.rewind(&self.taken, began.mark);
+    drop(gone);
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    drop(points);
   }
 }
 
 /// # Going back: attempts and guards
 impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// Keeps what `f` did if it gives `Some`, and goes back if not.
+  ///
+  /// `None` says "not this one", and a [stop](Halt) says nothing of the kind: if `f` met one, the
+  /// input goes back, and the next read gives the stop.
   #[inline]
   pub fn attempt<F, R>(&mut self, f: F) -> Option<R>
   where
@@ -268,7 +400,8 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     out
   }
 
-  /// Runs `f` and goes back, whatever it gives.
+  /// Runs `f` and goes back, whatever it gives. A [stop](Halt) that `f` met stays, and the next read
+  /// gives it.
   #[inline]
   pub fn look_ahead<F, R>(&mut self, f: F) -> R
   where
@@ -299,6 +432,9 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
 ///
 /// It is settled with [`commit`](Self::commit) or [`rollback`](Self::rollback). What a drop does is
 /// `P`'s to say; without a word it goes back. A panic that passes through goes back with either.
+///
+/// A [stop](Halt) that was met in the branch outlives a drop: the next read gives it. Only
+/// [`rollback`](Self::rollback) takes it back, for a parser that knows of it and goes on.
 ///
 /// A branch inside of another one borrows it, so they settle from the inside out:
 ///
@@ -336,6 +472,15 @@ impl<'inp, C: Context<'inp>, P: DropPolicy> Transaction<'_, 'inp, C, P> {
       self.input.restore(to);
     }
   }
+
+  /// [`rollback`](Self::rollback) for a combinator, which cannot know of a stop that somebody made
+  /// nothing of: that stays.
+  #[inline]
+  pub(in crate::next) fn back_out(mut self) {
+    if let Some(to) = self.to.take() {
+      self.input.leave(to, true);
+    }
+  }
 }
 
 impl<'inp, C: Context<'inp>, P: DropPolicy> Drop for Transaction<'_, 'inp, C, P> {
@@ -343,7 +488,7 @@ impl<'inp, C: Context<'inp>, P: DropPolicy> Drop for Transaction<'_, 'inp, C, P>
   fn drop(&mut self) {
     if let Some(to) = self.to.take() {
       if P::GOES_BACK || policy::unwinding() {
-        self.input.restore(to);
+        self.input.leave(to, true);
       } else {
         self.input.commit(to);
       }

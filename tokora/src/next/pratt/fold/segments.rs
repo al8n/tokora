@@ -9,9 +9,9 @@ use hybrid_arraydeque::{ArrayDeque, typenum::U16};
 use super::*;
 use crate::{
   ScanLookahead, SimpleSpan, Token,
-  error::{NonAssociativeChain, PrattStackFull, UnexpectedEoLhs, UnexpectedEoRhs},
+  error::{NonAssociativeChain, UnexpectedEoLhs, UnexpectedEoRhs},
   next::{
-    Fatal, FatalContext,
+    Fatal, FatalContext, Halt,
     lexer::{Aside, Lexer, Scan},
     pratt::{PrattTable, flat},
   },
@@ -105,7 +105,7 @@ enum Fail {
   Left(usize),
   Right(usize),
   Chain(usize),
-  Full { at: usize, capacity: usize },
+  Halted(Halt),
 }
 
 impl From<()> for Fail {
@@ -129,15 +129,6 @@ impl From<UnexpectedEoRhs> for Fail {
 impl From<NonAssociativeChain> for Fail {
   fn from(chain: NonAssociativeChain) -> Self {
     Self::Chain(chain.offset())
-  }
-}
-
-impl From<PrattStackFull> for Fail {
-  fn from(full: PrattStackFull) -> Self {
-    Self::Full {
-      at: full.offset(),
-      capacity: full.capacity(),
-    }
   }
 }
 
@@ -195,7 +186,7 @@ fn on_postfix<'a>(
 fn error<T>(out: Result<T, Failure<Fail>>) -> Result<T, Fail> {
   out.map_err(|failure| match failure {
     Failure::Error(error) => error,
-    Failure::Halt(halt) => panic!("{halt}"),
+    Failure::Halt(halt) => Fail::Halted(halt),
   })
 }
 
@@ -257,26 +248,14 @@ fn a_cap_holds_what_it_says_in_every_build() {
     .max_depth(100)
     .folding(on_prefix, on_infix, on_postfix);
   let came = over!(text(&more), inp => driver.parse_input(inp));
-  let full = Fail::Full {
-    at: 101,
-    capacity: 100,
-  };
+  let full = Fail::Halted(Halt::Depth { at: 101 });
   assert_eq!(came, (Err(full), 101));
 }
 
 /// A stack that the caller gave is the caller's to size.
 #[test]
 fn a_stack_of_the_caller_is_not_grown() {
-  for (n, came) in [
-    (16, None),
-    (
-      17,
-      Some(Fail::Full {
-        at: 17,
-        capacity: 16,
-      }),
-    ),
-  ] {
+  for (n, came) in [(16, None), (17, Some(Fail::Halted(Halt::Depth { at: 17 })))] {
     let bytes = prefixed::<40>();
     let mut driver = flat(TABLE, one)
       .max_depth(100)
@@ -350,7 +329,7 @@ fn a_stack_that_grows_comes_to_what_one_with_room_does() {
 #[test]
 fn without_an_allocator_32_operators_wait_and_no_more() {
   let (all, more) = (prefixed::<34>(), prefixed::<35>());
-  let full = |at| Err::<u64, _>(Fail::Full { at, capacity: 32 });
+  let full = |at| Err::<u64, _>(Fail::Halted(Halt::Depth { at }));
   let mut driver = flat(TABLE, one).folding(on_prefix, on_infix, on_postfix);
   assert!(over!(text(&all), inp => driver.parse_input(inp)).0.is_ok());
   assert_eq!(driver.growth.deepest, 7);

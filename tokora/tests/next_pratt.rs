@@ -119,9 +119,14 @@ impl Model<'_> {
           left = format!("({left}{sign})");
         }
         Some(PrattRHS::Adjacent(adjacent)) if floor.admits(*adjacent.precedence()) => {
-          return Err(Fail::EoRhs {
-            at: self.at,
-            terminal: false,
+          let at = self.at;
+          return Err(if neither == Some(adjacent.into_precedence()) {
+            Fail::Chain { at }
+          } else {
+            Fail::EoRhs {
+              at,
+              terminal: false,
+            }
           });
         }
         Some(PrattRHS::Infix(infix)) if floor.admits(*infix.precedence()) => {
@@ -547,10 +552,8 @@ mod today {
   }
 }
 
-/// Today's engines come to the same, but for three reports: on the call stack every missing operand
-/// is told as one on the left, and a table that refuses an operand behind an operand does so below
-/// the floor too; on a stack of its own, such an operand behind an operator that does not associate
-/// is told as a chain of two operators.
+/// Today's engines come to the same, but for one report: on the call stack every missing operand is
+/// told as one on the left.
 fn check_today(text: &str, floor: u8, calls: &Came, stack: &Came) {
   let case = format!("{text:?} at {floor}");
   let mut today = today::on_calls::<true>(text, floor);
@@ -559,15 +562,7 @@ fn check_today(text: &str, floor: u8, calls: &Came, stack: &Came) {
     today.tree = Err(Fail::EoRhs { at, terminal });
   }
   assert_eq!(&today, calls, "today's pratt, {case}");
-  let mut today = today::on_a_stack::<true>(text, floor);
-  if let Err(Fail::Chain { at }) = today.tree
-    && text[at..].starts_with('@')
-  {
-    today.tree = Err(Fail::EoRhs {
-      at,
-      terminal: false,
-    });
-  }
+  let today = today::on_a_stack::<true>(text, floor);
   assert_eq!(&today, stack, "today's folding, {case}");
 }
 
@@ -649,11 +644,11 @@ const FLOORS: [u8; 6] = [0, 11, 12, 15, 25, 51];
 
 // ── The checks ────────────────────────────────────────────────────────────────────────────────
 
-/// What `pratt()` does over a table: its second parser refuses an operand behind an operand
-/// before anybody asks whether its place is in the expression at all.
-fn refuses_adjacent_below_the_floor(text: &str, model: &Came) -> bool {
+/// What `pratt()` does over a table: the table's second parser refuses an operand behind an operand
+/// before the engine can ask whether it belongs to the expression, or makes a chain.
+fn table_refuses_first(text: &str, model: &Came) -> bool {
   let rest = text[model.at..].trim_start_matches(' ');
-  model.tree.is_ok() && rest.starts_with('@')
+  rest.starts_with('@') && matches!(model.tree, Ok(_) | Err(Fail::Chain { .. }))
 }
 
 fn check(text: &str, floor: u8) {
@@ -661,7 +656,7 @@ fn check(text: &str, floor: u8) {
   let model = Model::of(text, floor, false);
   let calls = on_calls::<true>(text, floor);
   let mut on_calls = model.clone();
-  if refuses_adjacent_below_the_floor(text, &model) {
+  if table_refuses_first(text, &model) {
     on_calls.tree = Err(Fail::EoRhs {
       at: model.at,
       terminal: false,
@@ -690,7 +685,7 @@ fn check(text: &str, floor: u8) {
 fn check_blanks(text: &str, floor: u8) {
   let case = format!("{text:?} at {floor}, with blanks");
   let model = Model::of(text, floor, true);
-  if !refuses_adjacent_below_the_floor(text, &model) {
+  if !table_refuses_first(text, &model) {
     assert_eq!(on_calls::<false>(text, floor), model, "pratt, {case}");
   }
   let past = |at: usize| at + text[at..].len() - text[at..].trim_start_matches(' ').len();

@@ -33,11 +33,6 @@ impl From<UnexpectedEoRhs> for PrattError {
     PrattError
   }
 }
-impl From<RecursionLimitReached> for PrattError {
-  fn from(_: RecursionLimitReached) -> Self {
-    PrattError
-  }
-}
 impl From<NonAssociativeChain> for PrattError {
   fn from(_: NonAssociativeChain) -> Self {
     PrattError

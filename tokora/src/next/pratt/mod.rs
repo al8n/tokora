@@ -14,7 +14,7 @@
 
 use super::{
   context::Context,
-  failure::{Failure, FailureOf, Halt, PResult},
+  failure::{Failure, FailureOf, PResult},
   input::{Input, Offset, Sp, Tok},
   parse::{ParseAttempt, ParseInput, TryParseInput},
 };
@@ -250,13 +250,4 @@ impl Sign {
       _ => PrattInfix::Left(token),
     }
   }
-}
-
-/// A parser named an operator and took no token for it. That is a mistake in the grammar, and it
-/// would be made again for ever.
-#[cold]
-#[inline(never)]
-fn stuck<'inp, C: Context<'inp>>(inp: &Input<'inp, C>, what: &str) -> FailureOf<'inp, C> {
-  debug_assert!(false, "pratt: {what}");
-  Failure::Halt(Halt::Stuck { at: inp.offset() })
 }

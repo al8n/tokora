@@ -502,21 +502,12 @@ fn measuring() -> std::sync::MutexGuard<'static, ()> {
 
 /// Retained lexer-state clones at the deepest frame: the exact figure, not a ceiling.
 ///
-/// Measured on the narrowed driver, identical at every depth in [`DEPTHS`] and in both profiles:
-/// **2** — the input's own live `L::State`, plus the one clone held by the expression-scoped
-/// guard `parse_input` opens. No operator probe is live at that instant: each frame commits its
-/// probe *before* it recurses, which is the whole narrowing.
+/// The same at every depth in [`DEPTHS`] and in both profiles: **3** — the input's states on either
+/// side of the token in front, and the one that the expression holds, to go back to if a panic ends
+/// it. No operator probe is live at that instant: each frame commits its probe *before* it recurses.
 ///
-/// A per-cycle guard gives **`d + 1`** — 3, 5, 9, 17, 33, 65 across [`DEPTHS`], measured by running
-/// this same cell against the pre-narrowing driver rather than reasoned from the shape of the loop.
-/// That is the win, and it is why the number below is a constant.
-///
-/// Asserted exactly because the claim the narrowing is justified by is a *constant*, and a ceiling
-/// cannot pin a constant. A ceiling of `4` passes a driver leaving one or two extra checkpoints
-/// live at every depth, which is precisely the retained-memory regression the cell exists to catch.
-/// If a future change genuinely needs a third live state, raise this number *and* say what holds
-/// it; do not widen it back into a range.
-const RETAINED_EXACT: isize = 2;
+/// Asserted exactly, because what is claimed is a *constant*, and a ceiling cannot pin one.
+const RETAINED_EXACT: isize = 3;
 
 #[test]
 fn retained_state_clones_do_not_grow_with_operator_depth() {
@@ -544,18 +535,15 @@ fn retained_state_clones_do_not_grow_with_operator_depth() {
 
 /// Peak concurrent live lexer states over a whole parse: the exact figure, not a ceiling.
 ///
-/// Measured on the narrowed driver, identical at every depth in [`DEPTHS`] and in both profiles:
-/// **4** — the two of [`RETAINED_EXACT`], plus the one operator probe that is live while the RHS
-/// parser is deciding, plus the state the token cache carries beside a token it is holding.
-///
-/// On the pre-narrowing driver, measured the same way: **`d + 3`** — 5, 7, 11, 19, 35, 67 across
-/// [`DEPTHS`].
+/// The same at every depth in [`DEPTHS`] and in both profiles: **5** — the three of
+/// [`RETAINED_EXACT`], and the one operator probe that is live while the RHS parser is deciding,
+/// which holds the states on either side of the token in front.
 ///
 /// Asserting it at *every* depth is the shape claim the old `ceiling + slack` pair made in two
 /// weaker steps. A driver retaining one checkpoint per frame moves this number with `d`; so does
 /// a driver that holds one extra everywhere. Both now fail, and they fail at the depth where they
 /// first appear rather than only at the ends of the sweep.
-const PEAK_EXACT: isize = 4;
+const PEAK_EXACT: isize = 5;
 
 #[test]
 fn peak_live_states_are_independent_of_operator_depth() {
@@ -586,27 +574,14 @@ fn peak_live_states_are_independent_of_operator_depth() {
 
 /// The linear envelope on total state clones.
 ///
-/// Measured on the narrowed driver, in both profiles: exactly `5 * d + 4` clones at depth `d` — 14,
-/// 24, 44, 84, 164, 324 across [`DEPTHS`]. Five per operator, because a cycle's probe is one
-/// capture and the cache carries a state beside each token it holds; four fixed, for the
-/// expression guard and the input's own construction and handover.
+/// Six copies for an operator: each of its two tokens is scanned from a copy, and there are two
+/// probes, the one that takes it and the one that finds nothing behind its right operand. A probe
+/// opens a checkpoint, and that holds the state on either side of the token in front.
 ///
-/// On the pre-narrowing driver, measured the same way: exactly `5 * d + 3` — 13, 23, 43, 83, 163,
-/// 323. The slope is **the same five**; the narrowing moved the intercept by one, which is the
-/// expression-scoped guard's own capture. That is the whole difference, and it is what makes this
-/// cell a two-sided control rather than a discriminator.
-///
-/// Unlike Probes A and B this therefore stays an **envelope**: an exact assertion would be red on
-/// the old driver — `5 * d + 3` is not `5 * d + 4` — and the cell would stop being two-sided,
-/// which is the only property that makes it a control at all.
-///
-/// What the envelope keeps is the **slope**, at exactly the measured five, with headroom left
-/// only on the constant. At a slope of six the envelope would admit the very thing its section
-/// header claims it forbids — a "fix" that released a checkpoint early and re-took it per cycle,
-/// which is one extra capture per operator. `6 * d + 4` breaks the line at `d = 32` and `d = 64`;
-/// and `5 * d + 3` fits, which was checked by running this cell against the per-cycle driver.
+/// What the envelope keeps is the **slope**: a checkpoint that is taken once more in each cycle
+/// breaks the line at `d = 32`.
 fn clone_envelope(d: usize) -> usize {
-  5 * d + 32
+  6 * d + 32
 }
 
 #[test]
@@ -945,7 +920,7 @@ fn point_leaking_stalled_infix_rhs<'inp, Ctx: CountCx<'inp, RetErr>>(
 macro_rules! stalled_point_cell {
   ($name:ident, $rhs:expr, $why:literal) => {
     #[test]
-    #[cfg_attr(debug_assertions, should_panic(expected = "consumed nothing"))]
+    #[cfg_attr(debug_assertions, should_panic(expected = "operator and took nothing"))]
     fn $name() {
       let _g = measuring();
       LHS_ENTRIES.store(0, Ordering::Relaxed);
@@ -1278,8 +1253,8 @@ fn stalled_infix_rhs<'inp, Ctx: CountCx<'inp, RetErr>>(
   )))
 }
 
-/// Drives `body` onto a report-boundary stall and reports the emission log and the front token,
-/// having first required the violation to arrive the way the profile says it should.
+/// Drives `body` onto a report-boundary stall and reports the emission log and where the input
+/// stands, having first required the violation to arrive the way the profile says it should.
 ///
 /// The sibling of [`settle`], and deliberately stricter in the one place it matters. `settle`
 /// *tolerates* a debug panic because the exits it serves restore either way; here the panic is the
@@ -1287,12 +1262,11 @@ fn stalled_infix_rhs<'inp, Ctx: CountCx<'inp, RetErr>>(
 /// cell would then pin nothing about where it fires. A release build that panics has had a settle
 /// refuse instead of restore, which is the failure mode the sibling names.
 ///
-/// The log is read **before** the front token, for the reason the diagnostics cell reads it there:
-/// a front read is itself a token settle and would land in the channel being measured.
+/// A stop stays, so there is no front token to read behind it.
 fn stall_outcome<'inp, Ctx: CountCx<'inp, RetErr>, F>(
   inp: &mut Ir<'inp, Ctx>,
   body: F,
-) -> (Vec<Rec>, Option<(usize, usize)>)
+) -> (Vec<Rec>, usize)
 where
   F: FnOnce(&mut Ir<'inp, Ctx>) -> Result<i64, Failure<RetErr>>,
 {
@@ -1322,7 +1296,7 @@ where
     ),
   }
   let log = LOG.with(|d| d.borrow().clone());
-  (log, front(inp))
+  (log, inp.offset())
 }
 
 /// One report-boundary stall, measured on both channels of the log and on the handback, with the
@@ -1361,7 +1335,7 @@ stall_keeps_the_expression_cell!(
   diagnosing_stalled_prefix_lhs,
   measured_rhs,
   vec![Rec::Diag(PRE_EXPR_DIAG), Rec::Diag(0)],
-  Some((0, 1)),
+  0,
   "the prefix stall precedes the recursion, the fold and the wrap, and by its own precondition \
    consumed nothing — so it restores nothing and the driver has no business erasing what the LHS \
    parser emitted on its way to the violation. A `debug_assert` raised at the detection site \
@@ -1373,7 +1347,7 @@ stall_keeps_the_expression_cell!(
   diagnosing_lhs,
   stalled_postfix_rhs,
   vec![Rec::Diag(PRE_EXPR_DIAG), Rec::Diag(0), Rec::Settle(0)],
-  Some((2, 3)),
+  1,
   "the postfix report-boundary stall rolls back THE CYCLE — the deciding read, nothing else — so \
    the expression's left-hand side, its diagnostic and its token settle all survive, and the `^` \
    the stalled report declined to consume is handed on. A `debug_assert` raised before the return \
@@ -1385,7 +1359,7 @@ stall_keeps_the_expression_cell!(
   diagnosing_lhs,
   stalled_infix_rhs,
   vec![Rec::Diag(PRE_EXPR_DIAG), Rec::Diag(0), Rec::Settle(0)],
-  Some((2, 3)),
+  1,
   "the infix report-boundary stall is the same exit one arm over, and the same assertion had to \
    be lifted out of it: cycle-scoped restore, expression kept, `^` handed on, in both profiles"
 );

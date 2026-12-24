@@ -333,7 +333,6 @@ fn each_problem_of_this_crate_has_a_kind_of_its_own() {
     UnexpectedEndOfLhsOf::<'static, C>::KIND,
     UnexpectedEndOfRhsOf::<'static, C>::KIND,
     NonAssociativeChainOf::<'static, C>::KIND,
-    PrattStackFullOf::<'static, C>::KIND,
   ]);
   assert!(kinds.iter().all(Option::is_some));
   for (i, kind) in kinds.iter().enumerate() {

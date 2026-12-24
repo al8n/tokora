@@ -22,6 +22,8 @@ pub(in crate::next::input) struct Points<'inp, C: Context<'inp>> {
   open: Vec<(u64, Checkpoint<'inp, C>)>,
   /// Numbers for points and savepoints. None comes twice.
   numbers: u64,
+  /// So many of them are older than something that has to end whole, and is not over.
+  pub(super) older: usize,
   /// Its address tells this input from any other, wherever the input is moved.
   identity: Option<Box<u8>>,
 }
@@ -32,12 +34,21 @@ impl<'inp, C: Context<'inp>> Default for Points<'inp, C> {
     Self {
       open: Vec::new(),
       numbers: 0,
+      older: 0,
       identity: None,
     }
   }
 }
 
 impl<'inp, C: Context<'inp>> Points<'inp, C> {
+  /// Something begins that has to end whole: no point that is open now is settled before that. Gives
+  /// what is to be set again then.
+  #[cfg(feature = "pratt")]
+  #[inline(always)]
+  pub(super) fn close_older(&mut self) -> usize {
+    core::mem::replace(&mut self.older, self.open.len())
+  }
+
   #[inline]
   pub(super) const fn number(&mut self) -> u64 {
     self.numbers += 1;
@@ -125,6 +136,10 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     assert!(
       points.open.last().is_some_and(|(_, to)| to.open == level),
       "session point settled out of order: a guard or a checkpoint that was begun after it is open"
+    );
+    assert!(
+      points.open.len() > points.older,
+      "session point settled out of order: an expression that was begun after it is not over"
     );
     let (_, to) = points.open.pop().expect("the newest was just looked at");
     to

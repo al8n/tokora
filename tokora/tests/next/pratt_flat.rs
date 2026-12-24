@@ -336,19 +336,16 @@ fn an_operator_below_the_floor_ends_the_expression() {
   assert_eq!(got.landing.next, Some((b'+', 3)));
 }
 
-/// The operator past the cap is `PrattStackFull` at the end of that operator, which is consumed,
-/// reporting the cap. It is terminal, and the trip is counted on the input session.
+/// The operator past the cap stops the parse at the end of that operator, which is consumed: the
+/// text is nested too deeply.
 #[test]
 fn the_operator_past_the_cap_is_a_full_stack() {
   let got = fatal::<true, _>("1^2^3^4;", |input| {
     let outcome = checked(input, Operand::STRICT, 0, 2)?;
     Ok(outcome)
   });
-  // The count of trips on the input session, which this cell also asserted, is gone.
-  let outcome = got;
-  assert_eq!(outcome.result, Err(Fail::Full { at: 6, capacity: 2 }));
-  assert!(outcome.result.unwrap_err().is_terminal());
-  assert_eq!(outcome.landing.next, Some((b'4', 6)));
+  assert_eq!(got.result, Err(Fail::Halted(Halt::Depth { at: 6 })));
+  assert_eq!(got.landing.handback, 6);
 }
 
 // ── A zero-token operator ─────────────────────────────────────────────────────────────────────
@@ -419,16 +416,7 @@ fn the_caller_recovers_from_a_stop_by_re_keying() {
     Ok((first, second))
   })(&mut input)
   .expect("the parse's own error is caught");
-  assert_eq!(
-    got,
-    (
-      Err(Fail::Eot {
-        at: 0,
-        terminal: true
-      }),
-      Ok(())
-    )
-  );
+  assert_eq!(got, (Err(Fail::Halted(Halt::Lexer { at: 1 })), Ok(())));
 }
 
 // `a_decline_over_a_refused_descent_is_the_terminal_error` is not moved: a scanner trip is no terminal error any more, and no
@@ -1167,11 +1155,11 @@ fn retakes<'inp>(
 
 /// Under a cache that holds nothing, the parked head keeps its classification across folds that
 /// look past it: over N prefix operators that each peek two tokens ahead, `x` in `1x;` is
-/// classified once, though every peek lexes `;` again. A fold that takes the parked token and
-/// gives it back leaves one with an equal span in its place, and that one is classified afresh,
-/// after each of the N folds.
+/// classified once, though every peek lexes `;` again. So it is across folds that take the head and
+/// give it back: what a lexer gives depends on the place and the state alone, so it is the same
+/// token. After a change of the state it is not: `next_pratt.rs` holds that.
 #[test]
-fn a_parked_head_keeps_its_classification_across_lookahead_but_not_a_replacement() {
+fn a_parked_head_keeps_its_classification_across_lookahead_and_a_rollback() {
   for n in [16, 64] {
     let src = format!("{}1x;", "-".repeat(n));
     let (result, calls) = uncached::<true, _>(&src, |input| {
@@ -1193,10 +1181,10 @@ fn a_parked_head_keeps_its_classification_across_lookahead_but_not_a_replacement
         .parse_input(input);
       Ok((result, classified()))
     });
-    assert_eq!(result, Ok(String::from("1")), "{n}, replacing");
+    assert_eq!(result, Ok(String::from("1")), "{n}, retaking");
     assert!(
-      calls > n,
-      "{n} folds that replace the parked token: {calls} classifications"
+      calls <= 2,
+      "{n} folds that take the parked token and give it back: {calls} classifications"
     );
   }
 }

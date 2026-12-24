@@ -5,7 +5,7 @@ use core::marker::PhantomData;
 use hybrid_arraydeque::{ArraySize, typenum::U4};
 
 use super::{
-  flat::{chain, missing_operand, missing_operator, stack_full},
+  flat::{chain, missing_operand, missing_operator},
   *,
 };
 #[cfg(any(test, not(any(feature = "std", feature = "alloc"))))]
@@ -14,9 +14,7 @@ use crate::{
   container::Stack,
   next::{
     input::HeadMark,
-    problem::{
-      NonAssociativeChainOf, PrattStackFullOf, UnexpectedEndOfLhsOf, UnexpectedEndOfRhsOf,
-    },
+    problem::{NonAssociativeChainOf, UnexpectedEndOfLhsOf, UnexpectedEndOfRhsOf},
   },
   pratt::resolve::{Closed, ResolverState},
 };
@@ -98,8 +96,8 @@ impl<Expr: ?Sized, Power, Operand, Folds, S, C> FlatFold<Expr, Power, Operand, F
     }
   }
 
-  /// Keeps the pending operators in `stack`. An operator that finds no room there is the error
-  /// [`PrattStackFull`](crate::error::PrattStackFull).
+  /// Keeps the pending operators in `stack`. An operator that finds no room there stops the parse with
+  /// [`Halt::Depth`].
   ///
   /// What the stack holds is dropped by the first parse.
   #[must_use]
@@ -126,8 +124,7 @@ where
   C: Context<'inp>,
   C::Error: From<UnexpectedEndOfLhsOf<'inp, C>>
     + From<UnexpectedEndOfRhsOf<'inp, C>>
-    + From<NonAssociativeChainOf<'inp, C>>
-    + From<PrattStackFullOf<'inp, C>>,
+    + From<NonAssociativeChainOf<'inp, C>>,
   Expr: ?Sized,
   Tok<'inp, C>: PrattToken<'inp, Expr, Power>,
   Power: PrattPower,
@@ -233,6 +230,7 @@ enum Refused<T, Power> {
 struct Steps<'r, Operand, Folds, K> {
   operand: &'r mut Operand,
   folds: &'r mut Folds,
+  #[cfg(any(test, not(any(feature = "std", feature = "alloc"))))]
   cap: usize,
   #[cfg(any(test, not(any(feature = "std", feature = "alloc"))))]
   grows: bool,
@@ -265,8 +263,7 @@ where
     C: Context<'inp>,
     C::Error: From<UnexpectedEndOfLhsOf<'inp, C>>
       + From<UnexpectedEndOfRhsOf<'inp, C>>
-      + From<NonAssociativeChainOf<'inp, C>>
-      + From<PrattStackFullOf<'inp, C>>,
+      + From<NonAssociativeChainOf<'inp, C>>,
     Tok<'inp, C>: PrattToken<'inp, Expr, Power>,
     Operand: TryParseInput<'inp, C>,
     Prefix: PrattFoldPrefix<'inp, Power, Spelled<'inp, C>, Operand::Output, C>,
@@ -298,6 +295,7 @@ where
     let mut steps = Steps {
       operand: &mut self.operand,
       folds: &mut self.folds,
+      #[cfg(any(test, not(any(feature = "std", feature = "alloc"))))]
       cap,
       #[cfg(any(test, not(any(feature = "std", feature = "alloc"))))]
       grows: self.grows,
@@ -330,8 +328,7 @@ where
     C: Context<'inp>,
     C::Error: From<UnexpectedEndOfLhsOf<'inp, C>>
       + From<UnexpectedEndOfRhsOf<'inp, C>>
-      + From<NonAssociativeChainOf<'inp, C>>
-      + From<PrattStackFullOf<'inp, C>>,
+      + From<NonAssociativeChainOf<'inp, C>>,
     Tok<'inp, C>: PrattToken<'inp, Expr, Power>,
     Operand: TryParseInput<'inp, C>,
     Prefix: PrattFoldPrefix<'inp, Power, Spelled<'inp, C>, Operand::Output, C>,
@@ -369,10 +366,9 @@ where
           (Term::Prefix, Some(kind)) => {
             let operator = Precedenced::new(inp.take_token(kind)?, prefix);
             if let Err(operator) = machine.push_prefix(operator) {
-              Self::past_cap(machine.depth(), steps.cap, inp)?;
               #[cfg(any(test, not(any(feature = "std", feature = "alloc"))))]
               {
-                if steps.grows {
+                if steps.grows && machine.depth() < steps.cap {
                   let (state, mut storage) = machine.into_parts();
                   let refused = Refused::Prefix(operator);
                   let (state, back) = Self::grow(state, &mut storage, refused, steps, inp)?;
@@ -381,9 +377,8 @@ where
                   break;
                 }
               }
-              let full = stack_full(inp, machine.capacity());
               drop(operator);
-              return Err(full);
+              return Err(inp.too_deep());
             }
           }
           _ => {
@@ -430,11 +425,8 @@ where
               PrattRHS::End => Power::default(),
             };
             match (offer, inp.peek()?) {
-              // No operator is written here, so none can be one too many.
-              (PrattOffer::Take | PrattOffer::Chain, _) if sign == Sign::Adjacent => {
-                return Err(missing_operator(inp));
-              }
               (PrattOffer::Chain, _) => return Err(chain(inp)),
+              (PrattOffer::Take, _) if sign == Sign::Adjacent => return Err(missing_operator(inp)),
               (PrattOffer::Take, Some(kind)) => {
                 let token = inp.take_token(kind)?;
                 let binds = core::mem::take(&mut power);
@@ -448,10 +440,9 @@ where
                 }
                 let operator = Precedenced::new(sign.infix(token), binds);
                 if let Err(operator) = machine.push_infix(operator) {
-                  Self::past_cap(machine.depth(), steps.cap, inp)?;
                   #[cfg(any(test, not(any(feature = "std", feature = "alloc"))))]
                   {
-                    if steps.grows {
+                    if steps.grows && machine.depth() < steps.cap {
                       let (state, mut storage) = machine.into_parts();
                       let refused = Refused::Infix(operator);
                       let (state, back) = Self::grow(state, &mut storage, refused, steps, inp)?;
@@ -460,9 +451,8 @@ where
                       continue;
                     }
                   }
-                  let full = stack_full(inp, machine.capacity());
                   drop(operator);
-                  return Err(full);
+                  return Err(inp.too_deep());
                 }
                 break;
               }
@@ -489,18 +479,6 @@ where
     }
   }
 
-  #[inline]
-  fn past_cap<'inp>(depth: usize, cap: usize, inp: &Input<'inp, C>) -> PResult<'inp, (), C>
-  where
-    C: Context<'inp>,
-    C::Error: From<PrattStackFullOf<'inp, C>>,
-  {
-    if depth >= cap {
-      return Err(stack_full(inp, cap));
-    }
-    Ok(())
-  }
-
   /// Lays a segment of the call stack over a full stack, and goes on there until it is empty again.
   #[cfg(any(test, not(any(feature = "std", feature = "alloc"))))]
   #[inline(never)]
@@ -524,8 +502,7 @@ where
     C: Context<'inp>,
     C::Error: From<UnexpectedEndOfLhsOf<'inp, C>>
       + From<UnexpectedEndOfRhsOf<'inp, C>>
-      + From<NonAssociativeChainOf<'inp, C>>
-      + From<PrattStackFullOf<'inp, C>>,
+      + From<NonAssociativeChainOf<'inp, C>>,
     Tok<'inp, C>: PrattToken<'inp, Expr, Power>,
     Operand: TryParseInput<'inp, C>,
     Prefix: PrattFoldPrefix<'inp, Power, Spelled<'inp, C>, Operand::Output, C>,

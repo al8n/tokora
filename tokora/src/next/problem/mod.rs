@@ -33,7 +33,7 @@ use super::{
   lexer::{KindOf, Lexer, OffsetOf},
 };
 #[cfg(feature = "pratt")]
-use crate::error::{NonAssociativeChain, PrattLhsHint, PrattRhsHint, PrattStackFull};
+use crate::error::{NonAssociativeChain, PrattLhsHint, PrattRhsHint};
 use crate::{
   error::{
     FullContainer, MissingSyntax, MissingToken, SeparatedError, SeparatorPosition, TokenHint,
@@ -95,8 +95,6 @@ pub enum ProblemKind {
   UnexpectedEndOfRhs,
   /// Two operators that do not associate stand side by side: `NonAssociativeChain`.
   NonAssociativeChain,
-  /// An expression has more pending operators than its stack holds: `PrattStackFull`.
-  PrattStackFull,
 }
 
 macro_rules! problems {
@@ -122,8 +120,6 @@ problems! {
   UnexpectedEndOfRhs: [O, Lang: ?Sized, Set: Clone + 'static] UnexpectedEnd<PrattRhsHint, O, Lang, Set>;
   #[cfg(feature = "pratt")]
   NonAssociativeChain: [O, Lang: ?Sized] NonAssociativeChain<O, Lang>;
-  #[cfg(feature = "pratt")]
-  PrattStackFull: [O, Lang: ?Sized] PrattStackFull<O, Lang>;
 }
 
 // ── separators ─────────────────────────────────────────────────────────────────────────────────
@@ -374,11 +370,6 @@ pub type UnexpectedEndOfRhsOf<'inp, C> = crate::error::UnexpectedEoRhs<O<'inp, C
 #[cfg(feature = "pratt")]
 #[cfg_attr(docsrs, doc(cfg(feature = "pratt")))]
 pub type NonAssociativeChainOf<'inp, C> = NonAssociativeChain<O<'inp, C>, G<'inp, C>>;
-
-/// An expression with more pending operators than its stack holds.
-#[cfg(feature = "pratt")]
-#[cfg_attr(docsrs, doc(cfg(feature = "pratt")))]
-pub type PrattStackFullOf<'inp, C> = PrattStackFull<O<'inp, C>, G<'inp, C>>;
 
 #[cfg(all(test, any(feature = "std", feature = "alloc")))]
 mod tests;

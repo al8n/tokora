@@ -8,10 +8,8 @@ use super::{
   *,
 };
 use crate::{
-  error::{NonAssociativeChain, PrattStackFull, UnexpectedEoLhs, UnexpectedEoRhs},
-  next::problem::{
-    NonAssociativeChainOf, PrattStackFullOf, UnexpectedEndOfLhsOf, UnexpectedEndOfRhsOf,
-  },
+  error::{NonAssociativeChain, UnexpectedEoLhs, UnexpectedEoRhs},
+  next::problem::{NonAssociativeChainOf, UnexpectedEndOfLhsOf, UnexpectedEndOfRhsOf},
   pratt::flat::mode::{ModeSteps, RunSteps},
 };
 
@@ -141,7 +139,8 @@ pub struct Flat<Expr: ?Sized, Power, Operand, Mode = Checked<Power>> {
 ///   all, or none behind a prefix operator, is [`UnexpectedEoLhs`].
 /// - Two operators that do not associate, side by side and of one precedence, are the error
 ///   [`NonAssociativeChain`].
-/// - More pending operators than there is room for are the error [`PrattStackFull`].
+/// - More pending operators than there is room for are nested too deeply, and stop the parse with
+///   [`Halt::Depth`].
 #[inline]
 pub fn flat<Expr, Power, Operand>(
   table: PrattTable<Expr, Power>,
@@ -238,8 +237,7 @@ impl<Expr: ?Sized, Power, Operand, Mode> Flat<Expr, Power, Operand, Mode> {
     C: Context<'inp>,
     C::Error: From<UnexpectedEndOfLhsOf<'inp, C>>
       + From<UnexpectedEndOfRhsOf<'inp, C>>
-      + From<NonAssociativeChainOf<'inp, C>>
-      + From<PrattStackFullOf<'inp, C>>,
+      + From<NonAssociativeChainOf<'inp, C>>,
     Tok<'inp, C>: PrattToken<'inp, Expr, Power>,
     Power: PrattPower,
     Operand: TryParseInput<'inp, C>,
@@ -263,8 +261,7 @@ impl<Expr: ?Sized, Power, Operand, Mode> Flat<Expr, Power, Operand, Mode> {
     C: Context<'inp>,
     C::Error: From<UnexpectedEndOfLhsOf<'inp, C>>
       + From<UnexpectedEndOfRhsOf<'inp, C>>
-      + From<NonAssociativeChainOf<'inp, C>>
-      + From<PrattStackFullOf<'inp, C>>,
+      + From<NonAssociativeChainOf<'inp, C>>,
     Tok<'inp, C>: PrattToken<'inp, Expr, Power>,
     Power: PrattPower,
     Operand: TryParseInput<'inp, C>,
@@ -294,9 +291,7 @@ impl<Expr: ?Sized, Power, Operand, Mode> Flat<Expr, Power, Operand, Mode> {
   ) -> PResult<'inp, (), C>
   where
     C: Context<'inp>,
-    C::Error: From<UnexpectedEndOfLhsOf<'inp, C>>
-      + From<UnexpectedEndOfRhsOf<'inp, C>>
-      + From<PrattStackFullOf<'inp, C>>,
+    C::Error: From<UnexpectedEndOfLhsOf<'inp, C>> + From<UnexpectedEndOfRhsOf<'inp, C>>,
     Tok<'inp, C>: PrattToken<'inp, Expr, Power>,
     Power: PrattPower,
     Operand: TryParseInput<'inp, C>,
@@ -313,8 +308,8 @@ impl<Expr: ?Sized, Power, Operand, Mode> Flat<Expr, Power, Operand, Mode> {
       }
       (Term::Prefix, power) => {
         let operator = inp.take_token(kind)?;
-        if let Err(bound) = run.prefix(&power) {
-          return Err(stack_full(inp, bound));
+        if run.prefix(&power).is_err() {
+          return Err(inp.too_deep());
         }
         handler.on_prefix(inp, Precedenced::new(operator, power))
       }
@@ -332,9 +327,7 @@ impl<Expr: ?Sized, Power, Operand, Mode> Flat<Expr, Power, Operand, Mode> {
   ) -> PResult<'inp, bool, C>
   where
     C: Context<'inp>,
-    C::Error: From<UnexpectedEndOfRhsOf<'inp, C>>
-      + From<NonAssociativeChainOf<'inp, C>>
-      + From<PrattStackFullOf<'inp, C>>,
+    C::Error: From<UnexpectedEndOfRhsOf<'inp, C>> + From<NonAssociativeChainOf<'inp, C>>,
     Tok<'inp, C>: PrattToken<'inp, Expr, Power>,
     Power: PrattPower,
     Operand: TryParseInput<'inp, C>,
@@ -358,8 +351,6 @@ impl<Expr: ?Sized, Power, Operand, Mode> Flat<Expr, Power, Operand, Mode> {
       match run.admit(&rhs) {
         PrattOffer::Take => {}
         PrattOffer::Decline => return Ok(true),
-        // No operator is written here, so none can be one too many.
-        PrattOffer::Chain if sign == Sign::Adjacent => return Err(missing_operator(inp)),
         PrattOffer::Chain => return Err(chain(inp)),
         PrattOffer::Reduce => unreachable!("a mode reduces before it admits an operator"),
       }
@@ -367,8 +358,8 @@ impl<Expr: ?Sized, Power, Operand, Mode> Flat<Expr, Power, Operand, Mode> {
         PrattRHS::Infix(infix) => {
           let (how, power) = infix.into_components();
           let operator = inp.take_token(kind)?;
-          if let Err(bound) = run.infix(&how, &power) {
-            return Err(stack_full(inp, bound));
+          if run.infix(&how, &power).is_err() {
+            return Err(inp.too_deep());
           }
           handler.on_infix(inp, Precedenced::new(sign.infix(operator), power))?;
           return Ok(false);
@@ -421,14 +412,4 @@ where
   C::Error: From<NonAssociativeChainOf<'inp, C>>,
 {
   Failure::new::<NonAssociativeChainOf<'inp, C>>(NonAssociativeChain::of(inp.offset()))
-}
-
-/// There is no room for one more pending operator.
-#[cold]
-pub(super) fn stack_full<'inp, C>(inp: &Input<'inp, C>, bound: usize) -> FailureOf<'inp, C>
-where
-  C: Context<'inp>,
-  C::Error: From<PrattStackFullOf<'inp, C>>,
-{
-  Failure::new::<PrattStackFullOf<'inp, C>>(PrattStackFull::of(inp.offset(), bound))
 }

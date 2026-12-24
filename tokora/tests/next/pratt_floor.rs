@@ -454,7 +454,7 @@ fn stalling_expr<'inp, Ctx: TestCx<'inp, FloorError>>(
 #[test]
 #[cfg_attr(
   debug_assertions,
-  should_panic(expected = "an Infix/Postfix report consumed nothing")
+  should_panic(expected = "`rhs` named a postfix operator and took nothing")
 )]
 fn a_report_that_consumed_nothing_is_refused_at_the_report_boundary() {
   let outcome: Result<usize, FloorError> = run(stalling_expr, "1 2 3");

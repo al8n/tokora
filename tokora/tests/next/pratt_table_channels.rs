@@ -227,12 +227,12 @@ fn the_typed_driver_hands_back_the_trivia_its_rhs_channel_crossed() {
 
 // ── A missing operand ─────────────────────────────────────────────────────────────────────────
 
-/// Where the operand parser declines and no prefix operator stands, the channel reports
-/// `UnexpectedEoLhs` at `span().end()`, with the token left on the input. Over a lexer that skips
-/// trivia that is the end of what was committed before the term: the operator's end, after an
-/// infix operator.
+/// Where the operand parser declines and no prefix operator stands, the channel reports the missing
+/// operand at the end of what was taken, with the token left on the input: `UnexpectedEoLhs` where
+/// an expression begins, and `UnexpectedEoRhs` on the right of an infix operator, as the other two
+/// engines do. Over a lexer that skips trivia the place is then the operator's end.
 #[test]
-fn a_missing_operand_is_eolhs_at_span_end_over_a_skipping_lexer() {
+fn a_missing_operand_is_told_at_the_end_of_what_was_taken_over_a_skipping_lexer() {
   let got = fatal::<true, _>(";", |input| {
     Ok((lhs(input, Operand::STRICT)?, landing(input)?))
   });
@@ -251,7 +251,7 @@ fn a_missing_operand_is_eolhs_at_span_end_over_a_skipping_lexer() {
   });
   assert_eq!(
     got.0,
-    Err(Fail::EoLhs {
+    Err(Fail::EoRhs {
       at: 3,
       terminal: false
     })
@@ -263,7 +263,7 @@ fn a_missing_operand_is_eolhs_at_span_end_over_a_skipping_lexer() {
 /// Over a lexer that surfaces trivia, the trivia crossed at the term is committed, so the offset is
 /// the start of the token that is no operand.
 #[test]
-fn a_missing_operand_is_eolhs_at_span_end_over_a_surfacing_lexer() {
+fn a_missing_operand_is_told_at_the_end_of_what_was_taken_over_a_surfacing_lexer() {
   let got = fatal::<false, _>("  ;", |input| {
     Ok((lhs(input, Operand::STRICT)?, landing(input)?))
   });
@@ -282,7 +282,7 @@ fn a_missing_operand_is_eolhs_at_span_end_over_a_surfacing_lexer() {
     });
     assert_eq!(
       got.0,
-      Err(Fail::EoLhs {
+      Err(Fail::EoRhs {
         at: 5,
         terminal: false
       }),

@@ -102,8 +102,8 @@ struct Oracle<S: Subject> {
   mode: Mode,
   taken: Off<S>,
   log: Log<S>,
-  /// The error of the lexer's own limit was handed out: from now on it is a stop.
-  stopped: Option<Off<S>>,
+  /// A stop was met: from now on every read gives it.
+  stopped: Option<Halt<Off<S>>>,
 }
 
 impl<S: Subject> Clone for Oracle<S> {
@@ -128,8 +128,8 @@ impl<S: Subject> Oracle<S> {
 
   /// The item at the place, and the place behind it. Errors on the way are told.
   fn read(&mut self) -> Read<S> {
-    if let Some(at) = self.stopped.clone() {
-      return self.halt(Halt::Lexer { at });
+    if let Some(halt) = self.stopped.clone() {
+      return self.halt(halt);
     }
     let len = self.src.len();
     loop {
@@ -155,7 +155,7 @@ impl<S: Subject> Oracle<S> {
             unreachable!()
           };
           if !self.verbose {
-            self.stopped = Some(at);
+            self.stopped = Some(Halt::Lexer { at });
             return (
               Seen::Fail(Failure::Error(bad.into())),
               self.at.clone(),
@@ -284,8 +284,10 @@ impl<S: Subject> Holds<S> for Fatal {
 
 // ── the programs ──
 
-/// The budget is spent: the program ends.
-struct Spent;
+/// The budget is spent: the program ends. Did a read find that, or only a look from afar?
+struct Spent {
+  stopped: bool,
+}
 
 struct Point<S: Subject> {
   id: SessionPointId<'static>,
@@ -300,12 +302,16 @@ struct Model<S: Subject> {
   /// Places where a hook that panics may leave the input: each open checkpoint, and where an
   /// operation was about to go.
   places: Vec<Oracle<S>>,
+  /// How many places there were when something began that a panic takes back as a whole.
+  whole: Option<usize>,
   points: Vec<Point<S>>,
   /// Numbers for whatever can be gone back to, and those that are open but are no points.
   made: u64,
   open: Vec<u64>,
   /// Several tokens are being taken at once.
   accepting: bool,
+  /// How many levels can still be opened.
+  levels: usize,
   budget: bool,
   bomb: bool,
   /// Raw checkpoints are settled in no order: then there are no points.
@@ -330,10 +336,12 @@ impl<S: Subject> Model<S> {
       },
       read: None,
       places: vec![],
+      whole: None,
       points: vec![],
       made: 0,
       open: vec![],
       accepting: false,
+      levels: usize::MAX,
       budget: false,
       bomb: false,
       raw: false,
@@ -382,6 +390,29 @@ impl<S: Subject> Model<S> {
     (self.oracle.clone(), self.read.clone())
   }
 
+  /// The stop that was met, if there was one.
+  fn met(&self) -> Option<Halt<Off<S>>> {
+    match &self.read {
+      Some((Seen::Fail(Failure::Halt(halt)), ..)) => Some(halt.clone()),
+      _ => self.oracle.stopped.clone(),
+    }
+  }
+
+  /// Goes back to `place`. If nobody said so by hand, a stop that was met since then `stays`.
+  fn go_back(&mut self, place: (Oracle<S>, Option<Read<S>>), stays: bool) {
+    let met = if stays { self.met() } else { None };
+    (self.oracle, self.read) = place;
+    if met.is_some() {
+      (self.oracle.stopped, self.read) = (met, None);
+    }
+  }
+
+  /// Stops the parse.
+  fn stop(&mut self, halt: Halt<Off<S>>) -> Failed<S> {
+    (self.oracle.stopped, self.read) = (Some(halt.clone()), None);
+    Failure::Halt(halt)
+  }
+
   /// Both sides answer the same.
   fn agree<T: PartialEq + fmt::Debug>(
     &self,
@@ -389,7 +420,7 @@ impl<S: Subject> Model<S> {
     theirs: Result<T, Failed<S>>,
   ) -> Step {
     if self.budget && matches!(mine, Err(Failure::Halt(Halt::Budget { .. }))) {
-      return Err(Spent);
+      return Err(Spent { stopped: true });
     }
     assert_eq!(mine, theirs);
     Ok(())
@@ -432,7 +463,7 @@ impl<S: Subject> Model<S> {
     M: Holds<S>,
     W: Memory<Slot<'static, S>> + 'static,
   {
-    let op = rng.below(30);
+    let op = rng.below(33);
     if std::env::var_os("TOKORA_SEED").is_some() {
       let indent = 2 * depth as usize;
       std::eprintln!(
@@ -498,9 +529,13 @@ impl<S: Subject> Model<S> {
           raw: rng.below(2) == 0,
           ..self.oracle.mode
         };
+        // Another state mends what the lexer did, and nothing else.
+        let stays = self
+          .met()
+          .filter(|halt| matches!(halt, Halt::Depth { .. } | Halt::Stopped { .. }));
         let after = Oracle {
           mode,
-          stopped: None,
+          stopped: stays,
           ..self.oracle.clone()
         };
         self.places.push(after.clone());
@@ -526,7 +561,7 @@ impl<S: Subject> Model<S> {
         } else {
           real(|| inp.commit(to));
         }
-        self.end(made, back.then_some(place));
+        self.end(made, back.then_some(place), false);
         Ok(())
       }
       20 if !self.raw => {
@@ -582,6 +617,47 @@ impl<S: Subject> Model<S> {
         self.places.pop();
         self.agree(mine, theirs)
       }
+      29 | 30 if depth < 4 => {
+        let mut ended = Ok(());
+        let deep = self.levels == 0;
+        let theirs = if deep {
+          let at = self.oracle.taken.clone();
+          Err(self.stop(Halt::Depth { at }))
+        } else {
+          Ok(())
+        };
+        self.levels = self.levels.saturating_sub(1);
+        // `real` is not around it, so that the steps inside are told apart.
+        let mine = inp.descend(|inp| {
+          ended = self.steps(inp, rng, depth);
+          Ok(())
+        });
+        self.levels += usize::from(!deep);
+        ended?;
+        assert_eq!(inp.levels_left(), self.levels);
+        self.agree(mine, theirs)
+      }
+      32 if depth < 4 => {
+        // `real` is not around it, so that the steps inside are told apart.
+        let outer = self.whole;
+        self.whole = outer.or(Some(self.places.len()));
+        self.made += 1;
+        let made = self.made;
+        self.open.push(made);
+        #[cfg(feature = "pratt")]
+        let out = inp.whole(|inp| self.steps(inp, rng, depth));
+        #[cfg(not(feature = "pratt"))]
+        let out = Ok(());
+        self.open.retain(|open| *open < made);
+        self.whole = outer;
+        out
+      }
+      31 if rng.below(8) == 0 => {
+        let at = self.oracle.taken.clone();
+        let theirs = self.stop(Halt::Stopped { at });
+        assert_eq!(inp.stop(), theirs);
+        Ok(())
+      }
       _ => {
         self.log(inp);
         Ok(())
@@ -593,15 +669,13 @@ impl<S: Subject> Model<S> {
   fn seal(&mut self) {
     let waits = |read: &Option<Read<S>>| matches!(read, Some((Seen::Fail(Failure::Halt(halt)), ..)) if halt.is_incomplete());
     let points = self.points.iter_mut().map(|point| &mut point.place);
-    for (oracle, read) in points {
+    let points = points.map(|(oracle, read)| (oracle, read));
+    for (oracle, read) in points.chain([(&mut self.oracle, &mut self.read)]) {
       oracle.whole = true;
       if waits(read) {
         *read = None;
       }
-    }
-    self.oracle.whole = true;
-    if waits(&self.read) {
-      self.read = None;
+      oracle.stopped = oracle.stopped.take().filter(|halt| !halt.is_incomplete());
     }
   }
 
@@ -614,12 +688,12 @@ impl<S: Subject> Model<S> {
   }
 
   /// What was made as `made` ends, with all that was made later, and goes back to `place`, if there
-  /// is one.
-  fn end(&mut self, made: u64, place: Option<(Oracle<S>, Option<Read<S>>)>) {
+  /// is one. Then a stop `stays` if nobody went back by hand.
+  fn end(&mut self, made: u64, place: Option<(Oracle<S>, Option<Read<S>>)>, stays: bool) {
     self.open.retain(|open| *open < made);
     self.places.pop();
     if let Some(place) = place {
-      (self.oracle, self.read) = place;
+      self.go_back(place, stays);
       self.points.retain(|point| point.made < made);
     }
   }
@@ -631,6 +705,7 @@ impl<S: Subject> Model<S> {
   {
     let made = self.begin();
     let place = self.place();
+    let mut by_hand = false;
     let back = match rng.below(8) {
       0 => {
         let mut guard = real(|| inp.begin_with::<Commit>());
@@ -638,6 +713,7 @@ impl<S: Subject> Model<S> {
         match rng.below(3) {
           0 => {
             real(|| guard.rollback());
+            by_hand = true;
             true
           }
           1 => {
@@ -699,7 +775,7 @@ impl<S: Subject> Model<S> {
         back || way == 7
       }
     };
-    self.end(made, back.then_some(place));
+    self.end(made, back.then_some(place), !by_hand);
     Ok(())
   }
 
@@ -727,7 +803,7 @@ impl<S: Subject> Model<S> {
             .truncate(self.places.len() - (saves.len() - to - 1));
           saves.truncate(to + 1);
           self.open.retain(|open| *open <= made);
-          (self.oracle, self.read) = place;
+          self.go_back(place, false);
           self.points.retain(|point| point.made < made);
         }
         3 if !saves.is_empty() => {
@@ -742,13 +818,14 @@ impl<S: Subject> Model<S> {
       }
     }
     let back = rng.below(3) != 0;
-    match rng.below(2) {
+    let by_hand = rng.below(2) == 0;
+    match by_hand {
       _ if !back => real(|| guard.commit()),
-      0 => real(|| guard.rollback()),
-      _ => real(|| drop(guard)),
+      true => real(|| guard.rollback()),
+      false => real(|| drop(guard)),
     }
     self.places.truncate(self.places.len() - saves.len());
-    self.end(made, back.then_some(place));
+    self.end(made, back.then_some(place), !by_hand);
     Ok(())
   }
 
@@ -779,7 +856,7 @@ impl<S: Subject> Model<S> {
     if let Some(point) = self.points.pop()
       && back
     {
-      (self.oracle, self.read) = point.place;
+      self.go_back(point.place, false);
     }
   }
 
@@ -808,7 +885,7 @@ impl<S: Subject> Model<S> {
       };
       let mine = real(|| ahead.next());
       if self.budget && matches!(mine, Err(Failure::Halt(Halt::Budget { .. }))) {
-        return Err(Spent);
+        return Err(Spent { stopped: false });
       }
       match seen {
         Seen::Fail(failure) => {
@@ -917,7 +994,7 @@ impl<S: Subject> Model<S> {
     };
     let nothing_found = way != 0 && matches!(theirs, Ok(Err(_)));
     if nothing_found || matches!(theirs, Err(Failure::Halt(Halt::Incomplete { .. }))) {
-      (self.oracle, self.read) = place;
+      self.go_back(place, true);
     }
     let mine = real(|| match way {
       0 => {
@@ -1043,15 +1120,29 @@ impl<S: Subject> Model<S> {
         break;
       }
     }
-    self.places.push(self.oracle.clone());
-    let points = self.points.iter().map(|point| point.place.0.clone());
-    self.places.extend(points);
-    if let Some((_, at, mode)) = self.read.take() {
-      self.places.push(Oracle {
-        at,
-        mode,
-        ..self.oracle.clone()
+    if let Some(began) = self.whole {
+      // Nothing that lies behind its beginning.
+      self.places.truncate(began);
+    } else {
+      self.places.push(self.oracle.clone());
+      let points = self.points.iter().map(|point| point.place.0.clone());
+      self.places.extend(points);
+      if let Some((_, at, mode)) = self.read.clone() {
+        self.places.push(Oracle {
+          at,
+          mode,
+          ..self.oracle.clone()
+        });
+      }
+    }
+    // A stop that was met stays, wherever the panic went back to.
+    if let Some(met) = self.met() {
+      let stopped = self.places.iter().map(|place| Oracle {
+        stopped: Some(met.clone()),
+        ..place.clone()
       });
+      let stopped = stopped.collect::<Vec<_>>();
+      self.places.extend(stopped);
     }
     let lawful = self.places.iter().any(|place| {
       let rest = place.rest();
@@ -1082,12 +1173,12 @@ where
   };
   let limits = Limits {
     items,
-    levels: 8,
+    levels: rng.below(4) as usize,
     is_final: whole,
   };
   let mut inp = In::<S, M, W>::with(src, Mode::default(), M::new(), limits);
   let mut model = Model::<S>::new(src, whole, M::VERBOSE);
-  (model.budget, model.bomb) = (budget, bomb);
+  (model.budget, model.bomb, model.levels) = (budget, bomb, limits.levels);
   for _ in 0..rng.below(30) {
     if bomb {
       arm(1 + rng.below(12) as u32);
@@ -1104,7 +1195,12 @@ where
     }
     let went = model.step(&mut inp, &mut rng, 0);
     assert!(inp.spent() <= items);
-    if went.is_err() {
+    if let Err(Spent { stopped }) = went {
+      // A stop that a read has met is one until somebody goes back by hand, and here all that was
+      // open was dropped.
+      let peeked = inp.peek();
+      let budget = matches!(peeked, Err(Failure::Halt(Halt::Budget { .. })));
+      assert!(budget || !stopped, "{peeked:?}");
       return;
     }
     if rng.below(16) == 0 && !model.oracle.whole {
@@ -1203,7 +1299,7 @@ fn raw_checkpoints_in_any_order() {
       let src = S::source(&mut rng);
       let mut inp = In::<S, Fatal, W>::new(src, Fatal);
       let mut model = Model::<S>::new(src, true, false);
-      model.raw = true;
+      (model.raw, model.levels) = (true, Limits::DEFAULT.levels);
       let mut open = vec![];
       for _ in 0..rng.below(40) {
         match rng.below(8) {
@@ -1215,7 +1311,7 @@ fn raw_checkpoints_in_any_order() {
               1 => drop(to),
               _ => {
                 inp.restore(to);
-                (model.oracle, model.read) = place;
+                model.go_back(place, false);
               }
             }
           }

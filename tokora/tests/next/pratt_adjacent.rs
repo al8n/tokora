@@ -77,11 +77,6 @@ impl From<UnexpectedEoRhs> for AdjError {
     AdjError::EoRhs
   }
 }
-impl From<RecursionLimitReached> for AdjError {
-  fn from(_: RecursionLimitReached) -> Self {
-    AdjError::Other
-  }
-}
 impl From<NonAssociativeChain> for AdjError {
   fn from(_: NonAssociativeChain) -> Self {
     AdjError::NonAssoc
@@ -469,10 +464,10 @@ fn paid(src: &str) -> Run {
 /// The wording of the charge below — the refusal that prices *this cycle's operand*, as against
 /// the debt refusal that prices the frames a descent would build. Matched as a fragment of the
 /// driver's own assertion, which is what keeps a cell from passing on the other law's exit.
-const CHARGE_WORDING: &str = "right operand consumed nothing";
+const CHARGE_WORDING: &str = "the operand of an operator that is not written took nothing";
 
 /// The debt refusal's wording, the same way.
-const DEBT_WORDING: &str = "no input committed since the enclosing one";
+const DEBT_WORDING: &str = "two operators that are not written, and no token between them";
 
 /// The operand paid, so the continuation is served.
 #[test]

@@ -36,7 +36,8 @@ struct Parts<Lhs, Rhs, Prefix, Infix, Postfix> {
 /// - [`PrattRHS::Adjacent`] is an operator that is not written: `rhs` takes nothing for it, and the
 ///   operand behind it has to take something.
 ///
-/// Each operand is one level of [`Input::descend`], so a text cannot use up the call stack.
+/// Each operand is one level of [`Input::descend`], so a text cannot use up the call stack. If a
+/// parser or a fold panics, the input goes back to where the expression began.
 ///
 /// Two operators that do not associate, side by side and of one precedence, are the error
 /// [`NonAssociativeChain`].
@@ -155,7 +156,8 @@ where
   #[inline]
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, O, C> {
     let floor = PrattFloor::Inclusive(self.floor.clone());
-    self.parts.expression(inp, floor, false, None)
+    let out = inp.whole(|inp| self.parts.expression(inp, floor, false, None));
+    inp.not_stuck(out)
   }
 }
 
@@ -188,7 +190,7 @@ impl<Lhs, Rhs, Prefix, Infix, Postfix> Parts<Lhs, Rhs, Prefix, Infix, Postfix> {
           PrattLHS::Operand(operand) => operand,
           PrattLHS::Prefix(prefix) => {
             if !inp.moved(&before) {
-              return Err(stuck(inp, "`lhs` named a prefix operator and took none"));
+              return Err(inp.stuck("`lhs` named a prefix operator and took nothing"));
             }
             let (operator, power) = prefix.into_components();
             let operand =
@@ -206,17 +208,17 @@ impl<Lhs, Rhs, Prefix, Infix, Postfix> Parts<Lhs, Rhs, Prefix, Infix, Postfix> {
           let taken = branch.moved(&before);
           match report {
             PrattRHS::End => {
-              branch.rollback();
+              branch.back_out();
               return Ok(expression);
             }
             PrattRHS::Postfix(postfix) => {
               if !floor.admits(postfix.precedence()) {
-                branch.rollback();
+                branch.back_out();
                 return Ok(expression);
               }
               if !taken {
-                branch.rollback();
-                return Err(stuck(inp, "`rhs` named a postfix operator and took none"));
+                branch.back_out();
+                return Err(inp.stuck("`rhs` named a postfix operator and took nothing"));
               }
               branch.commit();
               expression = self.postfix.fold_postfix(inp, expression, postfix)?;
@@ -224,15 +226,15 @@ impl<Lhs, Rhs, Prefix, Infix, Postfix> Parts<Lhs, Rhs, Prefix, Infix, Postfix> {
             PrattRHS::Infix(infix) => {
               let power = infix.precedence();
               if !floor.admits(power) {
-                branch.rollback();
+                branch.back_out();
                 return Ok(expression);
               }
               if !taken {
-                branch.rollback();
-                return Err(stuck(inp, "`rhs` named an infix operator and took none"));
+                branch.back_out();
+                return Err(inp.stuck("`rhs` named an infix operator and took nothing"));
               }
               if neither.as_ref() == Some(power) {
-                branch.rollback();
+                branch.back_out();
                 return Err(chain(inp));
               }
               branch.commit();
@@ -250,16 +252,16 @@ impl<Lhs, Rhs, Prefix, Infix, Postfix> Parts<Lhs, Rhs, Prefix, Infix, Postfix> {
             PrattRHS::Adjacent(adjacent) => {
               let (operator, power) = adjacent.into_components();
               if !floor.admits(&power) {
-                branch.rollback();
+                branch.back_out();
                 return Ok(expression);
               }
               if owed.is_some_and(|owed| !branch.moved(owed)) {
-                branch.rollback();
+                branch.back_out();
                 let what = "two operators that are not written, and no token between them";
-                return Err(stuck(inp, what));
+                return Err(inp.stuck(what));
               }
               if neither.as_ref() == Some(&power) {
-                branch.rollback();
+                branch.back_out();
                 return Err(chain(inp));
               }
               branch.commit();
@@ -267,15 +269,17 @@ impl<Lhs, Rhs, Prefix, Infix, Postfix> Parts<Lhs, Rhs, Prefix, Infix, Postfix> {
               let below = PrattFloor::Exclusive(power.clone());
               let right = self.expression(inp, below, true, Some(&behind))?;
               if !inp.moved(&behind) {
-                return Err(stuck(
-                  inp,
-                  "the operand of an operator that is not written took nothing",
-                ));
+                return Err(
+                  inp.stuck("the operand of an operator that is not written took nothing"),
+                );
               }
               let infix = Precedenced::new(PrattInfix::Left(operator), power);
               expression = self.infix.fold_infix(inp, expression, right, infix)?;
               neither = None;
             }
+          }
+          if inp.is_behind(&before) {
+            return Err(inp.stuck("a fold went back behind the operator that it was handed"));
           }
         }
       })
