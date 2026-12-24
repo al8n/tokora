@@ -99,3 +99,5 @@ mod session_points;
 mod small;
 mod state_machine;
 mod sync;
+#[cfg(feature = "rowan_0_17")]
+mod tree_small;
