@@ -954,13 +954,6 @@ stalled_point_cell!(
 );
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// E9 — the foot-of-cycle refusal
-// ═══════════════════════════════════════════════════════════════════════════════
-
-// `a_fold_that_rewound_behind_the_operator_is_refused` is not moved: a fold cannot rewind the input behind the operator it was
-// handed, so no test can reach that refusal.
-
-// ═══════════════════════════════════════════════════════════════════════════════
 // The expression-scoped settle: what it restores, and how it is settled
 // ═══════════════════════════════════════════════════════════════════════════════
 //
@@ -976,12 +969,6 @@ fn front<'inp, Ctx: CountCx<'inp, RetErr>>(inp: &mut Ir<'inp, Ctx>) -> Option<(u
     .flatten()
     .map(|t| (t.span().start(), t.span().end()))
 }
-
-// `a_foot_of_cycle_refusal_restores_the_whole_expression` is not moved: a fold cannot rewind the input behind the operator it was
-// handed, so no test can reach that refusal.
-
-// `a_session_point_abandoned_in_a_fold_does_not_refuse_the_expression_rollback` is not moved: a fold cannot rewind the input behind the operator it was
-// handed, so no test can reach that refusal.
 
 thread_local! {
   /// Calls to let through before the armed RHS parser panics; `None` once it has fired, so the
@@ -1184,9 +1171,6 @@ fn emit_pre_expression_diag<'inp, Ctx: CountCx<'inp, RetErr>>(
 ) -> PResult<'inp, (), Ctx> {
   inp.emit(SimpleSpan::new(PRE_EXPR_DIAG, PRE_EXPR_DIAG + 1), RetErr)
 }
-
-// `an_expression_rollback_takes_the_expressions_diagnostics_with_it` is not moved: a fold cannot rewind the input behind the operator it was
-// handed, so no test can reach that refusal.
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // …and it takes them on TWO exits, in EVERY build — the third rollback that must not exist

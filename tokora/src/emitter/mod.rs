@@ -429,11 +429,11 @@ pub trait Emitter<'a, L, Lang: ?Sized = ()> {
   ///   release build does not check the order there. An emitter may clamp
   #[cfg_attr(
     any(feature = "std", feature = "alloc"),
-    doc = "   (as [`Verbose`] does), or refuse (as the recording CST sink does)."
+    doc = "  (as [`Verbose`] does), or refuse (as the recording CST sink does)."
   )]
   #[cfg_attr(
     not(any(feature = "std", feature = "alloc")),
-    doc = "   (as `Verbose` does), or refuse (as the recording CST sink does)."
+    doc = "  (as `Verbose` does), or refuse (as the recording CST sink does)."
   )]
   ///
   /// Violations are not detectable by the crate — they surface as missing or phantom

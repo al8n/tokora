@@ -447,8 +447,8 @@ fn stalling_expr<'inp, Ctx: TestCx<'inp, FloorError>>(
 /// An RHS report the floor admitted and that consumed nothing is refused where it is made.
 ///
 /// Debug builds name the violation and panic — that message is the diagnostic a grammar
-/// author needs. Release builds raise the terminal end-of-RHS error instead: the check sits at
-/// the report boundary, so it runs before the fold, and no phantom operator is ever committed.
+/// author needs. Release builds stop the parse instead: the check sits at the report boundary, so
+/// it runs before the fold, and no phantom operator is ever committed.
 /// Ending the expression with an `Ok` here would hand the caller a truncated parse with no
 /// diagnostic on any channel, which is the failure a position pre-gate produces.
 #[test]
@@ -457,9 +457,9 @@ fn stalling_expr<'inp, Ctx: TestCx<'inp, FloorError>>(
   should_panic(expected = "`rhs` named a postfix operator and took nothing")
 )]
 fn a_report_that_consumed_nothing_is_refused_at_the_report_boundary() {
-  let outcome: Result<usize, FloorError> = run(stalling_expr, "1 2 3");
+  let outcome: Result<usize, Failure<FloorError, usize>> = run_failing(stalling_expr, "1 2 3");
   assert!(
-    outcome.is_err(),
+    matches!(outcome, Err(Failure::Halt(Halt::Stuck { .. }))),
     "release: the stalled report is refused, not folded — got {outcome:?}"
   );
   assert_eq!(

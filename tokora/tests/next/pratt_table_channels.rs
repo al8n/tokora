@@ -115,21 +115,6 @@ fn fatal<'inp, const SKIP: bool, O>(
 
 // ── The operand parser first, and a prefix operator by the table ──────────────────────────────
 
-// `a_decline_over_a_scanner_stop_is_the_terminal_error` is not moved: a scanner trip is no terminal error any more, and no
-// count of trips is kept.
-
-// `a_stop_a_rollback_erased_is_still_the_terminal_error` is not moved: a scanner trip is no terminal error any more, and no
-// count of trips is kept.
-
-// `a_trip_after_a_re_key_is_still_the_terminal_error` is not moved: a scanner trip is no terminal error any more, and no
-// count of trips is kept.
-
-// `an_operand_accepted_over_a_stop_is_the_terminal_error` is not moved: a scanner trip is no terminal error any more, and no
-// count of trips is kept.
-
-// `a_decline_over_a_refused_descent_is_the_terminal_error` is not moved: a scanner trip is no terminal error any more, and no
-// count of trips is kept.
-
 /// A head that the operand parser and the table's prefix row would both take is the operand
 /// parser's. Where the operand parser declines it, it is the table's prefix operator.
 #[test]
@@ -339,8 +324,3 @@ fn an_adjacent_row_is_refused_below_the_floor_too() {
   );
   assert_eq!(got.1.next, Some((b'@', 1)));
 }
-
-// ── A scanner stop ────────────────────────────────────────────────────────────────────────────
-
-// `a_scanner_stop_is_terminal_from_either_channel` is not moved: a scanner trip is no terminal error any more, and no
-// count of trips is kept.

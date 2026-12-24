@@ -379,21 +379,6 @@ fn an_adjacent_row_is_declined_chained_or_refused() {
 
 // ── A scanner stop ────────────────────────────────────────────────────────────────────────────
 
-// `a_scanner_stop_is_the_terminal_error` is not moved: a scanner trip is no terminal error any more, and no
-// count of trips is kept.
-
-// `a_decline_over_a_scanner_stop_is_the_terminal_error` is not moved: a scanner trip is no terminal error any more, and no
-// count of trips is kept.
-
-// `a_stop_a_handler_met_ends_the_expression_in_the_stop` is not moved: a scanner trip is no terminal error any more, and no
-// count of trips is kept.
-
-// `a_stop_a_rollback_erased_is_still_the_terminal_error` is not moved: a scanner trip is no terminal error any more, and no
-// count of trips is kept.
-
-// `a_trip_after_a_re_key_is_still_the_terminal_error` is not moved: a scanner trip is no terminal error any more, and no
-// count of trips is kept.
-
 /// Recovering from a stop is the caller's, once the expression has ended. Under a lexer-side limit
 /// of one token, an expression over `12` trips inside its operand parser's attempt and ends in the
 /// terminal stop. The caller then installs a wider limit, and the same expression parses.
@@ -405,7 +390,7 @@ fn the_caller_recovers_from_a_stop_by_re_keying() {
     Fatal,
     Limits::DEFAULT,
   );
-  let got = (|input: &mut LimitedIr<'_>| -> Result<_, Failure<Fail>> {
+  let parse = |input: &mut LimitedIr<'_>| -> Result<_, Failure<Fail>> {
     let first = flat(TABLE, Rolling)
       .parse_into(input, &mut ())
       .map_err(Failure::into_error);
@@ -414,13 +399,10 @@ fn the_caller_recovers_from_a_stop_by_re_keying() {
       .parse_into(input, &mut ())
       .map_err(Failure::into_error);
     Ok((first, second))
-  })(&mut input)
-  .expect("the parse's own error is caught");
+  };
+  let got = parse(&mut input).expect("the parse's own error is caught");
   assert_eq!(got, (Err(Fail::Halted(Halt::Lexer { at: 1 })), Ok(())));
 }
-
-// `a_decline_over_a_refused_descent_is_the_terminal_error` is not moved: a scanner trip is no terminal error any more, and no
-// count of trips is kept.
 
 // ── The handler's contract ────────────────────────────────────────────────────────────────────
 
@@ -788,15 +770,6 @@ fn folding_ends_and_refuses_where_parse_into_does() {
   }
 }
 
-// `a_scanner_stop_is_folding_s_terminal_error` is not moved: a scanner trip is no terminal error any more, and no
-// count of trips is kept.
-
-// `a_stop_user_code_met_is_folding_s_terminal_error` is not moved: a scanner trip is no terminal error any more, and no
-// count of trips is kept.
-
-// `a_trip_user_code_rolled_back_or_caught_is_folding_s_terminal_error` is not moved: a scanner trip is no terminal error any more, and no
-// count of trips is kept.
-
 /// `1+2` folds to `(1+2)`, and the fold of `^` panics.
 fn panics_at_caret<'inp, const SKIP: bool, Ctx>(
   input: &mut Input<'inp, Ctx>,
@@ -894,9 +867,6 @@ fn one_folding_driver_serves_three_parses() {
   assert_eq!(parsed, Ok(String::from("(1^(2^3))")));
 }
 
-// `a_stop_a_fold_met_is_terminal_before_the_next_fold_runs` is not moved: a scanner trip is no terminal error any more, and no
-// count of trips is kept.
-
 /// A caught unwind out of a fold leaves nothing in a storage the caller lent. Over `1^2!;` the `!`
 /// binds tighter than the pending `^`, and its fold panics while the `^`'s frame owns the left
 /// operand. Once the unwind is caught, the caller's `Vec` holds no frame, and it keeps its
@@ -981,7 +951,7 @@ fn marked_infix<'inp>(
 fn a_fold_that_takes_a_token_ending_at_the_same_offset_is_followed_by_a_fresh_read() {
   for folding in [true, false] {
     let mut input: MarkingIr<'_> = Input::new("-1+2;", Fatal);
-    let got = (|input: &mut MarkingIr<'_>| -> Result<_, Failure<Fail>> {
+    let parse = |input: &mut MarkingIr<'_>| -> Result<_, Failure<Fail>> {
       Ok(if folding {
         flat(TABLE, AnyDigit)
           .folding(takes_marker, marked_infix, first)
@@ -998,8 +968,8 @@ fn a_fold_that_takes_a_token_ending_at_the_same_offset_is_followed_by_a_fresh_re
         .parse_input(input)
         .map_err(Failure::into_error)
       })
-    })(&mut input)
-    .expect("the parse's own error is caught");
+    };
+    let got = parse(&mut input).expect("the parse's own error is caught");
     assert_eq!(got, Ok(String::from("((-1.)+2)")), "folding: {folding}");
   }
 }

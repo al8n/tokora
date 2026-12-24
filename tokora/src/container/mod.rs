@@ -354,12 +354,12 @@ const _: () = {
 
     #[inline(always)]
     fn first(&self) -> Option<&T> {
-      self.as_slice().first()
+      <[T]>::first(self)
     }
 
     #[inline(always)]
     fn last(&self) -> Option<&T> {
-      self.as_slice().last()
+      <[T]>::last(self)
     }
 
     #[inline(always)]
@@ -376,7 +376,7 @@ const _: () = {
 
     #[inline(always)]
     fn last_mut(&mut self) -> Option<&mut T> {
-      self.as_mut_slice().last_mut()
+      <[T]>::last_mut(self)
     }
   }
 
