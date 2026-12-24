@@ -390,7 +390,7 @@ fn the_caller_recovers_from_a_stop_by_re_keying() {
     Fatal,
     Limits::DEFAULT,
   );
-  let got = (|input: &mut LimitedIr<'_>| -> Result<_, Failure<Fail>> {
+  let parse = |input: &mut LimitedIr<'_>| -> Result<_, Failure<Fail>> {
     let first = flat(TABLE, Rolling)
       .parse_into(input, &mut ())
       .map_err(Failure::into_error);
@@ -399,8 +399,8 @@ fn the_caller_recovers_from_a_stop_by_re_keying() {
       .parse_into(input, &mut ())
       .map_err(Failure::into_error);
     Ok((first, second))
-  })(&mut input)
-  .expect("the parse's own error is caught");
+  };
+  let got = parse(&mut input).expect("the parse's own error is caught");
   assert_eq!(got, (Err(Fail::Halted(Halt::Lexer { at: 1 })), Ok(())));
 }
 
@@ -951,7 +951,7 @@ fn marked_infix<'inp>(
 fn a_fold_that_takes_a_token_ending_at_the_same_offset_is_followed_by_a_fresh_read() {
   for folding in [true, false] {
     let mut input: MarkingIr<'_> = Input::new("-1+2;", Fatal);
-    let got = (|input: &mut MarkingIr<'_>| -> Result<_, Failure<Fail>> {
+    let parse = |input: &mut MarkingIr<'_>| -> Result<_, Failure<Fail>> {
       Ok(if folding {
         flat(TABLE, AnyDigit)
           .folding(takes_marker, marked_infix, first)
@@ -968,8 +968,8 @@ fn a_fold_that_takes_a_token_ending_at_the_same_offset_is_followed_by_a_fresh_re
         .parse_input(input)
         .map_err(Failure::into_error)
       })
-    })(&mut input)
-    .expect("the parse's own error is caught");
+    };
+    let got = parse(&mut input).expect("the parse's own error is caught");
     assert_eq!(got, Ok(String::from("((-1.)+2)")), "folding: {folding}");
   }
 }
