@@ -51,6 +51,8 @@ mod fixture;
 #[cfg_attr(feature = "cst", allow(dead_code))]
 mod input_rows;
 #[cfg_attr(feature = "cst", allow(dead_code))]
+mod list_rows;
+#[cfg_attr(feature = "cst", allow(dead_code))]
 mod pratt_fixture;
 #[cfg_attr(feature = "cst", allow(dead_code))]
 mod pratt_rows;
@@ -65,7 +67,8 @@ fn main() -> ExitCode {
   match args.as_slice() {
     [flag] if flag == "--list" => {
       let names = workloads::NAMES.iter().chain(pratt_rows::NAMES);
-      for name in names.chain(input_rows::NAMES) {
+      let names = names.chain(input_rows::NAMES).chain(list_rows::NAMES);
+      for name in names {
         println!("{name}");
       }
       ExitCode::SUCCESS
@@ -74,6 +77,7 @@ fn main() -> ExitCode {
       Ok(iters) => match workloads::run(name, iters)
         .or_else(|| pratt_rows::run(name, iters))
         .or_else(|| input_rows::run(name, iters))
+        .or_else(|| list_rows::run(name, iters))
       {
         // The checksum is printed rather than discarded so that a run which parsed nothing is
         // distinguishable from one that parsed everything. `ci/icount/measure.py` requires the
@@ -89,6 +93,7 @@ fn main() -> ExitCode {
             .iter()
             .chain(pratt_rows::NAMES)
             .chain(input_rows::NAMES)
+            .chain(list_rows::NAMES)
             .copied()
             .collect();
           eprintln!("tokora-icount: known workloads: {}", known.join(", "));
