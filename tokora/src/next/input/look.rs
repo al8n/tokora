@@ -507,14 +507,8 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     c.changes += 1;
     c.branches += 1;
     c.branch = c.branches;
-    // What was read further was read under the old state. It goes before the numbers change: the
-    // `Drop` of a token may panic, and what is left has to be in its place then.
-    let keep = c.next.saturating_sub(c.first) as usize;
-    c.window.truncate(keep);
-    if keep == 0 {
-      c.first = c.next;
-    }
-    self.aside.clear();
+    // What was read further was read under the old state.
+    self.forget_ahead();
     &mut self.state
   }
 
@@ -568,6 +562,19 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   pub(in crate::next) fn too_deep(&mut self) -> FailureOf<'inp, C> {
     let at = self.taken.clone();
     self.stop_with(Halt::Depth { at })
+  }
+
+  /// Takes back the stop that the parse has met, and gives it: the parse goes on here.
+  ///
+  /// For a parser that knows why it was stopped, and what it does instead: one that writes down that
+  /// a text is nested too deeply, and passes over the rest of it. A stop whose cause is still there,
+  /// such as a spent budget, comes again at the next read.
+  pub fn lift_stop(&mut self) -> Option<Halt<Offset<'inp, C>>> {
+    let stop = self.stopped();
+    if stop.is_some() {
+      self.unread();
+    }
+    stop
   }
 
   /// Stops the parse here, for a reason of the caller's.

@@ -369,6 +369,8 @@ fn an_error_of_the_loop_leaves_no_node() {
       } else {
         driver.parse_into(input, &mut ())
       };
+      // The stop stays until somebody who knows of it lifts it.
+      assert_eq!(input.lift_stop(), Some(Halt::Depth { at: 4 }));
       drain(input)?;
       Ok(result.map_err(Failure::into_error))
     });
