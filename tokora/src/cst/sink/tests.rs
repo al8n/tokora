@@ -1397,65 +1397,71 @@ fn regrown_branch_cannot_inherit_a_dead_wrap() {
 // Every way to go back spends or drops the mark it took, and leaves the right log
 // ═══════════════════════════════════════════════════════════════════════════════
 
-type CountedInput<'inp, 'closure> =
-  crate::InputRef<'inp, 'closure, MiniLexer<'inp>, CountingCtx<'inp>>;
-
-fn eat(inp: &mut CountedInput<'_, '_>) {
+/// Consumes one token of `"!a!b!c!d"`, with the lexer error in front of it.
+fn eat<'inp, Ctx>(inp: &mut crate::InputRef<'inp, '_, MiniLexer<'inp>, Ctx>)
+where
+  Ctx: crate::ParseContext<'inp, MiniLexer<'inp>>,
+  Ctx::Emitter: Emitter<'inp, MiniLexer<'inp>, Error = TestErr>,
+{
   let _ = inp.next().expect("collects").expect("a token");
 }
 
-/// Runs each way to go back over a sink, whose inner emitter counts its marks. `kept` tokens must
-/// survive in the sink's log and in the inner emitter alike, and no mark may outlive the script.
-///
-/// The mistakes: a door that commits by handing its mark to `rewind`; one that rewinds the sink
-/// and not the inner emitter; one that holds a mark after it has decided.
-#[test]
-fn every_way_to_go_back_spends_or_drops_its_mark() {
-  type Script = for<'inp, 'closure> fn(&mut CountedInput<'inp, 'closure>);
-  let cases: &[(&str, usize, Script)] = &[
-    ("attempt, accepted", 1, |inp| {
-      let kept = inp.attempt(|inp| {
+/// Each way to go back, with the number of tokens that stay consumed.
+const WAYS: &[(&str, usize)] = &[
+  ("attempt, accepted", 1),
+  ("attempt, declined", 0),
+  ("try_attempt, accepted", 1),
+  ("try_attempt, failed", 0),
+  ("look_ahead", 0),
+  ("begin, committed", 1),
+  ("begin, dropped", 0),
+  ("begin with the commit policy, dropped", 1),
+  ("savepoints: back to the first, then commit", 1),
+  ("savepoints, dropped", 0),
+  ("session points: one kept inside one rolled back", 0),
+  ("raw: the older kept first, then back to the younger", 1),
+  ("raw: the younger kept first, then back to the older", 0),
+  ("raw: just dropped", 1),
+];
+
+fn go<'inp, Ctx>(way: &str, inp: &mut crate::InputRef<'inp, '_, MiniLexer<'inp>, Ctx>)
+where
+  Ctx: crate::ParseContext<'inp, MiniLexer<'inp>>,
+  Ctx::Emitter: Emitter<'inp, MiniLexer<'inp>, Error = TestErr>,
+  Ctx::Cache: Clone,
+{
+  match way {
+    "attempt, accepted" | "attempt, declined" => {
+      let accept = way.ends_with("accepted");
+      let got = inp.attempt(|inp| {
         eat(inp);
-        Some(())
+        accept.then_some(())
       });
-      assert!(kept.is_some());
-    }),
-    ("attempt, declined", 0, |inp| {
-      let declined: Option<()> = inp.attempt(|inp| {
+      assert_eq!(got.is_some(), accept);
+    }
+    "try_attempt, accepted" | "try_attempt, failed" => {
+      let accept = way.ends_with("accepted");
+      let got: Result<(), ()> = inp.try_attempt(|inp| {
         eat(inp);
-        None
+        accept.then_some(()).ok_or(())
       });
-      assert!(declined.is_none());
-    }),
-    ("try_attempt, accepted", 1, |inp| {
-      let ok: Result<(), ()> = inp.try_attempt(|inp| {
-        eat(inp);
-        Ok(())
-      });
-      assert!(ok.is_ok());
-    }),
-    ("try_attempt, failed", 0, |inp| {
-      let failed: Result<(), ()> = inp.try_attempt(|inp| {
-        eat(inp);
-        Err(())
-      });
-      assert!(failed.is_err());
-    }),
-    ("look_ahead", 0, |inp| inp.look_ahead(eat)),
-    ("begin, committed", 1, |inp| {
+      assert_eq!(got.is_ok(), accept);
+    }
+    "look_ahead" => inp.look_ahead(eat),
+    "begin, committed" => {
       let mut txn = inp.begin();
       eat(&mut txn);
       txn.commit();
-    }),
-    ("begin, dropped", 0, |inp| {
+    }
+    "begin, dropped" => {
       let mut txn = inp.begin();
       eat(&mut txn);
-    }),
-    ("begin with the commit policy, dropped", 1, |inp| {
+    }
+    "begin with the commit policy, dropped" => {
       let mut txn = inp.begin_with::<crate::input::Commit>();
       eat(&mut txn);
-    }),
-    ("savepoints: back to the first, then commit", 1, |inp| {
+    }
+    "savepoints: back to the first, then commit" => {
       let mut txn = inp.begin_stacked();
       eat(&mut txn);
       let first = txn.savepoint();
@@ -1464,76 +1470,148 @@ fn every_way_to_go_back_spends_or_drops_its_mark() {
       eat(&mut txn);
       txn.rollback_to(first);
       txn.commit();
-    }),
-    ("savepoints, dropped", 0, |inp| {
+    }
+    "savepoints, dropped" => {
       let mut txn = inp.begin_stacked();
       eat(&mut txn);
       let _first = txn.savepoint();
       eat(&mut txn);
-    }),
-    (
-      "session points: one kept inside one rolled back",
-      0,
-      |inp| {
-        let outer = inp.begin_point();
-        eat(inp);
-        let inner = inp.begin_point();
-        eat(inp);
-        inp.commit_point(inner);
-        inp.rollback_point(outer);
-      },
-    ),
-    (
-      "raw: the older kept first, then back to the younger",
-      1,
-      |inp| {
-        let older = inp.save();
-        eat(inp);
-        let younger = inp.save();
-        eat(inp);
-        inp.commit(older);
-        inp.restore(younger);
-      },
-    ),
-    (
-      "raw: the younger kept first, then back to the older",
-      0,
-      |inp| {
-        let older = inp.save();
-        eat(inp);
-        let younger = inp.save();
-        eat(inp);
-        inp.commit(younger);
-        inp.restore(older);
-      },
-    ),
-    ("raw: just dropped", 1, |inp| {
+    }
+    "session points: one kept inside one rolled back" => {
+      let outer = inp.begin_point();
+      eat(inp);
+      let inner = inp.begin_point();
+      eat(inp);
+      inp.commit_point(inner);
+      inp.rollback_point(outer);
+    }
+    "raw: the older kept first, then back to the younger" => {
+      let older = inp.save();
+      eat(inp);
+      let younger = inp.save();
+      eat(inp);
+      inp.commit(older);
+      inp.restore(younger);
+    }
+    "raw: the younger kept first, then back to the older" => {
+      let older = inp.save();
+      eat(inp);
+      let younger = inp.save();
+      eat(inp);
+      inp.commit(younger);
+      inp.restore(older);
+    }
+    "raw: just dropped" => {
       let _dropped = inp.save();
       eat(inp);
-    }),
-  ];
-  for (name, kept, script) in cases {
-    let mut input = Input::<MiniLexer<'_>, CountingCtx<'_>>::with_state_and_context(
-      "abcd",
-      (),
-      crate::input::InputContext::new(
-        Sink::new("abcd", CountingEmitter::default(), profile()),
-        DefaultCache::<MiniLexer<'_>>::default(),
-      ),
-    );
-    {
-      let mut inp = input.as_ref();
-      eat(&mut inp);
-      script(&mut inp);
     }
-    let sink = input.emitter();
-    assert_eq!(sink.events().len(), 1 + kept, "{name}: the sink's log");
-    assert_eq!(
-      sink.inner_ref().committed,
-      1 + kept,
-      "{name}: the inner emitter"
+    other => unreachable!("no such way: {other}"),
+  }
+}
+
+/// Eats one token, goes one way over `emitter`, and hands the emitter back.
+fn after<E>(way: &str, emitter: E) -> E
+where
+  E: Emitter<'static, MiniLexer<'static>, Error = TestErr>,
+{
+  let mut input =
+    Input::<MiniLexer<'static>, (E, DefaultCache<'static, MiniLexer<'static>>)>::with_state_and_context(
+      "!a!b!c!d",
+      (),
+      crate::input::InputContext::new(emitter, DefaultCache::<MiniLexer<'static>>::default()),
     );
-    assert_eq!(sink.inner_ref().marks.live(), 0, "{name}: a mark is left");
+  {
+    let mut inp = input.as_ref();
+    eat(&mut inp);
+    go(way, &mut inp);
+  }
+  input.into_emitter()
+}
+
+/// Over a sink whose inner emitter counts its marks. The tokens that stay must be in the sink's log
+/// and in the inner emitter alike, and no mark may outlive the way back.
+///
+/// The mistakes: a door that commits by handing its mark to `rewind`; a sink that rewinds itself
+/// and not the inner emitter; a door that holds a mark after it has decided.
+#[test]
+fn every_way_to_go_back_over_a_sink() {
+  for (way, kept) in WAYS {
+    let sink = after(
+      way,
+      Sink::new("!a!b!c!d", CountingEmitter::default(), profile()),
+    );
+    let tokens = sink
+      .events()
+      .iter()
+      .filter(|event| matches!(event, Event::Token { .. }))
+      .count();
+    assert_eq!(tokens, 1 + kept, "{way}: the sink's log");
+    assert_eq!(sink.inner_ref().committed, 1 + kept, "{way}: the inner");
+    assert_eq!(sink.inner_ref().marks.live(), 0, "{way}: a mark is left");
+  }
+}
+
+/// Over `Verbose`, whose mark is a number. The mistake: a commit out of order that takes the
+/// diagnostics of a branch with it, or a rollback that leaves them.
+#[test]
+fn every_way_to_go_back_over_verbose() {
+  for (way, kept) in WAYS {
+    let verbose = after(way, Verbose::<TestErr>::new());
+    assert_eq!(verbose.diagnostics().count(), 1 + kept, "{way}");
+  }
+}
+
+/// A wrapper as a user writes it: the inner emitter's mark is its own.
+struct Passing<E>(E);
+
+impl<'a, L, E> Emitter<'a, L> for Passing<E>
+where
+  L: Lexer<'a>,
+  E: Emitter<'a, L>,
+{
+  type Error = E::Error;
+  type Mark = E::Mark;
+
+  fn checkpoint(&mut self) -> E::Mark {
+    self.0.checkpoint()
+  }
+
+  fn rewind(&mut self, cursor: &Cursor<'a, '_, L>, mark: E::Mark) {
+    self.0.rewind(cursor, mark);
+  }
+
+  fn emit_lexer_error(
+    &mut self,
+    err: Spanned<<L::Token as Token<'a>>::Error, L::Span>,
+  ) -> Result<(), Self::Error> {
+    self.0.emit_lexer_error(err)
+  }
+
+  fn emit_unexpected_token(&mut self, err: UnexpectedTokenOf<'a, L>) -> Result<(), Self::Error> {
+    self.0.emit_unexpected_token(err)
+  }
+
+  fn emit_error(&mut self, err: Spanned<Self::Error, L::Span>) -> Result<(), Self::Error> {
+    self.0.emit_error(err)
+  }
+}
+
+/// Over a forwarding wrapper, alone and inside a sink. The mistake: a layer that keeps a mark of
+/// its own in place of the inner one, so that the innermost record does not go back.
+#[test]
+fn every_way_to_go_back_over_a_wrapper() {
+  for (way, kept) in WAYS {
+    let alone = after(way, Passing(Verbose::<TestErr>::new()));
+    assert_eq!(alone.0.diagnostics().count(), 1 + kept, "{way}, alone");
+    let sink = after(
+      way,
+      Sink::new("!a!b!c!d", Passing(Verbose::<TestErr>::new()), profile()),
+    );
+    assert_eq!(
+      sink.inner_ref().0.diagnostics().count(),
+      1 + kept,
+      "{way}, in a sink"
+    );
   }
 }
 
