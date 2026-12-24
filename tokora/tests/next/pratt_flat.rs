@@ -838,7 +838,7 @@ fn an_unwind_out_of_a_fold_keeps_what_was_consumed() {
             .folding::<FatalCtx<'_, true>, _, _, _>(fold_prefix, panics_at_caret, first)
             .parse_input(input)
         } else {
-          pratt::<FatalCtx<'_, true>, _, _, _, _, _, _, _, _, _, _, _, _>(
+          pratt(
             TABLE.lhs(Operand::STRICT),
             TABLE.rhs(),
             fold_prefix,
@@ -1008,7 +1008,7 @@ fn a_fold_that_takes_a_token_ending_at_the_same_offset_is_followed_by_a_fresh_re
           .parse_input(input)
           .map_err(Failure::into_error)
       } else {
-        pratt::<FatalContext<'_, Marking<'_>, Fail>, _, _, _, _, _, _, _, _, _, _, _, _>(
+        pratt(
           TABLE.lhs(AnyDigit),
           TABLE.rhs(),
           takes_marker,
