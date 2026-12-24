@@ -371,11 +371,6 @@ fn option_cache_rewind_cursor_after_cached_span() {
 // 7. consume_cached.rs — multiple cached token operations
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// consume_cached_one: multiple calls to consume tokens one by one.
-/// consume_cached_to: stop consuming when predicate matches.
-/// consume_cached_while: consume while predicate is true.
-/// consume_all_cached: consume all tokens from a multi-token cache.
-/// consume_all_cached with single token in cache.
 // ═══════════════════════════════════════════════════════════════════════════════
 // 8. Option cache: try_expect_and_then cached paths
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -449,8 +444,6 @@ fn option_cache_try_expect_and_then_after_peek_no_match() {
 //    the recovering emitter to exercise more branches in sep/parse/mod.rs
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// sep bounded: normal parse with exactly the right number of elements.
-/// sep_while bounded: normal parse.
 // ═══════════════════════════════════════════════════════════════════════════════
 // 10. Punctuator `try_expect_<punct>` called AFTER peek (cached path)
 // ═══════════════════════════════════════════════════════════════════════════════

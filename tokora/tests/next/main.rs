@@ -4,7 +4,9 @@
   clippy::type_complexity,
   clippy::result_unit_err,
   clippy::unit_arg,
-  clippy::useless_conversion
+  clippy::useless_conversion,
+  clippy::byte_char_slices,
+  clippy::reversed_empty_ranges
 )]
 
 //! Today's tests of parsers and combinators, over `tokora::next`.

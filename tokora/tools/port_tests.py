@@ -278,7 +278,8 @@ def without_later(text):
                 return ""
         return m[0]
 
-    text = re.sub(r"\n#\[test\]\n(?:#\[[^\n]*\]\n)*fn (?P<name>\w+)\(\)[^\n]*\{\n.*?\n\}\n", one, text, flags=re.S)
+    head = r"\n(?:///[^\n]*\n)*(?:#\[[^\n]*\]\n)*#\[test\]\n(?:#\[[^\n]*\]\n)*"
+    text = re.sub(head + r"fn (?P<name>\w+)\(\)[^\n]*\{\n.*?\n\}\n", one, text, flags=re.S)
     # Helpers of those tests, and impls of the conversions and emitters that are gone.
     gone = re.compile(LATER.pattern + r"|FromUnclosed|Pratt|UnexpectedEo[LR]hs|RecursionLimitReached|NonAssociativeChain|PREC_|with_context|verbose_ctx|emit_lexer_error|emit_full_container|FullEmitter|TestEm|FullContainer")
     item = re.compile(

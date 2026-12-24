@@ -2,7 +2,6 @@ use crate::support::*;
 // Targeted coverage tests for scattered uncovered lines in CST, delimiter,
 // input, parser, and utility modules.
 
-#[allow(unused_imports)]
 // ── Context/parser helpers ────────────────────────────────────────────────────
 
 // ═══════════════════════════════════════════════════════════════════════════════
