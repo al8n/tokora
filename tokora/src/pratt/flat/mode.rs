@@ -51,7 +51,7 @@ pub struct Checked<Power, B = Open> {
 impl<Power: PrattPower> Checked<Power> {
   /// The mode with no floor above `Power::default()`, no cap, and an empty stack.
   #[inline]
-  pub(super) fn new() -> Self {
+  pub(crate) fn new() -> Self {
     Self {
       floor: Power::default(),
       cap: None,
@@ -64,7 +64,7 @@ impl<Power: PrattPower> Checked<Power> {
 impl<Power, B> Checked<Power, B> {
   /// The same mode, with the floor at `floor`.
   #[inline]
-  pub(super) fn with_floor(self, floor: Power) -> Checked<Power, Bounded> {
+  pub(crate) fn with_floor(self, floor: Power) -> Checked<Power, Bounded> {
     Checked {
       floor,
       cap: self.cap,
@@ -75,7 +75,7 @@ impl<Power, B> Checked<Power, B> {
 
   /// The same mode, with the cap at `cap`.
   #[inline]
-  pub(super) fn with_cap(self, cap: usize) -> Checked<Power, Bounded> {
+  pub(crate) fn with_cap(self, cap: usize) -> Checked<Power, Bounded> {
     Checked {
       floor: self.floor,
       cap: Some(cap),
@@ -87,7 +87,7 @@ impl<Power, B> Checked<Power, B> {
   /// The floor, and the cap if one is set: what `folding` carries over. The unit stack is
   /// dropped.
   #[inline]
-  pub(super) fn into_bounds(self) -> (Power, Option<usize>) {
+  pub(crate) fn into_bounds(self) -> (Power, Option<usize>) {
     (self.floor, self.cap)
   }
 }

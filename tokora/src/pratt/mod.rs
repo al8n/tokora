@@ -57,8 +57,8 @@ pub use stack::*;
 pub use table::*;
 mod cst;
 mod expr;
-mod flat;
-mod resolve;
+pub(crate) mod flat;
+pub(crate) mod resolve;
 mod stack;
 mod table;
 
@@ -72,7 +72,7 @@ mod sealed {
 // `allow(dead_code)` outside tests: the loops that grow by segments are adapters', and a build that
 // compiles none of them reaches this module from the machine's tests alone.
 #[cfg_attr(not(test), allow(dead_code))]
-mod segment;
+pub(crate) mod segment;
 
 /// PRATT_CENSUS — source-census tests over `include_str!` snapshots. The census greps the
 /// same source bytes in every configuration, so one allocator-enabled run locks it for all of
