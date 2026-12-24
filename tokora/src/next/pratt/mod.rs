@@ -20,6 +20,7 @@ use super::{
 };
 use crate::span::Spanned;
 
+mod cst;
 mod expr;
 mod flat;
 mod fold;
@@ -34,6 +35,7 @@ pub use crate::{
   },
   token::PrattToken,
 };
+pub use cst::{FlatCst, NoCst, PrattCst, PrattFoldOp, WithCstKind, WithCstKinds};
 pub use expr::{Pratt, pratt};
 pub use flat::{Bare, Bounded, Checked, Flat, FlatMode, Open, PrattHandler, SpelledInfix, flat};
 pub use fold::{FlatFold, Frame, Fresh, Kept, PrattStorage};

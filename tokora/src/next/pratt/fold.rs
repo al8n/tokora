@@ -5,6 +5,7 @@ use core::marker::PhantomData;
 use hybrid_arraydeque::{ArraySize, typenum::U4};
 
 use super::{
+  cst::{FlatCst, NoCst},
   flat::{chain, missing_operand, missing_operator},
   *,
 };
@@ -113,9 +114,10 @@ impl<T, S: Stack<T>> PrattStorage<T> for Kept<S> {
 }
 
 /// A parser that folds an expression without the call stack. See [`Flat::folding`](super::Flat::folding).
-pub struct FlatFold<Expr: ?Sized, Power, Operand, Folds, S = Fresh> {
+pub struct FlatFold<Expr: ?Sized, Power, Operand, Folds, S = Fresh, Cst = NoCst> {
   operand: Operand,
   folds: Folds,
+  cst: Cst,
   floor: Power,
   cap: Option<usize>,
   stack: S,
@@ -127,12 +129,18 @@ pub struct FlatFold<Expr: ?Sized, Power, Operand, Folds, S = Fresh> {
   _table: PhantomData<fn() -> *const Expr>,
 }
 
-impl<Expr: ?Sized, Power, Operand, Folds> FlatFold<Expr, Power, Operand, Folds> {
+impl<Expr: ?Sized, Power, Operand, Folds, Cst> FlatFold<Expr, Power, Operand, Folds, Fresh, Cst> {
   #[inline]
-  pub(super) fn new(operand: Operand, folds: Folds, (floor, cap): (Power, Option<usize>)) -> Self {
+  pub(super) fn new(
+    operand: Operand,
+    folds: Folds,
+    (floor, cap): (Power, Option<usize>),
+    cst: Cst,
+  ) -> Self {
     Self {
       operand,
       folds,
+      cst,
       floor,
       cap,
       stack: Fresh,
@@ -145,17 +153,18 @@ impl<Expr: ?Sized, Power, Operand, Folds> FlatFold<Expr, Power, Operand, Folds> 
   }
 }
 
-impl<Expr: ?Sized, Power, Operand, Folds, S> FlatFold<Expr, Power, Operand, Folds, S> {
+impl<Expr: ?Sized, Power, Operand, Folds, S, Cst> FlatFold<Expr, Power, Operand, Folds, S, Cst> {
   /// Keeps the pending operators in `stack`, and the stack from parse to parse. An operator that finds no room there stops the parse with
   /// [`Halt::Depth`](crate::next::Halt::Depth).
   ///
   /// What the stack holds is dropped by the first parse.
   #[must_use]
   #[inline]
-  pub fn with_stack<S2>(self, stack: S2) -> FlatFold<Expr, Power, Operand, Folds, Kept<S2>> {
+  pub fn with_stack<S2>(self, stack: S2) -> FlatFold<Expr, Power, Operand, Folds, Kept<S2>, Cst> {
     FlatFold {
       operand: self.operand,
       folds: self.folds,
+      cst: self.cst,
       floor: self.floor,
       cap: self.cap,
       stack: Kept(stack),
@@ -168,8 +177,8 @@ impl<Expr: ?Sized, Power, Operand, Folds, S> FlatFold<Expr, Power, Operand, Fold
   }
 }
 
-impl<'inp, C, Expr, Power, Operand, Prefix, Infix, Postfix, S> ParseInput<'inp, C>
-  for FlatFold<Expr, Power, Operand, (Prefix, Infix, Postfix), S>
+impl<'inp, C, Expr, Power, Operand, Prefix, Infix, Postfix, S, Cst> ParseInput<'inp, C>
+  for FlatFold<Expr, Power, Operand, (Prefix, Infix, Postfix), S, Cst>
 where
   C: Context<'inp>,
   C::Error: From<UnexpectedEndOfLhsOf<'inp, C>>
@@ -191,12 +200,16 @@ where
     >,
   Postfix: PrattFoldPostfix<'inp, Power, Spelled<'inp, C>, Operand::Output, C>,
   S: PrattStorage<Frame<'inp, C, Operand::Output, Power>>,
+  Cst: FlatCst<'inp, C>,
 {
   type Output = Operand::Output;
 
   #[inline]
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, Operand::Output, C> {
-    self.parse_at::<U4, C>(inp)
+    let node = self.cst.open(inp)?;
+    let out = self.parse_at::<U4, C>(inp);
+    self.cst.close(node, out.is_ok(), inp);
+    out
   }
 }
 
@@ -300,8 +313,8 @@ struct Growth {
   deepest: usize,
 }
 
-impl<Expr, Power, Operand, Prefix, Infix, Postfix, S>
-  FlatFold<Expr, Power, Operand, (Prefix, Infix, Postfix), S>
+impl<Expr, Power, Operand, Prefix, Infix, Postfix, S, Cst>
+  FlatFold<Expr, Power, Operand, (Prefix, Infix, Postfix), S, Cst>
 where
   Expr: ?Sized,
   Power: PrattPower,
