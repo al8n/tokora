@@ -8,11 +8,11 @@ two public macros that generate it, and the complete Cargo feature matrix.
 The vocabulary types are all **span-generic AST fragments**: each is a `Name<S = …, C = (), Lang =
 ()>` carrying a span `S`, optional captured source `C`, and the language marker `Lang`. As with the
 combinators, each parse entry point is **one** form generic over `Lang`, which it reads off the
-input — `Comma::parse`, `If::try_parse` — so an unbranded grammar and a branded one write the
+input — `punct::<Comma, _>()`, `keyword_exact("if")` — so an unbranded grammar and a branded one write the
 identical call. The [combinator reference](super::ref_combinators) explains that convention and
 the one shape where an `_of` suffix survives. Since 0.3.0 every one of these entry points
 is also generic over the input's completeness (a trailing `Cmpl` fn parameter, inferred from
-the handle you pass), so the same `Comma::parse` drives complete and
+the handle you pass), so the same `punct::<Comma, _>()` drives complete and
 [`Partial`](crate::input::Partial) inputs alike; if you spell an entry point's generics in full, append
 the completeness argument (or `_`).
 
@@ -21,7 +21,7 @@ the completeness argument (or `_`).
 - **Signatures** are trimmed in `text` blocks; the ` ```rust ` blocks are compiling doctests.
 - Doctests that drive a real parse reuse the hidden scaffold from the
   [combinator reference](super::ref_combinators): a byte-per-character
-  [`Lexer`](crate::Lexer) (`CharLexer`) over single-character tokens, an `Error` that absorbs the
+  [`Lexer`](crate::next::Lexer) (`CharLexer`) over single-character tokens, an `Error` that absorbs the
   taxonomy through `From`, and a concrete [`FatalContext`](crate::FatalContext) so the emitter
   `where`-clauses collapse. Value-only entries (macros that just declare a type,
   [`Expected`](crate::utils::Expected), `Require`/`Check`) need no lexer and stand alone.
@@ -88,8 +88,8 @@ current [`Token`](crate::Token) reports the matching kind — see
 Each built-in exposes two parse entry points, both generic over `Lang`:
 
 ```text
-Comma::parse(inp)      -> Result<Comma<L::Span, (), Lang>, Error>              // error on mismatch/EOI
-Comma::try_parse(inp)  -> Result<ParseAttempt<Comma<L::Span, (), Lang>>, Error>// decline on mismatch
+punct::<Comma, _>()          // Comma<Span, (), Lang>: error on a mismatch or at the end
+punct::<Comma, _>().opt()    // Option of it: declines instead
 // `Lang` comes from `inp`; at `Lang = ()` the results are `Comma<L::Span, ()>` as before
 // Punctuator trait: kind() -> Kind, eval(&Kind) -> bool, name(), unexpected_token(tok)
 ```
@@ -97,27 +97,27 @@ Comma::try_parse(inp)  -> Result<ParseAttempt<Comma<L::Span, (), Lang>>, Error>/
 ```rust
 # use core::{convert::Infallible, fmt};
 # use tokora::{
-#   FatalContext, InputRef, Lexer, SimpleSpan, Token,
-#   error::{
-#     FullContainer, MissingSyntax, MissingToken, SeparatedError, TooFew, TooMany, UnexpectedEot,
-#     UnexpectedToken,
+#   SimpleSpan, Token,
+#   error::{FullContainer, MissingSyntax, TooFew, TooMany, Unclosed, UnexpectedEot, UnexpectedToken},
+#   next::{
+#     Aside, FatalContext, Input, Lexer, PResult, Scan,
+#     problem::{MissingSeparator, UnexpectedSeparator},
 #   },
-#   punct::{CloseBracket, CloseParen, Comma, OpenBracket, OpenParen, Semicolon}, span::Span as _,
+#   punct::{CloseBracket, CloseParen, Comma, OpenBracket, OpenParen, Semicolon},
 #   token::PunctuatorToken,
 # };
 # #[derive(Debug, PartialEq)]
 # struct Error;
 # impl From<Infallible> for Error { fn from(e: Infallible) -> Self { match e {} } }
 # impl<'a, T, K: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, K, S, Lang>> for Error { fn from(_: UnexpectedToken<'a, T, K, S, Lang>) -> Self { Error } }
-# impl<'a, T, K: Clone, S, Lang: ?Sized> From<SeparatedError<'a, T, K, S, Lang>> for Error { fn from(_: SeparatedError<'a, T, K, S, Lang>) -> Self { Error } }
-# impl<'a, K: Clone, O, Lang: ?Sized> From<MissingToken<'a, K, O, Lang>> for Error { fn from(_: MissingToken<'a, K, O, Lang>) -> Self { Error } }
+# impl<'a, K: Clone, O, At, Lang: ?Sized> From<MissingSeparator<'a, K, O, At, Lang>> for Error { fn from(_: MissingSeparator<'a, K, O, At, Lang>) -> Self { Error } }
+# impl<'a, T, K: Clone, S, At, Lang: ?Sized> From<UnexpectedSeparator<'a, T, K, S, At, Lang>> for Error { fn from(_: UnexpectedSeparator<'a, T, K, S, At, Lang>) -> Self { Error } }
 # impl<O, Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEot<O, Lang, Set>> for Error { fn from(_: UnexpectedEot<O, Lang, Set>) -> Self { Error } }
-# impl<'a, L: Lexer<'a>, Lang: ?Sized> tokora::emitter::FromUnclosed<'a, L, Lang> for Error { fn from_unclosed<D>(_: tokora::error::Unclosed<D, L::Span, Lang>) -> Self { Error } }
+# impl<D, S, Lang: ?Sized> From<Unclosed<D, S, Lang>> for Error { fn from(_: Unclosed<D, S, Lang>) -> Self { Error } }
 # impl<O, Lang: ?Sized> From<MissingSyntax<O, Lang>> for Error { fn from(_: MissingSyntax<O, Lang>) -> Self { Error } }
 # impl<S, Lang: ?Sized> From<FullContainer<S, Lang>> for Error { fn from(_: FullContainer<S, Lang>) -> Self { Error } }
 # impl<S, Lang: ?Sized> From<TooFew<S, Lang>> for Error { fn from(_: TooFew<S, Lang>) -> Self { Error } }
 # impl<S, Lang: ?Sized> From<TooMany<S, Lang>> for Error { fn from(_: TooMany<S, Lang>) -> Self { Error } }
-# impl tokora::error::MaybeIncomplete for Error {}
 # #[derive(Debug, Clone, PartialEq)]
 # enum Tok { Digit(u32), Ident(char), Comma, Semi, Plus, Star, LParen, RParen, LBracket, RBracket }
 # #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -148,68 +148,64 @@ Comma::try_parse(inp)  -> Result<ParseAttempt<Comma<L::Span, (), Lang>>, Error>/
 # impl From<CloseParen<(), (), ()>> for Kind { fn from(_: CloseParen<(), (), ()>) -> Self { Kind::RParen } }
 # impl From<OpenBracket<(), (), ()>> for Kind { fn from(_: OpenBracket<(), (), ()>) -> Self { Kind::LBracket } }
 # impl From<CloseBracket<(), (), ()>> for Kind { fn from(_: CloseBracket<(), (), ()>) -> Self { Kind::RBracket } }
-# struct CharLexer<'a> { src: &'a str, pos: usize, tok: SimpleSpan, state: () }
-# impl<'a> Lexer<'a> for CharLexer<'a> {
-#   type State = (); type Source = str; type Token = Tok; type Span = SimpleSpan; type Offset = usize;
-#   fn new(src: &'a str) -> Self { Self { src, pos: 0, tok: SimpleSpan::new(0, 0), state: () } }
-#   fn with_state(src: &'a str, _: ()) -> Self { Self::new(src) }
-#   fn check(&self) -> Result<(), Infallible> { Ok(()) }
-#   fn state(&self) -> &() { &self.state }
-#   fn state_mut(&mut self) -> &mut () { &mut self.state }
-#   fn into_state(self) -> Self::State {}
-#   fn source(&self) -> &'a str { self.src }
-#   fn span(&self) -> SimpleSpan { self.tok }
-#   fn slice(&self) -> &'a str { &self.src[self.tok.start()..self.tok.end()] }
-#   fn lex(&mut self) -> Option<Result<Tok, Infallible>> {
-#     let bytes = self.src.as_bytes();
-#     while self.pos < bytes.len() && bytes[self.pos] == b' ' { self.pos += 1; }
-#     if self.pos >= bytes.len() { return None; }
-#     let (start, c) = (self.pos, bytes[self.pos] as char);
-#     self.pos += 1;
-#     self.tok = SimpleSpan::new(start, self.pos);
-#     Some(Ok(match c {
-#       '0'..='9' => Tok::Digit(c as u32 - '0' as u32),
-#       ',' => Tok::Comma, ';' => Tok::Semi, '+' => Tok::Plus, '*' => Tok::Star,
-#       '(' => Tok::LParen, ')' => Tok::RParen, '[' => Tok::LBracket, ']' => Tok::RBracket,
-#       c => Tok::Ident(c),
-#     }))
+# struct CharLexer;
+# impl<'a> Lexer<'a> for CharLexer {
+#   type Offset = usize; type Source = str; type Token = Tok; type State = (); type Scratch = (); type Span = SimpleSpan;
+#   fn scan(src: &'a str, mut at: usize, _: &mut (), out: &mut Aside<Tok, Infallible>, _: &mut ()) -> Scan<Kind> {
+#     let bytes = src.as_bytes();
+#     while bytes.get(at) == Some(&b' ') { at += 1; }
+#     let Some(&byte) = bytes.get(at) else { return Scan::End { at } };
+#     let c = byte as char;
+#     let kind = match c {
+#       '0'..='9' => { out.token(Tok::Digit(c as u32 - '0' as u32)); Kind::Digit }
+#       ',' => Kind::Comma, ';' => Kind::Semi, '+' => Kind::Plus, '*' => Kind::Star,
+#       '(' => Kind::LParen, ')' => Kind::RParen, '[' => Kind::LBracket, ']' => Kind::RBracket,
+#       _ => { out.token(Tok::Ident(c)); Kind::Ident }
+#     };
+#     Scan::Token { kind, start: at, end: at + 1 }
 #   }
-#   fn read_frontier(&self) -> tokora::ReadFrontier<usize> { tokora::ReadFrontier::SpanEnd }
-#   fn bump(&mut self, n: &usize) { self.pos += n; }
+#   fn token(kind: Kind, _: &'a str) -> Tok {
+#     match kind {
+#       Kind::Comma => Tok::Comma, Kind::Semi => Tok::Semi, Kind::Plus => Tok::Plus,
+#       Kind::Star => Tok::Star, Kind::LParen => Tok::LParen, Kind::RParen => Tok::RParen,
+#       Kind::LBracket => Tok::LBracket, Kind::RBracket => Tok::RBracket,
+#       Kind::Digit | Kind::Ident => unreachable!("left aside"),
+#     }
+#   }
 # }
-# type Ctx<'a> = FatalContext<'a, CharLexer<'a>, Error>;
-use tokora::{Parse, Parser, combinator::opt, delimiter::Delimiter, punct::Paren};
-use tokora::ParseAttempt;
+# type Ctx<'a> = FatalContext<'a, CharLexer, Error>;
+# type In<'a> = Input<'a, Ctx<'a>>;
+use tokora::{
+  next::{ParseAttempt, ParseInput, TryParseInput, combinator::{opt, punct}, parse::parse},
+  punct::Paren,
+};
 
-// `Comma::parse` — consume a comma, else `UnexpectedToken` / `UnexpectedEot`.
-fn a_comma<'a>(inp: &mut InputRef<'a, '_, CharLexer<'a>, Ctx<'a>>) -> Result<Comma<SimpleSpan, ()>, Error> {
-    Comma::parse(inp)
+// `punct::<Comma, _>()` — take a comma, else `UnexpectedToken` / `UnexpectedEot`.
+fn a_comma<'a>(inp: &mut In<'a>) -> PResult<'a, Comma<SimpleSpan, ()>, Ctx<'a>> {
+  punct::<Comma, _>().parse_input(inp)
 }
-assert!(Parser::with_parser(a_comma).parse_str(",").is_ok());
-assert!(Parser::with_parser(a_comma).parse_str("+").is_err());
+assert!(parse::<Ctx<'_>, _>(a_comma, ",").is_ok());
+assert!(parse::<Ctx<'_>, _>(a_comma, "+").is_err());
 
-// `Comma::try_parse` — the declining `TryParseInput` twin; `opt` turns it into an `Option`.
-fn try_comma<'a>(inp: &mut InputRef<'a, '_, CharLexer<'a>, Ctx<'a>>) -> Result<ParseAttempt<Comma<SimpleSpan, ()>>, Error> {
-    Comma::try_parse(inp)
+// The same parser may decline, and `opt` turns that into an `Option`.
+fn maybe_comma<'a>(inp: &mut In<'a>) -> PResult<'a, Option<Comma<SimpleSpan, ()>>, Ctx<'a>> {
+  opt(punct::<Comma, _>()).parse_input(inp)
 }
-fn maybe_comma<'a>(inp: &mut InputRef<'a, '_, CharLexer<'a>, Ctx<'a>>) -> Result<Option<Comma<SimpleSpan, ()>>, Error> {
-    opt(try_comma)(inp)
-}
-assert!(Parser::with_parser(maybe_comma).parse_str(",").unwrap().is_some());
-assert!(Parser::with_parser(maybe_comma).parse_str("+").unwrap().is_none());
+assert!(parse::<Ctx<'_>, _>(maybe_comma, ",").unwrap().is_some());
+assert!(parse::<Ctx<'_>, _>(maybe_comma, "+").unwrap().is_none());
 
 // Every built-in follows the same shape.
-fn a_semi<'a>(inp: &mut InputRef<'a, '_, CharLexer<'a>, Ctx<'a>>) -> Result<Semicolon<SimpleSpan, ()>, Error> {
-    Semicolon::parse(inp)
+fn a_semi<'a>(inp: &mut In<'a>) -> PResult<'a, Semicolon<SimpleSpan, ()>, Ctx<'a>> {
+  punct::<Semicolon, _>().parse_input(inp)
 }
-assert!(Parser::with_parser(a_semi).parse_str(";").is_ok());
+assert!(parse::<Ctx<'_>, _>(a_semi, ";").is_ok());
 
-// `Paren` bundles `OpenParen`/`CloseParen` as a `Delimiter` and classifies kinds.
-fn paren_is_open<'a>(k: &Kind) -> bool { <Paren as Delimiter<'a, CharLexer<'a>, ()>>::is_open(k) }
-fn paren_is_close<'a>(k: &Kind) -> bool { <Paren as Delimiter<'a, CharLexer<'a>, ()>>::is_close(k) }
-assert!(paren_is_open(&Kind::LParen));
-assert!(paren_is_close(&Kind::RParen));
-assert!(!paren_is_open(&Kind::RParen));
+// `Paren` is a `Pair` of `OpenParen` and `CloseParen`.
+use tokora::next::punct::{Pair, Punct};
+type Open = <Paren as Pair<'static, Tok>>::Open;
+type Close = <Paren as Pair<'static, Tok>>::Close;
+assert_eq!(<Open as Punct<'static, Tok>>::kind(), Kind::LParen);
+assert_eq!(<Close as Punct<'static, Tok>>::kind(), Kind::RParen);
 ```
 
 ---
@@ -258,9 +254,9 @@ fails to compile instead of type-checking and then driving on the wrong dialect'
 
 `Delimiter` is a **classifier/error helper**, not a combinator: it recognizes the boundary kinds
 and builds the boundary errors. To parse a delimited body, sequence the punctuators (as taught in
-[chapter 3](super::ch03_combinators)) — `OpenParen::parse` then the body then `CloseParen::parse`,
+[chapter 3](super::ch03_combinators)) — `punct::<OpenParen, _>()` then the body then `punct::<CloseParen, _>()`,
 or `open.ignore_then(body).then_ignore(close)` — or reach for the ready-made
-[`delimited`](crate::combinator::delimited)/[`parens`](crate::combinator::parens)/[`braces`](crate::combinator::braces)/[`brackets`](crate::combinator::brackets)/[`angles`](crate::combinator::angles)
+[`delimited`](crate::next::combinator::delimited)/[`parens`](crate::next::combinator::parens)/[`braces`](crate::next::combinator::braces)/[`brackets`](crate::next::combinator::brackets)/[`angles`](crate::next::combinator::angles)
 shapes, the consumption side of these pairs, which materialize each pair's typed values through
 [`TypedDelimiter`](crate::delimiter::TypedDelimiter). The `is_open`/`is_close` classification is
 exercised over `Paren` in the built-in-punctuator doctest above. Balanced recovery
@@ -272,21 +268,19 @@ exercised over `Paren` in the built-in-punctuator doctest above. Balanced recove
 ## The `keyword!` macro & `KeywordToken`
 
 [`keyword!`](crate::keyword) generates keyword types from `(TypeName, "SYNTAX_TREE_LABEL",
-"spelling")`. Unlike `punctuator!`, the generated type **carries its own parsers** — it matches when
-the token reports that canonical spelling through
-[`KeywordToken::keyword`](crate::token::KeywordToken::keyword).
+"spelling")`. The generated type names the keyword: it has its span, its label and its spelling.
+To parse the keyword, use [`keyword_exact(spelling)`](crate::next::combinator::keyword_exact),
+which matches when the token reports that spelling through
+[`KeywordToken::keyword`](crate::token::KeywordToken::keyword), and gives the token:
 
 ```text
 keyword! { (If, "IF", "if"), … }
 // generates, per entry (default span is SimpleSpan):
 pub struct If<S = SimpleSpan, C = (), Lang: ?Sized = ()> { … }
-impl If {
-    fn parse(inp)     -> Result<If<L::Span, (), Lang>, Error>;               // error on mismatch/EOI
-    fn try_parse(inp) -> Result<ParseAttempt<If<L::Span, (), Lang>>, Error>; // decline on mismatch
-    // both generic over `Lang`, read off `inp`
-}
-impl Check<T, bool> for If   // predicate: does this token carry the "if" spelling?
 // + UNIT / raw() / as_str() / Display / DisplayHuman / … (like punctuators)
+
+keyword_exact("if")          // Keyword<Token, Span, Lang>: error on a mismatch or at the end
+keyword_exact("if").opt()    // Option of it: declines instead
 ```
 
 The token type opts in by implementing [`KeywordToken`](crate::token::KeywordToken)
@@ -296,27 +290,27 @@ one-character keyword, so the spelling is `"i"`; a real lexer reports the full w
 ```rust
 # use core::{convert::Infallible, fmt};
 # use tokora::{
-#   FatalContext, InputRef, Lexer, SimpleSpan, Token,
-#   error::{
-#     FullContainer, MissingSyntax, MissingToken, SeparatedError, TooFew, TooMany, UnexpectedEot,
-#     UnexpectedToken,
+#   SimpleSpan, Token,
+#   error::{FullContainer, MissingSyntax, TooFew, TooMany, Unclosed, UnexpectedEot, UnexpectedToken},
+#   next::{
+#     Aside, FatalContext, Input, Lexer, PResult, Scan,
+#     problem::{MissingSeparator, UnexpectedSeparator},
 #   },
-#   punct::{CloseBracket, CloseParen, Comma, OpenBracket, OpenParen, Semicolon}, span::Span as _,
+#   punct::{CloseBracket, CloseParen, Comma, OpenBracket, OpenParen, Semicolon},
 #   token::PunctuatorToken,
 # };
 # #[derive(Debug, PartialEq)]
 # struct Error;
 # impl From<Infallible> for Error { fn from(e: Infallible) -> Self { match e {} } }
 # impl<'a, T, K: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, K, S, Lang>> for Error { fn from(_: UnexpectedToken<'a, T, K, S, Lang>) -> Self { Error } }
-# impl<'a, T, K: Clone, S, Lang: ?Sized> From<SeparatedError<'a, T, K, S, Lang>> for Error { fn from(_: SeparatedError<'a, T, K, S, Lang>) -> Self { Error } }
-# impl<'a, K: Clone, O, Lang: ?Sized> From<MissingToken<'a, K, O, Lang>> for Error { fn from(_: MissingToken<'a, K, O, Lang>) -> Self { Error } }
+# impl<'a, K: Clone, O, At, Lang: ?Sized> From<MissingSeparator<'a, K, O, At, Lang>> for Error { fn from(_: MissingSeparator<'a, K, O, At, Lang>) -> Self { Error } }
+# impl<'a, T, K: Clone, S, At, Lang: ?Sized> From<UnexpectedSeparator<'a, T, K, S, At, Lang>> for Error { fn from(_: UnexpectedSeparator<'a, T, K, S, At, Lang>) -> Self { Error } }
 # impl<O, Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEot<O, Lang, Set>> for Error { fn from(_: UnexpectedEot<O, Lang, Set>) -> Self { Error } }
-# impl<'a, L: Lexer<'a>, Lang: ?Sized> tokora::emitter::FromUnclosed<'a, L, Lang> for Error { fn from_unclosed<D>(_: tokora::error::Unclosed<D, L::Span, Lang>) -> Self { Error } }
+# impl<D, S, Lang: ?Sized> From<Unclosed<D, S, Lang>> for Error { fn from(_: Unclosed<D, S, Lang>) -> Self { Error } }
 # impl<O, Lang: ?Sized> From<MissingSyntax<O, Lang>> for Error { fn from(_: MissingSyntax<O, Lang>) -> Self { Error } }
 # impl<S, Lang: ?Sized> From<FullContainer<S, Lang>> for Error { fn from(_: FullContainer<S, Lang>) -> Self { Error } }
 # impl<S, Lang: ?Sized> From<TooFew<S, Lang>> for Error { fn from(_: TooFew<S, Lang>) -> Self { Error } }
 # impl<S, Lang: ?Sized> From<TooMany<S, Lang>> for Error { fn from(_: TooMany<S, Lang>) -> Self { Error } }
-# impl tokora::error::MaybeIncomplete for Error {}
 # #[derive(Debug, Clone, PartialEq)]
 # enum Tok { Digit(u32), Ident(char), Comma, Semi, Plus, Star, LParen, RParen, LBracket, RBracket }
 # #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -341,48 +335,49 @@ one-character keyword, so the spelling is `"i"`; a real lexer reports the full w
 #   fn open_bracket() -> Option<Kind> { Some(Kind::LBracket) }
 #   fn close_bracket() -> Option<Kind> { Some(Kind::RBracket) }
 # }
-# impl<'a> tokora::token::KeywordToken<'a> for Tok {
-#   fn keyword(&self) -> Option<&'static str> { match self { Tok::Ident('i') => Some("i"), _ => None } }
-# }
 # impl From<Comma<(), (), ()>> for Kind { fn from(_: Comma<(), (), ()>) -> Self { Kind::Comma } }
 # impl From<Semicolon<(), (), ()>> for Kind { fn from(_: Semicolon<(), (), ()>) -> Self { Kind::Semi } }
 # impl From<OpenParen<(), (), ()>> for Kind { fn from(_: OpenParen<(), (), ()>) -> Self { Kind::LParen } }
 # impl From<CloseParen<(), (), ()>> for Kind { fn from(_: CloseParen<(), (), ()>) -> Self { Kind::RParen } }
 # impl From<OpenBracket<(), (), ()>> for Kind { fn from(_: OpenBracket<(), (), ()>) -> Self { Kind::LBracket } }
 # impl From<CloseBracket<(), (), ()>> for Kind { fn from(_: CloseBracket<(), (), ()>) -> Self { Kind::RBracket } }
-# struct CharLexer<'a> { src: &'a str, pos: usize, tok: SimpleSpan, state: () }
-# impl<'a> Lexer<'a> for CharLexer<'a> {
-#   type State = (); type Source = str; type Token = Tok; type Span = SimpleSpan; type Offset = usize;
-#   fn new(src: &'a str) -> Self { Self { src, pos: 0, tok: SimpleSpan::new(0, 0), state: () } }
-#   fn with_state(src: &'a str, _: ()) -> Self { Self::new(src) }
-#   fn check(&self) -> Result<(), Infallible> { Ok(()) }
-#   fn state(&self) -> &() { &self.state }
-#   fn state_mut(&mut self) -> &mut () { &mut self.state }
-#   fn into_state(self) -> Self::State {}
-#   fn source(&self) -> &'a str { self.src }
-#   fn span(&self) -> SimpleSpan { self.tok }
-#   fn slice(&self) -> &'a str { &self.src[self.tok.start()..self.tok.end()] }
-#   fn lex(&mut self) -> Option<Result<Tok, Infallible>> {
-#     let bytes = self.src.as_bytes();
-#     while self.pos < bytes.len() && bytes[self.pos] == b' ' { self.pos += 1; }
-#     if self.pos >= bytes.len() { return None; }
-#     let (start, c) = (self.pos, bytes[self.pos] as char);
-#     self.pos += 1;
-#     self.tok = SimpleSpan::new(start, self.pos);
-#     Some(Ok(match c {
-#       '0'..='9' => Tok::Digit(c as u32 - '0' as u32),
-#       ',' => Tok::Comma, ';' => Tok::Semi, '+' => Tok::Plus, '*' => Tok::Star,
-#       '(' => Tok::LParen, ')' => Tok::RParen, '[' => Tok::LBracket, ']' => Tok::RBracket,
-#       c => Tok::Ident(c),
-#     }))
+# struct CharLexer;
+# impl<'a> Lexer<'a> for CharLexer {
+#   type Offset = usize; type Source = str; type Token = Tok; type State = (); type Scratch = (); type Span = SimpleSpan;
+#   fn scan(src: &'a str, mut at: usize, _: &mut (), out: &mut Aside<Tok, Infallible>, _: &mut ()) -> Scan<Kind> {
+#     let bytes = src.as_bytes();
+#     while bytes.get(at) == Some(&b' ') { at += 1; }
+#     let Some(&byte) = bytes.get(at) else { return Scan::End { at } };
+#     let c = byte as char;
+#     let kind = match c {
+#       '0'..='9' => { out.token(Tok::Digit(c as u32 - '0' as u32)); Kind::Digit }
+#       ',' => Kind::Comma, ';' => Kind::Semi, '+' => Kind::Plus, '*' => Kind::Star,
+#       '(' => Kind::LParen, ')' => Kind::RParen, '[' => Kind::LBracket, ']' => Kind::RBracket,
+#       _ => { out.token(Tok::Ident(c)); Kind::Ident }
+#     };
+#     Scan::Token { kind, start: at, end: at + 1 }
 #   }
-#   fn read_frontier(&self) -> tokora::ReadFrontier<usize> { tokora::ReadFrontier::SpanEnd }
-#   fn bump(&mut self, n: &usize) { self.pos += n; }
+#   fn token(kind: Kind, _: &'a str) -> Tok {
+#     match kind {
+#       Kind::Comma => Tok::Comma, Kind::Semi => Tok::Semi, Kind::Plus => Tok::Plus,
+#       Kind::Star => Tok::Star, Kind::LParen => Tok::LParen, Kind::RParen => Tok::RParen,
+#       Kind::LBracket => Tok::LBracket, Kind::RBracket => Tok::RBracket,
+#       Kind::Digit | Kind::Ident => unreachable!("left aside"),
+#     }
+#   }
 # }
-# type Ctx<'a> = FatalContext<'a, CharLexer<'a>, Error>;
-use tokora::{Parse, Parser, combinator::opt, keyword};
-use tokora::ParseAttempt;
+# type Ctx<'a> = FatalContext<'a, CharLexer, Error>;
+# type In<'a> = Input<'a, Ctx<'a>>;
+use tokora::{
+  keyword,
+  next::{ParseInput, combinator::{keyword_exact, opt}, parse::parse},
+  token::KeywordToken,
+  types::Keyword,
+};
 
+# impl KeywordToken<'_> for Tok {
+#   fn keyword(&self) -> Option<&'static str> { match self { Tok::Ident('i') => Some("i"), _ => None } }
+# }
 keyword! {
     /// The `i` keyword (one character, for the byte-per-char scaffold).
     (If, "IF", "i"),
@@ -390,29 +385,28 @@ keyword! {
 
 assert_eq!(If::<SimpleSpan>::raw(), "i");
 
-// `If::parse` — error when the next token is not the keyword.
-fn parse_if<'a>(inp: &mut InputRef<'a, '_, CharLexer<'a>, Ctx<'a>>) -> Result<If<SimpleSpan, ()>, Error> {
-    If::parse(inp)
+// `keyword_exact("i")` — an error when the next token is not that keyword.
+// (The type that `keyword!` declares names the keyword; the parser gives the token.)
+type Word = Keyword<Tok, SimpleSpan>;
+fn parse_if<'a>(inp: &mut In<'a>) -> PResult<'a, Word, Ctx<'a>> {
+  keyword_exact("i").parse_input(inp)
 }
-assert!(Parser::with_parser(parse_if).parse_str("i").is_ok());
-assert!(Parser::with_parser(parse_if).parse_str("x").is_err());
+assert!(parse::<Ctx<'_>, _>(parse_if, "i").is_ok());
+assert!(parse::<Ctx<'_>, _>(parse_if, "x").is_err());
 
-// `If::try_parse` — decline (no error) when it is not the keyword.
-fn try_if<'a>(inp: &mut InputRef<'a, '_, CharLexer<'a>, Ctx<'a>>) -> Result<ParseAttempt<If<SimpleSpan, ()>>, Error> {
-    If::try_parse(inp)
+// And as a parser that may decline.
+fn maybe_if<'a>(inp: &mut In<'a>) -> PResult<'a, Option<Word>, Ctx<'a>> {
+  opt(keyword_exact("i")).parse_input(inp)
 }
-fn maybe_if<'a>(inp: &mut InputRef<'a, '_, CharLexer<'a>, Ctx<'a>>) -> Result<Option<If<SimpleSpan, ()>>, Error> {
-    opt(try_if)(inp)
-}
-assert!(Parser::with_parser(maybe_if).parse_str("i").unwrap().is_some());
-assert!(Parser::with_parser(maybe_if).parse_str("x").unwrap().is_none());
+assert!(parse::<Ctx<'_>, _>(maybe_if, "i").unwrap().is_some());
+assert!(parse::<Ctx<'_>, _>(maybe_if, "x").unwrap().is_none());
 ```
 
 ---
 
 ## `Expected`, `OneOf` & the `Set` parameter
 
-Token classifiers (the closure [`expect`](crate::combinator::expect) takes) return an
+Token classifiers (the closure [`expect`](crate::next::combinator::expect) takes) return an
 [`Expected<Kind>`](crate::utils::Expected) describing what would have satisfied them; the token
 errors carry it so `expected …, found …` diagnostics come for free.
 
@@ -446,7 +440,7 @@ combinators.
 
 | Trait | Method(s) | Purpose |
 |-------|-----------|---------|
-| [`Check<T, O = bool>`](crate::parse::Check) | `check(&self, &T) -> O` | parser-side predicate; **any** `Fn(&T) -> O` is a `Check` (keywords implement it too). Distinct from [`Lexer::check`](crate::Lexer::check) / [`State::check`](crate::state::State::check). |
+| [`Check<T, O = bool>`](crate::parse::Check) | `check(&self, &T) -> O` | parser-side predicate; **any** `Fn(&T) -> O` is a `Check` (keywords implement it too). Distinct from a lexer's own limit ([`Scan::Halt`](crate::next::Scan)) / [`State::check`](crate::state::State::check). |
 | [`Require<O>`](crate::parse::Require) | `matched(&self) -> bool`, `require(self) -> Result<O, Self::Err>` | `try_into`-style extraction of a specific shape without consuming the stream. |
 
 ```rust
@@ -490,7 +484,7 @@ assert_eq!(Punct::Comma.require(), Err(Punct::Comma));
 | [`DisplaySDL`](crate::utils::DisplaySDL) / [`DisplayCompact`](crate::utils::DisplayCompact) / [`DisplayPretty`](crate::utils::DisplayPretty) | schema-style rendering |
 | [`DisplaySyntaxTree`](crate::utils::DisplaySyntaxTree) | S-expression-style tree rendering |
 | [`IntoComponents`](crate::utils::IntoComponents) / [`IsAsciiChar`](crate::utils::IsAsciiChar) / [`CharLen`](crate::utils::CharLen) | decompose a parsed element / classify a byte-or-char / byte-length of a char |
-| [`ArrayDeque`](crate::utils::ArrayDeque) + [`typenum`](crate::utils::typenum) | the const-capacity ring buffer used by the bounded caches/containers |
+| [`ArrayDeque`](crate::utils::ArrayDeque) + [`typenum`](crate::utils::typenum) | the const-capacity ring buffer used by the bounded containers |
 | `Maybe` / `MaybeRef` / `MaybeMut` / `Owned` / `Ref` | owned-or-borrowed helpers (re-exported from `mayber`) |
 
 Every punctuator and keyword type implements the three display traits, so a vocabulary node renders
@@ -541,31 +535,31 @@ currently-supported versioned feature (`bytes_1`), which pulls the optional depe
 | Feature | Enables | Implies (per `Cargo.toml`) | no_std posture |
 |---------|---------|----------------------------|----------------|
 | `std` *(default)* | the `std` library and the `default` features of every active dependency | `hybrid-arraydeque/default`, `thiserror/default`, `mayber/default`, and `<dep>?/default` for each active backend/logos version | requires `std` |
-| `alloc` | `Vec`/`String`-backed containers and drivers without `std` — **not** a dynamic cache: every cache is compile-time bounded and `Window` is sealed at U1–U32, so lookahead past 32 is a transaction's job, not a buffer's | `hybrid-arraydeque/alloc`, `mayber/alloc`, `tinyvec_1?/alloc` | no_std **+ allocator** |
-| *(neither)* | core-only parsing with bounded (array) caches/containers | — | no_std, **no alloc** |
+| `alloc` | `Vec`/`String`-backed containers and drivers without `std`, and the heap [`Memory`](crate::next::Memory) for what the input has looked at | — | no_std with alloc |
+| *(neither)* | core-only parsing with bounded (array) containers and a memory in place | — | no_std, **no alloc** |
 | `default` | what a plain dependency line gets | `std`, `combinators` | requires `std` |
 
 ### Combinator families
 
 `combinators` is an umbrella over thirteen family gates. Each is independently settable, so a
 `default-features = false` build compiles only the combinators it calls; what the families sit on
-(`Parser`/`Parse`/`parse*`, the `ParseInput` / `TryParseInput` / `ParseChoice` traits, and the
+(`parse`/`parse_with`, the `ParseInput` / `TryParseInput` / `ParseChoice` traits, and the
 substrate combinators) is unconditional. The [combinator reference](super::ref_combinators) maps
 each gate to the section that documents it.
 
 | Feature | Enables | Implies | no_std posture |
 |---------|---------|---------|----------------|
 | `combinators` *(default)* | the umbrella over the thirteen below | the thirteen family gates | no_std-clean |
-| `any` | [`Any`](crate::combinator::Any) + its `spanned`/`sliced`/`located` shapes | — | no_std-clean |
+| `any` | [`Any`](crate::next::combinator::Any) + its `spanned`/`sliced`/`located` shapes | — | no_std-clean |
 | `fail` | `fail` / `fail_with` | — | no_std-clean |
 | `filter` | `filter`, `filter_with`, `filter_map`, `filter_map_with` | — | no_std-clean |
 | `fold` | the fold drivers (`fold_while`, `try_fold*`, `rfold*`) | **`many`** — they reuse its absence-gate error construction | no_std-clean |
-| `ident` | `Ident::parse` / `try_parse` (+ `_except`) | — | no_std-clean |
-| `keyword` | `Keyword::parse` / `try_parse` (+ `_exact`, `_sliced`) | — | no_std-clean |
+| `ident` | `ident()` (+ `ident_except`) | — | no_std-clean |
+| `keyword` | `keyword()` (+ `keyword_exact`) | — | no_std-clean |
 | `many` | `repeated*`, `separated*`, `delim*`, the delimiter handlers, the cardinality bounds; the `Vec`-sinking `list`/`separated1` keep their own `alloc` gate | — | no_std-clean |
 | `map` | `map` / `map_with` | — | no_std-clean |
 | `peek` | `peek_then*`, `peek_then_choice`, `peek_kind`, `dispatch_on_kind` + its fused twin | — | no_std-clean |
-| `pratt` | the typed `pratt` driver, `InputRef::pratt*`, `PrattToken`, the `PrattEmitter` channel | — | no_std-clean |
+| `pratt` | the typed `pratt` driver, `Input::pratt*`, `PrattToken` | — | no_std-clean |
 | `punct` | the punctuator parsers and `delimited`'s `parens`/`braces`/`brackets`/`angles` shapes — *not* the `Punctuator` impls, which are vocabulary and stay unconditional | — | no_std-clean |
 | `then` | `then`, `then_ignore`, `ignore_then`, `then_value`, `and_then`, `and_then_with` | — | no_std-clean |
 | `validate` | `validate` / `validate_with` | — | no_std-clean |
@@ -574,7 +568,7 @@ each gate to the section that documents it.
 
 | Feature | Enables | Implies | no_std posture |
 |---------|---------|---------|----------------|
-| `logos` | the [`LogosLexer`](crate::lexer::LogosLexer) adapter for logos 0.16 | `logos_0_16` | as the dep allows |
+| `logos` | the [`LogosLexer`](crate::next::lexer::logos::LogosLexer) adapter for logos 0.16 | `logos_0_16` | as the dep allows |
 | `logos_0_16` | version-pinned adapter, the only supported major | `dep:logos_0_16` | as the dep allows |
 
 ### Source backends ([`Slice`](crate::Slice) / [`Source`](crate::Source))
@@ -614,8 +608,8 @@ CAS-free fallback.
 | Feature | Enables | Implies | no_std posture |
 |---------|---------|---------|----------------|
 | `rowan` / `rowan_0_17` | the recording CST sink + typed lossless tree (the Rowan chapter), and the `tokora::rowan` / `tokora::rowan_0_17` re-exports | `rowan_0_17` → `dep:rowan_0_17`, **`std`** | requires `std` |
-| `unstable-raw` | the raw `InputRef::{save, restore, commit}` triple + `Checkpoint` construction | — | no_std-clean |
-| `trace` | [`traced`](crate::combinator::traced) + combinator instrumentation | **`std`** | requires `std`; zero-cost when off |
+| `unstable-raw` | the raw `save`/`restore`/`commit` triple | — | no_std-clean |
+| `trace` | [`traced`](crate::next::combinator::traced) + combinator instrumentation | **`std`** | requires `std`; zero-cost when off |
 | `conformance` | the `conformance` lexer test kit | **`alloc`** | requires `alloc` |
 | `fuzz` | the `fuzz` operation-script harness | **`std`** | requires `std` |
 | `stacker` | runs each **Pratt frame prologue** on a fresh heap stack segment when the native stack is nearly exhausted. It does not raise the recursion budget — see [Recursion limits](super::ref_pratt#recursion-limits) | `dep:stacker`, **`std`**, `pratt` | requires `std` |
