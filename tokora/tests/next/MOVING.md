@@ -43,6 +43,9 @@ Expectations are not changed. "Gone" means that the subject does not exist in th
 - `parser_node::an_orphan_view_wrapper_carries_a_foreign_lexer_error_but_licenses_no_gap`: there is
   no view of the emitter.
 
+- `cst/tests.rs`, `cst/cast/tests.rs`, `cst/event/tests.rs`, `cst/error/*/tests.rs`: they test code
+  that stays as it is. Nothing to move.
+
 ## Changed in form
 
 - `pratt_flat_cst::an_error_of_the_loop_leaves_no_node`: `Fail::Full` is `Halt::Depth` (1).
