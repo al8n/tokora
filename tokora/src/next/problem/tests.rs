@@ -267,30 +267,23 @@ fn a_position_is_a_type_and_a_value() {
     told,
     positions.map(|position| Err(Wrong::Separator(position)))
   );
-  let kinds = |missing: Option<ProblemKind>, unexpected: Option<ProblemKind>| (missing, unexpected);
   type Missing<At> = MissingSeparator<'static, Kind, usize, At>;
   type Unexpected<At> = UnexpectedSeparator<'static, (), Kind, SimpleSpan, At>;
-  assert_eq!(
-    [
-      kinds(Missing::<Between>::KIND, Unexpected::<Between>::KIND),
-      kinds(Missing::<Leading>::KIND, Unexpected::<Leading>::KIND),
-      kinds(Missing::<Trailing>::KIND, Unexpected::<Trailing>::KIND),
-    ],
-    [
-      kinds(
-        Some(ProblemKind::MissingSeparator),
-        Some(ProblemKind::UnexpectedSeparator)
-      ),
-      kinds(
-        Some(ProblemKind::MissingLeadingSeparator),
-        Some(ProblemKind::UnexpectedLeadingSeparator)
-      ),
-      kinds(
-        Some(ProblemKind::MissingTrailingSeparator),
-        Some(ProblemKind::UnexpectedTrailingSeparator)
-      ),
-    ]
-  );
+  let kinds = [
+    Missing::<Between>::KIND,
+    Missing::<Leading>::KIND,
+    Missing::<Trailing>::KIND,
+    Unexpected::<Leading>::KIND,
+    Unexpected::<Trailing>::KIND,
+  ];
+  let expected = [
+    ProblemKind::MissingSeparator,
+    ProblemKind::MissingLeadingSeparator,
+    ProblemKind::MissingTrailingSeparator,
+    ProblemKind::UnexpectedLeadingSeparator,
+    ProblemKind::UnexpectedTrailingSeparator,
+  ];
+  assert_eq!(kinds, expected.map(Some));
 }
 
 #[test]
@@ -332,7 +325,6 @@ fn each_problem_of_this_crate_has_a_kind_of_its_own() {
     MissingSeparatorOf::<'static, C>::KIND,
     MissingSeparatorOf::<'static, C, Leading>::KIND,
     MissingSeparatorOf::<'static, C, Trailing>::KIND,
-    UnexpectedSeparatorOf::<'static, C>::KIND,
     UnexpectedSeparatorOf::<'static, C, Leading>::KIND,
     UnexpectedSeparatorOf::<'static, C, Trailing>::KIND,
   ];

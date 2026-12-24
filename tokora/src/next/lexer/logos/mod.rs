@@ -83,12 +83,13 @@ where
       Some(Err(error)) => out.error(error.into(), span.start, span.end),
     };
     match probe {
+      // Logos itself looks at the byte behind the item, which no callback records.
       Some(probe) if probe.scanned_from() == span.start => {
-        scan.far(ReadFrontier::ReadTo(probe.probed_to()))
+        scan.looked(ReadFrontier::ReadTo(probe.probed_to().max(span.end)))
       }
       _ => match T::SCAN_LOOKAHEAD {
         ScanLookahead::WithinSpan => scan,
-        _ => scan.far(ReadFrontier::Unbounded),
+        _ => scan.looked(ReadFrontier::Unbounded),
       },
     }
   }

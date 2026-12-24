@@ -1,0 +1,19 @@
+error[E0277]: the trait bound `<C as tokora::next::Context<'_>>::Error: From<TooMany<<<C as tokora::next::Context<'_>>::Lexer as tokora::next::Lexer<'_>>::Span, <C as tokora::next::Context<'_>>::Lang>>` is not satisfied
+  --> tests/ui/next_problem_not_listed.rs:38:13
+   |
+38 |   at_most::<C>(emitter, span, problem)
+   |             ^ unsatisfied trait bound
+   |
+   = help: the trait `From<TooMany<<<C as tokora::next::Context<'_>>::Lexer as tokora::next::Lexer<'_>>::Span, <C as tokora::next::Context<'_>>::Lang>>` is not implemented for `<C as tokora::next::Context<'_>>::Error`
+note: required by a bound in `at_most`
+  --> tests/ui/next_problem_not_listed.rs:27:13
+   |
+20 | fn at_most<'inp, C>(
+   |    ------- required by a bound in this function
+...
+27 |   C::Error: From<TooManyOf<'inp, C>>,
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `at_most`
+help: consider further restricting the associated type
+   |
+36 | ) -> Result<(), C::Error> where <C as tokora::next::Context<'_>>::Error: From<TooMany<<<C as tokora::next::Context<'_>>::Lexer as tokora::next::Lexer<'_>>::Span, <C as tokora::next::Context<'_>>::Lang>> {
+   |                           ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++

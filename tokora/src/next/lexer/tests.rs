@@ -1,5 +1,7 @@
 use std::{string::ToString, vec, vec::Vec};
 
+use core::ops::RangeBounds;
+
 use super::*;
 use crate::{ScanLookahead, SimpleSpan};
 
@@ -92,7 +94,7 @@ impl<'inp> Lexer<'inp> for Sum {
         let digits = bytes[at..].iter().take_while(|b| b.is_ascii_digit());
         let end = at + digits.count();
         out.token(Tok::Number(src[at..end].parse().expect("digits")));
-        plain(Kind::Number, at, end).far(ReadFrontier::ReadTo(end))
+        plain(Kind::Number, at, end).looked(ReadFrontier::ReadTo(end))
       }
       Some(b'(') if mode.depth == 2 => out.halt(Bad::Deep, at),
       Some(b'(') => {
@@ -207,28 +209,60 @@ impl<'inp> Lexer<'inp> for Stands {
 #[test]
 fn a_lexer_that_does_not_advance_is_stopped() {
   let mut tokens = Tokens::<Stands>::new("abc");
-  let n = tokens.by_ref().count();
-  assert_eq!(n, MOST_EMPTIES + 1);
+  assert_eq!(tokens.by_ref().count(), 65_536);
+  assert_eq!(tokens.halt(), Some(&Halt::Stuck { at: 0 }));
+}
+
+/// Goes on and back by turns.
+struct Swings;
+
+impl<'inp> Lexer<'inp> for Swings {
+  type Offset = usize;
+  type Source = str;
+  type Token = Tok<'inp>;
+  type State = ();
+  type Scratch = ();
+  type Span = SimpleSpan;
+
+  fn scan(
+    _: &'inp str,
+    at: usize,
+    (): &mut (),
+    _: &mut Aside<Tok<'inp>, Bad>,
+    (): &mut (),
+  ) -> Scan<Kind> {
+    plain(Kind::Block, 0, (at + 1) % 3)
+  }
+
+  fn token(kind: Kind, text: &'inp str) -> Tok<'inp> {
+    Tok::Plain(kind, text)
+  }
+}
+
+#[test]
+fn a_lexer_that_goes_back_is_stopped() {
+  let mut tokens = Tokens::<Swings>::new("abc");
+  assert_eq!(tokens.by_ref().count(), 3);
   assert_eq!(tokens.halt(), Some(&Halt::Stuck { at: 0 }));
 }
 
 #[test]
-fn far_keeps_what_was_found() {
-  let far = Scan::Far {
+fn looked_keeps_what_was_found() {
+  let far = Scan::Looked {
     kind: 'a',
     start: 1,
     end: 2,
     read: ReadFrontier::ReadTo(9),
   };
-  assert_eq!(plain('a', 1, 2).far(ReadFrontier::ReadTo(9)), far);
-  assert_eq!(far.far(ReadFrontier::ReadTo(9)), far);
+  assert_eq!(plain('a', 1, 2).looked(ReadFrontier::ReadTo(9)), far);
+  assert_eq!(far.looked(ReadFrontier::ReadTo(9)), far);
   assert_eq!(
-    Scan::<char>::End { at: 4 }.far(ReadFrontier::ReadTo(9)),
+    Scan::<char>::End { at: 4 }.looked(ReadFrontier::ReadTo(9)),
     Scan::End { at: 4 }
   );
   let mut out = Aside::<(), _>::Empty;
   assert!(out.is_empty());
-  let scan: Scan<char> = out.error("no", 1, 3).far(ReadFrontier::ReadTo(9));
+  let scan: Scan<char> = out.error("no", 1, 3).looked(ReadFrontier::ReadTo(9));
   let refused = Scan::Error {
     start: 1,
     end: 3,
@@ -317,6 +351,110 @@ impl<'inp> Lexer<'inp> for Based {
 fn a_span_may_know_its_source() {
   let spans: Vec<_> = Tokens::<Based>::new("1 +").map(|item| item.span).collect();
   assert_eq!(spans, vec![Global(3000, 3001), Global(3002, 3003)]);
+}
+
+/// A text that was lexed before: the source is its items.
+#[derive(Debug)]
+struct Items<'t> {
+  text: &'t str,
+  items: Vec<Seen<'t>>,
+}
+
+/// The number of an item, with its place in the text.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct Place {
+  item: usize,
+  byte: usize,
+}
+
+impl<'t> Source<Place> for Items<'t> {
+  type Slice<'s>
+    = &'t str
+  where
+    Self: 's;
+
+  fn is_empty(&self) -> bool {
+    self.items.is_empty()
+  }
+
+  fn len(&self) -> Place {
+    let (item, byte) = (self.items.len(), self.text.len());
+    Place { item, byte }
+  }
+
+  fn as_slice(&self) -> &'t str {
+    self.text
+  }
+
+  fn slice<R: RangeBounds<Place>>(&self, range: R) -> Option<&'t str> {
+    let start = range.start_bound().map(|place| place.byte);
+    self
+      .text
+      .get((start, range.end_bound().map(|place| place.byte)))
+  }
+
+  fn is_boundary(&self, at: Place) -> bool {
+    self.text.is_char_boundary(at.byte)
+  }
+}
+
+struct Before;
+
+impl<'inp> Lexer<'inp> for Before {
+  type Offset = Place;
+  type Source = Items<'inp>;
+  type Token = Tok<'inp>;
+  type State = ();
+  type Scratch = ();
+  type Span = SimpleSpan<Place>;
+
+  fn scan(
+    src: &'inp Items<'inp>,
+    at: Place,
+    (): &mut (),
+    out: &mut Aside<Tok<'inp>, Bad>,
+    (): &mut (),
+  ) -> Scan<Kind, Place> {
+    let item = at.item;
+    let Some((start, end, found)) = src.items.get(item) else {
+      return Scan::End { at: src.len() };
+    };
+    let start = Place { item, byte: *start };
+    let end = Place {
+      item: item + 1,
+      byte: *end,
+    };
+    let scan = match found.clone() {
+      Err(error) => out.error(error, start, end),
+      Ok(token) => {
+        let kind = token.kind();
+        out.token(token);
+        Scan::Token { kind, start, end }
+      }
+    };
+    // It was decided before.
+    scan.looked(ReadFrontier::ReadTo(start))
+  }
+
+  fn token(kind: Kind, text: &'inp str) -> Tok<'inp> {
+    Tok::Plain(kind, text)
+  }
+}
+
+#[test]
+fn a_source_may_be_tokens_that_were_lexed_before() {
+  let text = "12 + (~ ? 7 ";
+  let items: Vec<_> = Tokens::<Sum>::new(text).map(seen).collect();
+  let source = Items { text, items };
+  let mut tokens = Tokens::<Before>::new(&source);
+  let mut again = Vec::new();
+  for item in tokens.by_ref() {
+    let (start, end) = (item.span.start(), item.span.end());
+    assert_eq!((start.item, end.item), (again.len(), again.len() + 1));
+    again.push((start.byte, end.byte, item.data.into()));
+  }
+  assert_eq!(again, source.items);
+  assert_eq!(*tokens.offset(), source.len());
 }
 
 /// Ends a token inside of a character.

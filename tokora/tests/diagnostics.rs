@@ -216,6 +216,13 @@ fn every_ui_case_file_is_registered() {
 /// runtime shadow — that is what "unreachable" means — so the sibling tests in
 /// `src/cst/sink/tests.rs` and `src/error/errors/tests.rs` cover what still compiles, and these
 /// two cover what must not.
+///
+/// The two `next_problem_*` cases pin that a grammar's error is checked **exactly**: a combinator
+/// asks by std's `From` for each problem that it can meet, a dialect lists them once in its
+/// supertrait, and nothing converts a problem that no impl names. `without_from` is the user's half,
+/// a listed problem without a conversion. `not_listed` is the dialect's half, a production that uses
+/// a combinator beyond the list. Both messages have to name the problem, which is why the types are
+/// spelled out in the committed `.stderr`.
 const BOUND_CASES: &[&str] = &[
   "tests/ui/session_sink.rs",
   "tests/ui/bundle1_policy.rs",
@@ -228,6 +235,8 @@ const BOUND_CASES: &[&str] = &[
   "tests/ui/errors_has_no_structural_mutation_door.rs",
   "tests/ui/diagnose_adapters_are_not_exact_size.rs",
   "tests/ui/tracker_combined_check_cannot_be_narrowed.rs",
+  "tests/ui/next_problem_without_from.rs",
+  "tests/ui/next_problem_not_listed.rs",
 ];
 
 /// Per case: the ui file, the curated headline its trait's attribute must produce, and

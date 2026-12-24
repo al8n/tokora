@@ -5,11 +5,11 @@ use core::fmt;
 use super::{context::Context, lexer::OffsetOf};
 
 /// Why a parser over context `C` gave no output.
-pub type FailOf<'inp, C> =
-  Fail<<C as Context<'inp>>::Error, OffsetOf<'inp, <C as Context<'inp>>::Lexer>>;
+pub type FailureOf<'inp, C> =
+  Failure<<C as Context<'inp>>::Error, OffsetOf<'inp, <C as Context<'inp>>::Lexer>>;
 
 /// What a parser over context `C` answers.
-pub type PResult<'inp, T, C> = Result<T, FailOf<'inp, C>>;
+pub type PResult<'inp, T, C> = Result<T, FailureOf<'inp, C>>;
 
 /// Why a parser gave no output: the text is wrong, or the parse was stopped.
 ///
@@ -19,7 +19,7 @@ pub type PResult<'inp, T, C> = Result<T, FailOf<'inp, C>>;
 /// ```ignore
 /// match item(inp) {
 ///   Ok(item) => items.push(item),
-///   Err(Fail::Error(error)) => { inp.emit(span, error)?; skip(inp)?; }
+///   Err(Failure::Error(error)) => { inp.emit(span, error)?; skip(inp)?; }
 ///   Err(halt) => return Err(halt),
 /// }
 /// ```
@@ -27,21 +27,21 @@ pub type PResult<'inp, T, C> = Result<T, FailOf<'inp, C>>;
 /// `?` turns a grammar's own error into one of these. An error that converts into the grammar's is
 /// handed over with [`new`](Self::new).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Fail<E, O = usize> {
+pub enum Failure<E, O = usize> {
   /// The text is not what the grammar wants.
   Error(E),
   /// The parse was stopped. The text may be right.
   Halt(Halt<O>),
 }
 
-impl<E, O> From<E> for Fail<E, O> {
+impl<E, O> From<E> for Failure<E, O> {
   #[inline(always)]
   fn from(error: E) -> Self {
     Self::Error(error)
   }
 }
 
-impl<E, O> Fail<E, O> {
+impl<E, O> Failure<E, O> {
   /// An error of the grammar, made from one that converts into it.
   #[inline(always)]
   pub fn new<X>(error: X) -> Self
@@ -71,10 +71,10 @@ impl<E, O> Fail<E, O> {
 
   /// Changes the error, and leaves a stop as it is.
   #[inline]
-  pub fn map<F>(self, f: impl FnOnce(E) -> F) -> Fail<F, O> {
+  pub fn map<F>(self, f: impl FnOnce(E) -> F) -> Failure<F, O> {
     match self {
-      Self::Error(error) => Fail::Error(f(error)),
-      Self::Halt(halt) => Fail::Halt(halt),
+      Self::Error(error) => Failure::Error(f(error)),
+      Self::Halt(halt) => Failure::Halt(halt),
     }
   }
 
@@ -91,7 +91,7 @@ impl<E, O> Fail<E, O> {
   }
 }
 
-impl<E: fmt::Display, O: fmt::Debug> fmt::Display for Fail<E, O> {
+impl<E: fmt::Display, O: fmt::Debug> fmt::Display for Failure<E, O> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
       Self::Error(error) => error.fmt(f),
@@ -100,7 +100,7 @@ impl<E: fmt::Display, O: fmt::Debug> fmt::Display for Fail<E, O> {
   }
 }
 
-impl<E: core::error::Error, O: fmt::Debug> core::error::Error for Fail<E, O> {
+impl<E: core::error::Error, O: fmt::Debug> core::error::Error for Failure<E, O> {
   fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
     match self {
       Self::Error(error) => error.source(),

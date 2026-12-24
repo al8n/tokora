@@ -186,7 +186,11 @@ fn source_files() -> Vec<(String, String)> {
     entries.sort();
     for path in entries {
       if path.is_dir() {
-        walk(&path, root, out);
+        // `next/` holds the successors of some traits under the same names. It is hidden, and no
+        // digest quotes it.
+        if path != root.join("next") {
+          walk(&path, root, out);
+        }
       } else if matches!(
         path.extension().and_then(|e| e.to_str()),
         Some("md") | Some("rs")

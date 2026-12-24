@@ -1,6 +1,6 @@
 //! A lexer: a function of source, offset and state.
 
-use core::{fmt, hash::Hash};
+use core::{cmp::Ordering, fmt, hash::Hash};
 
 use crate::{
   Source, Span, Token,
@@ -38,16 +38,16 @@ pub type SliceOf<'inp, L> =
 ///   has what an earlier scan found there, and has to find the same.
 /// - **[`Scratch`](Self::Scratch) is none of it.** A scan may leave there what makes the next one
 ///   faster. With a fresh scratch each scan answers the same.
-/// - **A [`Scan::Token`] is decided within its own end.** One look at the byte behind the end is
-///   allowed. A token that needed a look further says so with [`Scan::far`].
+/// - **A [`Scan::Token`] is decided within its own end.** One look at what is behind the end is
+///   allowed. A token that needed another look says so with [`Scan::looked`].
 /// - **Borders are borders of the source**, and a scan does not go back: an item ends at or behind
 ///   the offset where its scan began. It need not have a width, so a layout may close three blocks
-///   at one place, as long as the state goes on. A lexer that gives empty items without end is
+///   at one place. A lexer that goes back, or that gives 65,536 items in a row that take nothing, is
 ///   stopped with [`Halt::Stuck`].
+/// - **The end is the lexer's to find**: behind the last item it gives [`Scan::End`].
 /// - **Cloning a state or an offset does not panic**, and is cheap: each scan costs some.
 ///
-/// A lexer that breaks one of these gives a wrong parse. It does not cause undefined behaviour, and
-/// it does not hang the input.
+/// A lexer that breaks one of these gives a wrong parse. It does not cause undefined behaviour.
 ///
 /// # What an offset is
 ///
@@ -145,9 +145,9 @@ pub enum Scan<K, O = usize> {
     /// Where it ends.
     end: O,
   },
-  /// A token that was decided by a look at what is beyond its end, such as the `1` of `1.`, where a
-  /// digit behind the dot would make a longer one. Made by [`far`](Self::far).
-  Far {
+  /// A token whose lexer says how far it looked, such as the `1` of `1.`, where a digit behind the
+  /// dot would make a longer one. Made by [`looked`](Self::looked).
+  Looked {
     /// Its kind.
     kind: K,
     /// Where it begins.
@@ -181,19 +181,23 @@ pub enum Scan<K, O = usize> {
 }
 
 impl<K, O> Scan<K, O> {
-  /// Says how far the lexer looked to decide the item, if that was beyond its end.
+  /// Says how far the lexer looked to decide the item.
   ///
-  /// It matters where more text may come: an item that was decided at the end of what is there may
-  /// be another one with a byte more. A lexer that cannot tell says
-  /// [`Unbounded`](ReadFrontier::Unbounded).
+  /// It matters where more may come behind the source: an item that was decided by a look at the end
+  /// of what is there may be another one with a byte more, and is held back.
+  ///
+  /// - A look beyond the end of the item: [`ReadTo`](ReadFrontier::ReadTo) with the furthest place.
+  /// - A lexer that cannot tell: [`Unbounded`](ReadFrontier::Unbounded).
+  /// - No look behind the item at all, as for a `;`, or for a token that was lexed before:
+  ///   `ReadTo` with a place inside of it. Then it is not held back even if it is the last one.
   #[inline(always)]
   #[must_use]
-  pub fn far(self, read: ReadFrontier<O>) -> Self {
+  pub fn looked(self, read: ReadFrontier<O>) -> Self {
     match self {
       Self::Token { kind, start, end }
-      | Self::Far {
+      | Self::Looked {
         kind, start, end, ..
-      } => Self::Far {
+      } => Self::Looked {
         kind,
         start,
         end,
@@ -269,7 +273,7 @@ pub struct Tokens<'inp, L: Lexer<'inp>> {
   state: L::State,
   scratch: L::Scratch,
   /// How many items in a row took nothing from the source.
-  empties: usize,
+  empties: Empties,
   halt: Option<Halt<L::Offset>>,
   done: bool,
 }
@@ -295,7 +299,7 @@ impl<'inp, L: Lexer<'inp>> Tokens<'inp, L> {
       at,
       state,
       scratch: L::Scratch::default(),
-      empties: 0,
+      empties: Empties::NONE,
       halt: None,
       done: false,
     }
@@ -347,7 +351,7 @@ impl<'inp, L: Lexer<'inp>> Iterator for Tokens<'inp, L> {
     if self.done {
       return None;
     }
-    if self.empties > MOST_EMPTIES {
+    if self.empties.too_many() {
       self.stop(Halt::Stuck {
         at: self.at.clone(),
       });
@@ -364,7 +368,7 @@ impl<'inp, L: Lexer<'inp>> Iterator for Tokens<'inp, L> {
     );
     let (start, end, data) = match scan {
       Scan::Token { kind, start, end }
-      | Scan::Far {
+      | Scan::Looked {
         kind, start, end, ..
       } => {
         let token = match out {
@@ -387,19 +391,41 @@ impl<'inp, L: Lexer<'inp>> Iterator for Tokens<'inp, L> {
         return None;
       }
     };
-    self.empties = if end == self.at { self.empties + 1 } else { 0 };
+    self.empties = self.empties.then(&self.at, &end);
     self.at = end.clone();
     self.state = state;
     Some(Spanned::new(L::span(self.src, start, end), data))
   }
 }
 
-/// How many items in a row may take nothing from the source, before the lexer is said to stand
-/// still.
+/// How many items in a row took nothing from the source.
 ///
-/// A lawful lexer gives an empty item for something that it has read before, such as one for each
-/// block that ends here. No text that people write opens so many.
-pub(super) const MOST_EMPTIES: usize = 1 << 16;
+/// A lawful lexer gives such an item for something that it read before, as one for each block that
+/// ends here. It has an end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Empties(u32);
+
+impl Empties {
+  pub(super) const NONE: Self = Self(0);
+  const MOST: u32 = 1 << 16;
+
+  /// The item from `at` to `end` was one more.
+  #[inline(always)]
+  pub(super) fn then<O: Ord>(self, at: &O, end: &O) -> Self {
+    match end.cmp(at) {
+      Ordering::Greater => Self::NONE,
+      Ordering::Equal => Self(self.0 + 1),
+      // It went back, and may do so for ever, by turns with going on.
+      Ordering::Less => Self(Self::MOST),
+    }
+  }
+
+  /// The lexer stands still: it is not asked again.
+  #[inline(always)]
+  pub(super) const fn too_many(self) -> bool {
+    self.0 >= Self::MOST
+  }
+}
 
 /// The error that [`Aside::error`] or [`Aside::halt`] left when it made the scan.
 #[inline]

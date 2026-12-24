@@ -85,9 +85,6 @@ pub enum ProblemKind {
   MissingLeadingSeparator,
   /// A list ends without the separator that it needs: [`MissingSeparator<_, _, Trailing>`](MissingSeparator).
   MissingTrailingSeparator,
-  /// Separators follow one another with no item between them:
-  /// [`UnexpectedSeparator<_, _, _, Between>`](UnexpectedSeparator).
-  UnexpectedSeparator,
   /// A list begins with a separator, and may not: [`UnexpectedSeparator<_, _, _, Leading>`](UnexpectedSeparator).
   UnexpectedLeadingSeparator,
   /// A list ends with a separator, and may not: [`UnexpectedSeparator<_, _, _, Trailing>`](UnexpectedSeparator).
@@ -140,6 +137,10 @@ pub trait Position: sealed::Sealed {
   const POSITION: SeparatorPosition;
   #[doc(hidden)]
   const MISSING: ProblemKind;
+}
+
+/// An end of a list: [`Leading`] or [`Trailing`].
+pub trait Edge: Position {
   #[doc(hidden)]
   const UNEXPECTED: ProblemKind;
 }
@@ -149,7 +150,7 @@ mod sealed {
 }
 
 macro_rules! positions {
-  ($($(#[$doc:meta])* $name:ident: $position:ident, $missing:ident, $unexpected:ident;)+) => {$(
+  ($($(#[$doc:meta])* $name:ident: $position:ident, $missing:ident $(, $unexpected:ident)?;)+) => {$(
     $(#[$doc])*
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum $name {}
@@ -159,14 +160,17 @@ macro_rules! positions {
     impl Position for $name {
       const POSITION: SeparatorPosition = SeparatorPosition::$position;
       const MISSING: ProblemKind = ProblemKind::$missing;
-      const UNEXPECTED: ProblemKind = ProblemKind::$unexpected;
     }
+
+    $(impl Edge for $name {
+      const UNEXPECTED: ProblemKind = ProblemKind::$unexpected;
+    })?
   )+};
 }
 
 positions! {
   /// Between two items.
-  Between: Element, MissingSeparator, UnexpectedSeparator;
+  Between: Element, MissingSeparator;
   /// Before the first item.
   Leading: Leading, MissingLeadingSeparator, UnexpectedLeadingSeparator;
   /// Behind the last item.
@@ -241,17 +245,18 @@ impl<K: Clone, O: fmt::Debug, At: Position, Lang: ?Sized> fmt::Debug
   }
 }
 
-/// A separator that stands where none may.
+/// A separator before the first item of a list or behind the last, where none may stand. Between two
+/// items no separator is one too many: there an item is missing.
 ///
-/// `At` says where, as a type. An error that does not care takes them all:
+/// `At` says where, as a type. An error that does not care takes both:
 /// `impl<'a, At> From<UnexpectedSeparatorOf<'a, Cx<'a>, At>> for MyError`.
-pub struct UnexpectedSeparator<'a, T, K: Clone, S, At = Between, Lang: ?Sized = ()> {
+pub struct UnexpectedSeparator<'a, T, K: Clone, S, At, Lang: ?Sized = ()> {
   name: CowStr,
   token: UnexpectedToken<'a, T, K, S, Lang>,
   _at: PhantomData<At>,
 }
 
-impl<'a, T, K: Clone, S, At: Position, Lang: ?Sized> UnexpectedSeparator<'a, T, K, S, At, Lang> {
+impl<'a, T, K: Clone, S, At: Edge, Lang: ?Sized> UnexpectedSeparator<'a, T, K, S, At, Lang> {
   /// The separator `name` stands where `token` says.
   #[inline]
   pub const fn new(name: CowStr, token: UnexpectedToken<'a, T, K, S, Lang>) -> Self {
@@ -262,7 +267,7 @@ impl<'a, T, K: Clone, S, At: Position, Lang: ?Sized> UnexpectedSeparator<'a, T, 
     }
   }
 
-  /// Between two items, before the first, or behind the last.
+  /// Before the first item, or behind the last.
   #[inline]
   pub const fn position(&self) -> SeparatorPosition {
     At::POSITION
@@ -287,13 +292,13 @@ impl<'a, T, K: Clone, S, At: Position, Lang: ?Sized> UnexpectedSeparator<'a, T, 
   }
 }
 
-impl<T, K: Clone, S, At: Position, Lang: ?Sized> Problem
+impl<T, K: Clone, S, At: Edge, Lang: ?Sized> Problem
   for UnexpectedSeparator<'_, T, K, S, At, Lang>
 {
   const KIND: Option<ProblemKind> = Some(At::UNEXPECTED);
 }
 
-impl<T, K: Clone, S: fmt::Debug, At: Position, Lang: ?Sized> fmt::Debug
+impl<T, K: Clone, S: fmt::Debug, At: Edge, Lang: ?Sized> fmt::Debug
   for UnexpectedSeparator<'_, T, K, S, At, Lang>
 {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -306,8 +311,8 @@ impl<T, K: Clone, S: fmt::Debug, At: Position, Lang: ?Sized> fmt::Debug
 }
 
 /// The position becomes a value.
-impl<'a, T, K: Clone, S, At: Position, Lang: ?Sized>
-  From<UnexpectedSeparator<'a, T, K, S, At, Lang>> for SeparatedError<'a, T, K, S, Lang>
+impl<'a, T, K: Clone, S, At: Edge, Lang: ?Sized> From<UnexpectedSeparator<'a, T, K, S, At, Lang>>
+  for SeparatedError<'a, T, K, S, Lang>
 {
   #[inline]
   fn from(problem: UnexpectedSeparator<'a, T, K, S, At, Lang>) -> Self {
@@ -351,8 +356,8 @@ pub type MissingElementOf<'inp, C> = MissingSyntax<O<'inp, C>, G<'inp, C>>;
 pub type MissingSeparatorOf<'inp, C, At = Between> =
   MissingSeparator<'inp, K<'inp, C>, O<'inp, C>, At, G<'inp, C>>;
 
-/// A separator that stands where none may.
-pub type UnexpectedSeparatorOf<'inp, C, At = Between> =
+/// A separator at an end of a list, where none may stand.
+pub type UnexpectedSeparatorOf<'inp, C, At> =
   UnexpectedSeparator<'inp, T<'inp, C>, K<'inp, C>, S<'inp, C>, At, G<'inp, C>>;
 
 /// An operator without a left operand, or an expression that is empty.

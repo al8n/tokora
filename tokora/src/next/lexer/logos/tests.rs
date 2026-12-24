@@ -5,7 +5,7 @@ use crate::{
   Lexer as _, Token,
   lexer::Lexed,
   logos,
-  next::{fail::Halt, lexer::Tokens},
+  next::{failure::Halt, lexer::Tokens},
   state::{Probe, RecursionLimitExceeded, RecursionLimiter},
 };
 
@@ -177,7 +177,7 @@ fn it_says_how_far_logos_looked() {
     let (mut state, mut out) = (Looked::default(), Aside::Empty);
     LogosLexer::<Long>::scan(src, 0, &mut state, &mut out, &mut ())
   };
-  let far = |kind, read| Scan::Far {
+  let far = |kind, read| Scan::Looked {
     kind,
     start: 0,
     end: 2,
