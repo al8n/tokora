@@ -110,10 +110,10 @@ where
 /// the rewind restores the FULL pre-call state — span, lexer state, emission mark, and dedup
 /// watermark — leaving a no-match run to end of input with no trace, including across a prefilled
 /// cache the loop drained (see [`sync_through`](InputRef::sync_through)).
-pub(super) struct ThroughEntry<Span, State, Offset> {
+pub(super) struct ThroughEntry<Span, State, Offset, Mark> {
   span: Span,
   state: State,
-  mark: u64,
+  mark: Mark,
   error_end: Offset,
   /// The position a rewind resumes from, cloned at capture rather than read back at restore.
   ///
@@ -141,20 +141,20 @@ pub(super) struct ThroughEntry<Span, State, Offset> {
   poison_boundary: Option<Offset>,
 }
 
-impl<Span, State, Offset> ThroughEntry<Span, State, Offset> {
-  /// The emitter mark this entry captured. Read by the committing modes' unwind edge, which
-  /// keeps its position and therefore its emissions, so its entry mark settles by `release`
-  /// rather than by the rewind an abandoning exit performs.
-  #[inline(always)]
-  pub(super) const fn mark(&self) -> u64 {
-    self.mark
-  }
+/// The [`ThroughEntry`] of a scan over the lexer `L` in the context `Ctx`.
+pub(super) type EntryOf<'inp, L, Ctx, Lang> = ThroughEntry<
+  <L as Lexer<'inp>>::Span,
+  <L as Lexer<'inp>>::State,
+  <L as Lexer<'inp>>::Offset,
+  <<Ctx as ParseContext<'inp, L, Lang>>::Emitter as Emitter<'inp, L, Lang>>::Mark,
+>;
 
+impl<Span, State, Offset, Mark> ThroughEntry<Span, State, Offset, Mark> {
   /// Hands over all five facts at once, so the one restore body destructures rather than
   /// reaching through five borrows.
   #[inline(always)]
   #[allow(clippy::type_complexity)]
-  pub(super) fn into_components(self) -> (Span, State, u64, Offset, Offset, Option<Offset>) {
+  pub(super) fn into_components(self) -> (Span, State, Mark, Offset, Offset, Option<Offset>) {
     (
       self.span,
       self.state,
@@ -170,7 +170,7 @@ impl<Span, State, Offset> ThroughEntry<Span, State, Offset> {
   pub(super) const fn new(
     span: Span,
     state: State,
-    mark: u64,
+    mark: Mark,
     error_end: Offset,
     rewind_to: Offset,
     poison_boundary: Option<Offset>,
@@ -259,18 +259,6 @@ where
   /// from `snapshot`.
   fn on_eof(ir: &mut InputRef<'inp, '_, L, Ctx, Lang, Cmpl>, lexer: L, snapshot: Self::Snapshot);
 
-  /// RELEASE_CENSUS — settle the pre-call snapshot on an exit that **keeps** the scan's
-  /// progress (a stop, a trip, a boundary drain, either fatal propagation): the snapshot will
-  /// never be restored, so a rewinding mode [`release`](Emitter::release)s the emitter mark it
-  /// holds — the keep-dual of the rewind its [`on_eof`] performs — while the committing modes
-  /// hold no snapshot and do nothing. Called after the exit's own settle, so a mark is released
-  /// only once the kept progress (position commit, stop settle, fatal report) is fully in
-  /// place; [`skip_until`](InputRef::skip_until) pairs every exit with exactly one of this and
-  /// [`on_eof`], and the census locks the count.
-  ///
-  /// [`on_eof`]: ScanMode::on_eof
-  fn on_commit(ir: &mut InputRef<'inp, '_, L, Ctx, Lang, Cmpl>, snapshot: Self::Snapshot);
-
   /// Settle the pre-call snapshot on an exit that **abandons** the scan: restore the state the
   /// snapshot names. The rewinding modes replay [`on_eof`](ScanMode::on_eof)'s body without the
   /// lexer (span, state, dedup watermark, then the emitter rewind to the mark); the committing
@@ -287,16 +275,8 @@ where
   fn on_incomplete(
     ir: &mut InputRef<'inp, '_, L, Ctx, Lang, Cmpl>,
     snapshot: Self::Snapshot,
-    entry: Option<ThroughEntry<L::Span, L::State, L::Offset>>,
+    entry: Option<EntryOf<'inp, L, Ctx, Lang>>,
   );
-
-  /// The emitter mark this mode's snapshot holds, if it holds one. `None` for the committing
-  /// modes, whose snapshot is `()`.
-  ///
-  /// Read once at scope construction so the scope can keep a `Copy` of the mark alongside the
-  /// snapshot: an exit settle runs caller code, and if it unwinds after the snapshot has been
-  /// handed over there is nothing else left that knows a mark is outstanding.
-  fn mark_of(snapshot: &Self::Snapshot) -> Option<u64>;
 
   /// Whether this mode's [`Snapshot`](ScanMode::Snapshot) **is** a [`ThroughEntry`] — i.e.
   /// whether it already holds the five facts an abandoning exit restores. A monomorphized
@@ -405,9 +385,8 @@ where
 ///   `exp` can all panic harmlessly;
 /// - the **frontier** is filled *after* this value exists, because building it runs
 ///   `L::State: Clone` — caller code on the far side of the caller's capture;
-/// - the **mark** is kept beside the snapshot (`outstanding_mark`), because an exit settle is
-///   itself caller code and once the snapshot is handed over nothing else knows a mark is
-///   outstanding.
+/// - the **mark** is inside the snapshot, by value. An exit that keeps the progress drops it, and
+///   an unwind out of a half-done settle drops it too: a dropped mark owes the emitter nothing.
 ///
 /// Stated that way the discipline is checkable by reading straight down each body, and the fifth
 /// window of the class is unreachable rather than merely unfound. What it does *not* cover is a
@@ -419,8 +398,8 @@ where
 /// `L::State: Clone`, the lexer itself. Every one of those can panic, and before this scope
 /// existed a panic through any of them was an exit no put-back and no settle ever saw: the
 /// in-flight token was dropped with an unowned local, the skipped prefix stayed behind a
-/// frontier that was never committed, and a rewinding mode's entry mark was neither rewound nor
-/// released. With a warm cache that lost tokens outright.
+/// frontier that was never committed, and a rewinding mode's entry mark was never rewound
+/// to. With a warm cache that lost tokens outright.
 ///
 /// So the scope owns all three: the input, the frontier, and the token under decision. Its
 /// `Drop` is armed by the presence of the snapshot and disarmed by every return exit taking it
@@ -470,19 +449,6 @@ where
   /// The token under decision — owned here while caller code runs over it, and, once it leaves,
   /// still *accounted for* here. See [`TokenSlot`].
   token: TokenSlot<'inp, L>,
-  /// The outstanding emitter mark, kept **beside** the snapshot rather than only inside it.
-  ///
-  /// An exit settle is caller code: `on_eof`/`on_incomplete` clone an offset for the emitter's
-  /// cursor, `set_span` can construct a span, and `release`/`rewind` are foreign. Once the
-  /// snapshot has been handed to the settle, nothing else in the program knows a mark is
-  /// outstanding — so a panic mid-settle left it stranded with the scan's emissions standing.
-  /// A `u64` is `Copy`, so keeping one here duplicates no ownership: the exit clears it once its
-  /// settle has *finished*, and a `Drop` that finds it still set releases it. Release rather than
-  /// rewind, deliberately: a rewind needs a cursor the half-done restore may no longer describe,
-  /// while release is total, says exactly what is true (nothing will ever rewind to this mark),
-  /// and reclaims the row. The emission state a half-run restore left behind is the panic's
-  /// residue, bounded and documented — not a leak.
-  outstanding_mark: Option<u64>,
   /// Whether the predicate has answered *stop* — the one fact about the exit that the scope's
   /// other fields cannot already tell it.
   ///
@@ -495,7 +461,7 @@ where
   /// — the four facts its `Incomplete` exit restores, which its `Snapshot` (`()`) does not hold.
   /// `None` under `Complete` (the capture is behind the mode/completeness consts and never
   /// monomorphizes) and `None` for the rewinding modes, whose snapshot already is one.
-  entry: Option<ThroughEntry<L::Span, L::State, L::Offset>>,
+  entry: Option<EntryOf<'inp, L, Ctx, Lang>>,
 }
 
 impl<'inp, L, Ctx, Lang, Cmpl, M> ScanScope<'_, 'inp, '_, L, Ctx, Lang, Cmpl, M>
@@ -569,35 +535,20 @@ where
     self.snapshot.take().expect("one settle per exit")
   }
 
-  /// Records that an exit's settle has **finished**, so the mark it spent is no longer this
-  /// scope's problem. Called after the settle returns, never before: the gap between `disarm` and
-  /// this call is exactly the window the fallback in `Drop` covers.
+  /// Settles an exit that **keeps** the scan's progress: drops the snapshot, which disarms the
+  /// unwind edge, and the Partial entry. The position stands, so the emissions made over it
+  /// stand, and neither will be restored. Called after the exit's own settle (position commit,
+  /// stop settle, fatal report) is fully in place.
   #[inline(always)]
-  fn settled(&mut self) {
-    self.outstanding_mark = None;
-  }
-
-  /// Settles the Partial entry on an exit that KEEPS the scan's progress: the position stands,
-  /// so the emissions made over it stand, so the mark is released rather than rewound — the
-  /// same keep-dual [`ScanMode::on_commit`] performs for a rewinding mode's own snapshot. A
-  /// no-op under `Complete` and for the rewinding modes, where there is no entry to settle.
-  #[inline(always)]
-  fn keep_entry(&mut self) {
-    if let Some(entry) = self.entry.take() {
-      self.ir.emitter().release(entry.mark());
-    }
-    self.outstanding_mark = None;
+  fn keep(&mut self) {
+    drop(self.disarm());
+    self.entry = None;
   }
 
   /// Takes both the snapshot and the entry for the abandoning exit, which settles them through
   /// [`ScanMode::on_incomplete`] — and disarms the scope in the same move.
   #[inline(always)]
-  fn abandon(
-    &mut self,
-  ) -> (
-    M::Snapshot,
-    Option<ThroughEntry<L::Span, L::State, L::Offset>>,
-  ) {
+  fn abandon(&mut self) -> (M::Snapshot, Option<EntryOf<'inp, L, Ctx, Lang>>) {
     (self.disarm(), self.entry.take())
   }
 
@@ -632,16 +583,9 @@ where
     let keep = self.keeps_on_unwind();
     let Some(snap) = self.snapshot.take() else {
       // Disarmed: a return exit took the snapshot. If it also finished its settle, there is
-      // nothing left; if it unwound part-way through, the mark it was spending is still ours.
-      if let Some(mark) = self.outstanding_mark.take() {
-        self.ir.emitter().release(mark);
-      }
+      // nothing left; if it unwound part-way through, the mark went with it.
       return;
     };
-    // The arm below settles the mark itself, through the mode's own hook or through the entry
-    // keep. Clear the fallback first: a panic inside a settle running from a `Drop` mid-unwind
-    // aborts either way, so there is no third state to defend.
-    self.outstanding_mark = None;
     let token = core::mem::replace(&mut self.token, TokenSlot::Absent);
     if keep {
       // ── keep: `SyncTo::on_stop`, byte for byte, plus whatever the token's state requires ──
@@ -662,13 +606,10 @@ where
       if let Some(frontier) = self.frontier.take() {
         self.ir.commit_at(frontier);
       }
-      // The position is KEPT, so the emissions made over it are kept too. Both marks settle as
-      // kept: the mode's own snapshot through `on_commit` (a no-op for the committing modes,
-      // whose snapshot is `()`, and the release a rewinding mode's entry mark is owed when this
-      // arm runs for it), and the Partial entry through the same keep body the five keeping
-      // return exits use.
-      M::on_commit(self.ir, snap);
-      self.keep_entry();
+      // The position is KEPT, so the emissions made over it are kept too: the snapshot and the
+      // Partial entry are dropped, as on the keeping return exits.
+      drop(snap);
+      self.entry = None;
     } else {
       // ── abandon: the rewinding modes' own no-match end-of-input settle ──
       // The token's region re-lexes with the cleared store whatever state it was in, so dropping
@@ -730,20 +671,10 @@ where
   }
 
   #[inline(always)]
-  fn on_commit(_ir: &mut InputRef<'inp, '_, L, Ctx, Lang, Cmpl>, _snapshot: ()) {
-    // A committing mode snapshots nothing, so a kept exit has nothing to release.
-  }
-
-  #[inline(always)]
-  fn mark_of(_snapshot: &()) -> Option<u64> {
-    None
-  }
-
-  #[inline(always)]
   fn on_incomplete(
     ir: &mut InputRef<'inp, '_, L, Ctx, Lang, Cmpl>,
     _snapshot: (),
-    entry: Option<ThroughEntry<L::Span, L::State, L::Offset>>,
+    entry: Option<EntryOf<'inp, L, Ctx, Lang>>,
   ) {
     // A committing mode snapshots nothing, so the four facts come from the scanner's own
     // Partial-only entry capture — and under `Complete` there is none, which is what erases
@@ -768,7 +699,7 @@ where
   Lang: ?Sized,
   Cmpl: Completeness,
 {
-  type Snapshot = ThroughEntry<L::Span, L::State, L::Offset>;
+  type Snapshot = EntryOf<'inp, L, Ctx, Lang>;
 
   type EofPoll = SkipEofPoll;
 
@@ -796,7 +727,7 @@ where
   fn on_eof(
     ir: &mut InputRef<'inp, '_, L, Ctx, Lang, Cmpl>,
     _lexer: L,
-    snapshot: ThroughEntry<L::Span, L::State, L::Offset>,
+    snapshot: EntryOf<'inp, L, Ctx, Lang>,
   ) {
     // No match reached the end of input: this path commits no progress, so it rewinds the FULL
     // pre-call state — the drained cache prefix included. Restore span/state, restore the dedup
@@ -809,24 +740,10 @@ where
   }
 
   #[inline(always)]
-  fn on_commit(ir: &mut InputRef<'inp, '_, L, Ctx, Lang, Cmpl>, snapshot: Self::Snapshot) {
-    // The scan kept its progress, so the entry snapshot will never be restored: release the
-    // emitter mark it captured — the keep-dual of `on_eof`'s rewind. Advisory (a no-op for
-    // every built-in emitter); a mark-keyed emitter reclaims its row here instead of
-    // stranding one per successful sync.
-    ir.emitter().release(snapshot.mark);
-  }
-
-  #[inline(always)]
-  fn mark_of(snapshot: &ThroughEntry<L::Span, L::State, L::Offset>) -> Option<u64> {
-    Some(snapshot.mark())
-  }
-
-  #[inline(always)]
   fn on_incomplete(
     ir: &mut InputRef<'inp, '_, L, Ctx, Lang, Cmpl>,
-    snapshot: ThroughEntry<L::Span, L::State, L::Offset>,
-    entry: Option<ThroughEntry<L::Span, L::State, L::Offset>>,
+    snapshot: EntryOf<'inp, L, Ctx, Lang>,
+    entry: Option<EntryOf<'inp, L, Ctx, Lang>>,
   ) {
     debug_assert!(
       entry.is_none(),
@@ -854,7 +771,7 @@ where
   Lang: ?Sized,
   Cmpl: Completeness,
 {
-  type Snapshot = ThroughEntry<L::Span, L::State, L::Offset>;
+  type Snapshot = EntryOf<'inp, L, Ctx, Lang>;
 
   type EofPoll = <SyncThrough as ScanMode<'inp, L, Ctx, Lang, Cmpl>>::EofPoll;
 
@@ -881,21 +798,10 @@ where
   }
 
   #[inline(always)]
-  fn on_commit(ir: &mut InputRef<'inp, '_, L, Ctx, Lang, Cmpl>, snapshot: Self::Snapshot) {
-    // A kept balanced sync releases its entry mark, exactly as `sync_through`'s keep exits.
-    <SyncThrough as ScanMode<'inp, L, Ctx, Lang, Cmpl>>::on_commit(ir, snapshot)
-  }
-
-  #[inline(always)]
-  fn mark_of(snapshot: &Self::Snapshot) -> Option<u64> {
-    <SyncThrough as ScanMode<'inp, L, Ctx, Lang, Cmpl>>::mark_of(snapshot)
-  }
-
-  #[inline(always)]
   fn on_incomplete(
     ir: &mut InputRef<'inp, '_, L, Ctx, Lang, Cmpl>,
     snapshot: Self::Snapshot,
-    entry: Option<ThroughEntry<L::Span, L::State, L::Offset>>,
+    entry: Option<EntryOf<'inp, L, Ctx, Lang>>,
   ) {
     <SyncThrough as ScanMode<'inp, L, Ctx, Lang, Cmpl>>::on_incomplete(ir, snapshot, entry)
   }
@@ -953,22 +859,10 @@ where
   }
 
   #[inline(always)]
-  fn on_commit(ir: &mut InputRef<'inp, '_, L, Ctx, Lang, Cmpl>, snapshot: ()) {
-    // Nothing snapshotted, nothing to release — and this empty body is what keeps the trivia
-    // hot path's kept exits free of any per-call work.
-    <SyncTo as ScanMode<'inp, L, Ctx, Lang, Cmpl>>::on_commit(ir, snapshot)
-  }
-
-  #[inline(always)]
-  fn mark_of(snapshot: &()) -> Option<u64> {
-    <SyncTo as ScanMode<'inp, L, Ctx, Lang, Cmpl>>::mark_of(snapshot)
-  }
-
-  #[inline(always)]
   fn on_incomplete(
     ir: &mut InputRef<'inp, '_, L, Ctx, Lang, Cmpl>,
     snapshot: (),
-    entry: Option<ThroughEntry<L::Span, L::State, L::Offset>>,
+    entry: Option<EntryOf<'inp, L, Ctx, Lang>>,
   ) {
     <SyncTo as ScanMode<'inp, L, Ctx, Lang, Cmpl>>::on_incomplete(ir, snapshot, entry)
   }
@@ -1024,9 +918,8 @@ where
   ///
   /// The loop has six *return* exits. Five keep the scan's progress — the boundary drain, a
   /// fatal lexer-error rejection propagating out of [`scan_with`](Self::scan_with), a limit
-  /// trip, a stop, and a fatal skipped-token report — and each settles the mode's snapshot
-  /// through [`ScanMode::on_commit`] after its own position settle (a rewinding mode releases
-  /// the emitter mark it captured at entry; the committing modes hold none). The sixth is end
+  /// trip, a stop, and a fatal skipped-token report — and each drops the mode's snapshot
+  /// after its own position settle, and the mark in it ([`ScanScope::keep`]). The sixth is end
   /// of input, where [`ScanMode::on_eof`] spends the snapshot instead — for the rewinding
   /// modes, by rewinding to its mark.
   ///
@@ -1037,7 +930,7 @@ where
   /// too: per mode, either the committing keep (`unconsume` + commit at the frontier) or the
   /// rewinding restore (clear the stream, then [`ScanMode::on_incomplete`]). Each return exit
   /// takes the snapshot out, which is also what disarms the scope — so one snapshot, one
-  /// settle, per call, on every exit (RELEASE_CENSUS).
+  /// settle, per call, on every exit.
   ///
   /// # `inline(always)` is load-bearing, because one of the four modes is a hot path
   ///
@@ -1102,18 +995,12 @@ where
       None
     };
 
-    // The one outstanding mark, read out before the snapshot is handed to the scope. At most one
-    // of the two is ever `Some`: a mode either holds its own entry (`HOLDS_ENTRY`) or takes the
-    // Partial one above, never both.
-    let outstanding_mark = M::mark_of(&snapshot).or_else(|| entry.as_ref().map(ThroughEntry::mark));
-
     let mut scope: ScanScope<'_, 'inp, '_, L, Ctx, Lang, Cmpl, M> = ScanScope {
       ir: self,
       snapshot: Some(snapshot),
       frontier: None,
       token: TokenSlot::Absent,
       entry,
-      outstanding_mark,
       // Mid-loop until the predicate says otherwise, so the mode's own posture is the answer.
       stop_decided: false,
     };
@@ -1160,10 +1047,7 @@ where
             // Take-then-record, adjacent: see `take_frontier`.
             let frontier = scope.take_frontier();
             scope.ir.commit_at(frontier);
-            let snapshot = scope.disarm();
-            M::on_commit(scope.ir, snapshot);
-            scope.settled();
-            scope.keep_entry();
+            scope.keep();
             return Ok(Scanned::Exhausted);
           }
           lexing = Some(
@@ -1192,10 +1076,7 @@ where
             // Take-then-record, adjacent: see `take_frontier`.
             let frontier = scope.take_frontier();
             scope.ir.commit_at(frontier);
-            let snapshot = scope.disarm();
-            M::on_commit(scope.ir, snapshot);
-            scope.settled();
-            scope.keep_entry();
+            scope.keep();
             return Ok(Scanned::Exhausted);
           }
           Ok(Scan::Eof) => {
@@ -1205,8 +1086,7 @@ where
               .into_lexer();
             let snapshot = scope.disarm();
             M::on_eof(scope.ir, lexer, snapshot);
-            scope.settled();
-            scope.keep_entry();
+            scope.entry = None;
             return Ok(Scanned::Exhausted);
           }
           Err(e) => {
@@ -1224,13 +1104,9 @@ where
               // makes refill-and-retry idempotent.
               let (snapshot, entry) = scope.abandon();
               M::on_incomplete(scope.ir, snapshot, entry);
-              scope.settled();
               return Err(e);
             }
-            let snapshot = scope.disarm();
-            M::on_commit(scope.ir, snapshot);
-            scope.settled();
-            scope.keep_entry();
+            scope.keep();
             return Err(e);
           }
         }
@@ -1259,10 +1135,7 @@ where
           // A `through` stop committed at the token's own span; the prefix frontier is behind it.
           scope.frontier = None;
         }
-        let snapshot = scope.disarm();
-        M::on_commit(scope.ir, snapshot);
-        scope.settled();
-        scope.keep_entry();
+        scope.keep();
         return Ok(Scanned::Found(carried));
       }
 
@@ -1279,10 +1152,7 @@ where
         // so only the frontier is in play here — take-then-record, adjacent: see `take_frontier`.
         let frontier = scope.take_frontier();
         scope.ir.commit_at(frontier);
-        let snapshot = scope.disarm();
-        M::on_commit(scope.ir, snapshot);
-        scope.settled();
-        scope.keep_entry();
+        scope.keep();
         return Err(e);
       }
     }

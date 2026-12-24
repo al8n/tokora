@@ -13,16 +13,13 @@
 //! | E1 | [`Sink::events`] | **ground truth** (a second emission log) | append + suffix-truncate to the mark — the same two verbs as `Verbose`'s log (plus the one censused prefix-preserving splice of the hole wrap, entirely above every live mark, and the one censused interior write: `cst_start_at`'s journaled `forward_parent` link — see the law in [*The two verbs*](crate::cst#the-two-verbs)) |
 //! | — | [`Sink::demotes`] | **latching hint** (an `Event::Demote` was appended at some point) | never restored, never cleared — a rewind may leave it set over a buffer with no `Demote` left, which costs one no-op canonicalization pass at materialization and can never skip a needed one |
 //! | E2 | [`Sink::journal`] | **undo journal** (the Verbose-parallel-maps discipline lifted to events) | rewind pops entries written above the mark, reverse order, restoring each overwritten `forward_parent`; never grows on rewind |
-//! | E3 | [`Sink::ledger`] | **monotone era source + truncation witness** | rewind APPENDS to it (a rewind *is* a truncation) and never removes; rewinding it would false-accept a stale mark |
-//! | E4 | [`Sink::rows`] | **live captures**, one row each, holding frozen facts about the prefix it names: the mark, the depth, the inner emitter's own checkpoint reading, and the hole-wrap floor | push at `checkpoint()`, out at `release()` (kept) and `rewind()` (spent, with every younger row); a row is found by its id, never by its mark, which captures with nothing recorded between them share. Every field is written once except `floor`, which a release of an **older** row raises |
-//! | — | [`Sink::last_id`] | **monotone id source** of the rows | never restored: rewinding it would give a spent capture's id to a new one |
-//! | E5 | [`Sink::depth`] | **live open-node depth** — the one value derived from the log that the sink maintains rather than recounts | every append charges the event's own `depth_delta`, through the ONE push helper the DEPTH_CENSUS pins; a truncating rewind **restores** it from the target row's frozen depth (or `0` at the origin), and a non-truncating one leaves it untouched |
-//! | E6 | [`Sink::diag_tail`] | **live start of the pure-`Diag` tail** — the second value maintained rather than recounted, and restored by the identical rule | every append through the ONE push helper sets it to the new length for a non-`Diag` and leaves it for a `Diag`; the hole wrap's splice charges its own half; a truncating rewind **restores** it from the target row's frozen value (or `0` at the origin), and a non-truncating one leaves it untouched |
+//! | E3 | [`Sink::ledger`] | **monotone era source + truncation witness** | rewind APPENDS to it (a rewind *is* a truncation), and so does the hole wrap's splice, which renames the events above it; never removed from, since that would false-accept a stale mark |
+//! | E5 | [`Sink::depth`] | **live open-node depth** — the one value derived from the log that the sink maintains rather than recounts | every append charges the event's own `depth_delta`, through the ONE push helper the DEPTH_CENSUS pins; a truncating rewind **restores** it from the mark's depth (or `0` at the origin), and a non-truncating one leaves it untouched |
+//! | E6 | [`Sink::diag_tail`] | **live start of the pure-`Diag` tail** — the second value maintained rather than recounted, and restored by the identical rule | every append through the ONE push helper sets it to the new length for a non-`Diag` and leaves it for a `Diag`; the hole wrap's splice charges its own half; a truncating rewind **restores** it from the mark's value (or `0` at the origin), and a non-truncating one leaves it untouched |
 //! | E7 | [`Sink::opens`] (debug only) | **open-node chain** (a second append-only log, one entry per depth-increasing event, each carrying a parent link, its depth and a skew-binary skip link) | append + suffix-truncate, the log's own two verbs — a rewind drops the entries whose `start` reached the truncated region and touches no other, so it needs no journal; an entry is written once and never revisited, and a close never reclaims a slot (see [`OpenNode`]) |
-//! | E8 | [`Sink::open_top`] (debug only) | **live chain head** — the third value maintained rather than recounted | the ONE push helper pushes at a `+1` and follows `parent` at a `-1`; a truncating rewind **restores** it from the target row's frozen value (or `None` at the origin), and a non-truncating one leaves it untouched |
-//! | — | [`Sink::floor_mark`] | **live hole-wrap floor** (the highest mark among the released captures that still stand) | raised at `release()`; every rewind that spends a row **restores** it from that row's `floor` (or `0` at the origin), because a rewind undoes the releases of the captures younger than its target and no others |
-//! | — | [`Sink::base_inner`] | derived memo (the inner's construction-time reading) | primed at the first advancing touch (provably the construction reading), never restored (the exact no-row target at the origin only) |
-//! | — | [`Sink::degraded`] | **latching poison** (a rewind the sink refused to perform) | set — never cleared — by the one rewind that must degrade instead of report (an unpaired settle detected mid-unwind); a rewind cannot un-refuse an earlier refusal, so it is deliberately outside the rewind timeline |
+//! | E8 | [`Sink::open_top`] (debug only) | **live chain head** — the third value maintained rather than recounted | the ONE push helper pushes at a `+1` and follows `parent` at a `-1`; a truncating rewind **restores** it from the mark's value (or `None` at the origin), and a non-truncating one leaves it untouched |
+//! | E4 | [`Sink::floor`] | **live hole-wrap floor**: the greatest log length at which a capture was taken that still stands (live, or kept) | raised to the length by `checkpoint()`; a rewind takes the mark's value, which is the floor from before that capture. A kept branch leaves it where it is |
+//! | — | [`Sink::degraded`] | **latching poison** (a rewind the sink refused to perform) | set — never cleared — by the one rewind that must degrade instead of report (a dead mark handed in mid-unwind); a rewind cannot un-refuse an earlier refusal, so it is deliberately outside the rewind timeline |
 //! | — | `inner`, `source`, `profile`, `trivia` | configuration / the wrapped emitter | never touched by rewind (the inner rewinds through its own contract) |
 //! | — | `witness` | sink identity (validated at every mark spend, every build) | never restored |
 //!
@@ -32,24 +29,15 @@
 //! frozen `(mark, depth)` fact — on the reasoning that a cached counter would need its own
 //! restore rule while a derived one is restored by truncation for free. The restore rule turned
 //! out to be free too, and the recount did not: the frozen facts are minted by
-//! [`checkpoint`](Emitter::checkpoint)/[`release`](Emitter::release), and nothing in the CST
+//! [`checkpoint`](Emitter::checkpoint), and nothing in the CST
 //! channel mints one. The blessed [`node`](crate::combinator::node) bracket takes no emitter
-//! checkpoint, so a predictive grammar emitting `n` flat sibling nodes left `rows` empty and
-//! the floor at `0` and recounted the whole accumulated prefix once per close —
+//! checkpoint, so a predictive grammar emitting `n` flat sibling nodes had no fact above the
+//! origin and recounted the whole accumulated prefix once per close —
 //! `3n(n − 1)/2 + 2n` event visits for `n` siblings, measured exactly (al8n/tokora#253).
 //!
-//! So [`depth`](Sink::depth) is a live scalar now, and the restore rule is the three lines the
-//! rewind contract already forced into existence:
-//!
-//! - a rewind that truncates **to a captured row** takes that row's frozen `depth`, which is
-//!   the depth of exactly the prefix that survives;
-//! - a rewind that truncates **to the origin** takes `0` — an empty log has no open node;
-//! - every other rewind truncates nothing ([`rewind`](Emitter::rewind) to a value no capture was
-//!   given, its rewind-to-current arm, and its mid-unwind degradation), so the scalar is already
-//!   right.
-//!
-//! The fourth case — a rewind to a capture whose row is already spent — has no restore value, and needs none: it is an unpaired settle, refused by the preflight in every build for
-//! the inner emitter's sake long before depth was a cell.
+//! So [`depth`](Sink::depth) is a live scalar now, and the restore rule is a copy: the mark
+//! ([`SinkMark`]) holds the depth of exactly the prefix that a rewind to it leaves. A mark whose
+//! prefix is no longer there is refused before anything changes.
 //!
 //! What keeps the scalar exact is not discipline but arity: **one** helper appends to the log
 //! ([`push_event`](Sink::push_event)) and charges the event's own `depth_delta`, and the one
@@ -77,10 +65,8 @@
 //! cell's own invariant, so an empty wrap breaks on its first iteration and every scan's run is
 //! disjoint from every other's: `O(1)` per empty hole, `O(len)` over a parse.
 //!
-//! Its restore rule is [`depth`](Sink::depth)'s, verbatim and for the same three reasons — a
-//! truncating rewind to a captured row takes the row's frozen value (the tail of exactly the
-//! prefix that survives), one to the origin takes `0` (an empty log's tail starts at `0`), and
-//! every other rewind truncates nothing. Rewind is where a watermark of this kind usually
+//! Its restore rule is [`depth`](Sink::depth)'s, verbatim: a rewind takes the mark's value, the
+//! tail of exactly the prefix that survives. Rewind is where a watermark of this kind usually
 //! breaks; this one inherits a rule the rewind contract had already forced into existence, and
 //! the same one-append-door arity DEPTH_CENSUS pins keeps it from drifting by omission.
 //!
@@ -120,9 +106,9 @@
 //!
 //! Rewind, again, is the whole risk, and again the answer is the rule that already existed: the
 //! vector is append-only and index-keyed, so the truncation that removes the events removes
-//! their entries and renames none of the survivors, and the head is a frozen row fact copied
+//! their entries and renames none of the survivors, and the head is a fact of the mark, copied
 //! back exactly like the depth. Release pays nothing for either — the check, the chain and the
-//! row field are all behind `debug_assertions`, and release's wall is the typed refusal both
+//! mark's field are all behind `debug_assertions`, and release's wall is the typed refusal both
 //! finish doors already raise.
 //!
 //! ## The chain is *searched*, not walked — and why `O(depth)` was not the answer
@@ -156,7 +142,7 @@
 //! written once at the push, from entries that are already frozen, and never revisited — a skip
 //! link is always a *proper ancestor* on its own entry's chain (it is either the parent or a
 //! composition of two ancestor hops). So a truncating rewind that restores
-//! [`open_top`](Sink::open_top) from the target row restores that head's entire ladder along
+//! [`open_top`](Sink::open_top) from the mark restores that head's entire ladder along
 //! with its parent chain: every entry the search can reach is an ancestor of the head, every
 //! ancestor's `start` is below the mark, and the pop loop drops exactly the entries at or above
 //! it. The alternative — a depth-indexed spine, which would answer in `O(1)` — was rejected
@@ -177,7 +163,6 @@ use crate::{
     CstEmitter, Emitter, FullContainerEmitter, MissingLeadingSeparatorEmitter,
     MissingTrailingSeparatorEmitter, SeparatedEmitter, TooFewEmitter, TooManyEmitter,
     UnclosedEmitter, UnexpectedLeadingSeparatorEmitter, UnexpectedTrailingSeparatorEmitter,
-    ValueKeyedEmitter,
   },
   error::{FullContainer, MissingSyntaxOf, MissingTokenOf, TooFew, TooMany, UnexpectedTokenOf},
   input::Cursor,
@@ -233,63 +218,34 @@ impl TriviaPolicy {
   }
 }
 
-/// One row of the sink's mark stack: an emitter checkpoint capture, with the derived
-/// open-node depth frozen at capture time. Rows are spent by exactly one of
-/// [`release`](Emitter::release) (the branch was kept) or [`rewind`](Emitter::rewind) (the
-/// branch was abandoned) — the settle discipline the input layer's RELEASE_CENSUS locks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct MarkRow {
-  /// The capture's own number, and the value [`checkpoint`](Emitter::checkpoint) returned for
-  /// it: from [`Sink::last_id`], never `0` and never used twice.
-  id: u64,
-  /// The captured mark: the event-log length at capture time. Not a name for the row, since
-  /// captures with nothing recorded between them have one mark.
-  mark: u64,
-  /// The hole-wrap floor a rewind to this row restores: [`Sink::floor_mark`] at capture time,
-  /// raised since by the release of any **older** row. That commit stands whatever this
-  /// capture's branch decides; a younger row's release dies with the branch and is not here.
+/// The recording [`Sink`]'s [`Mark`](Emitter::Mark): everything it needs to go back, by value.
+///
+/// `M` is the mark of the inner emitter. The type is opaque, and it is neither [`Copy`] nor
+/// [`Clone`], so one capture is spent once at most.
+#[derive(Debug)]
+pub struct SinkMark<M> {
+  /// The event-log length at the capture.
+  len: u64,
+  /// The ledger's era at the capture. With `len` it says whether the log still holds the prefix
+  /// that this mark names.
+  era: u64,
+  /// The hole-wrap floor from before the capture (see [`Sink::floor`]).
   floor: u64,
-  /// The open-node depth at capture time — a frozen fact about the `mark`-length prefix,
-  /// snapshotted from [`Sink::depth`] and never touched again.
-  ///
-  /// This is what makes the live scalar restorable: a truncating rewind to this row's mark
-  /// leaves exactly the prefix this number describes, so the restore is a copy rather than a
-  /// recount (see the depth section in the module docs).
+  /// The open-node depth of the prefix (see [`Sink::depth`]).
   depth: i64,
-  /// The start of the pure-`Diag` tail at capture time — a frozen fact about the `mark`-length
-  /// prefix, snapshotted from [`Sink::diag_tail`] and never touched again.
-  ///
-  /// The [`depth`](Self::depth) field's twin, and restorable for the identical reason: a
-  /// truncating rewind to this row's mark leaves exactly the prefix this number describes, so
-  /// the restore is a copy rather than a backward rescan (see the `Diag`-tail section in the
-  /// module docs).
+  /// The start of the prefix's pure-`Diag` tail (see [`Sink::diag_tail`]).
   diag_tail: u64,
-  /// The open-node chain's top slot at capture time — the third frozen fact about the
-  /// `mark`-length prefix, and restored by the same rule as the two above.
-  ///
-  /// Debug-only with the chain it indexes: the only reader is
-  /// [`validate_start_mark`](Sink::validate_start_mark)'s `debug_assertions` wall, and a release
-  /// build must not pay a row field for a check it never runs.
+  /// The open-node chain's top slot in the prefix (see [`Sink::open_top`]). Debug-only with the
+  /// chain it indexes.
   #[cfg(debug_assertions)]
   open_top: Option<u32>,
-  /// The inner emitter's own checkpoint reading captured at this sink checkpoint. Handed
-  /// back to `inner.rewind` when this row is the rewind target, restoring the inner to
-  /// exactly its state when the mark was taken — every forwarded token AND diagnostic before
-  /// the mark survives, every one after is undone. (Deriving the inner target from the last
-  /// surviving `Diag` slot instead would miss tokens forwarded after the last diagnostic — a
-  /// desync.)
-  ///
-  /// This is a plain `u64` reading, spent when the row is popped — there is no inner-side
-  /// resource on the row, so `release` (which also pops the row) leaks no inner checkpoint.
-  /// The mechanism assumes a **value-keyed** inner: `checkpoint` a pure monotone reading,
-  /// `rewind` a drop-by-value, and `release` a no-op — the `Verbose`/token-tracking shape.
-  /// (A table-keyed inner that allocates per `checkpoint` is not supported.) See the
-  /// *Inner-emitter contract* section on [`Sink`].
-  inner: u64,
+  /// The inner emitter's own mark, taken in the same call, so every forwarded token and
+  /// diagnostic before the capture survives a rewind and every one after it is undone.
+  inner: M,
 }
 
-/// The one rewind a sink can be asked for and be unable to perform: an **unpaired settle**
-/// detected while a panic is already unwinding, where reporting it would abort the process
+/// The one rewind a sink can be asked for and be unable to perform: a **dead mark**, handed in
+/// while a panic is already unwinding, where reporting it would abort the process
 /// (see the `# Panics` section on [`rewind`](Emitter::rewind)). Recorded rather than merely
 /// skipped, because the alternative is a sink whose later materialization is
 /// indistinguishable from a clean one.
@@ -298,8 +254,8 @@ struct MarkRow {
 /// ([`FinishError::UnpairedSettle`]) is as diagnosable as the panic would have been.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct DegradedRewind {
-  /// The checkpoint value the rewind named, which no live row carries.
-  checkpoint: u64,
+  /// The log length that the refused mark names.
+  mark: u64,
   /// The event-log length at the refused rewind.
   len: u64,
 }
@@ -316,7 +272,7 @@ struct DegradedRewind {
 ///
 /// **Never reclaimed at a close, and that is load-bearing.** Popping an entry when its node
 /// closes would hold the vector at exactly the live depth for a well-nested document, and it is
-/// unsound: the next open reuses the freed slot, while the frozen [`MarkRow::open_top`] of a
+/// unsound: the next open reuses the freed slot, while the frozen [`SinkMark::open_top`] of a
 /// checkpoint taken before the close still names it — a rewind would restore a top pointing at
 /// an unrelated node. A slot is stable for the life of the event it describes, exactly as an
 /// event index is.
@@ -456,17 +412,12 @@ fn bump_witness(next: &core::sync::atomic::AtomicUsize) -> usize {
 /// # One mark, every channel
 ///
 /// [`checkpoint`](Emitter::checkpoint) captures the event-log length: one positional mark over
-/// one unified log. The value it returns is the capture's own number and not that length, so
-/// captures with nothing recorded between them stay apart; `0` is the origin, the empty log.
-/// Every diagnostic forwarded to the inner
+/// one unified log. Every diagnostic forwarded to the inner
 /// emitter occupies a `Diag` slot *inside* the event buffer (appended by one
 /// census-marked helper, on `Ok` and `Err` alike), so [`rewind`](Emitter::rewind) is:
 /// truncate the buffer to the mark, reverse-replay the undo journal, and rewind the inner
-/// emitter to the reading its mark-stack row captured at the checkpoint. The mark stack holds
-/// exactly the live captures above the origin — the only per-checkpoint table — because every
-/// capture is spent
-/// by exactly one of `rewind` (abandoned) or [`release`](Emitter::release) (kept), and it
-/// carries the inner's own checkpoint reading so both channels rewind under the one mark.
+/// emitter to its own mark, which the [`SinkMark`] carries. The sink keeps no table of its
+/// captures. A kept branch drops its mark and nothing happens.
 ///
 /// # Composition
 ///
@@ -480,42 +431,22 @@ fn bump_witness(next: &core::sync::atomic::AtomicUsize) -> usize {
 /// ([`Cst::finish`](super::Cst::finish) / [`Cst::finish_partial`](super::Cst::finish_partial))
 /// consumes the handle and returns the inner emitter with the tree.
 ///
-/// # Inner-emitter contract: value-keyed checkpoint readings
+/// # Any emitter can be the inner one
 ///
-/// The sink composes with its wrapped emitter through checkpoint *readings*, never mark
-/// *resources*: [`checkpoint`](Emitter::checkpoint) captures `inner.checkpoint()` onto the
-/// mark-stack row as a plain `u64` fact, [`rewind`](Emitter::rewind) hands a captured reading
-/// back to `inner.rewind`, and [`release`](Emitter::release) pops the sink's own row **without
-/// forwarding** — the inner is never told about kept branches. The wrapped emitter must
-/// therefore be **value-keyed**, the trait's reference shape
-/// ([`Verbose`](crate::emitter::Verbose), [`Fatal`](crate::emitter::Fatal),
-/// [`Silent`](crate::emitter::Silent), [`Ignored`](crate::utils::Ignored), and every
-/// `Verbose`-shaped collector): `checkpoint` is a pure monotone reading of the emission state
-/// (no per-call allocation), `rewind` restores by value — reclaiming everything above the
-/// mark as a range — and `release` needs nothing forwarded, because a kept reading is just a
-/// number going out of scope. The reading is a fact about the inner's one emission timeline,
-/// whichever `Lang` instantiation reads it (the trait's one-timeline law). The sink hands
-/// `inner.rewind` only readings it knows exactly — a row's capture, or the construction-time
-/// base for a full unwind to the origin; a rewind that truncates nothing never touches the
-/// inner, and a rewind to a capture that was already settled — an **unpaired settle**, which is
-/// a parser bug — **panics in every build** (the sink never fabricates a reading).
-/// The panic is raised by a preflight, before this method's first mutation, so a caught panic
-/// leaves the sink exactly as it was rather than half-rewound. The sole exception is a panic
-/// already unwinding, where reporting would abort the process instead: there the rewind
-/// degrades to a total no-op and **latches**, and materialization then refuses through both
-/// doors ([`FinishError::UnpairedSettle`]) rather than return the tree of a rollback that
-/// never ran. See the `# Panics` section on [`rewind`](Emitter::rewind).
+/// The sink takes one inner mark for each of its own, keeps it inside that mark, and hands it
+/// back to `inner.rewind` by value if and when its own is rewound to. The inner emitter sees the
+/// calls that it would see without the sink, and its marks die when the sink's do.
 ///
-/// A table-keyed emitter — one that allocates per-`checkpoint` bookkeeping behind interior
-/// mutability and reclaims it per-`release` — is **rejected as the inner at compile time**: the
-/// sink re-spends its base reading across no-row **origin** rewinds, drops row readings above a
-/// rewound target by value, and settles rows out of stack order under mixed raw use, all of which
-/// presuppose readings. The requirement is therefore the [`ValueKeyedEmitter`] bound on
-/// this type's [`Emitter`] impl and on `Sink::new`, not a convention; see that trait for
-/// the exact promise and the roster of implementors. Such an emitter belongs at the input layer's
-/// direct seam, where the settle discipline is 1:1 — the sink's own mark stack is exactly that
-/// shape, and the input layer does release it. A sink is not a value-keyed emitter either, so a
-/// sink cannot wrap a sink.
+/// # A dead mark is refused
+///
+/// A mark is good as long as the log still holds the prefix that it names. Only the raw
+/// [`restore`](crate::InputRef::restore) of the `unstable-raw` feature, in a release build, can
+/// hand in another one: restoring an older checkpoint and then a younger. That is a parser bug,
+/// and the sink **panics in every build**, before its first mutation, so a caught panic leaves it
+/// exactly as it was. The sole exception is a panic already unwinding, where reporting would
+/// abort the process instead: there the rewind does nothing and **latches**, and materialization
+/// then refuses through both doors ([`FinishError::UnpairedSettle`]) rather than return the tree
+/// of a rollback that never ran. See the `# Panics` section on [`rewind`](Emitter::rewind).
 ///
 /// # Construction: minted by the parse, never beside it
 ///
@@ -620,21 +551,6 @@ where
   demotes: bool,
   /// E2 — the undo journal for the `forward_parent` acceleration writes.
   journal: Vec<JournalEntry>,
-  /// E4 — the mark stack: one row per live checkpoint capture, holding the frozen depth, the
-  /// inner emitter's own checkpoint reading (the inner's rewind target) and the floor.
-  ///
-  /// Strictly increasing in `id` and non-decreasing in `mark`: a row is pushed with a new id at
-  /// the present length, and a rewind drops every row younger than its target. A capture of the
-  /// **empty** log has no row. Its value is `0`, and everything a row would hold is known: depth,
-  /// `Diag` tail and floor are `0`, and the inner's reading is the construction-time one.
-  ///
-  /// Plain storage, and that is load-bearing rather than incidental: this was a `RefCell`
-  /// solely because [`Emitter::checkpoint`] used to take `&self`, and a cell reachable from a
-  /// shared reference is a mutation door on every `&Sink` — which is what
-  /// [`InputRef::emitter_ref`](crate::InputRef::emitter_ref) hands a parser. The receiver
-  /// carries the capability now (al8n/tokora#257), so no `&Sink` can push a row, and the sink
-  /// holds no cell for one to push through.
-  rows: Vec<MarkRow>,
   /// E5 — the live open-node depth of the current buffer: pushes minus pops over every event
   /// in [`Sink::events`], maintained rather than recounted.
   ///
@@ -647,7 +563,7 @@ where
   /// every event in `[diag_tail, events.len())` is a `Diag`, and `events[diag_tail - 1]` (when
   /// the tail is not the whole buffer) is not.
   ///
-  /// The **ceiling** of the hole wrap's backward scan, as [`Sink::floor_mark`] is one term of
+  /// The **ceiling** of the hole wrap's backward scan, as [`Sink::floor`] is
   /// its floor — and the bound that turns al8n/tokora#305's `Θ(H²)` release-profile rescan into
   /// `O(1)` per empty hole. `Diag` slots are transparent to that scan by design, so the tail
   /// contributes only loop iterations; entering at this index skips exactly those and nothing
@@ -655,8 +571,7 @@ where
   ///
   /// Maintained rather than recounted, in [`Sink::depth`]'s class and under the identical
   /// restore rule: the ONE append door writes it, the hole wrap's splice charges its own half,
-  /// and a truncating rewind copies it back off the target row's frozen fact (or `0` at the
-  /// origin). See the `Diag`-tail section in the module docs.
+  /// and a rewind copies it back off the mark. See the `Diag`-tail section in the module docs.
   diag_tail: u64,
   /// E7 — the open-node chain: one [`OpenNode`] per depth-increasing event still in
   /// [`Sink::events`], appended in event order.
@@ -680,7 +595,7 @@ where
   /// The chain's head, and [`Sink::depth`]'s structural companion: `depth` counts the open
   /// nodes, this one names them. Maintained by the same ONE append door (push at a `+1`, follow
   /// `parent` at a `-1`, and a `-1` with nothing open is the no-op the raw surface's negative
-  /// depth already admits), and **restored at a truncating rewind from the target row's frozen
+  /// depth already admits), and **restored at a rewind from the mark's
   /// value** — E5's rule, third time.
   ///
   /// What it buys is al8n/tokora#306: the demote wall used to recount `events[index + 1..]` to
@@ -695,32 +610,19 @@ where
   /// `Θ(n²)` reappears there. That argument is in the module docs beside this one.
   #[cfg(debug_assertions)]
   open_top: Option<u32>,
-  /// The number of the newest capture, and the source of [`MarkRow::id`]. Monotone and never
-  /// rewound: a reissued number would let a spent capture's settle find a live one's row. A
-  /// value above it names no capture at all. It cannot run out: that takes 2^64 captures.
-  last_id: u64,
-  /// The highest mark among the *released* captures that still stand, and one term of the floor
-  /// of the hole wrap's backward scan.
+  /// E4 — the floor of the hole wrap's backward scan: the greatest log length at which a capture
+  /// was taken that still stands.
   ///
-  /// A release raises it. A rewind undoes the releases of the captures younger than its target
-  /// and leaves the older ones, so it restores the target row's [`floor`](MarkRow::floor). The
-  /// marks alone cannot tell those two apart when the captures share one.
-  floor_mark: u64,
+  /// Marks are log lengths, so a node spliced in below one would rename it. A capture therefore
+  /// raises the floor to the present length. When its branch is kept the floor stays, since the
+  /// commit stands. When the branch is abandoned the floor becomes the one from before the
+  /// capture, which every mark holds: that undoes the captures younger than the target, kept or
+  /// not, and leaves the older ones.
+  floor: u64,
   /// E3 — the monotone era source and truncation witness backing mark validation.
   ledger: TruncationLedger,
-  /// The inner emitter's **construction-time** reading — the no-row **origin** rewind's exact
-  /// inner target (an empty event log provably pairs with the construction reading; a spent
-  /// capture has no exact reading and is refused by the preflight instead of guessed at).
-  /// Primed at the first inner-advancing touch (a forwarded diagnostic or a settled token; the
-  /// rewind fallback reads it the same way), which provably equals the reading at
-  /// `Sink::new`: the sink
-  /// exposes no `&mut` path to the inner, so the inner cannot advance before the sink's own
-  /// first advancing call — and every advancing surface primes this field before forwarding.
-  /// (The capture is lazy only to keep the constructor free of emitter bounds: `Emitter` is
-  /// `Lang`-parameterized and the built-in emitters implement it for exactly one `Lang`.)
-  base_inner: Option<u64>,
-  /// The latching poison: set by the one [`rewind`](Emitter::rewind) that detects an unpaired
-  /// settle while it is forbidden to report one (a panic already unwinding), where it degrades
+  /// The latching poison: set by the one [`rewind`](Emitter::rewind) that is handed a dead
+  /// mark while it is forbidden to report one (a panic already unwinding), where it degrades
   /// to a total no-op instead. Materialization refuses through **both** doors afterwards
   /// ([`FinishError::UnpairedSettle`]), because the tree that door would return is the tree of a
   /// rollback that never happened.
@@ -753,7 +655,6 @@ where
     f.debug_struct("Sink")
       .field("inner", &self.inner)
       .field("events", &self.events.len())
-      .field("live_marks", &self.rows.len())
       .field("degraded", &self.degraded)
       .field("error_kind", &self.profile.error_kind())
       .field("gap_kind", &self.profile.gap_kind())
@@ -783,37 +684,29 @@ where
     demotes: _,
     // — E2, undo journal: rewind reverse-replays and truncates by `at_len`.
     journal: _,
-    // — E4, the live captures: push at checkpoint, out at release/rewind.
-    rows: _,
-    // — monotone id source of the rows: NEVER rewound.
-    last_id: _,
     // — E5, the live open-node depth: charged by the ONE push helper on every append,
-    // restored at a truncating rewind from the target row's frozen depth (or 0 at the
-    // origin). A non-truncating rewind leaves it alone. DEPTH_CENSUS locks the arity.
+    // restored at a truncating rewind from the mark's depth. A non-truncating rewind leaves it alone. DEPTH_CENSUS locks the arity.
     depth: _,
     // — E6, the live start of the pure-Diag tail: the hole wrap's scan ceiling. Written by the
     // SAME one push helper (to the new length for a non-Diag, left alone for a Diag) and by the
-    // splice's own half, and restored at a truncating rewind from the target row's frozen value
+    // splice's own half, and restored at a truncating rewind from the mark's value
     // (or 0 at the origin) — E5's rule verbatim, on the arity DEPTH_CENSUS already locks.
     diag_tail: _,
     // — E7, the debug-only open-node chain: append + suffix-truncate, the log's own two verbs.
     // A rewind drops the entries whose start reached the truncated region; a close reclaims
-    // NOTHING, because a reused slot would alias a frozen row's open_top.
+    // NOTHING, because a reused slot would alias a mark's open_top.
     #[cfg(debug_assertions)]
       opens: _,
     // — E8, the debug-only live chain head: pushed/followed by the SAME one push helper, and
-    // restored at a truncating rewind from the target row's frozen value (or None at the
+    // restored at a truncating rewind from the mark's value (or None at the
     // origin) — E5's rule again.
     #[cfg(debug_assertions)]
       open_top: _,
-    // — the live hole-wrap floor: raised at release, restored from the target row at a rewind.
-    floor_mark: _,
+    // — E4, the live hole-wrap floor: raised at a capture, restored from the mark at a rewind.
+    floor: _,
     // — E3, monotone era source + truncation witness: NEVER rewound.
     ledger: _,
-    // — derived memo: the inner's construction-time reading, primed at first advancing touch,
-    // never restored.
-    base_inner: _,
-    // — latching poison: a rewind the sink refused to perform (an unpaired settle detected
+    // — latching poison: a rewind the sink refused to perform (a dead mark handed in
     // mid-unwind). Set once, NEVER cleared and never rewound — a later rollback must not be
     // able to launder an earlier refusal away. Read only at materialization, which refuses.
     degraded: _,
@@ -854,23 +747,16 @@ where
   ///   validator admits it, emission asserts against it unconditionally in every build, and
   ///   materialization rejects it.
   ///
-  /// Construction is restricted at **compile time** twice over, and both walls reach the public
-  /// door through this one call:
-  ///
-  /// - to **trivia-surfacing lexers** ([`Lexer::SURFACES_TRIVIA`] `== true`): a syntactic lexer
-  ///   that skips trivia cannot take this lossless door, because a skipped-whitespace gap is
-  ///   indistinguishable from a dropped committed token. The wall is the inline-`const`
-  ///   assertion in the body, so it fires at build/test/doc time (a post-monomorphization
-  ///   `error[E0080]` reported at the offending *driver* call site, with a note naming the
-  ///   instantiation) — **not** under `cargo check`, which never monomorphizes the call;
-  /// - to **value-keyed inner emitters** ([`ValueKeyedEmitter`]) — see the *Inner-emitter
-  ///   contract* on [`Sink`]. That one is an ordinary bound, restated on the drivers, so it
-  ///   fires at type-check time.
+  /// Construction is restricted at **compile time** to **trivia-surfacing lexers**
+  /// ([`Lexer::SURFACES_TRIVIA`] `== true`), and the wall reaches the public door through this
+  /// call: a syntactic lexer that skips trivia cannot take this lossless door, because a
+  /// skipped-whitespace gap is indistinguishable from a dropped committed token. The wall is the
+  /// inline-`const` assertion in the body, so it fires at build/test/doc time (a
+  /// post-monomorphization `error[E0080]` reported at the offending *driver* call site, with a
+  /// note naming the instantiation) — **not** under `cargo check`, which never monomorphizes the
+  /// call.
   #[inline]
-  pub(crate) fn new(source: &'inp L::Source, inner: E, profile: CstProfile<L::Token>) -> Self
-  where
-    E: ValueKeyedEmitter,
-  {
+  pub(crate) fn new(source: &'inp L::Source, inner: E, profile: CstProfile<L::Token>) -> Self {
     const {
       assert!(
         L::SURFACES_TRIVIA,
@@ -894,17 +780,14 @@ where
       events: Vec::with_capacity(capacity),
       demotes: false,
       journal: Vec::new(),
-      rows: Vec::new(),
-      last_id: 0,
       depth: 0,
       diag_tail: 0,
       #[cfg(debug_assertions)]
       opens: Vec::new(),
       #[cfg(debug_assertions)]
       open_top: None,
-      floor_mark: 0,
+      floor: 0,
       ledger: TruncationLedger::new(),
-      base_inner: None,
       degraded: None,
       source,
       profile,
@@ -1138,7 +1021,7 @@ where
   ///
   /// Test-only on purpose. Running it under `debug_assertions` would put the recount back in
   /// exactly the profile #253 is about — the equivalence is pinned by tests that walk every
-  /// path that writes the scalar (checkpoint, release, the four rewind arms, retro-wraps,
+  /// path that writes the scalar (checkpoint, the rewind arms, retro-wraps,
   /// demotes, hole wraps, regrowth) instead.
   #[cfg(test)]
   pub(crate) fn recount_depth(&self) -> i64 {
@@ -1516,20 +1399,17 @@ where
     // ── THE SCAN FLOOR — the wrap start is BOUNDED, never merely asserted ──────────────
     //
     // The splice below is an `insert`, so every index at or above it shifts by one, and the
-    // sink's own bookkeeping is **positional**: a row's mark IS an event-buffer length,
-    // the released floor is a mark, and the undo journal names indices. A splice below
-    // any of them renames it. All three are made unreachable here rather than repaired
+    // sink's own bookkeeping is **positional**: a mark IS an event-buffer length,
+    // and the undo journal names indices. A splice below
+    // any of them renames it. Both are made unreachable here rather than repaired
     // afterwards — the marks by construction (this floor), the journal by the theorem stated
     // at the splice — and for the marks that is forced rather than a preference: the splice
     // would put the `Start` below a mark and its `Finish` above it, so EVERY truncation point
-    // between them tears the pair. No row arithmetic repairs that — a `+1` fixup just makes
+    // between them tears the pair. No arithmetic on the mark repairs that — a `+1` fixup just makes
     // the rewind keep an orphan `Start`. The start has to be bounded before the fact.
     //
-    // `rows` is sorted non-decreasing (rows are pushed at the then-current length and every
-    // truncation pops the rows above it), so `last()` is the youngest LIVE capture.
-    // `self.floor_mark` is a COMMITTED row's mark that `release` promoted, and it can sit
-    // **above** `rows.last()` — a guard opened above an older live capture and then committed
-    // leaves exactly that shape — so the floor is the max of the two, not the row stack alone.
+    // `self.floor` is the greatest length at which a capture was taken that still stands, live or
+    // kept. See the field.
     //
     // In-crate this costs nothing. `sync_balanced` is the only in-crate producer of an
     // `emit_skipped_region` call, and its span covers exactly the tokens its own scan just
@@ -1554,11 +1434,7 @@ where
     // The up-front bracket therefore needs no floor term of its own. **If a future design ever
     // de-materialises marks — hands out an index with no event standing behind it — that
     // immunity is gone and the floor must be extended to cover them.**
-    let floor = self
-      .rows
-      .last()
-      .map_or(0, |row| row.mark)
-      .max(self.floor_mark) as usize;
+    let floor = self.floor as usize;
 
     // ── THE SCAN CEILING — the pure-`Diag` tail is skipped, not re-decided ─────────────
     //
@@ -1580,8 +1456,8 @@ where
     // case already had from the `StartNode`/`FinishNode` pair it appends.
     //
     // Both ends are CLAMPED rather than asserted. `diag_tail <= len` and `floor <= len` both
-    // hold (each cell is only ever set to a length or to a row's value, and no row's floor is
-    // above its mark), but the old walk was total over any pair of
+    // hold (each cell is only ever set to a length or to a mark's value, and no mark's floor is
+    // above its length), but the old walk was total over any pair of
     // values — it iterated the whole log and broke on `idx < floor` — and a bound that is only
     // in range because of an argument elsewhere in the file is the wrong thing to hand a
     // slice. `lo <= hi` by construction, so the range is empty exactly where the floored walk
@@ -1657,6 +1533,13 @@ where
        still points at."
     );
 
+    // The splice renames every event from `at` on. No capture that stands is above `at` (the
+    // floor), but a DEAD mark can be: one that an older rewind went to the same length as, whose
+    // prefix was whole until now. The ledger has to know, or a raw rewind to it would keep the
+    // `Start` below without its `Finish`. No live mark and no `EventMark` is affected: each names
+    // events below `at` only. Recorded first, because an exhausted era panics.
+    self.ledger.record_truncation(at as u64);
+
     let error_kind = self.profile.error_kind();
     // The wrap is depth-neutral, and its two halves are charged separately rather than netted
     // out: the `+1` here and the `-1` in the `push_event` below come from the events' own
@@ -1692,37 +1575,25 @@ impl<'inp, L, E> Sink<'inp, L, E>
 where
   L: Lexer<'inp>,
 {
-  /// Where the live row that `checkpoint` names is in [`Sink::rows`], or, when it has none, how
-  /// many live rows are older. The newest row is asked first: settles are newest-first on the
-  /// crate's own paths.
-  #[inline]
-  fn row_slot(&self, checkpoint: u64) -> Result<usize, usize> {
-    match self.rows.last() {
-      Some(row) if row.id == checkpoint => Ok(self.rows.len() - 1),
-      _ => self.rows.binary_search_by_key(&checkpoint, |row| row.id),
+  /// The answer to a rewind to a dead mark: a panic, or, while one unwinds, the latch.
+  ///
+  /// Mid-unwind a second panic aborts the process, so the rewind does nothing on any channel. That
+  /// leaves the two logs describing the same history. It is recorded, first-wins and never
+  /// cleared, because otherwise a host that catches the original panic could still ask for a tree
+  /// and get one of a rollback that never ran.
+  #[cold]
+  #[inline(never)]
+  fn refuse_dead_mark(&mut self, mark: u64, len: u64) {
+    // `rowan` implies `std` (this whole module is behind that feature), so the in-flight-panic
+    // query is available.
+    if !std::thread::panicking() {
+      panic!(
+        "Sink rewind to a dead mark: an older rewind already cut the event log below length \
+         {mark}, and the {len}-event log no longer holds the prefix this mark was taken over"
+      );
     }
-  }
-
-  /// The inner emitter's construction-time reading — the no-row rewind's inner target, used
-  /// only for the full unwind to the **origin** — the one no-row case with an exact
-  /// reconstruction (empty log ⟺ construction reading). Primed at the first **advancing** touch:
-  /// `forward_diag` (emissions) and `commit_token` (settles) both prime before forwarding, and
-  /// those two are the sink's only inner-advancing surfaces (labels are scope state that never
-  /// moves a checkpoint reading, by the trait's label law). Whenever this value is read it
-  /// therefore equals the reading `inner.checkpoint()` returned at construction; laziness
-  /// exists only to keep the constructor free of emitter bounds, not to let the base drift.
-  fn base_inner_mark<Lang>(&mut self) -> u64
-  where
-    Lang: ?Sized,
-    E: Emitter<'inp, L, Lang>,
-  {
-    match self.base_inner {
-      Some(mark) => mark,
-      None => {
-        let mark = <E as Emitter<'inp, L, Lang>>::checkpoint(&mut self.inner);
-        self.base_inner = Some(mark);
-        mark
-      }
+    if self.degraded.is_none() {
+      self.degraded = Some(DegradedRewind { mark, len });
     }
   }
 
@@ -1741,12 +1612,6 @@ where
   /// asymmetry is the whole point of having two doors, and COVERAGE_EVIDENCE_CENSUS pins the
   /// `Some(` site at exactly one.
   ///
-  /// The inner emitter's rewind reading is captured on the mark-stack row at
-  /// [`checkpoint`](Emitter::checkpoint), not here — a forwarded diagnostic advances the
-  /// inner but records no rewind target of its own. This helper still primes `base_inner`
-  /// before the first forwarded emission; `commit_token` does the same for settles — together
-  /// the two advancing surfaces pin the base to the construction-time reading.
-  ///
   /// Every `emit_*` of every implemented emitter trait calls this; none touches
   /// `self.inner` directly. The source census test locks the discipline.
   fn forward_diag<Lang, R>(
@@ -1758,8 +1623,6 @@ where
     Lang: ?Sized,
     E: Emitter<'inp, L, Lang>,
   {
-    // The base must predate the first forwarded emission: it is the no-row origin-rewind target.
-    let _ = self.base_inner_mark::<Lang>();
     let out = forward(&mut self.inner);
     self.push_event(Event::Diag { error_span });
     out
@@ -1769,13 +1632,11 @@ where
 impl<'inp, L, E, Lang> Emitter<'inp, L, Lang> for Sink<'inp, L, E>
 where
   L: Lexer<'inp>,
-  // The *Inner-emitter contract* on the type, in the type system. This is where the requirement
-  // belongs rather than on the struct: `checkpoint`, `rewind` and `release` — the three methods
-  // whose exactness the promise underwrites — are all right here.
-  E: Emitter<'inp, L, Lang> + ValueKeyedEmitter,
+  E: Emitter<'inp, L, Lang>,
   Lang: ?Sized,
 {
   type Error = E::Error;
+  type Mark = SinkMark<E::Mark>;
 
   /// The **diagnostic** door: a lexer-error report raised by a caller — a parser through
   /// [`InputRef::emit_lexer_error`](crate::InputRef::emit_lexer_error), a callback through
@@ -1884,197 +1745,103 @@ where
     self.forward_diag::<Lang, _>(None, |inner| inner.emit_skipped_region(span, skipped))
   }
 
-  /// Captures the event-buffer length: one positional mark over one unified log. The capture
-  /// pushes a mark-stack row that freezes the derived depth, so a rewind restores it by a copy,
-  /// and the value returned is the row's **id**. It is not the length: two captures with
-  /// nothing recorded between them share that, and a settle has to say which of them it means.
+  /// Captures the event-buffer length and the facts about that prefix which a rewind restores by
+  /// a copy, with the inner emitter's own mark. It also raises the hole-wrap floor to the present
+  /// length: see [`Sink::floor`].
   ///
-  /// An empty log is the origin. Its value is `0`, and it needs no row: every
-  /// fact that a row would hold is known.
-  ///
-  /// The row additionally captures the inner emitter's **own** checkpoint reading, handed
-  /// back at the matching [`rewind`](Emitter::rewind) so the inner is restored to exactly
-  /// its state at this mark — every forwarded token AND diagnostic before the mark survives,
-  /// every one after is undone. This requires a value-keyed inner (a pure monotone
-  /// `checkpoint`, a drop-by-value `rewind`, a no-op `release`); the `commit_token`-forwarding
-  /// token-tracking inner the sink now supports is exactly that shape.
-  fn checkpoint(&mut self) -> u64 {
-    if self.events.is_empty() {
-      debug_assert!(
-        self.rows.is_empty() && self.floor_mark == 0,
-        "an empty log with a live row or a floor: a rewind to the origin drops both"
-      );
-      return 0;
-    }
-    let mark = self.events.len() as u64;
-    let depth = self.depth();
-    let diag_tail = self.diag_tail;
-    #[cfg(debug_assertions)]
-    let open_top = self.open_top;
+  /// The inner emitter is asked first, so a panic there leaves the sink as it was.
+  #[inline]
+  fn checkpoint(&mut self) -> Self::Mark {
     let inner = self.inner.checkpoint();
-    let id = self.last_id + 1;
-    self.rows.push(MarkRow {
-      id,
-      mark,
-      floor: self.floor_mark,
-      depth,
-      diag_tail,
+    let len = self.events.len() as u64;
+    let mark = SinkMark {
+      len,
+      era: self.ledger.era(),
+      floor: self.floor,
+      depth: self.depth,
+      diag_tail: self.diag_tail,
       #[cfg(debug_assertions)]
-      open_top,
+      open_top: self.open_top,
       inner,
-    });
-    self.last_id = id;
-    id
+    };
+    self.floor = len;
+    mark
   }
 
   /// Truncate + reverse-replay + inner rewind: drop the events above the mark, undo the journaled
   /// `forward_parent` writes whose `StartAt`s died, record the truncation in the era ledger (marks
-  /// into the dropped region are stale forever), and rewind the inner emitter to a reading the sink
-  /// **knows exactly** — the target row's captured reading, or the construction-time base for a
-  /// no-row unwind to the origin. The row is the one `checkpoint` names; it and every younger row
-  /// are spent, and the floor becomes the one the row holds.
-  ///
-  /// A value with no live row is one of these:
-  ///
-  /// - **`0`**, the origin: the whole log goes, and every row with it;
-  /// - a value **above the newest id**, which no capture was ever given: a **total no-op on every
-  ///   channel** (events, mark stack, floor, journal, ledger, and the inner alike);
-  /// - a **spent** capture. Its mark went with its row. All the sink still knows is that it was
-  ///   not below the mark of the next older live row: when that one is the present length there is
-  ///   nothing to truncate, and the call is the same no-op. Otherwise it is refused.
-  ///
-  /// A rewind to a live row whose mark is the present length is the trait's rewind-to-current
-  /// law — a no-op on every observable channel that still spends its row.
+  /// into the dropped region are stale forever), bring back the floor, and rewind the inner
+  /// emitter to its own mark.
   ///
   /// # Panics
   ///
-  /// A **rewind to a spent capture** panics, in **every** build — release included — unless it
-  /// provably truncates nothing. The capture was already settled by an earlier
-  /// `rewind`/`release`: an **unpaired settle**. That is a parser bug and never an
-  /// input-dependent condition — a malformed document changes which branches run, not
-  /// whether a branch settles its own capture exactly once — so hardening it cannot turn a
-  /// bad document into a crash.
+  /// A rewind to a **dead mark** panics, in **every** build — release included. A mark is dead
+  /// when the log no longer holds the prefix that it names: an older rewind has cut below it. The
+  /// types leave one way to do that, the raw [`restore`](crate::InputRef::restore) of the
+  /// `unstable-raw` feature, which a release build does not check (`restore(a)`, then
+  /// `restore(b)`, with `b` younger). It is a parser bug and never an input-dependent condition,
+  /// so the wall cannot turn a bad document into a crash. Without it, events of another branch
+  /// would stand below the cut, and the tree would be a silent wrong one.
   ///
-  /// It was a `debug_assertions`-only wall through 0.7.3, on the reasoning that the input
-  /// layer's LIFO witness already rejected it upstream. That witness is *itself* debug-only
-  /// (`InputRef::restore`, the `unstable-raw` valve), so a release build had no wall on
-  /// either layer: the two logs silently sheared, the sink's own channels exact and the
-  /// inner's stale. Bounded while materialization reads the whole log at once; a silently
-  /// wrong tree the moment any of it is flushed incrementally.
+  /// A younger checkpoint of the **same** length is not dead here: the older rewind cut nothing
+  /// below it, its prefix is whole, and going back to it is exact.
   ///
-  /// **The panic is raised before the first mutation, so it is transactional.** The condition
-  /// is decided by a read-only preflight over the unchanged mark stack — ahead of the row
-  /// spend, the truncation, the journal replay and the ledger write, all of which the
-  /// violating call would otherwise have already performed by the time the wall fired. A wall
-  /// placed after the damage only narrates it: a host that catches this panic would be left
-  /// holding a sink whose event log had been rewound and whose inner had not, and
-  /// [`Cst::finish_partial`](super::Cst::finish_partial) would then hand back that sheared state as a
-  /// tree. Caught here, the sink is exactly as it was, on every channel.
+  /// **The panic is raised before the first mutation, so it is transactional**: a host that
+  /// catches it holds the sink exactly as it was, on every channel.
   ///
-  /// **The one exception is an unwind already in progress**, and it is a guard against a
-  /// worse outcome rather than a softening. This method may run from a rolling-back guard's
-  /// `Drop` (see the mid-unwind clause on [`Emitter::rewind`]), where a panic is a *double*
-  /// panic and aborts the process — strictly worse than the violation it would report. When
-  /// `std::thread::panicking` is true the report is therefore suppressed, and the call
-  /// degrades to a **total no-op on every channel** — the same shape as the value no capture
-  /// was given, and for the same reason: the sink has no correct rewind to perform,
-  /// so it performs none, rather than rewinding half of itself. The degradation is
-  /// **latched**, and materialization refuses through both doors afterwards
-  /// ([`FinishError::UnpairedSettle`]). Silence there is only permissible because it is
-  /// recorded; a caller that catches the original panic must not be able to obtain a tree
-  /// that looks like the product of a rollback that never happened.
-  fn rewind(&mut self, cursor: &Cursor<'inp, '_, L>, checkpoint: u64)
+  /// **The one exception is an unwind already in progress.** This method may run from a `Drop`
+  /// (see the mid-unwind clause on [`Emitter::rewind`]), where a panic is a *double*
+  /// panic and aborts the process. When `std::thread::panicking` is true the call is therefore a
+  /// **total no-op on every channel**, and it is **latched**: materialization refuses through
+  /// both doors afterwards ([`FinishError::UnpairedSettle`]). A caller that catches the original
+  /// panic must not be able to obtain a tree that looks like the product of a rollback that never
+  /// happened.
+  fn rewind(&mut self, cursor: &Cursor<'inp, '_, L>, mark: Self::Mark)
   where
     L: Lexer<'inp>,
   {
     let len = self.events.len() as u64;
 
-    // ── PREFLIGHT — which capture this is, read off UNCHANGED state ────────────────────
-    //
-    // Nothing here writes to any cell, so a refusal leaves the sink exactly as the caller left
-    // it. The wall has to be here, not at the inner-target match below: by the time that match
-    // runs, this method has already spent the rows from the target up, truncated the event log,
-    // reverse-replayed the journal and appended a truncation to the ledger. Reported from there,
-    // a caught panic leaves the sink SHEARED — its own channels rewound, the inner not — and
-    // `finish`/`finish_partial` will happily materialize that. Reported from here, a caught
-    // panic leaves the sink untouched.
-    let slot = self.row_slot(checkpoint);
-    // How many rows are older than the target, which are the ones that stay.
-    let (Ok(older) | Err(older)) = slot;
-    let target_row = slot.ok().map(|slot| self.rows[slot]);
-    if target_row.is_none() && checkpoint != 0 {
-      if checkpoint > self.last_id {
-        // No capture was ever given this value, so no settle is owed.
-        return;
-      }
-      // A spent capture. Its mark is gone with its row, but rows are non-decreasing in `mark`,
-      // so it was not below the older neighbour's: with that one at the present length, there is
-      // nothing to truncate.
-      if self.rows[..older].last().map_or(0, |row| row.mark) == len {
-        return;
-      }
-      // `rowan` implies `std` (this whole module is behind that feature), so the
-      // in-flight-panic query is as available as the `Arc`s rowan itself uses.
-      if !std::thread::panicking() {
-        panic!(
-          "Sink rewind to a checkpoint with no captured row: checkpoint {checkpoint} over a \
-           {len}-event log was already spent by an earlier rewind or release — no exact inner \
-           reading exists for it"
-        );
-      }
-      // Mid-unwind, where a panic is a DOUBLE panic and aborts the process. Reporting is off,
-      // so the rewind degrades — and it degrades to NOTHING, on every channel, exactly like
-      // the unissued value above. The sink has no correct rewind to perform here (no exact
-      // inner reading exists for this capture), and performing the half it *can* is what
-      // shears the two logs. Leaving both un-rewound at least keeps them describing the same
-      // history; it is wrong about the parser's intent, never wrong about itself.
-      //
-      // Latched, first-wins, and never rewound away: `finish`/`finish_partial` refuse
-      // afterwards (`FinishError::UnpairedSettle`). Staying quiet is only defensible because
-      // this record exists — otherwise a host that catches the original panic could still ask
-      // for a tree and get one that silently reflects a rollback that never ran.
-      if self.degraded.is_none() {
-        self.degraded = Some(DegradedRewind { checkpoint, len });
-      }
+    // ── PREFLIGHT — is the prefix still there? Read off UNCHANGED state, so that a refusal
+    // leaves the sink exactly as the caller left it. The last event of the prefix answers for all
+    // of it: a truncation that reached a lower one reached that one too. An empty prefix is
+    // always there.
+    if mark.len > 0 && self.ledger.is_stale(mark.era, mark.len - 1) {
+      self.refuse_dead_mark(mark.len, len);
       return;
     }
-    let mark = target_row.map_or(0, |row| row.mark);
+    debug_assert!(
+      mark.len <= len,
+      "a mark above the log's end that the ledger does not call dead"
+    );
 
     // A truncating rewind records into the ledger last; an exhausted era must panic before
     // any cell below changes, so that no half-applied rollback is left. One sink's era is
     // exhausted after 2^64 - 1 truncations; during an unwind that panic is a second panic and
     // aborts, as std's `Rc` does on a reference-count overflow. The horizon is unreachable in
     // practice.
-    if mark < len {
+    if mark.len < len {
       self.ledger.assert_headroom();
     }
 
-    // Spend the target and every younger row: they die with the branch, and with them every
-    // release of a capture younger than the target. The releases of the older ones stand, and
-    // the target row's `floor` is exactly those. (`0` is the floor of an empty log.)
-    self.rows.truncate(older);
-    self.floor_mark = target_row.map_or(0, |row| row.floor);
+    // The floor from before the capture. It is never above the present one, unless the capture
+    // is one that an older rewind to the same length has ended: the `min` keeps such a mark from
+    // raising the floor again.
+    self.floor = self.floor.min(mark.floor);
 
-    if mark < len {
-      self.events.truncate(mark as usize);
-      // E5 restored, and the restore is a COPY rather than a recount: the spent row froze the
-      // depth of exactly the prefix that just survived. `None` here is the origin unwind and
-      // nothing else — the preflight above answered every other value with no row — so `0` is
-      // the depth of an empty log, not a fallback.
-      // (The `mark == 0` half of that is asserted at the inner-target match below, which takes
-      // the same two arms; one statement of it is enough.)
-      self.depth = target_row.map_or(0, |row| row.depth);
-      // E6 restored by the identical rule and from the identical fact: the spent row froze the
-      // `Diag`-tail start of exactly the prefix that just survived, and `0` is where an empty
-      // log's tail starts. Rewind is the failure mode a scan watermark normally has; this one
-      // has no rule of its own to get wrong, because it reuses E5's.
-      self.diag_tail = target_row.map_or(0, |row| row.diag_tail);
-      // E7/E8, third and last use of the same rule. The chain is index-keyed and append-only,
+    if mark.len < len {
+      let mark_len = mark.len;
+      self.events.truncate(mark_len as usize);
+      // E5 and E6, restored by a copy: the mark holds the depth and the `Diag`-tail start of
+      // exactly the prefix that just survived.
+      self.depth = mark.depth;
+      self.diag_tail = mark.diag_tail;
+      // E7/E8, by the same rule. The chain is index-keyed and append-only,
       // so dropping the entries whose event just died is a suffix truncation like the log's own
       // and renames no survivor's slot; `opens` is sorted ascending in `start` (entries are
       // appended in event order, and the hole wrap's splice appends above every one of them),
       // so the pop loop removes exactly the entries at or above the mark. The head is a copy
-      // off the frozen row — and every ancestor it reaches has a `start` below the mark, so the
+      // off the mark — and every ancestor it reaches has a `start` below the mark, so the
       // restored head can never name a popped slot.
       //
       // THE SKIP LINKS RIDE THAT UNCHANGED, which is why they need nothing here. Each entry's
@@ -2088,16 +1855,20 @@ where
       // need an O(depth) rebuild right here.
       #[cfg(debug_assertions)]
       {
-        while self.opens.last().is_some_and(|node| node.start >= mark) {
+        while self.opens.last().is_some_and(|node| node.start >= mark_len) {
           self.opens.pop();
         }
-        self.open_top = target_row.and_then(|row| row.open_top);
+        self.open_top = mark.open_top;
       }
       // Reverse-replay the undo journal: every forward_parent write carried by a
       // truncated StartAt is reversed, newest first, restoring the overwritten value —
       // the Verbose parallel-maps pop discipline lifted to events. A write whose target
       // slot was itself truncated has nothing left to restore; its entry just pops.
-      while self.journal.last().is_some_and(|entry| entry.at_len > mark) {
+      while self
+        .journal
+        .last()
+        .is_some_and(|entry| entry.at_len > mark_len)
+      {
         let entry = self.journal.pop().expect("guarded by the loop condition");
         if let Some(Event::StartNode { forward_parent, .. }) =
           self.events.get_mut(entry.index as usize)
@@ -2105,35 +1876,12 @@ where
           *forward_parent = entry.old_forward_parent;
         }
       }
-      self.ledger.record_truncation(mark);
+      self.ledger.record_truncation(mark_len);
     }
 
-    // The inner is rewound only to a reading the sink knows EXACTLY:
-    //   - a spent row's captured reading (any mark) — every disciplined path lands here;
-    //   - nothing at all when nothing was truncated (the origin of a log that is still empty,
-    //     where nothing ever advanced the inner);
-    //   - the construction-time base for a no-row unwind to the ORIGIN, exact by the
-    //     advancing-surfaces law: every inner advance appends an event and primes the base
-    //     first, so an empty event log pairs with exactly the construction reading.
-    // A spent capture has no exact reading anywhere: it went with the row. It cannot reach this
-    // match at all, because the PREFLIGHT at the top of the body decided it against unchanged
-    // state. Rewinding to `base` for it, or to a neighboring row's reading, would destroy
-    // committed inner state the surviving log still carries; the sink hands the inner a reading
-    // it can prove, or nothing at all.
-    let inner_target = match target_row.map(|row| row.inner) {
-      Some(reading) => Some(reading),
-      None if mark == len => None,
-      None => {
-        debug_assert_eq!(
-          mark, 0,
-          "the preflight answers every other value with no row before this point"
-        );
-        Some(self.base_inner_mark::<Lang>())
-      }
-    };
-    if let Some(reading) = inner_target {
-      self.inner.rewind(cursor, reading);
-    }
+    // Every inner advance appends an event, so an inner mark is good exactly as long as the
+    // sink's own is.
+    self.inner.rewind(cursor, mark.inner);
   }
 
   /// The auto-emission hook: the input layer settles every committed token through this
@@ -2146,66 +1894,8 @@ where
   where
     L: Lexer<'inp>,
   {
-    // The base reading must predate the first settle the inner observes — the settle-side
-    // twin of forward_diag's prime. Whichever advancing surface fires first freezes the
-    // inner's construction-time reading (see base_inner_mark).
-    let _ = self.base_inner_mark::<Lang>();
     self.record_token(tok, span);
     self.inner.commit_token(tok, span);
-  }
-
-  /// Takes the kept capture's row off the mark stack — the eviction dual of
-  /// [`checkpoint`](Self::checkpoint) that keeps the stack at exactly the live captures
-  /// (commit-heavy loops would otherwise strand one dead row per committed guard). The row's
-  /// mark raises the live floor, the floor of the hole wrap's backward scan, and the
-  /// frozen `floor` of every **younger** row that stays: this commit stands whatever a younger
-  /// capture's branch decides, so a rewind to one of them must not undo it. A rewind to an
-  /// **older** row does undo it, which is why an abandoned session point may be released before
-  /// the rewind that abandons it.
-  ///
-  /// Captures arrive newest-first on the crate's paths (O(1) top pop); a value with no live row
-  /// is a no-op, per the trait's advisory contract.
-  ///
-  /// The row's captured inner reading is deliberately **not** forwarded to `inner.release` —
-  /// it is a plain value, not an inner-side resource (see *Inner-emitter contract* on the
-  /// type); the forward census pins `self.inner.release` at zero so any future forwarding
-  /// change must rewrite the contract deliberately.
-  ///
-  /// # Why the two non-top branches stay silent
-  ///
-  /// [`rewind`](Emitter::rewind) panics in every build on an unpaired settle. `release` does
-  /// **not**, and the asymmetry is forced rather than an oversight: its two non-top outcomes
-  /// are *specified behaviour*, not violations.
-  ///
-  /// - **Removing a non-innermost row** is the emitter-side mirror of
-  ///   `InputRef::commit`'s documented cost model — "`O(1)` when
-  ///   `checkpoint` is the youngest live checkpoint … and a linear removal otherwise (e.g. a
-  ///   younger raw checkpoint was dropped above it); the rest of the stack keeps its order
-  ///   either way". Settles are newest-first only *within* a family: the trait's own
-  ///   [`release`](Emitter::release) contract states that guards and session points interleave,
-  ///   so an out-of-stack-order release is lawful by construction.
-  /// - **Finding no row at all** is the same doc's "harmless **no-op**: its id is simply
-  ///   absent, so nothing is released and no state changes (no panic, in any build)".
-  ///
-  /// Hardening either would convert a documented guarantee into a crash. The residue a
-  /// dropped-rather-than-committed raw checkpoint leaves is a *stale* row — the mark stack is a
-  /// superset of the live captures, never a subset. A second settle of one capture finds no row,
-  /// and so never takes another capture's: it is silent here and refused at
-  /// [`rewind`](Emitter::rewind).
-  fn release(&mut self, checkpoint: u64) {
-    let Ok(slot) = self.row_slot(checkpoint) else {
-      return;
-    };
-    let mark = self.rows[slot].mark;
-    self.floor_mark = self.floor_mark.max(mark);
-    if slot + 1 == self.rows.len() {
-      self.rows.truncate(slot);
-    } else {
-      self.rows.remove(slot);
-      for younger in &mut self.rows[slot..] {
-        younger.floor = younger.floor.max(mark);
-      }
-    }
   }
 
   #[inline]
@@ -2224,7 +1914,7 @@ where
 impl<'inp, L, E, Lang> CstEmitter<'inp, L, Lang> for Sink<'inp, L, E>
 where
   L: Lexer<'inp>,
-  E: Emitter<'inp, L, Lang> + ValueKeyedEmitter,
+  E: Emitter<'inp, L, Lang>,
   Lang: ?Sized,
 {
   fn cst_start(&mut self, kind: u16) -> EventMark
@@ -2407,7 +2097,7 @@ where
 impl<'inp, L, E, Lang> UnclosedEmitter<'inp, L, Lang> for Sink<'inp, L, E>
 where
   L: Lexer<'inp>,
-  E: UnclosedEmitter<'inp, L, Lang> + ValueKeyedEmitter,
+  E: UnclosedEmitter<'inp, L, Lang>,
   Lang: ?Sized,
 {
   #[inline]
@@ -2425,7 +2115,7 @@ where
 impl<'inp, L, E, Lang> TooFewEmitter<'inp, L, Lang> for Sink<'inp, L, E>
 where
   L: Lexer<'inp>,
-  E: TooFewEmitter<'inp, L, Lang> + ValueKeyedEmitter,
+  E: TooFewEmitter<'inp, L, Lang>,
   Lang: ?Sized,
 {
   #[inline]
@@ -2440,7 +2130,7 @@ where
 impl<'inp, L, E, Lang> TooManyEmitter<'inp, L, Lang> for Sink<'inp, L, E>
 where
   L: Lexer<'inp>,
-  E: TooManyEmitter<'inp, L, Lang> + ValueKeyedEmitter,
+  E: TooManyEmitter<'inp, L, Lang>,
   Lang: ?Sized,
 {
   #[inline]
@@ -2455,7 +2145,7 @@ where
 impl<'inp, L, E, Lang> FullContainerEmitter<'inp, L, Lang> for Sink<'inp, L, E>
 where
   L: Lexer<'inp>,
-  E: FullContainerEmitter<'inp, L, Lang> + ValueKeyedEmitter,
+  E: FullContainerEmitter<'inp, L, Lang>,
   Lang: ?Sized,
 {
   #[inline]
@@ -2470,7 +2160,7 @@ where
 impl<'inp, L, E, Lang> SeparatedEmitter<'inp, L, Lang> for Sink<'inp, L, E>
 where
   L: Lexer<'inp>,
-  E: SeparatedEmitter<'inp, L, Lang> + ValueKeyedEmitter,
+  E: SeparatedEmitter<'inp, L, Lang>,
   Lang: ?Sized,
 {
   #[inline]
@@ -2497,7 +2187,7 @@ where
 impl<'inp, L, E, Lang> MissingLeadingSeparatorEmitter<'inp, L, Lang> for Sink<'inp, L, E>
 where
   L: Lexer<'inp>,
-  E: MissingLeadingSeparatorEmitter<'inp, L, Lang> + ValueKeyedEmitter,
+  E: MissingLeadingSeparatorEmitter<'inp, L, Lang>,
   Lang: ?Sized,
 {
   #[inline]
@@ -2518,7 +2208,7 @@ where
 impl<'inp, L, E, Lang> MissingTrailingSeparatorEmitter<'inp, L, Lang> for Sink<'inp, L, E>
 where
   L: Lexer<'inp>,
-  E: MissingTrailingSeparatorEmitter<'inp, L, Lang> + ValueKeyedEmitter,
+  E: MissingTrailingSeparatorEmitter<'inp, L, Lang>,
   Lang: ?Sized,
 {
   #[inline]
@@ -2539,7 +2229,7 @@ where
 impl<'inp, L, E, Lang> UnexpectedLeadingSeparatorEmitter<'inp, L, Lang> for Sink<'inp, L, E>
 where
   L: Lexer<'inp>,
-  E: UnexpectedLeadingSeparatorEmitter<'inp, L, Lang> + ValueKeyedEmitter,
+  E: UnexpectedLeadingSeparatorEmitter<'inp, L, Lang>,
   Lang: ?Sized,
 {
   #[inline]
@@ -2560,7 +2250,7 @@ where
 impl<'inp, L, E, Lang> UnexpectedTrailingSeparatorEmitter<'inp, L, Lang> for Sink<'inp, L, E>
 where
   L: Lexer<'inp>,
-  E: UnexpectedTrailingSeparatorEmitter<'inp, L, Lang> + ValueKeyedEmitter,
+  E: UnexpectedTrailingSeparatorEmitter<'inp, L, Lang>,
   Lang: ?Sized,
 {
   #[inline]
@@ -2582,7 +2272,7 @@ where
 impl<'inp, L, E, Lang> PrattEmitter<'inp, L, Lang> for Sink<'inp, L, E>
 where
   L: Lexer<'inp>,
-  E: PrattEmitter<'inp, L, Lang> + ValueKeyedEmitter,
+  E: PrattEmitter<'inp, L, Lang>,
   Lang: ?Sized,
 {
   #[inline]
@@ -2610,25 +2300,16 @@ where
 
 // ── Test observability ──────────────────────────────────────────────────────────
 
-/// The release no-growth observable, shared with the public fuzz harness
-/// (`feature = "fuzz"`): its recording-twin driver asserts through this that every
-/// checkpoint capture was settled once a script ends.
-#[cfg(any(test, feature = "fuzz"))]
-impl<'inp, L, E> Sink<'inp, L, E>
-where
-  L: Lexer<'inp>,
-{
-  /// The number of live mark-stack rows (the release no-growth oracle).
-  pub(crate) fn rows_len(&self) -> usize {
-    self.rows.len()
-  }
-}
-
 #[cfg(test)]
 impl<'inp, L, E> Sink<'inp, L, E>
 where
   L: Lexer<'inp>,
 {
+  /// The hole-wrap floor.
+  pub(crate) const fn floor(&self) -> u64 {
+    self.floor
+  }
+
   /// The event-buffer view, for shape assertions.
   pub(crate) fn events(&self) -> &[Event<L::Span>] {
     &self.events

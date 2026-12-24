@@ -248,7 +248,7 @@ use crate::{
 
 use super::*;
 
-pub use checkpoint::Checkpoint;
+pub use checkpoint::{Checkpoint, CheckpointOf};
 pub use completeness::{Complete, Completeness, Partial, SurfaceIncomplete};
 pub use cursor::Cursor;
 #[cfg(all(test, feature = "logos_0_16", feature = "std", feature = "combinators"))]
@@ -405,11 +405,11 @@ pub(crate) type LineageStack = std::vec::Vec<u64>;
 /// transaction is typically 1-4) so opening a transaction needs no per-parse heap allocation on
 /// the common path, spilling to the heap only past that.
 #[cfg(all(any(feature = "std", feature = "alloc"), feature = "smallvec_1"))]
-pub(crate) type SavepointStack<'inp, 'closure, L> =
-  smallvec_1::SmallVec<[(u64, Checkpoint<'inp, 'closure, L>); 2]>;
+pub(crate) type SavepointStack<'inp, 'closure, L, M> =
+  smallvec_1::SmallVec<[(u64, Checkpoint<'inp, 'closure, L, M>); 2]>;
 #[cfg(all(any(feature = "std", feature = "alloc"), not(feature = "smallvec_1")))]
-pub(crate) type SavepointStack<'inp, 'closure, L> =
-  std::vec::Vec<(u64, Checkpoint<'inp, 'closure, L>)>;
+pub(crate) type SavepointStack<'inp, 'closure, L, M> =
+  std::vec::Vec<(u64, Checkpoint<'inp, 'closure, L, M>)>;
 
 /// Debug-only witness of the input identity a checkpoint was created under, used by
 /// [`InputRef::restore`] to reject a checkpoint restored into a foreign input.
@@ -1440,8 +1440,7 @@ where
       // `input_ref::session`): the stack starts empty and stays unallocated until the first
       // `InputRef::begin_point`, so a reference that never opens a session pays a few zeroed
       // words once, here, and nothing thereafter. The cell's `Drop` is what releases a point
-      // abandoned with the handle — its pin, its lineage entry, and its emitter mark alike
-      // (the emitter borrow lives in the cell precisely so that drop can reach it).
+      // abandoned with the handle — its pin, its lineage entry, and its checkpoint alike.
       session: Session::new(&mut self.lineage, &mut self.emitter),
       #[cfg(feature = "trace")]
       depth: &mut self.depth,

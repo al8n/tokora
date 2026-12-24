@@ -2714,6 +2714,7 @@ where
   L: Lexer<'inp>,
 {
   type Error = PartialProbe;
+  type Mark = usize;
 
   fn emit_lexer_error(
     &mut self,
@@ -2741,12 +2742,12 @@ where
   /// did not exist yet; three of the integration tier's five now do exactly that, and the
   /// discipline is what makes their error streams comparable at all — a restore that rewinds the
   /// dedup watermark without rewinding the log would leave every re-lexed refusal recorded twice.
-  fn checkpoint(&mut self) -> u64 {
-    self.log.borrow().len() as u64
+  fn checkpoint(&mut self) -> usize {
+    self.log.borrow().len()
   }
 
-  fn rewind(&mut self, _: &Cursor<'inp, '_, L>, checkpoint: u64) {
-    self.log.borrow_mut().truncate(checkpoint as usize);
+  fn rewind(&mut self, _: &Cursor<'inp, '_, L>, mark: usize) {
+    self.log.borrow_mut().truncate(mark);
   }
 }
 

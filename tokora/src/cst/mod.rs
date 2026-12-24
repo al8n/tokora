@@ -207,7 +207,7 @@ pub use handle::Cst;
 
 #[cfg(feature = "rowan_0_17")]
 #[cfg_attr(docsrs, doc(cfg(feature = "rowan_0_17")))]
-pub use sink::{FinishError, Sink, TriviaPolicy};
+pub use sink::{FinishError, Sink, SinkMark, TriviaPolicy};
 
 #[cfg(feature = "rowan_0_17")]
 #[cfg_attr(docsrs, doc(cfg(feature = "rowan_0_17")))]

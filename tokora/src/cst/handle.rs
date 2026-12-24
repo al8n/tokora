@@ -335,7 +335,7 @@ where
   /// this method **never panics**.
   ///
   /// One refusal precedes the walk rather than arising from it: a sink that had to degrade a
-  /// rewind it could not perform — an unpaired settle detected mid-unwind, where reporting it
+  /// rewind it could not perform — a dead mark handed in mid-unwind, where reporting it
   /// would have aborted the process — refuses here
   /// ([`FinishError::UnpairedSettle`]) instead of materializing a log that describes a
   /// rollback that never happened.
@@ -374,7 +374,7 @@ where
   ///
   /// Not an omission this door could quietly grow. A recording sink carried across redrives
   /// corrupts its own event log, which is why [`Sink`] deliberately does **not** implement
-  /// [`ValueKeyedEmitter`](crate::emitter::ValueKeyedEmitter) and why
+  /// [`ReplaySafeEmitter`](crate::emitter::ReplaySafeEmitter) and why
   /// [`PartialSession::parse`](crate::input::PartialSession::parse) — the bounded cross-attempt
   /// owner the ordinary partial parser hands untrusted input to — cannot be paired with one.
   /// Resuming *this* handle is that composition, and the type system refuses it. A supported

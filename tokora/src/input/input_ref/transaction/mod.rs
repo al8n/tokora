@@ -4,7 +4,7 @@ use core::{
 };
 
 use super::{
-  Checkpoint, Complete, Completeness, InputRef, Lexer, ParseContext,
+  CheckpointOf, Complete, Completeness, InputRef, Lexer, ParseContext,
   drop_policy::{DropPolicy, Rollback},
 };
 
@@ -134,7 +134,7 @@ pub struct Transaction<
   /// [`commit`](Self::commit)/[`rollback`](Self::rollback) (or a deciding drop) has
   /// consumed it. Routing every decision through this one `Option::take` is what keeps
   /// `commit`, `rollback`, and `Drop` from ever acting twice.
-  pub(super) ckp: Option<Checkpoint<'inp, 'closure, L>>,
+  pub(super) ckp: Option<CheckpointOf<'inp, 'closure, L, Ctx, Lang>>,
   /// The drop policy — [`Rollback`](super::Rollback) or [`Commit`](super::Commit) —
   /// carried as a zero-sized typestate. It selects, at compile time and branch-free, what
   /// an undecided guard's `Drop` does: restore to the begin point, or keep the progress.
@@ -157,7 +157,7 @@ where
     // Take the checkpoint so the `Drop` guard below sees `None` and does not roll back.
     if let Some(ckp) = self.ckp.take() {
       // Kept, not restored: unpin the begin point, then the kept-checkpoint funnel drops its
-      // lineage id and releases its emitter mark, so none of the three linger across
+      // lineage id and its emitter mark, so none of the three linger across
       // commit-heavy loops.
       #[cfg(any(feature = "std", feature = "alloc"))]
       self.input.unpin_checkpoint(ckp.ckp_id);
@@ -193,7 +193,7 @@ where
     } else {
       trace_event!(self.input, "commit");
       // Commit-on-drop: progress kept; unpin the begin point, then the kept-checkpoint funnel
-      // forgets its lineage id and releases its emitter mark (as `commit` does). The funnel is
+      // drops its lineage id and its emitter mark (as `commit` does). The funnel is
       // assert-free, so this arm stays silent even mid-unwind.
       #[cfg(any(feature = "std", feature = "alloc"))]
       self.input.unpin_checkpoint(ckp.ckp_id);
@@ -277,7 +277,7 @@ where
   ///
   /// What this verb does instead is the input layer's own answer for a point an enclosing
   /// rollback reaches below: every point younger than the base is abandoned — unpinned, its
-  /// lineage entry dropped, its emitter mark released — and then this restore subsumes its
+  /// lineage entry and its emitter mark dropped — and then this restore subsumes its
   /// progress. It is not a new behaviour, it is the **reconciliation an undecided
   /// [`Rollback`](super::Rollback) guard's `Drop` already performs**, made sayable on the
   /// explicit path so a scope whose two exits are "drop" and "roll back here" can restore the
@@ -380,7 +380,7 @@ where
   /// - [`Rollback`](super::Rollback): restore to the begin point (the database default,
   ///   uncommitted work discarded).
   /// - [`Commit`](super::Commit): keep the progress, only forgetting the checkpoint's
-  ///   lineage id — identical to dropping a raw [`Checkpoint`], including during an error
+  ///   lineage id — identical to dropping a raw [`Checkpoint`](crate::input::Checkpoint), including during an error
   ///   `?`-propagation under a fail-fast emitter.
   ///
   /// `P::ROLLBACK_ON_DROP` is a compile-time constant, so each policy monomorphizes to

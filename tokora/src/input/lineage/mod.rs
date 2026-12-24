@@ -361,7 +361,7 @@ pub(crate) fn census<'inp, L, Ctx, Lang, Cmpl>(
     // — the lineage memos (borrowed) + the emitter borrow (ground truth: the emission log,
     //   rolled back by truncation to the saved mark) + the open session points (owned):
     //   censused in `session.rs`, which holds all three so its drop can settle an abandoned
-    //   point's pin, lineage entry, and emitter mark together.
+    //   point's pin and lineage entry together.
     session: _,
     // — instrumentation.
     #[cfg(feature = "trace")]
@@ -713,8 +713,8 @@ const _: () = {
     /// [`StackedTransaction`](super::StackedTransaction), or the session-point stack), and this stack
     /// is a **second** container, distinct from the one the capture will land in: reserving the
     /// destination alone leaves the pin push as a live allocation site inside that window. An unwind
-    /// there drops the capture raw — no rollback, no commit, no `forget_kept_checkpoint`, no emitter
-    /// release — and, since the owner was never constructed, nothing else can settle it either. So
+    /// there drops the capture raw — no rollback, no commit, no `forget_kept_checkpoint`
+    /// — and, since the owner was never constructed, nothing else can settle it either. So
     /// the caller reserves here first, with nothing yet captured to strand. Same guarantee for `Vec`
     /// and for `SmallVec`: the latter's `reserve` compares against the *inline* capacity too, so a
     /// pin set sitting exactly at its inline capacity spills to the heap here rather than in the

@@ -469,6 +469,9 @@ where
 {
   type Error = Error;
 
+  /// How many records are kept, plus how many errors were refused past the ceiling.
+  type Mark = u64;
+
   #[inline(always)]
   fn emit_lexer_error(
     &mut self,
@@ -526,7 +529,7 @@ where
 
   /// Rewind the error state to a checkpoint, emission-aware.
   ///
-  /// `checkpoint` is the [`checkpoint`](Emitter::checkpoint) mark captured at the
+  /// `mark` is the [`checkpoint`](Emitter::checkpoint) captured at the
   /// save point: the number of diagnostics kept at that instant plus the number of
   /// errors refused past the ceiling. Every emission made *after* it — exactly the
   /// emissions of the abandoned branch — is undone, newest first: the errors refused
@@ -567,33 +570,12 @@ where
   /// so is any user type whose comparison, clone and destructor are total — which is the
   /// ordinary case, not a concession.
   #[inline(always)]
-  fn rewind(&mut self, cursor: &Cursor<'inp, '_, L>, checkpoint: u64)
+  fn rewind(&mut self, cursor: &Cursor<'inp, '_, L>, mark: u64)
   where
     L: Lexer<'inp>,
   {
     let _ = cursor;
-    self.store.rewind_to(checkpoint);
-  }
-
-  /// Releasing a kept checkpoint is a **deliberate no-op** for `Verbose`, and that is the
-  /// reference posture for value-keyed emitters.
-  ///
-  /// `Verbose` keeps no per-checkpoint table to evict: its mark is nothing but a count of what
-  /// it holds, the emission log's length plus the errors refused past its ceiling
-  /// ([`checkpoint`](Emitter::checkpoint) above), and its rollback state lives *in the emission
-  /// values themselves* — [`rewind`](Emitter::rewind) uncounts refused errors and pops log
-  /// entries and their parallel-map groups by value, never consulting a mark-keyed row. A kept
-  /// branch therefore leaves nothing behind that a release could reclaim; the default empty
-  /// body is the whole implementation, spelled out here so the choice is legible rather than
-  /// incidental. That property is exactly what makes `Verbose` a
-  /// [`ValueKeyedEmitter`](crate::emitter::ValueKeyedEmitter), and therefore admissible inside
-  /// the recording CST sink. An emitter that *does* key bookkeeping on marks overrides this to
-  /// pop the kept row — see the advisory contract on [`release`](Emitter::release) for where such
-  /// an emitter belongs (the input layer's own seam, where the settle discipline is 1:1, not
-  /// inside a wrapper).
-  #[inline(always)]
-  fn release(&mut self, checkpoint: u64) {
-    let _ = checkpoint;
+    self.store.rewind_to(mark);
   }
 
   /// Pushes a *"while parsing X"* label onto the open-label stack; the next

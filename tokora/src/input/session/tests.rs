@@ -663,7 +663,7 @@ fn a_lying_refusal_conversion_is_refused_in_every_build() {
 /// Falsified by: a compile error here — which is what a bound too tight to admit `Fatal`,
 /// `Verbose`, `Silent`, or a `&mut` of any of them would produce.
 const _: fn() = || {
-  fn admits<E: crate::emitter::ValueKeyedEmitter>() {}
+  fn admits<E: crate::emitter::ReplaySafeEmitter>() {}
   admits::<Fatal<SErr>>();
   admits::<Verbose<SErr>>();
   admits::<crate::emitter::Silent<SErr>>();

@@ -28,7 +28,6 @@
 use crate::{
   Emitter, Lexer, ParseInput,
   cache::Cache,
-  emitter::ValueKeyedEmitter,
   input::{Complete, Input, InputContext, Partial, SurfaceIncomplete},
 };
 
@@ -40,8 +39,7 @@ use super::{CstProfile, handle::Cst, sink::Sink};
 /// - `src` is the buffer both the parse and the tree's text come from — named once, so they
 ///   cannot disagree;
 /// - `state` is the lexer's initial state;
-/// - `inner` is the emitter every diagnostic forwards to (it must be
-///   [`ValueKeyedEmitter`] — see the *Inner-emitter contract* on [`Sink`]);
+/// - `inner` is the emitter every diagnostic forwards to: any [`Emitter`];
 /// - `profile` is the dialect's kind space ([`CstProfile`]): the token mapper into the unified
 ///   `u16` kind space, the [`KindValidator`](super::KindValidator) every recorded kind is checked
 ///   against, the `error_kind` wrapped around a recovery hole's skipped tokens, and the
@@ -242,113 +240,6 @@ use super::{CstProfile, handle::Cst, sink::Sink};
 /// );
 /// ```
 ///
-/// # Compile-time wall: value-keyed inner emitters only
-///
-/// The *Inner-emitter contract* on [`Sink`] is in the type system, and this is where it is
-/// spent: `inner` must be a [`ValueKeyedEmitter`]. A **table-keyed** emitter — one that
-/// allocates per-`checkpoint` bookkeeping and expects to reclaim it per-`release` — is refused
-/// here rather than accepted and then silently stranded (the sink's `release` forwards nothing,
-/// so such an inner would leak one row per committed capture):
-///
-/// ```rust,compile_fail
-/// use tokora::{
-///   Emitter, InputRef, Lexer, ParseContext, SimpleSpan, Token,
-///   cache::DefaultCache,
-///   cst::{CstProfile, KindValidator, parse_lossless},
-///   input::Cursor,
-///   span::Spanned,
-/// };
-///
-/// /// A table-keyed emitter: `checkpoint` allocates a row and hands back its index.
-/// #[derive(Default)]
-/// struct TableKeyed {
-///   rows: Vec<u64>,
-/// }
-///
-/// impl<'a, L, Lang: ?Sized> Emitter<'a, L, Lang> for TableKeyed {
-///   type Error = MiniErr;
-///   fn emit_lexer_error(
-///     &mut self,
-///     _e: Spanned<<L::Token as Token<'a>>::Error, L::Span>,
-///   ) -> Result<(), MiniErr> where L: Lexer<'a> { Ok(()) }
-///   fn emit_unexpected_token(
-///     &mut self,
-///     _e: tokora::error::UnexpectedTokenOf<'a, L, Lang>,
-///   ) -> Result<(), MiniErr> where L: Lexer<'a> { Ok(()) }
-///   fn emit_error(&mut self, _e: Spanned<MiniErr, L::Span>) -> Result<(), MiniErr>
-///   where L: Lexer<'a> { Ok(()) }
-///   fn checkpoint(&mut self) -> u64 {
-///     self.rows.push(0);
-///     self.rows.len() as u64 - 1 // a KEY, not a reading of the emission state
-///   }
-///   fn rewind(&mut self, _c: &Cursor<'a, '_, L>, _m: u64) where L: Lexer<'a> {}
-/// }
-///
-/// # #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-/// # struct MiniErr;
-/// # #[derive(Debug, Clone, Copy)]
-/// # struct MiniTok(u8);
-/// # impl Token<'_> for MiniTok {
-/// #   type Kind = u8;
-/// #   type Error = MiniErr;
-/// #   const SCAN_LOOKAHEAD: tokora::ScanLookahead = tokora::ScanLookahead::Unbounded;
-/// #   const SURFACES_TRIVIA: bool = true;
-/// #   fn kind(&self) -> u8 { self.0 }
-/// #   fn is_trivia(&self) -> bool { self.0 == b' ' }
-/// # }
-/// # struct Mini<'a> { src: &'a str, tok_start: usize, pos: usize, state: () }
-/// # impl<'inp> Lexer<'inp> for Mini<'inp> {
-/// #   type State = (); type Source = str; type Token = MiniTok;
-/// #   type Span = SimpleSpan; type Offset = usize;
-/// #   fn new(src: &'inp str) -> Self { Self { src, tok_start: 0, pos: 0, state: () } }
-/// #   fn with_state(src: &'inp str, state: ()) -> Self {
-/// #     Self { src, tok_start: 0, pos: 0, state }
-/// #   }
-/// #   fn check(&self) -> Result<(), MiniErr> { Ok(()) }
-/// #   fn state(&self) -> &() { &self.state }
-/// #   fn state_mut(&mut self) -> &mut () { &mut self.state }
-/// #   fn into_state(self) -> () { self.state }
-/// #   fn source(&self) -> &'inp str { self.src }
-/// #   fn span(&self) -> SimpleSpan { SimpleSpan::new(self.tok_start, self.pos) }
-/// #   fn slice(&self) -> &'inp str { &self.src[self.tok_start..self.pos] }
-/// #   fn lex(&mut self) -> Option<Result<MiniTok, MiniErr>> {
-/// #     let byte = *self.src.as_bytes().get(self.pos)?;
-/// #     self.tok_start = self.pos;
-/// #     self.pos += 1;
-/// #     Some(Ok(MiniTok(byte)))
-/// #   }
-/// #   fn read_frontier(&self) -> tokora::ReadFrontier<usize> { tokora::ReadFrontier::SpanEnd }
-/// #   fn bump(&mut self, n: &usize) { self.pos += *n; self.tok_start = self.pos; }
-/// # }
-/// # const K_ROOT: u16 = 1;
-/// # const K_TOK: u16 = 10;
-/// # const K_ERR: u16 = 90;
-/// # const K_GAP: u16 = 91;
-/// # fn drain<'inp, Ctx>(inp: &mut InputRef<'inp, '_, Mini<'inp>, Ctx>) -> Result<usize, MiniErr>
-/// # where
-/// #   Ctx: ParseContext<'inp, Mini<'inp>>,
-/// #   Ctx::Emitter: Emitter<'inp, Mini<'inp>, (), Error = MiniErr>,
-/// # {
-/// #   let mut n = 0;
-/// #   while inp.next()?.is_some() { n += 1; }
-/// #   Ok(n)
-/// # }
-/// # let profile = CstProfile::new(
-/// #   |_: &MiniTok| K_TOK,
-/// #   KindValidator::new(|k| matches!(k, K_ROOT | K_TOK | K_ERR | K_GAP)),
-/// #   K_ERR,
-/// #   K_GAP,
-/// # );
-/// let (_cst, _parsed) = parse_lossless(
-///   "ab c",
-///   (),
-///   TableKeyed::default(),
-///   profile,
-///   DefaultCache::<Mini<'_>>::new(),
-///   drain,
-/// );
-/// ```
-///
 /// # The sink is not handed out by the handle
 ///
 /// Pinning the slot closes the **entry**. It closes nothing on its own if the running parse then
@@ -455,6 +346,7 @@ use super::{CstProfile, handle::Cst, sink::Sink};
 ///   E: Emitter<'inp, Mini<'inp>, (), Error = MiniErr>,
 /// {
 ///   type Error = MiniErr;
+///   type Mark = E::Mark;
 ///   fn emit_lexer_error(
 ///     &mut self,
 ///     e: Spanned<MLexErr<'inp>, MSpan<'inp>>,
@@ -470,7 +362,10 @@ use super::{CstProfile, handle::Cst, sink::Sink};
 ///   fn emit_error(&mut self, e: Spanned<MiniErr, MSpan<'inp>>) -> Result<(), MiniErr> {
 ///     self.0.emit_error(e)
 ///   }
-///   fn rewind(&mut self, cursor: &Cursor<'inp, '_, Mini<'inp>>, mark: u64) {
+///   fn checkpoint(&mut self) -> E::Mark {
+///     self.0.checkpoint()
+///   }
+///   fn rewind(&mut self, cursor: &Cursor<'inp, '_, Mini<'inp>>, mark: E::Mark) {
 ///     self.0.rewind(cursor, mark)
 ///   }
 /// }
@@ -566,6 +461,7 @@ use super::{CstProfile, handle::Cst, sink::Sink};
 ///   E: Emitter<'inp, Mini<'inp>, (), Error = MiniErr>,
 /// {
 ///   type Error = MiniErr;
+///   type Mark = E::Mark;
 ///   fn emit_lexer_error(
 ///     &mut self,
 ///     e: Spanned<MLexErr<'inp>, MSpan<'inp>>,
@@ -581,7 +477,10 @@ use super::{CstProfile, handle::Cst, sink::Sink};
 ///   fn emit_error(&mut self, e: Spanned<MiniErr, MSpan<'inp>>) -> Result<(), MiniErr> {
 ///     self.0.emit_error(e)
 ///   }
-///   fn rewind(&mut self, cursor: &Cursor<'inp, '_, Mini<'inp>>, mark: u64) {
+///   fn checkpoint(&mut self) -> E::Mark {
+///     self.0.checkpoint()
+///   }
+///   fn rewind(&mut self, cursor: &Cursor<'inp, '_, Mini<'inp>>, mark: E::Mark) {
 ///     self.0.rewind(cursor, mark)
 ///   }
 ///   // `bound_source` deliberately NOT forwarded: the runtime handshake never fires.
@@ -708,6 +607,7 @@ use super::{CstProfile, handle::Cst, sink::Sink};
 ///   E: Emitter<'inp, Mini<'inp>, (), Error = MiniErr>,
 /// {
 ///   type Error = MiniErr;
+///   type Mark = E::Mark;
 ///   fn emit_lexer_error(
 ///     &mut self,
 ///     e: Spanned<MLexErr<'inp>, MSpan<'inp>>,
@@ -723,7 +623,10 @@ use super::{CstProfile, handle::Cst, sink::Sink};
 ///   fn emit_error(&mut self, e: Spanned<MiniErr, MSpan<'inp>>) -> Result<(), MiniErr> {
 ///     self.0.emit_error(e)
 ///   }
-///   fn rewind(&mut self, cursor: &Cursor<'inp, '_, Mini<'inp>>, mark: u64) {
+///   fn checkpoint(&mut self) -> E::Mark {
+///     self.0.checkpoint()
+///   }
+///   fn rewind(&mut self, cursor: &Cursor<'inp, '_, Mini<'inp>>, mark: E::Mark) {
 ///     self.0.rewind(cursor, mark)
 ///   }
 ///   // `bound_source` deliberately NOT forwarded: the runtime handshake never fires.
@@ -862,6 +765,7 @@ use super::{CstProfile, handle::Cst, sink::Sink};
 ///   E: Emitter<'inp, Mini<'inp>, (), Error = MiniErr>,
 /// {
 ///   type Error = MiniErr;
+///   type Mark = E::Mark;
 ///   fn emit_lexer_error(
 ///     &mut self,
 ///     e: Spanned<MLexErr<'inp>, MSpan<'inp>>,
@@ -877,7 +781,10 @@ use super::{CstProfile, handle::Cst, sink::Sink};
 ///   fn emit_error(&mut self, e: Spanned<MiniErr, MSpan<'inp>>) -> Result<(), MiniErr> {
 ///     self.0.emit_error(e)
 ///   }
-///   fn rewind(&mut self, cursor: &Cursor<'inp, '_, Mini<'inp>>, mark: u64) {
+///   fn checkpoint(&mut self) -> E::Mark {
+///     self.0.checkpoint()
+///   }
+///   fn rewind(&mut self, cursor: &Cursor<'inp, '_, Mini<'inp>>, mark: E::Mark) {
 ///     self.0.rewind(cursor, mark)
 ///   }
 ///   // `bound_source` deliberately NOT forwarded: the runtime handshake never fires.
@@ -1151,7 +1058,7 @@ pub fn parse_lossless<'inp, L, Lang, E, C, O, P>(
 where
   L: Lexer<'inp>,
   Lang: ?Sized,
-  E: Emitter<'inp, L, Lang> + ValueKeyedEmitter,
+  E: Emitter<'inp, L, Lang>,
   C: Cache<'inp, L, Lang>,
   P: ParseInput<'inp, L, O, (Sink<'inp, L, E>, C), Lang>,
 {
@@ -1234,7 +1141,7 @@ pub fn parse_lossless_with_context<'inp, L, Lang, E, C, O, P>(
 where
   L: Lexer<'inp>,
   Lang: ?Sized,
-  E: Emitter<'inp, L, Lang> + ValueKeyedEmitter,
+  E: Emitter<'inp, L, Lang>,
   C: Cache<'inp, L, Lang>,
   P: ParseInput<'inp, L, O, (Sink<'inp, L, E>, C), Lang>,
 {
@@ -1273,7 +1180,7 @@ fn sink_context<'inp, L, Lang, E, C>(
 where
   L: Lexer<'inp>,
   Lang: ?Sized,
-  E: Emitter<'inp, L, Lang> + ValueKeyedEmitter,
+  E: Emitter<'inp, L, Lang>,
 {
   let (inner, cache, recursion, token_budget) = context.into_components();
   InputContext::new(Sink::new(src, inner, profile), cache)
@@ -1333,7 +1240,7 @@ pub fn parse_lossless_partial<'inp, L, Lang, E, C, O, P>(
 where
   L: Lexer<'inp>,
   Lang: ?Sized,
-  E: Emitter<'inp, L, Lang> + ValueKeyedEmitter,
+  E: Emitter<'inp, L, Lang>,
   C: Cache<'inp, L, Lang>,
   Partial: SurfaceIncomplete<'inp, L, (Sink<'inp, L, E>, C), Lang>,
   P: ParseInput<'inp, L, O, (Sink<'inp, L, E>, C), Lang, Partial>,
@@ -1371,7 +1278,7 @@ pub fn parse_lossless_partial_with_context<'inp, L, Lang, E, C, O, P>(
 where
   L: Lexer<'inp>,
   Lang: ?Sized,
-  E: Emitter<'inp, L, Lang> + ValueKeyedEmitter,
+  E: Emitter<'inp, L, Lang>,
   C: Cache<'inp, L, Lang>,
   Partial: SurfaceIncomplete<'inp, L, (Sink<'inp, L, E>, C), Lang>,
   P: ParseInput<'inp, L, O, (Sink<'inp, L, E>, C), Lang, Partial>,

@@ -303,150 +303,135 @@ pub trait Emitter<'a, L, Lang: ?Sized = ()> {
     Ok(())
   }
 
-  /// Captures the emitter's current emission checkpoint for a later [`rewind`](Self::rewind).
+  /// What this emitter needs to go back to a place in its own record: the value that
+  /// [`checkpoint`](Self::checkpoint) returns and [`rewind`](Self::rewind) takes.
   ///
-  /// A checkpoint is a monotonically increasing emission mark: emitters that
+  /// `()` for an emitter that keeps nothing, a count for one that keeps a list, a struct for one
+  /// that keeps several things, and the inner emitter's `Mark` (alone or in a struct) for a
+  /// wrapper. The input layer stores it by value inside its own checkpoint and never looks into
+  /// it, so there is no bound: a mark that is neither `Copy` nor `Clone` can be spent once at
+  /// most, and the compiler holds that.
+  ///
+  /// # A kept branch drops its mark, and that is all
+  ///
+  /// There is no call for a commit. An emitter whose marks are plain values has nothing to do
+  /// there. One that must know when a mark is dead gives its `Mark` a [`Drop`]: it runs when the
+  /// branch is kept, and also when a raw checkpoint is just dropped. A mark that is rewound to
+  /// arrives in [`rewind`](Self::rewind) by value, and is dropped there. Such a `Drop` can run
+  /// while a panic unwinds, so it must not panic, and marks of different families (guards,
+  /// session points) can be dropped in any order.
+  type Mark;
+
+  /// Captures the present state of the record, for a later [`rewind`](Self::rewind).
+  ///
+  /// The input layer calls this wherever it may have to go back, and settles each mark at most
+  /// once: `rewind` for an abandoned branch, a drop for a kept one. Emitters that keep nothing
   #[cfg_attr(
     any(feature = "std", feature = "alloc"),
-    doc = " retain per-emission state (e.g. [`Verbose`]) return a value that grows with"
+    doc = " ([`Fatal`], [`Silent`], [`Ignored`](crate::utils::Ignored)) return `()`; [`Verbose`] returns a count."
   )]
   #[cfg_attr(
     not(any(feature = "std", feature = "alloc")),
-    doc = " retain per-emission state (e.g. `Verbose`) return a value that grows with"
+    doc = " ([`Fatal`], [`Silent`], [`Ignored`](crate::utils::Ignored)) return `()`; `Verbose` returns a count."
   )]
-  /// every recorded error, so a subsequent `rewind` can drop *exactly* the
-  /// emissions made after this point. Stateless emitters ([`Fatal`], [`Silent`],
-  /// [`Ignored`](crate::utils::Ignored)) keep nothing to rewind and use
-  /// the default `0`.
   ///
-  /// # Contract: `checkpoint` is fail-atomic, and a returned mark is settled exactly once
+  /// # An emitter of your own
   ///
-  /// If this call unwinds, the emitter's observable state and any per-mark bookkeeping must be
-  /// as if it never happened. Registering per-mark state is an implementation opting into
-  /// managing its own atomicity: **reserve before you publish**. Grow your storage first, while
-  /// nothing is registered; then write into the reserved capacity, which cannot unwind. That is
-  /// also why this trait has no `reserve_checkpoint` hook: everything such a hook could do is
-  /// expressible inside this body, and the input layer already orders its own capture so that
-  /// nothing crate-side is pending when this is called — a hook would add a second method and no
-  /// new capability, on a trait every wrapper must remember to forward.
+  /// One that collects messages. Its mark is the length of the list, and to go back is to cut the
+  /// list there:
   ///
-  /// A mark that *is* returned is settled exactly once — by [`rewind`](Self::rewind) if the
-  /// branch was abandoned, by [`release`](Self::release) if it was kept — and a call that
-  /// unwinds owes nothing.
+  /// ```
+  /// use tokora::{
+  ///   Emitter, Lexer, Token, error::UnexpectedTokenOf, input::Cursor, span::Spanned,
+  /// };
   ///
-  /// **Residue, stated plainly:** an emitter that registers internal state and unwinds
-  /// mid-`checkpoint` still strands its own state; nothing in the crate can release what was
-  /// never returned to it. This clause is what tells you not to — uphold it and there is
-  /// nothing to strand. The recording CST sink's `checkpoint` is the reference implementation:
-  /// it reads first and publishes its one row last, so a call that unwinds has registered
-  /// nothing for a settle to find, and a call that returns has registered exactly the row its
-  /// settle spends.
+  /// #[derive(Default)]
+  /// struct Messages(Vec<&'static str>);
+  ///
+  /// impl<'a, L: Lexer<'a>> Emitter<'a, L> for Messages {
+  ///   type Error = &'static str;
+  ///   type Mark = usize;
+  ///
+  ///   fn checkpoint(&mut self) -> usize {
+  ///     self.0.len()
+  ///   }
+  ///
+  ///   fn rewind(&mut self, _: &Cursor<'a, '_, L>, mark: usize) {
+  ///     self.0.truncate(mark);
+  ///   }
+  ///
+  ///   fn emit_lexer_error(
+  ///     &mut self,
+  ///     _: Spanned<<L::Token as Token<'a>>::Error, L::Span>,
+  ///   ) -> Result<(), Self::Error> {
+  ///     self.0.push("lexer error");
+  ///     Ok(())
+  ///   }
+  ///
+  ///   fn emit_unexpected_token(&mut self, _: UnexpectedTokenOf<'a, L>) -> Result<(), Self::Error> {
+  ///     self.0.push("unexpected token");
+  ///     Ok(())
+  ///   }
+  ///
+  ///   fn emit_error(&mut self, err: Spanned<Self::Error, L::Span>) -> Result<(), Self::Error> {
+  ///     self.0.push(err.into_data());
+  ///     Ok(())
+  ///   }
+  /// }
+  /// ```
+  ///
+  /// A wrapper has `type Mark = E::Mark`, or a struct with that and its own part, and forwards
+  /// both methods.
+  ///
+  /// # Contract: `checkpoint` is inert and fail-atomic
+  ///
+  /// It returns a mark, and nothing that the emitter reports may depend on how many marks were
+  /// taken: which operations of the input layer take one is **not** part of the contract, and
+  /// versions of this crate may differ. An input path may take a mark that it turns out not to
+  /// need, and may equally skip one: [`skip_while`](crate::InputRef::skip_while) answers a skip
+  /// that has nothing to skip without entering the scanner at all. Always return normally; if the
+  /// call does unwind, the emitter must be as if it never happened, and whether the parse sees
+  /// that panic depends on a route the crate may change.
+  /// [`skip_while`](crate::InputRef::skip_while) and
+  /// [`peek_head_map`](crate::InputRef::peek_head_map) state the same rule as a condition on
+  /// their caller.
   ///
   /// # Why this takes `&mut self`
   ///
-  /// Capturing a mark is a **capability**, not an observation: for a recording emitter it
-  /// registers per-mark state that a later `rewind` or `release` must find, and the input layer
-  /// owns the lineage those marks belong to. A `&self` receiver put that capability on every
-  /// shared reference to an emitter — including
+  /// Capturing a mark is a **capability**, not an observation: the recording CST sink moves its
+  /// floor here, and that changes which tokens recovery wraps (al8n/tokora#257). With `&self`,
+  /// every shared reference to an emitter could do it, including the ones that
   /// [`InputRef::emitter_ref`](crate::InputRef::emitter_ref) and
-  /// [`EmitterView::emitter_ref`](crate::EmitterView::emitter_ref), which exist to *read* a
-  /// concrete emitter mid-parse. Parser code could then mint a mark the input layer never took
-  /// and no settle ever spends, and for the recording CST sink that stray row becomes a
-  /// structural floor that changes which tokens recovery wraps (al8n/tokora#257). The receiver
-  /// is what enforces the boundary: the two shared readers hand out `&Self`, so this method is
-  /// simply not callable through them.
-  ///
-  /// # Which operations take a mark is **not** part of the contract
-  ///
-  /// What the crate promises is how a mark it *does* take is settled — exactly once, by
-  /// [`rewind`](Self::rewind) or [`release`](Self::release), newest-first within its family. It
-  /// does **not** promise how many marks a given parse takes, nor which internal operation takes
-  /// them. An input path may take a checkpoint/release cycle it turns out not to need, and may
-  /// equally skip one: [`skip_while`](crate::InputRef::skip_while) answers a skip that has nothing
-  /// to skip without entering the scanner at all, so under
-  /// [`Partial`](crate::input::Partial) it performs *neither half* of the empty cycle the scan
-  /// would have run.
-  ///
-  /// Nothing conforming can depend on either choice. Such a cycle is **empty** — no emission is
-  /// made between its two halves — and **balanced**, so the outstanding-mark count is the same
-  /// whether it ran or not; and `release` is advisory in the first place. An emitter that keys
-  /// behaviour on the **number** or the **identity** of the marks a parse takes is outside this
-  /// contract, and different versions of this crate may legitimately differ.
-  ///
-  /// The positive form of that, and the one to build against: **make this method inert** — let it
-  /// do only what this contract says it does (return a mark, and register whatever bookkeeping the
-  /// matching settle will consume), and always return normally. An inert `checkpoint` cannot tell
-  /// whether an input path took a cycle it did not need, so every such choice is free. That is the
-  /// same rule [`skip_while`](crate::InputRef::skip_while) and
-  /// [`peek_head_map`](crate::InputRef::peek_head_map) state as a condition on the caller, seen
-  /// from the end that implements it.
-  ///
-  /// **Inert is the whole requirement**; what follows is not the set of ways to miss it. Two that
-  /// come up, and what each costs:
-  ///
-  /// * **it counts.** Harmless while the count stays inside the emitter. The moment it is shared
-  ///   with a **predicate or closure the same caller supplies** — a `skip_while` predicate, a
-  ///   `peek_head_map` `f` — the count leaks into a decision, and a mark this crate did or did not
-  ///   take stops being a private matter: it becomes a different skip, a different committed
-  ///   cursor, different tokens consumed;
-  /// * **it unwinds.** The fail-atomicity clause above *permits* that, and keeps the emitter's own
-  ///   state sound when it happens — but it does not make the unwind invisible, because whether
-  ///   this method is called at all is a route the crate may change. `skip_while` over a resident
-  ///   head that has nothing to skip returns `Ok(())` where the scan it replaces would have
-  ///   propagated your panic. The two clauses live at different levels and do not conflict: this
-  ///   one is about the emitter's state after an unwind, that one is about the parse. If your
-  ///   `checkpoint` has a reachable panic path, the value guarantees on those two methods are not
-  ///   made to you.
-  ///
-  /// Keep an emitter's behaviour a function of what is *emitted* — not of how many marks arrived,
-  /// and not of whether taking one could fail — and the question never comes up, including for the
-  /// third way of losing inertness that nobody has thought of yet. The requirement is the one
-  /// sentence, not the two bullets under it.
-  #[inline(always)]
-  fn checkpoint(&mut self) -> u64 {
-    0
-  }
+  /// [`EmitterView::emitter_ref`](crate::EmitterView::emitter_ref) hand to parser code.
+  fn checkpoint(&mut self) -> Self::Mark;
 
-  /// Rewinds the emitter state to a previously captured [`checkpoint`](Self::checkpoint).
+  /// Rewinds the emitter to the state at which [`checkpoint`](Self::checkpoint) returned `mark`.
   ///
-  /// `checkpoint` is the mark returned by [`checkpoint`](Self::checkpoint) at the
-  /// save point; `cursor` is the restore offset. Emission-aware emitters
-  #[cfg_attr(
-    any(feature = "std", feature = "alloc"),
-    doc = " ([`Verbose`]) drop every diagnostic recorded after `checkpoint` — precisely"
-  )]
-  #[cfg_attr(
-    not(any(feature = "std", feature = "alloc")),
-    doc = " (`Verbose`) drop every diagnostic recorded after `checkpoint` — precisely"
-  )]
-  /// the emissions of the abandoned branch, regardless of their span — and ignore
-  /// `cursor`. `cursor` is retained for emitters that key their own rollback on
-  /// the source offset. Stateless emitters ignore both.
+  /// `cursor` is the position the parse goes back to, for an emitter that keys its rollback on
+  /// the source offset. Most ignore it.
   ///
   /// # Contract: rewind restores the emission state at the mark, across every channel
-  ///
-  /// The input layer pairs this with [`checkpoint`](Self::checkpoint) around every
-  /// speculative region: a mark is captured at [`save`](crate::InputRef::save) time and handed
-  /// back here when the branch is abandoned. Implementations must uphold, for any mark `m`
-  /// previously returned by [`checkpoint`](Self::checkpoint):
   ///
   /// - **every channel rewinds** — after `rewind(_, m)`, the observable emission state (errors,
   ///   warnings, skipped-region records, and their label snapshots alike) is exactly what it
   ///   was when `m` was captured; recording a channel outside the mark leaks phantom
   ///   diagnostics into abandoned branches (see the channel contracts on
   ///   [`emit_warning`](Self::emit_warning) and
-  ///   [`emit_skipped_region`](Self::emit_skipped_region));
-  /// - **monotone marks** — [`checkpoint`](Self::checkpoint) never decreases as emissions are
-  ///   recorded, so an older mark always names a prefix of a younger one and nested rewinds
-  ///   unwind cleanly (`rewind` to the current mark is a no-op);
-  /// - **rewind-only-backwards** — the input layer never hands in a mark from the future; a
+  ///   [`emit_skipped_region`](Self::emit_skipped_region)). What decides is the order of
+  ///   emission, not the spans;
+  /// - **marks nest** — a mark names a prefix of the record. A rewind to an older mark leaves the
+  ///   younger ones dead, a rewind to the present state changes nothing, and marks taken before
+  ///   `m` stay good;
+  /// - **only backwards** — the input layer never hands in a mark that an older rewind has made
+  ///   dead. The raw [`restore`](crate::InputRef::restore) of the `unstable-raw` feature can: a
+  ///   release build does not check the order there. An emitter may clamp
   #[cfg_attr(
     any(feature = "std", feature = "alloc"),
-    doc = "   defensive implementation may clamp (as [`Verbose`] does) rather than panic."
+    doc = "   (as [`Verbose`] does), or refuse (as the recording CST sink does)."
   )]
   #[cfg_attr(
     not(any(feature = "std", feature = "alloc")),
-    doc = "   defensive implementation may clamp (as `Verbose` does) rather than panic."
+    doc = "   (as `Verbose` does), or refuse (as the recording CST sink does)."
   )]
   ///
   /// Violations are not detectable by the crate — they surface as missing or phantom
@@ -459,12 +444,11 @@ pub trait Emitter<'a, L, Lang: ?Sized = ()> {
   /// A rolling-back guard settles in its `Drop`, and a `Drop` can run while a panic is already
   /// in flight — including for a [`Commit`](crate::input::Commit)-policy guard, which takes the
   /// rollback arm on the unwind edge. A panic raised here mid-unwind is a double panic and
-  /// aborts the process. The clause [`release`](Self::release) already carries applies in full:
-  /// stay observably total on the restore path. The crate's rollback-on-drop guarantee is
-  /// conditional on yours being so. The CST sink's own rewind has one exception: after 2^64 - 1
-  /// truncations of one sink its era is exhausted and the next truncation panics, which mid-unwind
-  /// aborts, as std's `Rc` does on a reference-count overflow. That horizon is unreachable in
-  /// practice.
+  /// aborts the process. The crate's rollback-on-drop guarantee is
+  /// conditional on yours being total there. The CST sink's own rewind has one exception: after
+  /// 2^64 - 1 truncations of one sink its era is exhausted and the next truncation panics, which
+  /// mid-unwind aborts, as std's `Rc` does on a reference-count overflow. That horizon is
+  /// unreachable in practice.
   ///
   /// Most of the built-in emitters are structurally non-panicking there because their rollback
   /// is *empty*: `Fatal`, `Silent` and `Ignored` keep nothing to unwind. `Verbose` is the
@@ -485,10 +469,10 @@ pub trait Emitter<'a, L, Lang: ?Sized = ()> {
   /// error types that cannot panic (every one this crate ships) are unaffected.
   ///
   /// The property that actually has to hold is **"never abort the process"**, and it binds
-  /// only while an unwind is in progress. An implementation that can *detect* a settle
-  /// violation — a mark it never issued, or one already spent — MAY panic to report it,
+  /// only while an unwind is in progress. An implementation that can *detect* a mark that an
+  /// older rewind has made dead MAY panic to report it,
   /// provided it first checks `std::thread::panicking` and stays silent when that is true.
-  /// A detected unpaired settle is a caller bug with no correct recovery, and reporting it at
+  /// A dead mark is a caller bug with no correct recovery, and reporting it at
   /// the cause beats degrading into a state the caller cannot distinguish from success; a
   /// double-panic abort would be worse than either. The recording CST `Sink` is the one
   /// in-crate implementation that takes this door (the `rowan` feature), and its
@@ -513,7 +497,7 @@ pub trait Emitter<'a, L, Lang: ?Sized = ()> {
   /// *your* state exactly as the caller left it; it does not make the crate's rollback whole.
   /// This method is called from the middle of an [`InputRef`](crate::InputRef) checkpoint
   /// restore — below the point where that restore has already popped the target off its live
-  /// checkpoint lineage and released the marks of any session points open above it, and above
+  /// checkpoint lineage and dropped any session points open above it, and above
   /// the point where it installs the restored position, the error-reporting witnesses and the
   /// cache-push counter. A report raised here therefore tears that restore in half whatever the
   /// emitter does: the input handle is left on neither branch. That is inside the
@@ -525,75 +509,11 @@ pub trait Emitter<'a, L, Lang: ?Sized = ()> {
   /// The condition an implementation is allowed to report this way is a caller bug, never an
   /// input-dependent one. Detecting something a malformed document can provoke and panicking on
   /// it is outside this permission entirely.
-  fn rewind(&mut self, cursor: &Cursor<'a, '_, L>, checkpoint: u64)
+  fn rewind(&mut self, cursor: &Cursor<'a, '_, L>, mark: Self::Mark)
   where
     L: Lexer<'a>;
 
-  /// Releases a previously captured [`checkpoint`](Self::checkpoint) whose branch was
-  /// **kept** — the dual of [`rewind`](Self::rewind), which spends one whose branch was
-  /// abandoned.
-  ///
-  /// The input layer captures a mark around every speculative region and settles it in
-  /// exactly one of two ways: a rollback hands it to [`rewind`](Self::rewind); a commit —
-  /// a transaction guard's commit (explicit or on drop), an
-  /// [`attempt`](crate::InputRef::attempt)/[`try_attempt`](crate::InputRef::try_attempt)
-  /// success, a stacked guard's savepoint release, a session
-  #[cfg_attr(
-    any(feature = "std", feature = "alloc"),
-    doc = " [`commit_point`](crate::InputRef::commit_point), a sync scan that found its target or"
-  )]
-  #[cfg_attr(
-    not(any(feature = "std", feature = "alloc")),
-    doc = " `commit_point`, a sync scan that found its target or"
-  )]
-  /// otherwise kept its progress — hands it here. `release(m)` tells the emitter that `m`
-  /// will **never** be rewound to by that settle, so any bookkeeping keyed on the mark can be
-  /// reclaimed instead of stranding one dead row per committed guard — commit-heavy loops (a
-  /// pratt operator loop saves per iteration) would otherwise grow such state without bound.
-  ///
-  /// The mark-keyed bookkeeping this exists for is the kind that lives at the **input layer's
-  /// own seam**, where the settle discipline is 1:1 — one capture, one settle, right here. Do
-  /// not read it as licence to key per-capture state inside a *wrapper*: a wrapper's inner
-  /// emitter is settled by the wrapper's own rules, and the recording CST sink deliberately
-  /// forwards no release at all (its inner must be a [`ValueKeyedEmitter`], which by
-  /// definition has nothing to reclaim).
-  ///
-  /// # Contract: advisory, and strictly bookkeeping
-  ///
-  /// `release` is **advisory**: an emitter MAY reclaim per-checkpoint bookkeeping on it, and
-  /// releasing must never change the observable emission state — no diagnostic appears,
-  /// disappears, or reorders because a mark was released. Correctness must not depend on it
-  /// being called: emitters that key their rollback state on emission *values* rather than
-  #[cfg_attr(
-    any(feature = "std", feature = "alloc"),
-    doc = " on a per-mark table — [`Verbose`], whose mark counts the records it keeps and the errors"
-  )]
-  #[cfg_attr(
-    not(any(feature = "std", feature = "alloc")),
-    doc = " on a per-mark table — `Verbose`, whose mark counts the records it keeps and the errors"
-  )]
-  /// it refused, and whose rewind uncounts and pops entries by value — legitimately inherit the
-  /// no-op default, and stateless emitters
-  /// ([`Fatal`], [`Silent`], [`Ignored`](crate::utils::Ignored)) have nothing to
-  /// reclaim in the first place. One mark is released at most once, and marks arrive
-  /// last-in, first-out on the crate's own paths (guards and scans settle newest-first).
-  /// Two settles are newest-first *within their own family* but may interleave the families,
-  /// so they are not globally last-in, first-out: a session point abandoned with its handle
-  /// releases at the handle's drop, and a guard's rollback-on-drop releases the savepoints it
-  /// holds and then the session points it invalidates. Both can run **mid-unwind**, which is
-  /// why releasing must stay observably pure and panic-free — and why no compliant emitter can
-  /// observe the order in the first place: the end state is the same multiset either way.
-  /// A mark abandoned outside those paths (an `unstable-raw` checkpoint merely dropped) is
-  /// simply never released — bounded-but-unswept bookkeeping, reclaimed by the next
-  /// enclosing `rewind`/`release` at or below it, per the crate's unspecified-but-bounded
-  /// posture on undisciplined use.
-  #[inline(always)]
-  fn release(&mut self, checkpoint: u64) {
-    let _ = checkpoint;
-  }
-
-  /// Observes one **committed token** — the settle-timeline twin of
-  /// [`release`](Self::release): the input layer calls this exactly once per token, at the
+  /// Observes one **committed token**: the input layer calls this exactly once per token, at the
   /// moment the token settles (consumed, or skipped behind a scan frontier), from its two
   /// censused settle surfaces and nowhere else.
   ///
@@ -607,7 +527,7 @@ pub trait Emitter<'a, L, Lang: ?Sized = ()> {
   ///
   /// # Contract: bookkeeping on the emission timeline
   ///
-  /// Like [`release`](Self::release), this is a defaulted no-op capability — diagnostics
+  /// This is a defaulted no-op capability — diagnostics
   /// emitters have nothing to observe, and the reference-taking signature makes the
   /// defaulted call compile to nothing. An implementation that *records* settles must
   /// cover them with [`checkpoint`](Self::checkpoint)/[`rewind`](Self::rewind) exactly as
@@ -736,7 +656,7 @@ pub trait Emitter<'a, L, Lang: ?Sized = ()> {
   /// [`labelled`](crate::combinator::labelled)'s pop is a drop-guard call — that is how the pairing law
   /// survives an unwind through the sub-parse — so this can run while a panic is in flight and
   /// must not panic there. A panic raised mid-unwind aborts the process; same posture as
-  /// [`release`](Self::release) and [`rewind`](Self::rewind).
+  /// [`rewind`](Self::rewind).
   #[inline(always)]
   fn exit_label(&mut self) {}
 
@@ -774,7 +694,7 @@ pub trait Emitter<'a, L, Lang: ?Sized = ()> {
   /// A wrapper that forwards every emission but inherits the `None` default silently disables
   /// the check for whatever it wraps. The `&mut U` blanket forwards it; a hand-written wrapper
   /// must too. This is not detectable from inside the crate — it is the same forwarding
-  /// obligation `checkpoint`/`rewind`/`release` carry, and it is pinned green by
+  /// obligation `checkpoint`/`rewind` carry, and it is pinned green by
   /// `forwarder_preserves_bound_source`.
   ///
   /// # If you are writing a source-binding emitter
@@ -793,6 +713,7 @@ where
   U: Emitter<'a, L, Lang>,
 {
   type Error = U::Error;
+  type Mark = U::Mark;
 
   /// Forwarded, and load-bearing: a wrapper that answered `None` here would silently disable
   /// the source-identity check for the emitter it wraps.
@@ -848,21 +769,16 @@ where
   }
 
   #[inline(always)]
-  fn checkpoint(&mut self) -> u64 {
+  fn checkpoint(&mut self) -> Self::Mark {
     (**self).checkpoint()
   }
 
   #[inline(always)]
-  fn rewind(&mut self, cursor: &Cursor<'a, '_, L>, checkpoint: u64)
+  fn rewind(&mut self, cursor: &Cursor<'a, '_, L>, mark: Self::Mark)
   where
     L: Lexer<'a>,
   {
-    (**self).rewind(cursor, checkpoint)
-  }
-
-  #[inline(always)]
-  fn release(&mut self, checkpoint: u64) {
-    (**self).release(checkpoint)
+    (**self).rewind(cursor, mark)
   }
 
   #[inline(always)]
@@ -898,77 +814,40 @@ where
   }
 }
 
-/// Marks an [`Emitter`] whose checkpoint reading is a **value**, not a key into a table.
+/// Marks an [`Emitter`] that may be told the start of one source more than once.
 ///
-/// [`checkpoint`](Emitter::checkpoint) returns a `u64`, and two very different emitters satisfy
-/// that signature:
+/// [`PartialSession`](crate::input::PartialSession) drives every attempt from the base again, so an
+/// emitter that outlives an attempt (a `&mut` to a collector) hears the replayed prefix once for
+/// each attempt. This marker states that such a repeat is harmless: at worst the same diagnostic
+/// is there twice.
 ///
-/// - **value-keyed** — the reading *is* a fact about the emission state and nothing else exists:
-#[cfg_attr(
-  any(feature = "std", feature = "alloc"),
-  doc = "   [`Verbose`]'s mark counts the records it keeps and the errors it refused, a token"
-)]
-#[cfg_attr(
-  not(any(feature = "std", feature = "alloc")),
-  doc = "   `Verbose`'s mark counts the records it keeps and the errors it refused, a token"
-)]
-///   tracker's is its count, a stateless emitter's is the constant `0`.
-///   [`rewind`](Emitter::rewind) restores by value — reclaiming everything above the mark as a
-///   range — and [`release`](Emitter::release) has nothing to reclaim.
-/// - **table-keyed** — the reading is a *key* into per-capture bookkeeping the emitter allocated
-///   at [`checkpoint`](Emitter::checkpoint) time and expects to reclaim at the matching settle.
+/// It is **not** harmless for an emitter that builds something out of what it is told. The
+/// recording CST `Sink` would hold the prefix's tokens and nodes twice, and a tree of them can
+/// look like the tree of one legal parse. So `Sink` is deliberately **not** an implementor, and a
+/// session refuses it at compile time. A session takes a fresh sink for each attempt instead.
 ///
-/// This marker asserts the former. It is a semantic promise the type system cannot check:
-///
-/// > **Equal emission state implies equal reading.** The reading is a function of the emission
-/// > *state*, never of the *call history*: capturing a mark does not change what a later capture
-/// > returns, and two captures with no emission between them read the same value.
-///
-/// That is strictly stronger than "a pure monotone reading" — a per-call counter is monotone and
-/// allocates nothing, yet reads differently on its second call, which the promise excludes.
-///
-/// # Why the promise is load bearing
-///
-/// The recording CST sink requires it for **correctness**, not tidiness. It takes the inner's
-/// reading once before anything is recorded, and hands that same reading back at **every** rewind
-/// to the origin; and a capture of an empty log takes no reading at all, because that one already
-/// describes it. Both are exact only if the reading is a function of the state: an inner whose
-/// reading varied per capture could be handed one it had already spent. Separately, the sink's
-/// [`release`](Emitter::release) deliberately forwards nothing, so a table-keyed inner would
-/// strand one allocated row per committed capture with nothing able to reclaim it.
+/// The type system cannot check the promise. Implement it for your own emitter if a repeated
+/// prefix does no harm to what it holds.
 ///
 /// # Implementors
 ///
 #[cfg_attr(
   any(feature = "std", feature = "alloc"),
-  doc = " Every emitter this crate offers: [`Verbose`], [`Fatal`], [`Silent`],"
+  doc = " [`Verbose`], [`Fatal`], [`Silent`],"
 )]
 #[cfg_attr(
   not(any(feature = "std", feature = "alloc")),
-  doc = " Every emitter this crate offers: `Verbose`, [`Fatal`], [`Silent`],"
+  doc = " `Verbose`, [`Fatal`], [`Silent`],"
 )]
-/// [`Ignored`](crate::utils::Ignored), and `&mut U` for value-keyed `U`, so a borrowed
-/// emitter composes exactly like an owned one. Implement it for your own emitter if — and only
-/// if — it keeps the promise above.
-///
-/// The recording `Sink` is deliberately **not** an implementor: its own
-/// [`checkpoint`](Emitter::checkpoint) pushes a row it expects a later settle to reclaim, which
-/// is precisely the table-keyed shape. A sink wrapping a sink is therefore a compile error rather
-/// than a configuration that strands a row per capture.
-pub trait ValueKeyedEmitter {}
+/// [`Ignored`](crate::utils::Ignored), and `&mut U` where `U` is one.
+pub trait ReplaySafeEmitter {}
 
-// The roster, in one place so "which emitters may sit inside the sink" is a single legible list
-// rather than a property scattered across the impl modules.
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl<Error, S, Lang: ?Sized> ValueKeyedEmitter for Verbose<Error, S, Lang> {}
-impl<T: ?Sized, Lang: ?Sized> ValueKeyedEmitter for Fatal<T, Lang> {}
-impl<T: ?Sized, Lang: ?Sized> ValueKeyedEmitter for Silent<T, Lang> {}
-impl<T: ?Sized> ValueKeyedEmitter for crate::utils::Ignored<T> {}
-
-/// Forwarded so a **borrowed** emitter is as composable as an owned one: `Emitter` is
-/// implemented for `&mut U`, and without this a value-keyed emitter would lose the property the
-/// moment it was passed by reference.
-impl<U: ValueKeyedEmitter> ValueKeyedEmitter for &mut U {}
+impl<Error, S, Lang: ?Sized> ReplaySafeEmitter for Verbose<Error, S, Lang> {}
+impl<T: ?Sized, Lang: ?Sized> ReplaySafeEmitter for Fatal<T, Lang> {}
+impl<T: ?Sized, Lang: ?Sized> ReplaySafeEmitter for Silent<T, Lang> {}
+impl<T: ?Sized> ReplaySafeEmitter for crate::utils::Ignored<T> {}
+impl<U: ReplaySafeEmitter> ReplaySafeEmitter for &mut U {}
 
 /// A trait bound for generic emitter error conversion.
 pub trait FromEmitterError<'a, L, Lang: ?Sized = ()> {

@@ -114,7 +114,7 @@ where
     // it threads no lineage entry.
     //
     // CAPTURE_WINDOW — the watermark clone is hoisted above the mark deliberately. The emitter mark
-    // IS a capture: it owes a `rewind` or a `release` on every exit (RELEASE_CENSUS), and only
+    // IS a capture: a scan that is abandoned owes it a `rewind`, and only
     // `skip_until`, once it owns `snapshot`, can pay. `L::Offset::clone` is caller-supplied code
     // that may allocate, so evaluating it as a later argument would leave a fallible step BETWEEN
     // the capture and its owner, where an unwind strands one mark-keyed row of the emitter's

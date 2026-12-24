@@ -442,7 +442,7 @@ impl<St, Off> PartialSession<St, Off, RedriveFromBase> {
   /// open defects in the sink's own suite.
   ///
   /// So carrying a recording sink across attempts is **corruption**, and it is refused at
-  /// compile time by the [`ValueKeyedEmitter`](crate::emitter::ValueKeyedEmitter) bound below,
+  /// compile time by the [`ReplaySafeEmitter`](crate::emitter::ReplaySafeEmitter) bound below,
   /// which a recording `Sink` deliberately does not satisfy. The escapes above are why a
   /// *runtime* check could not have substituted for that bound. The supported streaming-CST
   /// shape is a **fresh sink per attempt** over the whole never-drained buffer, materialized on
@@ -485,13 +485,12 @@ impl<St, Off> PartialSession<St, Off, RedriveFromBase> {
     Ctx: ParseContext<'inp, L, Lang>,
     // A session re-drives from base every attempt, so an emitter that RECORDS what it is told
     // accumulates the replayed prefix instead of observing it once. This bound states the fact
-    // the crate already believes: a recording `Sink` is deliberately not a `ValueKeyedEmitter`
-    // — its marks are positions in a log, not a function of emission state, which is why a
-    // sink cannot wrap a sink — so pairing one with a session is refused here, at compile
+    // the crate already believes: a recording `Sink` is deliberately not a `ReplaySafeEmitter`,
+    // because a log with the prefix in it twice is another tree — so pairing one with a session is refused here, at compile
     // time, rather than documented as unsupported. The diagnostics-only emitters (`Fatal`,
     // `Verbose`, `Silent`, `Ignored`, and `&mut` of each) all satisfy it, so streaming
     // diagnostics is untouched.
-    Ctx::Emitter: crate::emitter::ValueKeyedEmitter,
+    Ctx::Emitter: crate::emitter::ReplaySafeEmitter,
     Partial: SurfaceIncomplete<'inp, L, Ctx, Lang>,
     P: ParseInput<'inp, L, O, Ctx, Lang, Partial>,
     <Ctx::Emitter as Emitter<'inp, L, Lang>>::Error: MaybeTerminal + From<SessionRefusal>,

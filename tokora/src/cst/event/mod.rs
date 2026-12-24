@@ -338,7 +338,8 @@ impl EventMark {
 /// - the **era source** is the id-source class (`next_ckp_id` / `savepoint_seq` precedent):
 ///   rewinding it could reissue an era and let a dead mark validate;
 /// - the **ledger** is a monotone *witness of truncations*: restore appends to it (a rewind
-///   IS a truncation) and never removes from it — forgetting a truncation would false-accept
+///   IS a truncation), a splice does too (it renames every event from its index on), and neither
+///   ever removes from it — forgetting a truncation would false-accept
 ///   exactly the stale mark the record existed to kill.
 ///
 /// Merging removes only what a new truncation subsumes: a new truncation subsumes every

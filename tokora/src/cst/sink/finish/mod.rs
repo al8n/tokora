@@ -305,8 +305,8 @@ pub enum FinishError {
   },
 
   /// The sink was asked for a rewind it had no correct way to perform and could not report:
-  /// an **unpaired settle** (a rewind to a capture that an earlier settle already spent)
-  /// detected while a panic was already unwinding, where panicking would have aborted the
+  /// a rewind to a **dead mark** (one whose events an older rewind had already cut away)
+  /// asked for while a panic was already unwinding, where panicking would have aborted the
   /// process. [`Sink::rewind`](crate::emitter::Emitter::rewind) panics on that condition in
   /// every build; mid-unwind it degrades to a total no-op and latches this instead.
   ///
@@ -318,16 +318,16 @@ pub enum FinishError {
   /// the tree anyway gets this error rather than that tree. Both doors refuse — this is
   /// corruption, not the incompleteness [`Cst::finish_partial`](super::super::Cst::finish_partial) tolerates.
   ///
-  /// The fix is always at the call site: some capture is being settled twice, or is
-  /// being rewound to after it was released. See the `# Panics` section on
+  /// The fix is always at the call site: a raw checkpoint is restored after an older one was.
+  /// See the `# Panics` section on
   /// [`Emitter::rewind`](crate::emitter::Emitter::rewind)'s `Sink` implementation.
   #[error(
-    "a rewind to checkpoint {mark} over a {len}-event log was refused mid-unwind (no live row \
-     captured it, and reporting it would have aborted the process): the event log describes a \
+    "a rewind to checkpoint {mark} over a {len}-event log was refused mid-unwind (an older rewind \
+     had cut the log below it, and reporting it would have aborted the process): the event log describes a \
      rollback that never happened"
   )]
   UnpairedSettle {
-    /// The checkpoint value the refused rewind named.
+    /// The event-log length that the refused mark names.
     mark: u64,
     /// The event-log length at the refused rewind.
     len: u64,
@@ -514,7 +514,7 @@ where
     if let Some(degraded) = self.degraded {
       return (
         Err(FinishError::UnpairedSettle {
-          mark: degraded.checkpoint,
+          mark: degraded.mark,
           len: degraded.len,
         }),
         self.inner,
@@ -530,7 +530,7 @@ where
     let TriviaPolicy::AsEmitted = self.trivia;
 
     // The canonicalization pass, and the one place an interior kind write is unconditionally
-    // safe: the sink has been consumed, so no `EventMark` and no checkpoint row can still be
+    // safe: the sink has been consumed, so no `EventMark` and no checkpoint can still be
     // live, and nothing can observe the buffer between here and the walk.
     //
     // The latch keeps the pass off a parse that never took a failing bracket exit — which is

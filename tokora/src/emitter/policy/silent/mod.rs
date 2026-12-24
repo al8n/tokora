@@ -71,6 +71,7 @@ impl<T: ?Sized, Lang: ?Sized> Copy for Silent<T, Lang> {}
 
 impl<'a, L, E, Lang: ?Sized> Emitter<'a, L, Lang> for Silent<E, Lang> {
   type Error = E;
+  type Mark = ();
 
   #[inline(always)]
   fn emit_lexer_error(
@@ -100,11 +101,13 @@ impl<'a, L, E, Lang: ?Sized> Emitter<'a, L, Lang> for Silent<E, Lang> {
   }
 
   #[inline(always)]
-  fn rewind(&mut self, cursor: &Cursor<'a, '_, L>, checkpoint: u64)
+  fn checkpoint(&mut self) {}
+
+  #[inline(always)]
+  fn rewind(&mut self, _: &Cursor<'a, '_, L>, _: ())
   where
     L: Lexer<'a>,
   {
-    let _ = (cursor, checkpoint);
   }
 }
 

@@ -19,8 +19,8 @@ use crate::{
 };
 
 use super::{
-  Checkpoint, Complete, Completeness, Cursor, Lexer, Lineage, ReadFrontier, Source, Span,
-  SurfaceIncomplete,
+  Checkpoint, CheckpointOf, Complete, Completeness, Cursor, Lexer, Lineage, ReadFrontier, Source,
+  Span, SurfaceIncomplete,
 };
 use crate::{cache::Cache, lexer::Lexed};
 
@@ -381,9 +381,9 @@ where
   /// [session points](Self::begin_point) opened on this handle.
   ///
   /// They are one cell because an abandoned session point has to release bookkeeping it does not
-  /// own — the pin lives on the [`Input`](super::Input), which outlives this handle; the emitter
-  /// mark lives in the borrowed emitter, which outlives it too; the point's [`Checkpoint`] lives
-  /// here and dies with it. [`Session`]'s `Drop` reconciles all three (see its
+  /// own — the pin lives on the [`Input`](super::Input), which outlives this handle; the point's
+  /// [`Checkpoint`], with the emitter's mark in it, lives
+  /// here and dies with it. [`Session`]'s `Drop` reconciles the two (see its
   /// [module docs](session) for that, and for why the destructor lives on this cell rather than
   /// on the handle: a `Drop` on `InputRef` would escape *every* field to the destructor and cost
   /// the scanner its registers).
@@ -558,10 +558,9 @@ where
   ///
   /// The span is **moved**, not borrowed: `set_span` clones a borrowed span, and cloning here is
   /// caller code inside a settle. The remaining fallible step is the emitter cursor's offset
-  /// clone, which is why `ScanScope` keeps the mark beside the snapshot and releases it if this
-  /// body unwinds part-way.
+  /// clone; if this body unwinds part-way, the mark is dropped with the entry.
   #[inline]
-  fn restore_entry(&mut self, entry: scan::ThroughEntry<L::Span, L::State, L::Offset>) {
+  fn restore_entry(&mut self, entry: scan::EntryOf<'inp, L, Ctx, Lang>) {
     let (span, state, mark, error_end, rewind_to, poison_boundary) = entry.into_components();
     // The position goes in first and the values it replaced come back out, so their drops — caller
     // code — happen after the REST of the restore rather than in the middle of it. Interrupted
@@ -592,10 +591,8 @@ where
       // it, and the watermark must stay armed — disarming it here would make the driver re-report a
       // token it has already reported.
       //
-      // It is not asserted because it is not cheaply assertable: `Emitter::checkpoint` returns an
-      // opaque `u64` with no ordering contract, so the crate cannot compare this mark against the
-      // one the report was appended under. If that contract ever gains an ordering, this is the
-      // site that should carry the assert.
+      // It is not asserted because a mark is opaque: the crate cannot compare this one against the
+      // one the report was appended under.
       // The fifth fact. A limit trip latches the boundary before its diagnostic is emitted, so an
       // exit that abandons the scan must un-latch what the scan latched — otherwise the input stays
       // poisoned at a position no committed lineage ever reached. On the normal no-match exit this
@@ -2593,8 +2590,8 @@ where
   /// grants — an abandoned point keeps its progress and is released with the handle — not a bug
   /// this method may re-classify. So the decline settles through the **reconciling**
   /// [`rollback_abandoning_points`](Transaction::rollback_abandoning_points): every point younger
-  /// than the attempt's base is abandoned (unpinned, lineage entry dropped, emitter mark
-  /// released) and the rewind then subsumes its progress.
+  /// than the attempt's base is abandoned (unpinned, lineage entry and emitter mark
+  /// dropped) and the rewind then subsumes its progress.
   ///
   /// It is not merely the kinder of two answers, it is the only **consistent** one. An abandoned
   /// point pins its base above the attempt's, and the checked
@@ -2849,10 +2846,10 @@ where
   /// | `spent() - look_ahead_spent()` | Restored, by the settle, which raises `look_ahead_spent` by what `f` charged | None, apart from the ceiling row above and the row below |
   /// | `spent` at `usize::MAX` | Kept: it saturates, which only an unlimited budget reaches | It stops counting, and the difference stops with it |
   /// | The scanner and resource trip counters | Kept: they only climb | A reader that compares one against a baseline taken before the look-ahead sees `f`'s trips, as it sees a declined attempt's. None on the difference |
-  /// | Session points opened inside `f`, and the look-ahead's own checkpoint and pin | Restored: the rollback abandons the points, releasing their emitter marks, and pops the look-ahead's checkpoint and pin | None |
+  /// | Session points opened inside `f`, and the look-ahead's own checkpoint and pin | Restored: the rollback abandons the points, dropping their emitter marks, and pops the look-ahead's checkpoint and pin | None |
   /// | Session points opened before the look-ahead | Restored: the look-ahead's rollback abandons only the points above its own checkpoint. A rollback to one of these that `f` asks for is refused by `rollback_point`, against the pin the look-ahead's guard holds, and the refusal leaves the point open | None. The point can be settled once the look-ahead has returned |
   /// | A session point opened before the look-ahead that `f` commits | Outside | The commit stands, as it does inside `attempt`: the point is not the look-ahead's to take back |
-  /// | A raw checkpoint saved before the look-ahead, under `unstable-raw` | Outside | The raw API's own posture. A `restore` of it inside `f` is refused against the same pin, by a panic that drops the checkpoint, and a dropped raw checkpoint keeps its lineage entry and its emitter mark until an older restore pops through them |
+  /// | A raw checkpoint saved before the look-ahead, under `unstable-raw` | Outside | The raw API's own posture. A `restore` of it inside `f` is refused against the same pin, by a panic that drops the checkpoint, and a dropped raw checkpoint keeps its lineage entry until an older restore pops through it |
   /// | The checkpoint, savepoint and park id sources | Kept: they only climb | None, short of a 64-bit source running out |
   /// | The recursion depth | Restored, as `f` leaves: its one writer, the [`Descent`](crate::input::Descent) guard, is dropped before `f` returns or unwinds | None. A guard `f` leaks holds its level, Rust's `mem::forget` caveat, which `Descent` documents |
   /// | The emitter's label stack | Restored, as `f` leaves: [`labelled`](crate::combinator::labelled) pops each label it entered, in a drop guard | None. A label `f` enters by hand and never exits breaks the emitter's pairing contract, and stays, as after an attempt |
@@ -3138,7 +3135,7 @@ where
     &mut self,
   ) -> Transaction<'_, 'inp, 'closure, L, Ctx, Lang, D, Cmpl> {
     // CAPTURE_WINDOW — preflight the pin set BEFORE the capture. `save` below registers a lineage
-    // entry and an emitter mark that nothing can settle until the `Transaction` literal at the end
+    // entry that nothing can settle until the `Transaction` literal at the end
     // of this body exists, because `Checkpoint` has no `Drop` (it cannot reach the input or the
     // emitter). Between the two sits exactly one fallible step — the `pin_checkpoint` push onto the
     // pin set, a `Vec` by default and a `SmallVec` that spills past its inline capacity under
@@ -3311,8 +3308,8 @@ where
   ///   outright: the pin makes it **panic where it is requested** rather than corrupt the
   ///   timeline silently;
   /// - a **reconciling** rewind cannot refuse anything, so it abandons instead: every point
-  ///   younger than its base is unpinned, its lineage entry dropped and its emitter mark
-  ///   released — before the rewind, exactly as dropping the handle abandons a point still open.
+  ///   younger than its base is unpinned, its lineage entry and its emitter mark
+  ///   dropped — before the rewind, exactly as dropping the handle abandons a point still open.
   ///   The point's progress is not rolled back separately; the rewind subsumes it. Two shapes
   ///   reach it: a guard's or an attempt's **rollback on drop**, which *may not* refuse (a `Drop`
   ///   may run while already unwinding, where panicking is forbidden), and the explicit
@@ -3407,13 +3404,12 @@ where
   /// with the handle, but the pin lives on the *input* and the mark-keyed bookkeeping in the
   /// *emitter*, and both outlive it. A pin left behind would stand for a point nobody can ever
   /// settle, so the pin set would no longer hold exactly the live begin points and would grow for
-  /// the life of the input — and a mark never released would strand one row of an event sink's
-  /// checkpoint stack per abandoned point, the same leak one layer up. Enforcing tests:
+  /// the life of the input. Enforcing tests:
   /// `dropping_the_handle_releases_the_open_points`,
   /// `dropping_the_handle_keeps_the_progress_of_the_open_points`, and
   /// `a_second_handle_rewinds_across_an_abandoned_point` (in
   /// `src/input/input_ref/session/tests.rs`), and
-  /// `abandoned_session_points_release_their_emitter_marks` (in `src/cst/sink/tests.rs`).
+  /// `abandoned_session_points_drop_their_emitter_marks` (in `src/cst/sink/tests.rs`).
   ///
   /// The [`SessionPointId`] does not change this: an id merely dropped is not a signal, so a point
   /// whose id went out of scope is abandoned exactly like one whose driver forgot it, and its
@@ -3436,8 +3432,8 @@ where
     // `points.push` at the end of this body hands an owner (a `Checkpoint` has no `Drop`: it
     // cannot reach the input or the emitter to settle itself). If anything between the capture and
     // that push unwound — a `capacity overflow` panic, or a panicking allocator — the capture
-    // would be dropped raw, its pin, lineage entry, and emitter mark stranded with no rollback,
-    // commit, `forget_kept_checkpoint`, or release able to find them; and because no session point
+    // would be dropped raw, its pin and lineage entry stranded with no rollback,
+    // commit or `forget_kept_checkpoint` able to find them; and because no session point
     // was pushed, `Session::drop` could not release it either.
     //
     // The window holds exactly two allocation sites, in TWO DIFFERENT containers, so both are
@@ -3497,8 +3493,8 @@ where
   /// A rollback, `restoring`, is refused a fifth way: when restoring to the point would tear out a
   /// younger live guard or attempt. That is the pin refusal [`restore`](Self::restore) makes, made
   /// here first, while the point is still on the stack and pinned. Made only by the restore, after
-  /// the pop and the unpin, it left a point nothing could settle, its lineage entry and emitter
-  /// mark outstanding for the life of the input.
+  /// the pop and the unpin, it left a point nothing could settle, its lineage entry
+  /// outstanding for the life of the input.
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[inline]
   fn take_point(
@@ -3506,7 +3502,7 @@ where
     point: SessionPointId<'closure>,
     verb: &str,
     restoring: bool,
-  ) -> Checkpoint<'inp, 'closure, L> {
+  ) -> CheckpointOf<'inp, 'closure, L, Ctx, Lang> {
     // The input's identity, derived exactly as `begin_point` stamped it. Stable across the
     // handle's reborrows because it addresses the `Input`-owned slot, not this handle's field.
     assert!(
@@ -3628,29 +3624,25 @@ where
     self.session.lineage.forget(id);
   }
 
-  /// RELEASE_CENSUS — **the** settle for a checkpoint whose branch was kept: drops its
-  /// live-checkpoint lineage entry and [`release`](Emitter::release)s its emitter mark in one
-  /// body, so lineage hygiene and emitter-bookkeeping hygiene cannot come apart.
+  /// **The** settle for a checkpoint whose branch was kept: drops its live-checkpoint lineage
+  /// entry, and the checkpoint with the emitter's mark in it. The emitter is not told; a mark that
+  /// cares has a `Drop`.
   ///
   /// Every commit-shaped path routes through here — `commit_checkpoint` (the raw
   /// [`commit`](Self::commit) and the session [`commit_point`](Self::commit_point)), both
   /// [`Transaction`] commit arms (explicit and on-drop), and the [`StackedTransaction`]
-  /// savepoint-release/commit/drop paths — because each holds the full [`Checkpoint`] at the
-  /// exact moment its mark becomes unrewindable. The abandoning settle is the restore family,
-  /// which *spends* the mark through [`Emitter::rewind`] instead; every checkpoint the crate
-  /// takes ends in exactly one of the two (the census in `tests/census.rs` locks the sites).
+  /// savepoint-release/commit/drop paths. The abandoning settle is the restore family, which
+  /// hands the mark to [`Emitter::rewind`].
   ///
   /// Assert-free and silent on purpose: the guards' commit-on-drop arms run inside `Drop`,
   /// possibly mid-unwind. The one keeper that does **not** route through this funnel is a
-  /// session point abandoned with its handle: `Session::drop` performs the same
-  /// unpin/forget/release settle itself, through the assert-free `Lineage` primitives (a
-  /// mid-unwind drop must not assert) — the cell holds the emitter borrow precisely so it
-  /// can. The census locks both homes.
+  /// session point abandoned with its handle: `Session::drop` does the same itself, through the
+  /// assert-free `Lineage` primitives.
   #[inline(always)]
-  fn forget_kept_checkpoint(&mut self, checkpoint: Checkpoint<'inp, '_, L>) {
+  fn forget_kept_checkpoint(&mut self, checkpoint: CheckpointOf<'inp, '_, L, Ctx, Lang>) {
     #[cfg(any(feature = "std", feature = "alloc"))]
     self.forget_checkpoint(checkpoint.ckp_id);
-    self.emitter().release(checkpoint.emitter_checkpoint);
+    drop(checkpoint);
   }
 
   /// Returns whether `id` is still live on the lineage stack; see
@@ -3909,7 +3901,7 @@ where
   #[cfg(feature = "unstable-raw")]
   #[cfg_attr(docsrs, doc(cfg(feature = "unstable-raw")))]
   #[inline(always)]
-  pub fn save(&mut self) -> Checkpoint<'inp, 'closure, L> {
+  pub fn save(&mut self) -> CheckpointOf<'inp, 'closure, L, Ctx, Lang> {
     self.save_checkpoint()
   }
 
@@ -3919,7 +3911,7 @@ where
   /// only its visibility differs.
   #[cfg(not(feature = "unstable-raw"))]
   #[inline(always)]
-  pub(crate) fn save(&mut self) -> Checkpoint<'inp, 'closure, L> {
+  pub(crate) fn save(&mut self) -> CheckpointOf<'inp, 'closure, L, Ctx, Lang> {
     self.save_checkpoint()
   }
 
@@ -3927,13 +3919,13 @@ where
   ///
   /// # CAPTURE_WINDOW — the two registrations come last, and cannot unwind
   ///
-  /// A capture is two registrations a later settle has to find: the **lineage entry**
-  /// ([`Lineage::open`](super::Lineage::open)) and the **emitter mark**
-  /// ([`Emitter::checkpoint`]). Neither has an owner until the [`Checkpoint`] this returns
+  /// A capture is the **lineage entry** ([`Lineage::open`](super::Lineage::open)), which a later
+  /// settle has to find, and the **emitter mark** ([`Emitter::checkpoint`]), which may have moved
+  /// something in the emitter. The entry has no owner until the [`Checkpoint`] this returns
   /// exists, and `Checkpoint` deliberately has no `Drop` — a `Drop` could not reach the input or
   /// the borrowed emitter to settle itself — so an unwind after the first registration and before
   /// the finished value strands it outright: no restore spends it, no `forget_kept_checkpoint`
-  /// releases it, nothing knows it is there. The body is therefore ordered so that **every**
+  /// drops it, nothing knows it is there. The body is therefore ordered so that **every**
   /// fallible step runs while nothing is captured:
   ///
   /// 1. the clones and reads. `Cache::front_span`, and the `Cursor`/`L::Span`/`L::State`/
@@ -3942,14 +3934,12 @@ where
   /// 2. the live-checkpoint stack's slot is reserved — the last fallible step, still with nothing
   ///    captured (see [`Lineage::reserve_open`](super::Lineage::reserve_open));
   /// 3. the emitter mark is taken. Nothing is registered on *this* side yet, so an unwind out of
-  ///    the emitter strands nothing here; the crate's own `Sink` is itself fail-atomic at this
-  ///    point (its captured inner reading is a pure value whose `release` is a no-op, so a failed
-  ///    mark-row push owes no settle);
+  ///    the emitter strands nothing here; the crate's own `Sink` asks its inner emitter first and moves its floor last;
   /// 4. `Lineage::open` records the entry into the slot reserved in (2) — it cannot allocate, so
   ///    it cannot unwind, so the mark taken in (3) cannot be orphaned by it;
   /// 5. `Checkpoint::new` is a `const fn` that only moves its arguments.
   #[inline(always)]
-  fn save_checkpoint(&mut self) -> Checkpoint<'inp, 'closure, L> {
+  fn save_checkpoint(&mut self) -> CheckpointOf<'inp, 'closure, L, Ctx, Lang> {
     // (1) Every fallible step first — caller-supplied `Clone`/`Cache` code, with nothing captured
     // yet for an unwind to strand.
     let cursor = self.cursor().clone();
@@ -3971,7 +3961,7 @@ where
     self.session.lineage.reserve_open();
     // (3) The emitter mark: the first registration, and deliberately the one taken while the
     // lineage side is still clean.
-    let emitter_checkpoint = self.session.emitter.checkpoint();
+    let emitter_mark = self.session.emitter.checkpoint();
     // (4) Open a lineage entry (every allocator build): take a fresh id, record it on the
     // live-checkpoint stack, and stamp it into the checkpoint. `restore` pops the stack down
     // through that id, and a `StackedTransaction` checks the id is still present before honoring
@@ -3983,7 +3973,7 @@ where
       cursor,
       span,
       state,
-      emitter_checkpoint,
+      emitter_mark,
       emitted_error_end,
       front_reported_end,
       poison_boundary,
@@ -4273,11 +4263,11 @@ where
   ///
   /// **The attached emitter keeps its own posture, and one of them is louder than this.** The
   /// no-panic clause above is the input layer speaking for itself; a violation still reaches
-  /// [`Emitter::rewind`], and an emitter that can *detect* the resulting unpaired settle is
+  /// [`Emitter::rewind`], and an emitter that can *detect* the dead mark is
   /// permitted to report it (see that method's mid-unwind contract). The recording CST
-  /// `Sink` (the `rowan` feature) does: a stale restore whose capture was already spent
-  /// panics there in **every** build, release included, unless the sink can tell that there is
-  /// nothing to truncate, rather than shear the event log from the diagnostic log. Every built-in diagnostics emitter (`Verbose`,
+  /// `Sink` (the `rowan` feature) does: a restore to a mark whose events an older restore has
+  /// cut away panics there in **every** build, release included, rather than
+  /// make a tree out of events of another branch. Every built-in diagnostics emitter (`Verbose`,
   /// `Fatal`, `Silent`) has nothing to detect and stays silent as before.
   ///
   /// **A restore the emitter refuses is not rolled back either.** The emitter's own state is
@@ -4291,7 +4281,7 @@ where
   #[cfg_attr(docsrs, doc(cfg(feature = "unstable-raw")))]
   #[doc(alias = "rewinds")]
   #[inline(always)]
-  pub fn restore(&mut self, checkpoint: Checkpoint<'inp, 'closure, L>) {
+  pub fn restore(&mut self, checkpoint: CheckpointOf<'inp, 'closure, L, Ctx, Lang>) {
     self.restore_checked(checkpoint)
   }
 
@@ -4301,7 +4291,7 @@ where
   /// [`attempt`](Self::attempt)/[`try_attempt`](Self::try_attempt) rewind through it.
   #[cfg(not(feature = "unstable-raw"))]
   #[inline(always)]
-  pub(crate) fn restore(&mut self, checkpoint: Checkpoint<'inp, 'closure, L>) {
+  pub(crate) fn restore(&mut self, checkpoint: CheckpointOf<'inp, 'closure, L, Ctx, Lang>) {
     self.restore_checked(checkpoint)
   }
 
@@ -4309,7 +4299,7 @@ where
   /// foreign-input discipline (debug + ptr builds) and refuses a restore that would tear out a
   /// pinned guard/attempt begin point (every allocator build), then rewinds.
   #[inline(always)]
-  fn restore_checked(&mut self, checkpoint: Checkpoint<'inp, '_, L>) {
+  fn restore_checked(&mut self, checkpoint: CheckpointOf<'inp, '_, L, Ctx, Lang>) {
     // Verify the discipline exactly, before any mutation. Two debug + ptr checks: (1) the
     // checkpoint belongs to this input. The invariant `'closure` brand on this method's signature
     // makes a foreign restore a COMPILE error for any two handles with distinct brands — which is
@@ -4399,7 +4389,7 @@ where
   #[cfg(feature = "unstable-raw")]
   #[cfg_attr(docsrs, doc(cfg(feature = "unstable-raw")))]
   #[inline(always)]
-  pub fn commit(&mut self, checkpoint: Checkpoint<'inp, 'closure, L>) {
+  pub fn commit(&mut self, checkpoint: CheckpointOf<'inp, 'closure, L, Ctx, Lang>) {
     self.commit_checkpoint(checkpoint)
   }
 
@@ -4411,7 +4401,7 @@ where
   #[cfg(not(feature = "unstable-raw"))]
   #[cfg_attr(not(any(feature = "std", feature = "alloc")), allow(dead_code))]
   #[inline(always)]
-  pub(crate) fn commit(&mut self, checkpoint: Checkpoint<'inp, 'closure, L>) {
+  pub(crate) fn commit(&mut self, checkpoint: CheckpointOf<'inp, 'closure, L, Ctx, Lang>) {
     self.commit_checkpoint(checkpoint)
   }
 
@@ -4426,7 +4416,7 @@ where
     allow(dead_code)
   )]
   #[inline(always)]
-  fn commit_checkpoint(&mut self, checkpoint: Checkpoint<'inp, '_, L>) {
+  fn commit_checkpoint(&mut self, checkpoint: CheckpointOf<'inp, '_, L, Ctx, Lang>) {
     // Cheap sanity in debug + ptr builds, mirroring `restore`'s foreign-input guard: a
     // checkpoint may only be committed into the input that created it. The invariant `'closure`
     // brand on `commit` makes a foreign commit a compile error for handles with distinct brands
@@ -4480,7 +4470,7 @@ where
   /// same reason: `restore_unchecked` is `inline(always)` and sits on every rollback path.
   ///
   /// Newest-first, so [`Lineage::unpin`](super::Lineage::unpin) and the funnel's `forget` each
-  /// take their `O(1)` stack-top path and each emitter mark is released newest-first. Keyed on
+  /// take their `O(1)` stack-top path and each emitter mark is dropped newest-first. Keyed on
   /// the checkpoint id because it is the monotone order of the live-checkpoint stack: a point
   /// whose id is above the target's is exactly one the pop-through below invalidates.
   ///
@@ -4516,7 +4506,7 @@ where
   }
 
   #[inline(always)]
-  pub(crate) fn restore_unchecked(&mut self, checkpoint: Checkpoint<'inp, '_, L>) {
+  pub(crate) fn restore_unchecked(&mut self, checkpoint: CheckpointOf<'inp, '_, L, Ctx, Lang>) {
     // SETTLE_CENSUS — the rollback in two phases, because staging every dying value is not
     // available here and ordering is.
     //
@@ -4542,7 +4532,7 @@ where
       cursor,
       span,
       state,
-      emitter_checkpoint,
+      emitter_mark,
       emitted_error_end,
       front_reported_end,
       poison_boundary,
@@ -4588,7 +4578,7 @@ where
     // `Emitter::rewind`.
     //
     // That admission cannot rest on the trait contracting `rewind` as non-panicking here: an
-    // emitter that can DETECT an unpaired settle may report it when no unwind is in flight (see
+    // emitter that can DETECT a dead mark may report it when no unwind is in flight (see
     // `Emitter::rewind`'s mid-unwind contract), and the recording CST `Sink` takes that door. So
     // the exception is a known, measured hole rather than a proof — a panic from the rewind below
     // leaves the lineage popped through the target id while the position, the three facts and the
@@ -4600,7 +4590,7 @@ where
     // `cst/sink/tests.rs` pins both halves so the hole stays measured rather than assumed away. ──
     #[cfg(any(feature = "std", feature = "alloc"))]
     self.live_pop_through(ckp_id);
-    self.emitter().rewind(&cursor, emitter_checkpoint);
+    self.emitter().rewind(&cursor, emitter_mark);
     self.session.lineage.restore_cache_pushes(cache_pushes);
     let displaced_facts = (
       core::mem::replace(self.emitted_error_end, emitted_error_end),
@@ -4641,7 +4631,10 @@ where
   /// the lineage stack without popping — the pop-through happens only inside the rewind it
   /// forwards to.
   #[inline(always)]
-  pub(crate) fn restore_unchecked_if_live(&mut self, checkpoint: Checkpoint<'inp, '_, L>) {
+  pub(crate) fn restore_unchecked_if_live(
+    &mut self,
+    checkpoint: CheckpointOf<'inp, '_, L, Ctx, Lang>,
+  ) {
     #[cfg(any(feature = "std", feature = "alloc"))]
     {
       if !self.live_contains(checkpoint.ckp_id) {

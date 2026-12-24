@@ -371,6 +371,7 @@ where
   L: Lexer<'a>,
 {
   type Error = FuzzError;
+  type Mark = u64;
 
   #[inline]
   fn emit_lexer_error(
@@ -414,15 +415,14 @@ where
   }
 
   #[inline]
-  fn rewind(&mut self, _cursor: &Cursor<'a, '_, L>, checkpoint: u64) {
+  fn rewind(&mut self, _cursor: &Cursor<'a, '_, L>, mark: u64) {
     // Faithful mirror of Verbose: drop every emission after the mark by truncating the count.
-    self.count = checkpoint;
+    self.count = mark;
   }
 }
 
-/// The emission count is a reading of the emission state and nothing else — a monotone
-/// mirror of `Verbose`'s log length — so `CountEmitter` may sit inside the recording sink.
-impl crate::emitter::ValueKeyedEmitter for CountEmitter {}
+/// A replayed prefix is counted once more and does no harm.
+impl crate::emitter::ReplaySafeEmitter for CountEmitter {}
 
 /// The event channel, defaulted: `CountEmitter` records no tree, so the CST fuzz ops run
 /// their no-op halves here (inert marks, ignored wraps) and the harness's `node`-bearing

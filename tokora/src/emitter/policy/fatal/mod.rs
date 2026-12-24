@@ -87,6 +87,7 @@ where
   E: FromEmitterError<'a, L, Lang>,
 {
   type Error = E;
+  type Mark = ();
 
   /// Every method here converts and returns `Err`, which for this emitter is not a refusal to
   /// report — it **is** the report. The input layer advances its lexer-error dedup watermark
@@ -124,7 +125,10 @@ where
   }
 
   #[inline(always)]
-  fn rewind(&mut self, _: &Cursor<'a, '_, L>, _: u64)
+  fn checkpoint(&mut self) {}
+
+  #[inline(always)]
+  fn rewind(&mut self, _: &Cursor<'a, '_, L>, _: ())
   where
     L: Lexer<'a>,
   {

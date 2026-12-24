@@ -21,6 +21,7 @@ pub type Ignored = crate::utils::Ignored<()>;
 
 impl<'a, L, Lang: ?Sized> Emitter<'a, L, Lang> for Ignored {
   type Error = ();
+  type Mark = ();
 
   #[inline(always)]
   fn emit_lexer_error(
@@ -50,7 +51,10 @@ impl<'a, L, Lang: ?Sized> Emitter<'a, L, Lang> for Ignored {
   }
 
   #[inline(always)]
-  fn rewind(&mut self, _: &Cursor<'a, '_, L>, _: u64)
+  fn checkpoint(&mut self) {}
+
+  #[inline(always)]
+  fn rewind(&mut self, _: &Cursor<'a, '_, L>, _: ())
   where
     L: Lexer<'a>,
   {

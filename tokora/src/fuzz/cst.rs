@@ -315,11 +315,6 @@ fn drive(
   // The sink is OWNED by the input now, so the extraction point is the input's death:
   // `Sink::finish` takes `self`, and the handle's borrow ends at the `drop` above.
   let sink = input.into_emitter();
-  assert_eq!(
-    sink.rows_len(),
-    0,
-    "release no-growth: every capture must be settled once the script ends"
-  );
   let (green, _emitter) = sink.finish(K_ROOT);
   (green, consumed)
 }

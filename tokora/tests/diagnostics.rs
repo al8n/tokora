@@ -151,8 +151,8 @@ fn every_ui_case_file_is_registered() {
 /// question about attributes that does not apply to them.
 ///
 /// `session_sink` pins the fact `PartialSession::parse`'s emitter bound leans on: a recording
-/// `Sink` is not a `ValueKeyedEmitter`. Scope worth stating, because it is narrower than it
-/// looks: this fails if somebody makes `Sink` value-keyed, which would silently re-open the
+/// `Sink` is not a `ReplaySafeEmitter`. Scope worth stating, because it is narrower than it
+/// looks: this fails if somebody makes `Sink` replay-safe, which would silently re-open the
 /// session-plus-sink pairing. It does **not** fail if somebody deletes the bound from `parse`
 /// itself — pinning that needs a case that drives the method through its whole where-clause,
 /// whose failure would name a pile of unsatisfied obligations rather than this one.

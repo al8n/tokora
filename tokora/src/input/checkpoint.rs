@@ -1,6 +1,15 @@
 use core::marker::PhantomData;
 
 use super::{Cursor, Lexer};
+use crate::{emitter::Emitter, parse::ParseContext};
+
+/// The [`Checkpoint`] of a parse over the lexer `L` in the context `Ctx`.
+pub type CheckpointOf<'a, 'closure, L, Ctx, Lang = ()> = Checkpoint<
+  'a,
+  'closure,
+  L,
+  <<Ctx as ParseContext<'a, L, Lang>>::Emitter as Emitter<'a, L, Lang>>::Mark,
+>;
 
 /// A saved position in the token stream, together with everything needed to resume
 /// from it: the cursor, the last-consumed span, the lexer state, the emitter's
@@ -75,7 +84,10 @@ use super::{Cursor, Lexer};
 /// [`attempt`](crate::InputRef::attempt) (and
 /// [`try_attempt`](crate::InputRef::try_attempt)), which manage the save/restore pair
 /// structurally and cannot violate the discipline.
-pub struct Checkpoint<'a, 'closure, L: Lexer<'a>> {
+///
+/// `M` is the emitter's [`Mark`](crate::emitter::Emitter::Mark). [`CheckpointOf`] names the
+/// checkpoint of a parse from its context.
+pub struct Checkpoint<'a, 'closure, L: Lexer<'a>, M> {
   /// `pub(crate)` like every other field here so a restore can take the whole checkpoint apart
   /// into owned locals before it starts mutating. Reaching through `&checkpoint.span` as it went
   /// inferred a borrowed `MaybeRef` and bought an `L::Span::clone` mid-restore.
@@ -88,11 +100,10 @@ pub struct Checkpoint<'a, 'closure, L: Lexer<'a>> {
   /// any cached tokens, so they can be re-lexed after a restore.
   pub(crate) span: L::Span,
   pub(crate) state: L::State,
-  /// The emitter's emission mark at save time (see
-  /// [`Emitter::checkpoint`](crate::emitter::Emitter::checkpoint)). Restoring
-  /// replays it into [`Emitter::rewind`](crate::emitter::Emitter::rewind) so an
-  /// emission-aware emitter drops exactly the diagnostics of the abandoned branch.
-  pub(crate) emitter_checkpoint: u64,
+  /// The emitter's mark at save time (see
+  /// [`Emitter::checkpoint`](crate::emitter::Emitter::checkpoint)), by value. A restore moves it
+  /// into [`Emitter::rewind`](crate::emitter::Emitter::rewind); a commit drops it.
+  pub(crate) emitter_mark: M,
   /// The lexer-error dedup high-water mark at save time.
   ///
   /// A speculative branch may seal (emit) a lexer error whose span end sits
@@ -159,7 +170,7 @@ pub struct Checkpoint<'a, 'closure, L: Lexer<'a>> {
   _m: PhantomData<fn(&'closure ()) -> &'closure ()>,
 }
 
-impl<'a, 'closure, L: Lexer<'a>> Checkpoint<'a, 'closure, L> {
+impl<'a, 'closure, L: Lexer<'a>, M> Checkpoint<'a, 'closure, L, M> {
   /// Creates a new checkpoint.
   #[inline(always)]
   #[allow(clippy::too_many_arguments)]
@@ -167,7 +178,7 @@ impl<'a, 'closure, L: Lexer<'a>> Checkpoint<'a, 'closure, L> {
     cursor: Cursor<'a, 'closure, L>,
     span: L::Span,
     state: L::State,
-    emitter_checkpoint: u64,
+    emitter_mark: M,
     emitted_error_end: L::Offset,
     front_reported_end: Option<L::Offset>,
     poison_boundary: Option<L::Offset>,
@@ -185,7 +196,7 @@ impl<'a, 'closure, L: Lexer<'a>> Checkpoint<'a, 'closure, L> {
       cursor,
       span,
       state,
-      emitter_checkpoint,
+      emitter_mark,
       emitted_error_end,
       front_reported_end,
       poison_boundary,

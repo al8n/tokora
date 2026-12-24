@@ -3,9 +3,11 @@ use core::{
   ops::{Deref, DerefMut},
 };
 
+use crate::emitter::Emitter;
+
 use super::{
   super::SavepointStack,
-  Checkpoint, Complete, Completeness, InputRef, Lexer, ParseContext,
+  CheckpointOf, Complete, Completeness, InputRef, Lexer, ParseContext,
   drop_policy::{DropPolicy, Rollback},
 };
 
@@ -278,11 +280,12 @@ pub struct StackedTransaction<
   /// has consumed it. Routing the whole-transaction decision through this one
   /// `Option::take` is what keeps `commit`, `rollback`, and `Drop` from restoring the
   /// base twice — the same funnel the plain [`Transaction`](super::Transaction) uses.
-  pub(super) base: Option<Checkpoint<'inp, 'closure, L>>,
+  pub(super) base: Option<CheckpointOf<'inp, 'closure, L, Ctx, Lang>>,
   /// The live savepoints, youngest last. Each entry pairs a savepoint's `seq` with the
   /// checkpoint saved at that mark. `rollback_to` / `release` truncate this vector from
   /// the top, which is what makes destroy-younger structural rather than a runtime check.
-  pub(super) saves: SavepointStack<'inp, 'closure, L>,
+  pub(super) saves:
+    SavepointStack<'inp, 'closure, L, <Ctx::Emitter as Emitter<'inp, L, Lang>>::Mark>,
   /// The address of this input's `poison_boundary` field, stamped into every
   /// [`SavepointId`] this transaction issues. It separates this input's savepoints from
   /// those of another simultaneously-live input, which sits at a distinct address (see
@@ -311,12 +314,12 @@ where
   #[inline]
   pub fn savepoint(&mut self) -> SavepointId<'txn> {
     // CAPTURE_WINDOW — preflight this savepoint's slot before anything is captured.
-    // `self.input.save()` below registers a lineage entry and an emitter mark that only the
+    // `self.input.save()` below registers a lineage entry that only the
     // `saves.push` hands an owner (a `Checkpoint` has no `Drop`: it cannot reach the input or the
     // emitter to settle itself). If anything between the capture and that push unwound — a
     // `capacity overflow` panic, or a panicking allocator — the capture would be dropped raw, its
-    // lineage entry and emitter mark stranded with no rollback, commit, `forget_kept_checkpoint`,
-    // or release able to find them; and with no `saves` entry pushed, none of the guard's own
+    // lineage entry stranded with no rollback, commit or `forget_kept_checkpoint`
+    // able to find it; and with no `saves` entry pushed, none of the guard's own
     // life-ending paths could settle it either.
     //
     // The window holds exactly one allocation site — this `push` onto `saves`, a `Vec` by default
@@ -368,13 +371,8 @@ where
   pub fn rollback_to(&mut self, sp: SavepointId<'txn>) {
     let idx = self.slot(sp);
     // Settle the younger savepoints one at a time, newest-first, BEFORE the single restore
-    // below — never by truncating the vector, which would drop their checkpoints raw.
-    // Dropping them raw is not enough because the restore forwards only the TARGET's emitter
-    // mark, and a capture taken with no intervening events reads the very same mark: a rewind
-    // spends what sits strictly above the mark plus the newest capture at it, so every older
-    // capture at that same reading survives as mark-keyed bookkeeping nothing will ever
-    // spend. Settling each one also keeps every removed id the live-stack top when it is
-    // forgotten (the `O(1)` fast path), exactly as `release`/`commit` do.
+    // below: each removed id is then the live-stack top when it is forgotten (the `O(1)` fast
+    // path), exactly as in `release`/`commit`, and no mark outlives the rewind that makes it dead.
     while self.saves.len() > idx + 1 {
       let (_, ckp) = self
         .saves
@@ -410,7 +408,7 @@ where
     let idx = self.slot(sp);
     // Forget from the youngest down to `sp` inclusive, so each removed id is the
     // live-stack top when it is forgotten (the `O(1)` fast path) and each emitter mark is
-    // released newest-first (the kept-checkpoint funnel pairs the two). Progress is kept:
+    // dropped newest-first. Progress is kept:
     // no checkpoint is restored.
     while self.saves.len() > idx {
       let (_, ckp) = self.saves.pop().expect("len > idx implies a value to pop");
@@ -463,7 +461,7 @@ where
   pub fn commit(mut self) {
     trace_event!(self.input, "commit");
     // Forget youngest-first (each is the live-stack top when popped, and each emitter mark
-    // is released newest-first through the kept-checkpoint funnel), then the base last (it
+    // is dropped newest-first with its checkpoint), then the base last (it
     // is the deepest, so it is the top once the savepoints are gone). Taking `base` leaves
     // the `Drop` guard nothing to restore.
     while let Some((_, ckp)) = self.saves.pop() {
@@ -482,10 +480,8 @@ where
   #[inline]
   pub fn rollback(mut self) {
     trace_event!(self.input, "rollback");
-    // Settle every savepoint first, newest-first, for the reason `rollback_to` spells out: the
-    // restore below forwards only the BASE's emitter mark, which cannot name captures that
-    // read the same value. Restoring the base then pops the live stack down through it,
-    // carrying off any id a settle already removed as a no-op.
+    // Settle every savepoint first, newest-first, so that no mark outlives the rewind that makes
+    // it dead. Restoring the base then pops the live stack down through it.
     while let Some((_, ckp)) = self.saves.pop() {
       self.input.forget_kept_checkpoint(ckp);
     }
@@ -549,9 +545,7 @@ where
   ///
   /// - [`Rollback`](super::Rollback): roll back to the begin point (the database default,
   ///   all savepoints and progress discarded). Every savepoint is settled first, youngest
-  ///   first, then the base is restored — a savepoint's emitter mark can read the same value
-  ///   as the base's, so the one rewind cannot settle it (see
-  ///   [`rollback_to`](Self::rollback_to)).
+  ///   first, then the base is restored.
   /// - [`Commit`](super::Commit): keep the progress, forgetting every savepoint id
   ///   (youngest first) then the base — the same lineage-id hygiene as
   ///   [`commit`](Self::commit).
@@ -576,9 +570,7 @@ where
     // half an iteration. `Rollback` const-folds to the same arm it always had.
     if P::ROLLBACK_ON_DROP || crate::input::input_ref::drop_policy::unwinding() {
       // Settle every savepoint before the base's rewind, newest-first — the same per-entry
-      // discipline the commit arm below applies, and required for the same reason
-      // `rollback_to` spells out: the rewind forwards only the base's emitter mark and cannot
-      // name captures that read the same value. Unconditional: when the stale-base backstop
+      // discipline the commit arm below applies. Unconditional: when the stale-base backstop
       // skips the rewind, these settles are simply the whole reclamation. The funnel is
       // assert-free, so this stays silent even mid-unwind.
       while let Some((_, ckp)) = self.saves.pop() {
@@ -595,9 +587,9 @@ where
       }
     } else {
       // Commit-on-drop: progress kept; forget every savepoint id (youngest first, each the
-      // live-stack top when popped, its emitter mark released through the kept-checkpoint
-      // funnel) then unpin and settle the base the same way, so nothing lingers on the
-      // live/pin stacks or in mark-keyed emitter bookkeeping. The funnel is assert-free, so
+      // live-stack top when popped, its emitter mark dropped with it) then unpin and settle
+      // the base the same way, so nothing lingers on the
+      // live/pin stacks. The funnel is assert-free, so
       // this arm stays silent even mid-unwind.
       while let Some((_, ckp)) = self.saves.pop() {
         self.input.forget_kept_checkpoint(ckp);
