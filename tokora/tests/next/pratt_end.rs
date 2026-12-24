@@ -439,7 +439,8 @@ fn tok_fold_infix<'inp, Ctx: TestCx<'inp, EndError>>(
 fn token_expr<'inp, Ctx: TestCx<'inp, EndError>>(
   inp: &mut Input<'inp, Ctx>,
 ) -> PResult<'inp, (i64, bool), Ctx> {
-  let out = inp.pratt::<Table, Power, _, _, _>(
+  let out = inp.pratt(
+    PrattTable::<Table, Power>::new(),
     tok_fold_prefix::<_>,
     tok_fold_infix::<_>,
     tok_fold_postfix::<_>,

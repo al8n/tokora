@@ -551,7 +551,8 @@ fn dense_fold_infix<'inp, Ctx: TestCx<'inp, FloorError>>(
 fn dense_token_expr<'inp, Ctx: TestCx<'inp, FloorError>>(
   inp: &mut Input<'inp, Ctx>,
 ) -> PResult<'inp, i64, Ctx> {
-  let out = inp.pratt::<Table, Power, _, _, _>(
+  let out = inp.pratt(
+    PrattTable::<Table, Power>::new(),
     tok_fold_prefix::<_>,
     dense_fold_infix::<_>,
     tok_fold_postfix::<_>,
@@ -562,7 +563,8 @@ fn dense_token_expr<'inp, Ctx: TestCx<'inp, FloorError>>(
 fn dense_token_expr_at_mul<'inp, Ctx: TestCx<'inp, FloorError>>(
   inp: &mut Input<'inp, Ctx>,
 ) -> PResult<'inp, (i64, bool), Ctx> {
-  let out = inp.pratt_with_min_precedence::<Table, Power, _, _, _>(
+  let out = inp.pratt_with_min_precedence(
+    PrattTable::<Table, Power>::new(),
     tok_fold_prefix::<_>,
     dense_fold_infix::<_>,
     tok_fold_postfix::<_>,
@@ -643,7 +645,8 @@ fn chain_fold_infix<'inp, Ctx: TestCx<'inp, FloorError>>(
 fn chain_expr<'inp, Ctx: TestCx<'inp, FloorError>>(
   inp: &mut Input<'inp, Ctx>,
 ) -> PResult<'inp, (i64, bool), Ctx> {
-  let out = inp.pratt::<Table, u8, _, _, _>(
+  let out = inp.pratt(
+    PrattTable::<Table, u8>::new(),
     tok_fold_prefix::<_>,
     chain_fold_infix::<_>,
     tok_fold_postfix::<_>,

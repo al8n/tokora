@@ -95,7 +95,7 @@ impl<Power, B> Checked<Power, B> {
 #[cfg(all(test, feature = "std"))]
 impl<Power, B> Checked<Power, B> {
   /// How many frames the stack holds.
-  pub(super) fn held(&self) -> usize {
+  pub(crate) fn held(&self) -> usize {
     crate::container::Container::len(&self.stack)
   }
 }

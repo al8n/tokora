@@ -14,8 +14,8 @@ use crate::{
 /// # Expressions
 #[cfg_attr(docsrs, doc(cfg(feature = "pratt")))]
 impl<'inp, C: Context<'inp>> Input<'inp, C> {
-  /// Folds an expression into one token, by what each token says of itself as [`PrattToken`]. `None`
-  /// if the next token is neither an operand nor a prefix operator; it stays.
+  /// Folds an expression into one token, by what `table` says of each. `None` if the next token is
+  /// neither an operand nor a prefix operator; it stays.
   ///
   /// The folds are functions:
   ///
@@ -26,8 +26,9 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// An operator without an operand is told as [`UnexpectedEoLhs`] or [`UnexpectedEoRhs`]. If the
   /// emitter goes on, a prefix operator stands alone, and an infix one is dropped.
   #[inline]
-  pub fn pratt<Expr, Power, Prefix, Infix, Postfix>(
+  pub fn pratt<Expr: ?Sized, Power, Prefix, Infix, Postfix>(
     &mut self,
+    table: PrattTable<Expr, Power>,
     prefix: Prefix,
     infix: Infix,
     postfix: Postfix,
@@ -49,14 +50,15 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     Postfix:
       FnMut(Spelled<'inp, C>, Spelled<'inp, C>, &mut Self) -> PResult<'inp, Spelled<'inp, C>, C>,
   {
-    self.pratt_with_min_precedence(prefix, infix, postfix, Power::default())
+    self.pratt_with_min_precedence(table, prefix, infix, postfix, Power::default())
   }
 
   /// [`pratt`](Self::pratt) that ends in front of an operator which binds more weakly than
   /// `min_precedence`.
   #[inline]
-  pub fn pratt_with_min_precedence<Expr, Power, Prefix, Infix, Postfix>(
+  pub fn pratt_with_min_precedence<Expr: ?Sized, Power, Prefix, Infix, Postfix>(
     &mut self,
+    _: PrattTable<Expr, Power>,
     mut prefix: Prefix,
     mut infix: Infix,
     mut postfix: Postfix,
@@ -83,7 +85,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     self.pratt_in(&floor, &mut prefix, &mut infix, &mut postfix)
   }
 
-  fn pratt_in<Expr, Power, Prefix, Infix, Postfix>(
+  fn pratt_in<Expr: ?Sized, Power, Prefix, Infix, Postfix>(
     &mut self,
     floor: &PrattFloor<Power>,
     prefix: &mut Prefix,

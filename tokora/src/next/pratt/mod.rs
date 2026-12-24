@@ -36,7 +36,7 @@ pub use crate::{
 };
 pub use expr::{Pratt, pratt};
 pub use flat::{Bare, Bounded, Checked, Flat, FlatMode, Open, PrattHandler, SpelledInfix, flat};
-pub use fold::{FlatFold, Frame};
+pub use fold::{FlatFold, Frame, Fresh, Kept, PrattStorage};
 pub use table::{PrattTable, PrattTableLHS, PrattTableRHS};
 
 /// A token with its span.

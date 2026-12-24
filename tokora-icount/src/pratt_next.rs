@@ -219,7 +219,8 @@ macro_rules! token_row {
       }
       let mut acc = 0i64;
       drain!(inp, $token::Semi, {
-        let folded = inp.pratt::<PExpr, i64, _, _, _>(
+        let folded = inp.pratt(
+          TABLE,
           |operator, operand, _| {
             let value = int(&operand).wrapping_neg();
             Ok(Spanned::new(operator.span, $token::Int(value)))

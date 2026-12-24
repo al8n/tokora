@@ -1136,7 +1136,8 @@ fn token_engine_at<const FLOOR: i64>(src: &str) -> TokRun {
   fn probe<'inp, const FLOOR: i64>(
     inp: &mut Input<'inp, ParserContext<'inp, TestLexer<'inp>, AdjError, Verbose<AdjError>>>,
   ) -> Result<TokRun, Failure<AdjError>> {
-    let out = inp.pratt_with_min_precedence::<Table, i64, _, _, _>(
+    let out = inp.pratt_with_min_precedence(
+      PrattTable::<Table, i64>::new(),
       tok_fold_unary::<_>,
       tok_fold_infix::<_>,
       tok_fold_unary::<_>,

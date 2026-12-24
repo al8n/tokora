@@ -355,7 +355,7 @@ fn a_chain_that_crosses_a_boundary_again_and_again_holds_ceil_depth_over_four_se
     .with_stack(ArrayDeque::<CountFrame, U4>::new());
   driver.grows = true;
   assert_eq!(
-    over::<true, _>(CHAIN, |inp| driver.parse_at::<U4>(inp)),
+    over::<true, _>(CHAIN, |inp| driver.parse_at::<U4, _>(inp)),
     Ok(30)
   );
   assert_eq!(driver.growth.deepest, 1, "one segment above the first four");
@@ -372,13 +372,13 @@ fn a_parse_that_grows_and_fails_leaves_the_driver_s_storage_empty() {
   driver.grows = true;
   // Six prefix operators and no operand: the fifth grows a segment.
   assert_eq!(
-    over::<true, _>("------;", |inp| driver.parse_at::<U4>(inp)),
+    over::<true, _>("------;", |inp| driver.parse_at::<U4, _>(inp)),
     Err(Fail::EoLhs { at: 6 })
   );
   assert_eq!(driver.growth.grown, 1);
-  assert_eq!(Container::len(&driver.stack), 0);
+  assert_eq!(Container::len(&driver.stack.0), 0);
   assert_eq!(
-    over::<true, _>("----1;", |inp| driver.parse_at::<U4>(inp)),
+    over::<true, _>("----1;", |inp| driver.parse_at::<U4, _>(inp)),
     Ok(5)
   );
   assert_eq!(
@@ -386,7 +386,7 @@ fn a_parse_that_grows_and_fails_leaves_the_driver_s_storage_empty() {
     "four pending operators fit the driver's own"
   );
   assert_eq!(
-    over::<true, _>("-----1;", |inp| driver.parse_at::<U4>(inp)),
+    over::<true, _>("-----1;", |inp| driver.parse_at::<U4, _>(inp)),
     Ok(6)
   );
   assert_eq!(driver.growth.grown, 2);
@@ -742,7 +742,7 @@ mod against_the_heap_loop {
       let (result, growth) = if grows {
         let mut driver = driver.with_stack(ArrayDeque::<TreeFrame, K>::new());
         driver.grows = true;
-        let result = driver.parse_at::<K>(input);
+        let result = driver.parse_at::<K, _>(input);
         (result, driver.growth)
       } else {
         (driver.parse_input(input), driver.growth)

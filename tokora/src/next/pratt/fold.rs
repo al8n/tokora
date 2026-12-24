@@ -59,8 +59,61 @@ type State<'inp, C, O, Power> = ResolverState<
   Power,
 >;
 
+/// Where the pending operators of an expression wait: on a [`Fresh`] stack, or on one that is
+/// [`Kept`].
+pub trait PrattStorage<T>: Sealed<T> {
+  /// The stack of one parse.
+  #[doc(hidden)]
+  type Held<'a>: Stack<T>
+  where
+    Self: 'a;
+
+  /// The stack for the parse that begins.
+  #[doc(hidden)]
+  fn hold(&mut self) -> Self::Held<'_>;
+}
+
+mod sealed {
+  pub trait Sealed<T> {}
+}
+use sealed::Sealed;
+
+/// A new stack for each parse. The first operators of it lie in the parser's own frame, and only a
+/// text that nests more of them allocates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Fresh;
+
+impl<T> Sealed<T> for Fresh {}
+
+impl<T> PrattStorage<T> for Fresh {
+  type Held<'a> = DefaultPrattStack<T>;
+
+  #[inline(always)]
+  fn hold(&mut self) -> DefaultPrattStack<T> {
+    PrattStack::new()
+  }
+}
+
+/// A [`Stack`] of the caller's, which is kept from parse to parse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Kept<S>(S);
+
+impl<T, S: Stack<T>> Sealed<T> for Kept<S> {}
+
+impl<T, S: Stack<T>> PrattStorage<T> for Kept<S> {
+  type Held<'a>
+    = &'a mut S
+  where
+    S: 'a;
+
+  #[inline(always)]
+  fn hold(&mut self) -> &mut S {
+    &mut self.0
+  }
+}
+
 /// A parser that folds an expression without the call stack. See [`Flat::folding`](super::Flat::folding).
-pub struct FlatFold<Expr: ?Sized, Power, Operand, Folds, S, C> {
+pub struct FlatFold<Expr: ?Sized, Power, Operand, Folds, S = Fresh> {
   operand: Operand,
   folds: Folds,
   floor: Power,
@@ -71,23 +124,18 @@ pub struct FlatFold<Expr: ?Sized, Power, Operand, Folds, S, C> {
   grows: bool,
   #[cfg(test)]
   growth: Growth,
-  _table: PhantomData<fn() -> (*const Expr, C)>,
+  _table: PhantomData<fn() -> *const Expr>,
 }
 
-impl<Expr: ?Sized, Power, Operand, Folds, S, C> FlatFold<Expr, Power, Operand, Folds, S, C> {
+impl<Expr: ?Sized, Power, Operand, Folds> FlatFold<Expr, Power, Operand, Folds> {
   #[inline]
-  pub(super) fn new(
-    operand: Operand,
-    folds: Folds,
-    (floor, cap): (Power, Option<usize>),
-    stack: S,
-  ) -> Self {
+  pub(super) fn new(operand: Operand, folds: Folds, (floor, cap): (Power, Option<usize>)) -> Self {
     Self {
       operand,
       folds,
       floor,
       cap,
-      stack,
+      stack: Fresh,
       #[cfg(any(test, not(any(feature = "std", feature = "alloc"))))]
       grows: true,
       #[cfg(test)]
@@ -95,20 +143,22 @@ impl<Expr: ?Sized, Power, Operand, Folds, S, C> FlatFold<Expr, Power, Operand, F
       _table: PhantomData,
     }
   }
+}
 
-  /// Keeps the pending operators in `stack`. An operator that finds no room there stops the parse with
+impl<Expr: ?Sized, Power, Operand, Folds, S> FlatFold<Expr, Power, Operand, Folds, S> {
+  /// Keeps the pending operators in `stack`, and the stack from parse to parse. An operator that finds no room there stops the parse with
   /// [`Halt::Depth`](crate::next::Halt::Depth).
   ///
   /// What the stack holds is dropped by the first parse.
   #[must_use]
   #[inline]
-  pub fn with_stack<S2>(self, stack: S2) -> FlatFold<Expr, Power, Operand, Folds, S2, C> {
+  pub fn with_stack<S2>(self, stack: S2) -> FlatFold<Expr, Power, Operand, Folds, Kept<S2>> {
     FlatFold {
       operand: self.operand,
       folds: self.folds,
       floor: self.floor,
       cap: self.cap,
-      stack,
+      stack: Kept(stack),
       #[cfg(any(test, not(any(feature = "std", feature = "alloc"))))]
       grows: false,
       #[cfg(test)]
@@ -119,7 +169,7 @@ impl<Expr: ?Sized, Power, Operand, Folds, S, C> FlatFold<Expr, Power, Operand, F
 }
 
 impl<'inp, C, Expr, Power, Operand, Prefix, Infix, Postfix, S> ParseInput<'inp, C>
-  for FlatFold<Expr, Power, Operand, (Prefix, Infix, Postfix), S, C>
+  for FlatFold<Expr, Power, Operand, (Prefix, Infix, Postfix), S>
 where
   C: Context<'inp>,
   C::Error: From<UnexpectedEndOfLhsOf<'inp, C>>
@@ -140,13 +190,13 @@ where
       C,
     >,
   Postfix: PrattFoldPostfix<'inp, Power, Spelled<'inp, C>, Operand::Output, C>,
-  S: Stack<Frame<'inp, C, Operand::Output, Power>>,
+  S: PrattStorage<Frame<'inp, C, Operand::Output, Power>>,
 {
   type Output = Operand::Output;
 
   #[inline]
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, Operand::Output, C> {
-    self.parse_at::<U4>(inp)
+    self.parse_at::<U4, C>(inp)
   }
 }
 
@@ -250,14 +300,14 @@ struct Growth {
   deepest: usize,
 }
 
-impl<Expr, Power, Operand, Prefix, Infix, Postfix, S, C>
-  FlatFold<Expr, Power, Operand, (Prefix, Infix, Postfix), S, C>
+impl<Expr, Power, Operand, Prefix, Infix, Postfix, S>
+  FlatFold<Expr, Power, Operand, (Prefix, Infix, Postfix), S>
 where
   Expr: ?Sized,
   Power: PrattPower,
 {
   #[inline]
-  fn parse_at<'inp, K>(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, Operand::Output, C>
+  fn parse_at<'inp, K, C>(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, Operand::Output, C>
   where
     K: ArraySize,
     C: Context<'inp>,
@@ -277,10 +327,11 @@ where
         C,
       >,
     Postfix: PrattFoldPostfix<'inp, Power, Spelled<'inp, C>, Operand::Output, C>,
-    S: Stack<Frame<'inp, C, Operand::Output, Power>>,
+    S: PrattStorage<Frame<'inp, C, Operand::Output, Power>>,
   {
+    let mut held = self.stack.hold();
     let stack = Emptied {
-      stack: &mut self.stack,
+      stack: &mut held,
       _frames: PhantomData,
     };
     #[cfg(not(any(feature = "std", feature = "alloc")))]
@@ -305,7 +356,7 @@ where
     };
     let machine =
       PrattResolver::with_stack_and_floor(&mut *stack.stack, &self.floor).max_depth(cap);
-    match Self::run::<_, false, _>(machine, &mut steps, inp)? {
+    match Self::run::<_, false, _, _>(machine, &mut steps, inp)? {
       Exit::Done(value) => Ok(value),
       Exit::Drained(..) => unreachable!("nothing lies below the driver's own stack"),
     }
@@ -314,7 +365,7 @@ where
   /// The loop over one stack. With `UPPER` there is another stack below it, and the loop ends when
   /// its own is empty.
   #[inline]
-  fn run<'inp, St, const UPPER: bool, K>(
+  fn run<'inp, St, const UPPER: bool, K, C>(
     mut machine: Machine<'inp, C, Operand::Output, Power, St>,
     steps: &mut Steps<'_, Operand, (Prefix, Infix, Postfix), K>,
     inp: &mut Input<'inp, C>,
@@ -483,7 +534,7 @@ where
   #[cfg(any(test, not(any(feature = "std", feature = "alloc"))))]
   #[inline(never)]
   #[allow(clippy::type_complexity)]
-  fn grow<'inp, St, K>(
+  fn grow<'inp, St, K, C>(
     state: State<'inp, C, Operand::Output, Power>,
     below: &mut St,
     refused: Refused<Spelled<'inp, C>, Power>,
@@ -533,7 +584,7 @@ where
       steps.growth.above += 1;
       steps.growth.deepest = steps.growth.deepest.max(steps.growth.above);
     }
-    match Self::run::<_, true, _>(machine, steps, inp)? {
+    match Self::run::<_, true, _, _>(machine, steps, inp)? {
       Exit::Drained(state, seen) => Ok((state, seen)),
       Exit::Done(_) => unreachable!("a segment is left as soon as it is empty"),
     }

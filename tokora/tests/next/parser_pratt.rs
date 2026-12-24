@@ -145,7 +145,8 @@ fn num_tok(n: i64) -> Tok {
 fn calc_token<'inp, Ctx: TestCx<'inp, PrattError>>(
   inp: &mut Input<'inp, Ctx>,
 ) -> PResult<'inp, i64, Ctx> {
-  let result = inp.pratt::<Table, Power, _, _, _>(
+  let result = inp.pratt(
+    PrattTable::<Table, Power>::new(),
     tok_fold_prefix::<_>,
     tok_fold_infix::<_>,
     tok_fold_postfix::<_>,
@@ -173,7 +174,8 @@ fn token_driver_returns_the_prefix_operator_after_reporting_its_missing_operand(
   fn probe<'inp>(
     inp: &mut Input<'inp, ParserContext<'inp, TestLexer<'inp>, PrattError, Verbose<PrattError>>>,
   ) -> Result<(Option<Token>, usize), Failure<PrattError>> {
-    let out = inp.pratt::<Table, Power, _, _, _>(
+    let out = inp.pratt(
+      PrattTable::<Table, Power>::new(),
       tok_fold_prefix::<_>,
       tok_fold_infix::<_>,
       tok_fold_postfix::<_>,

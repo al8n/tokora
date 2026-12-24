@@ -2,11 +2,7 @@
 
 use core::marker::PhantomData;
 
-use super::{
-  fold::{FlatFold, Frame},
-  table::PrattTable,
-  *,
-};
+use super::{fold::FlatFold, table::PrattTable, *};
 use crate::{
   error::{NonAssociativeChain, UnexpectedEoLhs, UnexpectedEoRhs},
   next::problem::{NonAssociativeChainOf, UnexpectedEndOfLhsOf, UnexpectedEndOfRhsOf},
@@ -14,6 +10,9 @@ use crate::{
 };
 
 pub use crate::pratt::flat::mode::{Bare, Bounded, Checked, FlatMode, Open};
+
+#[cfg(all(test, feature = "std"))]
+mod tests;
 
 /// An operator between two operands, as [`flat()`] gives it.
 pub type SpelledInfix<'inp, C> = PrattInfix<Spelled<'inp, C>, Spelled<'inp, C>, Spelled<'inp, C>>;
@@ -178,30 +177,14 @@ impl<Expr: ?Sized, Power, Operand, B> Flat<Expr, Power, Operand, Checked<Power, 
 
   /// A parser that makes one expression of the whole, by the folds of [`pratt()`].
   #[inline]
-  pub fn folding<'inp, C, Prefix, Infix, Postfix>(
+  pub fn folding<Prefix, Infix, Postfix>(
     self,
     prefix: Prefix,
     infix: Infix,
     postfix: Postfix,
-  ) -> FlatFold<
-    Expr,
-    Power,
-    Operand,
-    (Prefix, Infix, Postfix),
-    DefaultPrattStack<Frame<'inp, C, Operand::Output, Power>>,
-    C,
-  >
-  where
-    C: Context<'inp>,
-    Operand: TryParseInput<'inp, C>,
-  {
+  ) -> FlatFold<Expr, Power, Operand, (Prefix, Infix, Postfix)> {
     let bounds = self.mode.into_bounds();
-    FlatFold::new(
-      self.operand,
-      (prefix, infix, postfix),
-      bounds,
-      PrattStack::new(),
-    )
+    FlatFold::new(self.operand, (prefix, infix, postfix), bounds)
   }
 }
 

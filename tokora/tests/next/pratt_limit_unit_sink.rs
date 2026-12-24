@@ -184,7 +184,8 @@ fn tok_fold_infix<'inp, Ctx: TestCx<'inp>>(
 /// `.recover(..)` and `.skip_then_retry(..)` the typed cells use.
 fn token_pratt<'inp, Ctx: TestCx<'inp>>(inp: &mut Input<'inp, Ctx>) -> PResult<'inp, String, Ctx> {
   note_stack_mark();
-  let out = inp.pratt::<Table, Power, _, _, _>(
+  let out = inp.pratt(
+    PrattTable::<Table, Power>::new(),
     tok_fold_prefix::<_>,
     tok_fold_infix::<_>,
     tok_fold_postfix::<_>,

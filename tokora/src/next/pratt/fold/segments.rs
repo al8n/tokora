@@ -208,9 +208,9 @@ macro_rules! grown {
       .folding(on_prefix, on_infix, on_postfix)
       .with_stack(ArrayDeque::<Frame1<'_>, $n>::new());
     driver.grows = true;
-    let came = over!($text, inp => driver.parse_at::<$n>(inp));
+    let came = over!($text, inp => driver.parse_at::<$n, _>(inp));
     assert_eq!(
-      crate::container::Container::len(&driver.stack),
+      crate::container::Container::len(&driver.stack.0),
       0,
       "{:?}: the stack is empty",
       $text
@@ -277,7 +277,7 @@ fn a_long_chain_lays_one_segment_at_a_time() {
     .folding(on_prefix, on_infix, on_postfix)
     .with_stack(ArrayDeque::<Frame1<'_>, U4>::new());
   driver.grows = true;
-  let (out, at) = over!(CHAIN, inp => driver.parse_at::<U4>(inp));
+  let (out, at) = over!(CHAIN, inp => driver.parse_at::<U4, _>(inp));
   assert!(out.is_ok());
   assert_eq!(at, CHAIN.len() - 1);
   assert_eq!(driver.growth.deepest, 1);

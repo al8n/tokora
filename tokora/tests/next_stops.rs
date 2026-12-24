@@ -427,7 +427,8 @@ fn one_token<'a, C: Cx<'a>>(inp: &mut Input<'a, C>, way: Way) -> PResult<'a, Str
     suffixes.borrow_mut().push(',');
     Ok(())
   };
-  let out = inp.pratt::<Expr, i64, _, _, _>(
+  let out = inp.pratt(
+    TABLE,
     |operator, _, inp| read_on(inp).map(|()| operator),
     |left, _, _, inp| read_on(inp).map(|()| left),
     |operand, _, inp| read_on(inp).map(|()| operand),

@@ -12,7 +12,8 @@ use flat_fixture::{Expr, Fail, Fold, LexErr, Tok, take_folds};
 use tokora::{
   SimpleSpan,
   next::{
-    self, Context, Failure, FatalContext, Input, PResult, ParseAttempt, ParseInput, TryParseInput,
+    self, Context, Failure, FatalContext, Halt, Input, PResult, ParseAttempt, ParseInput,
+    TryParseInput,
     emitter::Fatal,
     lexer::{Aside, Scan},
     pratt::{PrattHandler, PrattTable, Spelled, SpelledInfix, flat, pratt},
@@ -356,7 +357,8 @@ fn as_one_token(text: &str, floor: u8) -> Option<Came> {
     trees.borrow_mut().insert((start, end), text);
     Ok(Spanned::new(SimpleSpan::new(start, end), Tok(b'0')))
   };
-  let came = inp.pratt_with_min_precedence::<Expr, _, _, _, _>(
+  let came = inp.pratt_with_min_precedence(
+    PrattTable::<Expr, _>::new(),
     |operator: Sign, operand: Sign, _: &mut _| {
       let text = format!("({}{})", sign(&operator), tree(&operand));
       one(operator.span.start(), operand.span.end(), text)
@@ -739,4 +741,146 @@ fn folds_that_read_on_are_told_what_today_s_are() {
     }
   });
   assert!(n > 50_000, "{n}");
+}
+
+// ── Folds that meddle with the input ──────────────────────────────────────────────────────────
+
+/// One token for each byte. In the second mode an `x` is lexed as a `+`.
+struct Modal;
+
+impl<'inp> next::Lexer<'inp> for Modal {
+  type Offset = usize;
+  type Source = str;
+  type Token = Tok;
+  type State = bool;
+  type Scratch = ();
+  type Span = SimpleSpan;
+
+  fn scan(
+    src: &'inp str,
+    at: usize,
+    second: &mut bool,
+    _: &mut Aside<Tok, LexErr>,
+    _: &mut (),
+  ) -> Scan<u8> {
+    match src.as_bytes().get(at) {
+      None => Scan::End { at },
+      Some(&byte) => Scan::Token {
+        kind: if *second && byte == b'x' { b'+' } else { byte },
+        start: at,
+        end: at + 1,
+      },
+    }
+  }
+
+  fn token(kind: u8, _: &'inp str) -> Tok {
+    Tok(kind)
+  }
+}
+
+type Modes<'inp> = FatalContext<'inp, Modal, Fail>;
+
+/// A fold that has the source lexed in another way changes the token that waits behind it: that is
+/// asked anew what it is, over each engine. `-1x2` is `(-1)+2` once the fold of `-` has said so.
+#[test]
+fn a_fold_that_changes_the_lexer_s_state_changes_the_next_operator() {
+  type In<'inp> = Input<'inp, Modes<'inp>>;
+  type Out<'inp, T> = PResult<'inp, T, Modes<'inp>>;
+  fn minus<'inp>(inp: &mut In<'inp>, x: String, _: Precedenced<Sign, u8>) -> Out<'inp, String> {
+    inp.set_state(true);
+    Ok(format!("(-{x})"))
+  }
+  fn plus<'inp>(
+    _: &mut In<'inp>,
+    left: String,
+    right: String,
+    _: Precedenced<PrattInfix<Sign, Sign, Sign>, u8>,
+  ) -> Out<'inp, String> {
+    Ok(format!("({left}+{right})"))
+  }
+  fn never<'inp>(_: &mut In<'inp>, _: String, _: Precedenced<Sign, u8>) -> Out<'inp, String> {
+    unreachable!("the text has no postfix operator")
+  }
+
+  let mut inp = In::new("-1x2;", Fatal);
+  let mut parser = pratt(TABLE.lhs(Digit), TABLE.rhs(), minus, plus, never);
+  assert_eq!(parser.parse_input(&mut inp), Ok(String::from("((-1)+2)")));
+  let mut inp = In::new("-1x2;", Fatal);
+  let mut parser = flat(TABLE, Digit).folding(minus, plus, never);
+  assert_eq!(parser.parse_input(&mut inp), Ok(String::from("((-1)+2)")));
+  // Without the change `x` is no operator.
+  let mut inp = In::new("1x2;", Fatal);
+  let mut parser = flat(TABLE, Digit).folding(minus, plus, never);
+  assert_eq!(parser.parse_input(&mut inp), Ok(String::from("1")));
+
+  let mut inp = In::new("-1x2;", Fatal);
+  let mut folds = vec![];
+  let log = RefCell::new(&mut folds);
+  let token = inp.pratt(
+    TABLE,
+    |operator, _, inp| {
+      inp.set_state(true);
+      log.borrow_mut().push('-');
+      Ok(operator)
+    },
+    |left, _, _, _| {
+      log.borrow_mut().push('+');
+      Ok(left)
+    },
+    |operand, _, _| Ok(operand),
+  );
+  assert!(matches!(token, Ok(Some(_))));
+  assert_eq!(folds, ['-', '+']);
+}
+
+/// A fold that goes back behind its operator would be handed that operator for ever. The parse
+/// stops; a debug build says so.
+#[test]
+#[cfg_attr(
+  debug_assertions,
+  should_panic(expected = "a fold went back behind the operator that it was handed")
+)]
+fn a_fold_cannot_go_back_behind_its_operator() {
+  let mut inp = Input::<Cx<'_, true>>::new("1+2;", Fatal);
+  let began = inp.save();
+  let mut began = Some(began);
+  let out = pratt(
+    TABLE.lhs(Digit),
+    TABLE.rhs(),
+    on_prefix,
+    |inp: &mut Input<'static, Cx<'static, true>>,
+     left,
+     _,
+     _: Precedenced<PrattInfix<Sign, Sign, Sign>, u8>| {
+      if let Some(began) = began.take() {
+        inp.restore(began);
+      }
+      Ok(left)
+    },
+    on_postfix,
+  )
+  .parse_input(&mut inp);
+  assert_eq!(out, Err(Failure::Halt(Halt::Stuck { at: 0 })));
+}
+
+/// A point that is older than the expression is not settled in it.
+#[test]
+#[should_panic(expected = "an expression that was begun after it is not over")]
+fn a_point_that_is_older_than_the_expression_is_not_settled_in_it() {
+  let mut inp = Input::<Cx<'_, true>>::new("1+2;", Fatal);
+  let point = inp.begin_point();
+  let _ = pratt(
+    TABLE.lhs(Digit),
+    TABLE.rhs(),
+    on_prefix,
+    |inp: &mut Input<'static, Cx<'static, true>>,
+     left,
+     _,
+     _: Precedenced<PrattInfix<Sign, Sign, Sign>, u8>| {
+      inp.rollback_point(point);
+      Ok(left)
+    },
+    on_postfix,
+  )
+  .parse_input(&mut inp);
 }

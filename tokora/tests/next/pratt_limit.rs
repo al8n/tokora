@@ -514,7 +514,8 @@ type TokOutcome = Result<(i64, Option<usize>), LimErr>;
 fn token_probe<'inp, Ctx: TestCx<'inp, LimErr>>(
   inp: &mut Input<'inp, Ctx>,
 ) -> PResult<'inp, TokOutcome, Ctx> {
-  match inp.pratt::<Table, Power, _, _, _>(
+  match inp.pratt(
+    PrattTable::<Table, Power>::new(),
     tok_fold_prefix::<_>,
     tok_fold_infix::<_>,
     tok_fold_postfix::<_>,
@@ -537,7 +538,8 @@ fn token_probe<'inp, Ctx: TestCx<'inp, LimErr>>(
 fn token_resumption_probe<'inp, Ctx: TestCx<'inp, LimErr>>(
   inp: &mut Input<'inp, Ctx>,
 ) -> PResult<'inp, Resumption, Ctx> {
-  let at = match inp.pratt::<Table, Power, _, _, _>(
+  let at = match inp.pratt(
+    PrattTable::<Table, Power>::new(),
     tok_fold_prefix::<_>,
     tok_fold_infix::<_>,
     tok_fold_postfix::<_>,
@@ -1733,7 +1735,8 @@ fn trivia_tok_fold_infix<'inp, Ctx: TriviaCx<'inp, LimErr>>(
 fn trivia_token_probe<'inp, Ctx: TriviaCx<'inp, LimErr>>(
   inp: &mut Input<'inp, Ctx>,
 ) -> PResult<'inp, TokOutcome, Ctx> {
-  match inp.pratt::<Table, Power, _, _, _>(
+  match inp.pratt(
+    PrattTable::<Table, Power>::new(),
     trivia_tok_fold_prefix::<_>,
     trivia_tok_fold_infix::<_>,
     trivia_tok_fold_postfix::<_>,

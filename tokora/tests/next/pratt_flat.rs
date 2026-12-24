@@ -620,7 +620,7 @@ where
 {
   let result = flat(TABLE, operand)
     .min_precedence(floor)
-    .folding::<Ctx, _, _, _>(read_prefix, read_infix, read_postfix)
+    .folding(read_prefix, read_infix, read_postfix)
     .parse_input(input)
     .map_err(Failure::into_error);
   Ok(Folded {
@@ -823,7 +823,7 @@ fn an_unwind_out_of_a_fold_keeps_what_was_consumed() {
       let unwound = catch_unwind(AssertUnwindSafe(|| {
         if flat_driver {
           flat(TABLE, Operand::STRICT)
-            .folding::<FatalCtx<'_, true>, _, _, _>(fold_prefix, panics_at_caret, first)
+            .folding(fold_prefix, panics_at_caret, first)
             .parse_input(input)
         } else {
           pratt(
@@ -871,11 +871,7 @@ fn kept<O>(
 /// valid one, which builds the right tree.
 #[test]
 fn one_folding_driver_serves_three_parses() {
-  let mut driver = flat(TABLE, Operand::STRICT).folding::<FatalCtx<'static, true>, _, _, _>(
-    fold_prefix,
-    fold_infix,
-    panics_at_bang,
-  );
+  let mut driver = flat(TABLE, Operand::STRICT).folding(fold_prefix, fold_infix, panics_at_bang);
   let failed = kept("1^2^3^4^5^;", |input| {
     Ok(driver.parse_input(input).map_err(Failure::into_error))
   });
@@ -912,7 +908,7 @@ fn an_unwind_out_of_a_fold_leaves_a_lent_storage_empty() {
     fatal::<true, _>("1^2!;", |input| {
       Ok(
         flat(TABLE, Operand::STRICT)
-          .folding::<FatalCtx<'_, true>, _, _, _>(fold_prefix, fold_infix, panics_at_bang)
+          .folding(fold_prefix, fold_infix, panics_at_bang)
           .with_stack(&mut frames)
           .parse_input(input),
       )
@@ -988,11 +984,7 @@ fn a_fold_that_takes_a_token_ending_at_the_same_offset_is_followed_by_a_fresh_re
     let got = (|input: &mut MarkingIr<'_>| -> Result<_, Failure<Fail>> {
       Ok(if folding {
         flat(TABLE, AnyDigit)
-          .folding::<FatalContext<'_, Marking<'_>, Fail>, _, _, _>(
-            takes_marker,
-            marked_infix,
-            first,
-          )
+          .folding(takes_marker, marked_infix, first)
           .parse_input(input)
           .map_err(Failure::into_error)
       } else {
@@ -1022,7 +1014,7 @@ fn the_end_of_input_is_read_once_across_the_folds_that_follow_it() {
     let (result, visited) = fatal::<true, _>(&src, |input| {
       forget_skipped();
       let result = flat(TABLE, Operand::STRICT)
-        .folding::<FatalCtx<'_, true>, _, _, _>(first, first_infix, first)
+        .folding(first, first_infix, first)
         .parse_input(input);
       Ok((result, skipped()))
     });
@@ -1081,7 +1073,7 @@ fn a_destructor_that_unwinds_while_a_lent_storage_empties_leaves_it_empty() {
     fatal::<true, _>("1^2^3^;", |input| {
       Ok(
         flat(TABLE, Bombs)
-          .folding::<FatalCtx<'_, true>, _, _, _>(first, first_infix, first)
+          .folding(first, first_infix, first)
           .with_stack(&mut frames)
           .parse_input(input)
           .map(|_| ()),
@@ -1102,7 +1094,7 @@ where
 {
   forget_classified();
   let result = flat(TABLE, Operand::STRICT)
-    .folding::<Ctx, _, _, _>(first, first_infix, first)
+    .folding(first, first_infix, first)
     .parse_input(input)
     .map_err(Failure::into_error);
   Ok((result, classified()))
@@ -1165,7 +1157,7 @@ fn a_parked_head_keeps_its_classification_across_lookahead_and_a_rollback() {
     let (result, calls) = uncached::<true, _>(&src, |input| {
       forget_classified();
       let result = flat(TABLE, Operand::STRICT)
-        .folding::<BareCacheCtx<'_, true>, _, _, _>(peeks_two, first_infix, first)
+        .folding(peeks_two, first_infix, first)
         .parse_input(input);
       Ok((result, classified()))
     });
@@ -1177,7 +1169,7 @@ fn a_parked_head_keeps_its_classification_across_lookahead_and_a_rollback() {
     let (result, calls) = uncached::<true, _>(&src, |input| {
       forget_classified();
       let result = flat(TABLE, Operand::STRICT)
-        .folding::<BareCacheCtx<'_, true>, _, _, _>(retakes, first_infix, first)
+        .folding(retakes, first_infix, first)
         .parse_input(input);
       Ok((result, classified()))
     });
