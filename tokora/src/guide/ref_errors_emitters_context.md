@@ -360,6 +360,7 @@ assert_eq!(tiers, [Severity::Error]);
 A **context** ([`Context`](crate::next::Context)) names everything that a parse needs besides the
 source. Signatures are generic over it, so one parser runs under any choice.
 
+<!-- api-digest: Context @ next/context/mod.rs; complete; names-only -->
 ```text
 trait Context<'inp> {
     type Lexer:   Lexer<'inp>;
@@ -368,7 +369,9 @@ trait Context<'inp> {
     type Emitter: Emitter<'inp, Lexer, Error>;        // the policy
     type Memory:  Memory<Slot<'inp, Lexer>>;          // where lexed items are kept
 }
+```
 
+```text
 struct ParserContext<'inp, L, E, M = Fatal, Lang = (), W = DefaultMemory<'inp, L>>;
 type FatalContext<'inp, L, E, Lang = ()> = ParserContext<'inp, L, E, Fatal, Lang>;
 ```

@@ -34,7 +34,7 @@ of the rest of the trait.
 ## One trait
 
 <!-- api-digest: Emitter @ next/emitter/mod.rs; complete -->
-```rust,ignore
+```text
 pub trait Emitter<'inp, L: Lexer<'inp>, E> {
     // What this emitter needs to go back: `()`, a count, a struct, or the inner emitter's.
     type Mark;
