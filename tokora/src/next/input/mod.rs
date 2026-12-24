@@ -3,13 +3,13 @@
 //! # How it goes
 //!
 //! The next token lies at the head: a kind and two borders. A look compares it, a take moves two
-//! offsets, and [`Input::read`] scans the next item when a look finds the head unread.
+//! offsets, and `Input::read` scans the next item when a look finds the head unread.
 //!
 //! `fuel` counts the scans that may run before the cold path is asked. It is the one test of the
 //! hot path, and it stands for all that is rare: a spent budget, a lexer that gives an empty item, a
 //! source that may go on, an open checkpoint, and items in the window. In each of these cases
-//! `fuel` is zero and its rest is parked in `hold`. Then a read goes through [`Input::read_short`]
-//! or [`Input::read_cold`], which gives an item from the window if it is there, and scans and keeps
+//! `fuel` is zero and its rest is parked in `hold`. Then a read goes through `Input::read_short`
+//! or `Input::read_cold`, which gives an item from the window if it is there, and scans and keeps
 //! it if not.
 //!
 //! A checkpoint holds the head by value. So an attempt that declines at its first token copies a few
@@ -232,11 +232,14 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         Scan::Token { kind, start, end }
         | Scan::Looked {
           kind, start, end, ..
-        } if end > self.before.0 => {
-          self.start = start;
-          self.end = end;
-          self.head = Head::Token(kind);
-          return;
+        } => {
+          if end > self.before.0 {
+            self.start = start;
+            self.end = end;
+            self.head = Head::Token(kind);
+            return;
+          }
+          self.settle_token(kind, start, end);
         }
         scan => self.settle(scan),
       }
@@ -345,6 +348,14 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       self.refund();
     }
     self.heat();
+  }
+
+  /// A token that is not plain. It is built again here, so that a plain one need not be a value in
+  /// memory.
+  #[cold]
+  #[inline(never)]
+  fn settle_token(&mut self, kind: Kind<'inp, C>, start: Offset<'inp, C>, end: Offset<'inp, C>) {
+    self.settle(Scan::Token { kind, start, end });
   }
 
   /// Installs what a scan found, if it is not a plain token on the hot path.

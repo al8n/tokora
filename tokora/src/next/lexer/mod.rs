@@ -134,7 +134,10 @@ pub trait Lexer<'inp>: Sized + 'inp {
 ///
 /// It is small, since every token passes through it. What is more than a kind and two borders stands
 /// in the [`Aside`].
+// A tag of its own, and the fields that two variants share at the same places: so the input tells a
+// token by one compare, and need not have the scan in memory for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
 pub enum Scan<K, O = usize> {
   /// A token, decided within its own end.
   Token {
