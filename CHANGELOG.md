@@ -452,6 +452,11 @@ method by name.
   calibration the end-of-input settle answers; the type's docs now qualify both. No behaviour
   changes.
 
+- **A peek that ends at a recorded scanner stop reports it every time (#407).** After a rollback,
+  the first `InputRef` peek that lexed up to the stop returned a short window as if the input had
+  ended there; only the next one called it terminal. A combinator that decides on a peeked window
+  now raises the terminal end-of-input error the first time too.
+
 ### Performance
 
 - **In an unoptimised build, the Pratt drivers' token reads are calls.** Every Pratt driver's loop
