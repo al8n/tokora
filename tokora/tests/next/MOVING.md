@@ -29,7 +29,6 @@ Expectations are not changed. "Gone" means that the subject does not exist in th
   - 26 censuses, mark journals, the emitter kit, forwarding and public-bound cells, and 1 over the
     old `Marker` typestate.
 
-- `parser_node::pratt_with_cst_kinds_*` (2): the new expression engines have no `with_cst_kinds`.
 - `parser_node::a_handle_raised_lexer_error_reports_without_licensing_the_gap`: the input has no door
   that raises a lexer error over a span of the caller's.
 - `parser_node::an_orphan_view_wrapper_carries_a_foreign_lexer_error_but_licenses_no_gap`: there is

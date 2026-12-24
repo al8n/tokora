@@ -11,8 +11,7 @@
 //! - the pratt driver's `with_cst_kinds` hook: `1+2*3` materializes as properly nested
 //!   binary-expression nodes, folds untouched.
 //!
-//! Moved from `tests/parser_node.rs`. The two cells over `with_cst_kinds` are not: the new
-//! expression engines have no such hook.
+//! Moved from `tests/parser_node.rs`.
 
 use core::{fmt, marker::PhantomData};
 
@@ -25,7 +24,7 @@ use tokora::{
     ParseInput, Scan, TryParseInput,
     combinator::{node, node_at, node_opt},
     cst::{CstProfile, FinishError, LosslessContext, parse_lossless},
-    pratt::{PrattInfix, PrattLHS, PrattRHS, Precedenced, pratt},
+    pratt::{PrattFoldOp, PrattInfix, PrattLHS, PrattRHS, Precedenced, pratt},
   },
 };
 
@@ -535,10 +534,6 @@ fn node_opt_absent_records_nothing_present_wraps() {
   assert_eq!(node.text().to_string(), "x");
 }
 
-// `pratt_with_cst_kinds_materializes_nested_bin_exprs` and
-// `pratt_with_cst_kinds_records_no_node_for_a_non_associative_repeat` are not moved: the new
-// expression engines have no `with_cst_kinds`.
-
 const PREC_SUM: i64 = 1;
 const PREC_PROD: i64 = 2;
 
@@ -597,6 +592,119 @@ fn pratt_fold_postfix<'inp>(
 }
 
 /// Every infix fold wraps as a binary expression; nothing else records a node.
+fn bin_kinds(op: PrattFoldOp<'_, (), u8, u8, u8, ()>) -> Option<u16> {
+  match op {
+    PrattFoldOp::Infix(_) => Some(K_BIN),
+    PrattFoldOp::Prefix(_) | PrattFoldOp::Postfix(_) => None,
+  }
+}
+
+/// The failing-first pratt shape: `1+2*3` materializes as properly nested binary
+/// expressions — multiplication inside addition — with the fold hooks untouched (they
+/// compute the same `i64` they always did).
+#[test]
+fn pratt_with_cst_kinds_materializes_nested_bin_exprs() {
+  let parser = pratt(
+    pratt_lhs,
+    pratt_rhs,
+    pratt_fold_prefix,
+    pratt_fold_infix,
+    pratt_fold_postfix,
+  )
+  .with_cst_kinds(bin_kinds);
+  let (cst, res) = parse_lossless::<Ctx<'_>, _, _>(
+    "1+2*3",
+    (),
+    Verbose::new(),
+    profile(),
+    Limits::DEFAULT,
+    parser,
+  );
+  assert_eq!(
+    res.map_err(Failure::into_error),
+    Ok(7),
+    "the folds still fold"
+  );
+
+  let (green, _emitter) = cst.finish(K_ROOT);
+  let root = tree(green.expect("driver-held marks balance"));
+  assert_eq!(root.text().to_string(), "1+2*3");
+
+  let outer = root.first_child().expect("Root[Bin]");
+  assert_eq!(outer.kind(), K_BIN);
+  assert_eq!(outer.text().to_string(), "1+2*3");
+
+  let inner = outer.first_child().expect("Bin[1, +, Bin[2, *, 3]]");
+  assert_eq!(inner.kind(), K_BIN, "the higher-power fold nests inside");
+  assert_eq!(inner.text().to_string(), "2*3");
+  assert_eq!(
+    inner.children().count(),
+    0,
+    "the inner expression is tokens only"
+  );
+}
+
+/// **A non-associative repeat records no node for the aborted cycle, and the folds before it
+/// keep theirs.**
+///
+/// `1=2=3` with `=` non-associative: the driver folds `1=2` (one `K_BIN`), then meets the second
+/// `=` at the same power and fails. The failing cycle aborts before `classify`, before the fold
+/// and before `wrap_at`, and the probe's rollback erases the events its deciding read recorded —
+/// so exactly one node exists. The already-folded cycle survives because the repeat is a
+/// *cycle-scoped* exit: the wrapper commits the expression guard rather than rolling it back.
+#[test]
+fn pratt_with_cst_kinds_records_no_node_for_a_non_associative_repeat() {
+  let parser = pratt(
+    pratt_lhs,
+    pratt_rhs,
+    pratt_fold_prefix,
+    pratt_fold_infix,
+    pratt_fold_postfix,
+  )
+  .with_cst_kinds(bin_kinds);
+  let (cst, res) = parse_lossless::<Ctx<'_>, _, _>(
+    "1=2=3",
+    (),
+    Verbose::new(),
+    profile(),
+    Limits::DEFAULT,
+    parser,
+  );
+  assert_eq!(
+    res.map_err(Failure::into_error),
+    Err(TestErr::Unexpected),
+    "the repeated `=` fails the parse"
+  );
+
+  // The unconsumed handback (`=3`) is tiled rather than reported as a gap: what this cell is
+  // about is which *nodes* exist, not who covers the tail.
+  let (green, _emitter) = cst.finish_partial(K_ROOT);
+  let root = tree(green.expect("driver-held marks balance"));
+  assert_eq!(root.text().to_string(), "1=2=3");
+  let kids: Vec<_> = root.children().collect();
+  assert_eq!(
+    kids.len(),
+    1,
+    "one node for the surviving fold, none for the aborted cycle"
+  );
+  assert_eq!(kids[0].kind(), K_BIN);
+  // *A gap is tiled where it opens*: the handback's uncovered run opens the instant `2` settles,
+  // and `2` settled inside the surviving `K_BIN`, so the run tiles there and the node widens over
+  // it — `1=2=3`, not `1=2`. That is placement, not folding: the fold still covers exactly the
+  // three tokens it folded, which is what the aborted cycle recording no node means here.
+  assert_eq!(kids[0].text().to_string(), "1=2=3");
+  let folded: String = kids[0]
+    .children_with_tokens()
+    .filter_map(|el| el.into_token())
+    .filter(|t| t.kind() != K_GAP)
+    .map(|t| t.text().to_string())
+    .collect();
+  assert_eq!(
+    folded, "1=2",
+    "the surviving fold's own tokens are `1=2`; the trailing gap it houses is not one of them"
+  );
+}
+
 /// The unconfigured driver stays tree-silent over a recording sink: no `with_cst_kinds`,
 /// no expression nodes — only the committed tokens flow (and here nothing flows into
 /// nodes at all).
