@@ -252,10 +252,13 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   }
 
   /// Keeps what `f` did if it accepts, and goes back if it declines or fails.
+  ///
+  /// It tells "not this one" from a failure: `?` in `f` lets an error and a stop through, where
+  /// [`attempt`](Self::attempt) would make another alternative of them.
   #[inline]
-  pub fn attempt_parse<F, T, E>(&mut self, f: F) -> Result<ParseAttempt<T>, E>
+  pub fn attempt_parse<F, T>(&mut self, f: F) -> PResult<'inp, ParseAttempt<T>, C>
   where
-    F: FnOnce(&mut Self) -> Result<ParseAttempt<T>, E>,
+    F: FnOnce(&mut Self) -> PResult<'inp, ParseAttempt<T>, C>,
   {
     let mut attempt = self.begin();
     let out = f(&mut attempt);

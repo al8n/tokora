@@ -474,13 +474,14 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     let c = &mut self.cold;
     c.branches += 1;
     c.branch = c.branches;
-    // What was read further was read under the old state.
+    // What was read further was read under the old state. It goes before the numbers change: the
+    // `Drop` of a token may panic, and what is left has to be in its place then.
     let keep = c.next.saturating_sub(c.first) as usize;
+    c.window.truncate(keep);
     if keep == 0 {
       c.first = c.next;
     }
     self.aside.clear();
-    self.cold.window.truncate(keep);
     &mut self.state
   }
 

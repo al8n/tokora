@@ -532,7 +532,6 @@ impl<S: Subject> Model<S> {
       20 if !self.raw => {
         self.made += 1;
         let (made, place) = (self.made, self.place());
-        self.places.push(self.oracle.clone());
         let id = real(|| inp.begin_point());
         self.points.push(Point { id, made, place });
         Ok(())
@@ -686,7 +685,7 @@ impl<S: Subject> Model<S> {
           6 => {
             let _ = inp.attempt_parse(|inp| {
               steps(inp);
-              Ok::<_, ()>(if back {
+              Ok(if back {
                 ParseAttempt::Decline
               } else {
                 ParseAttempt::Accept(())
@@ -1044,6 +1043,8 @@ impl<S: Subject> Model<S> {
       }
     }
     self.places.push(self.oracle.clone());
+    let points = self.points.iter().map(|point| point.place.0.clone());
+    self.places.extend(points);
     if let Some((_, at, mode)) = self.read.take() {
       self.places.push(Oracle {
         at,

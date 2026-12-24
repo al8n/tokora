@@ -233,6 +233,11 @@ name = "c_expression"
 path = "examples/c_expression.rs"
 required-features = ["std", "logos", "combinators"]
 
+[[example]]
+name = "tokens_first"
+path = "examples/tokens_first.rs"
+required-features = ["std"]
+
 # Lossless-CST twins of the four examples above: each parses the same grammar as its twin but
 # builds a rowan concrete syntax tree through a `cst::Sink`, so it needs `rowan_0_17` as well.
 # The error-recovery example: the only in-tree grammar that parses malformed input to

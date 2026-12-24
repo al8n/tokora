@@ -114,6 +114,19 @@ fn a_token_that_nobody_took_out_is_not_scanned_again() {
   }
 }
 
+/// The `Drop` of a token panics while the state is changed: the token is still the next one, and not
+/// one that was looked at behind it.
+#[test]
+fn a_panic_while_the_state_changes_moves_nothing() {
+  let mut inp = Input::<Cx<'_>>::new("\"one\" a b", Fatal);
+  let kinds = [K::Str, K::Name, K::Name].map(Some);
+  assert_eq!(inp.kinds(), Ok(kinds));
+  arm(1);
+  let went = catch_unwind(AssertUnwindSafe(|| real(|| inp.set_state(Mode::default()))));
+  assert!(disarm() && went.is_err());
+  assert_eq!(inp.kinds(), Ok(kinds));
+}
+
 /// Gives an empty token for ever.
 struct Stands;
 
