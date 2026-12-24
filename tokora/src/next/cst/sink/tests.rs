@@ -2156,7 +2156,6 @@ fn depth_restores_across_every_rewind_arm() {
   rewind(&mut sink, ckp);
   depth_matches_oracle(&sink, "a truncate-and-reopen rewind");
   assert_eq!(sink.depth(), 1);
-  #[cfg(debug_assertions)]
   assert_eq!(
     sink.open_chain(),
     std::vec![0],
