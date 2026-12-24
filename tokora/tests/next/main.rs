@@ -35,6 +35,10 @@ mod dispatch;
 mod end_state_parity;
 mod expect;
 mod expect_with_cache;
+#[cfg(feature = "pratt")]
+mod flat_fixture;
+#[cfg(feature = "pratt")]
+mod flat_items;
 mod fold;
 mod handler;
 mod handler_coverage;
@@ -58,6 +62,7 @@ mod parser_repeated_while;
 mod place;
 mod pratt_adjacent;
 mod pratt_end;
+mod pratt_flat;
 mod pratt_floor;
 mod pratt_limit;
 mod pratt_limit_unit_sink;
