@@ -14,13 +14,13 @@ use {
   std::vec::Vec,
 };
 
-/// What [`list`] makes.
+/// What [`list()`] makes.
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 pub type List<P, F, O> =
   Collect<Repetition<P, Adjacent, Unbounded, Refuse, Refuse, While<UntilHead<F>>>, Vec<O>>;
 
-/// What [`separated1`] makes.
+/// What [`separated1()`] makes.
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 pub type Separated1<P, Sep, F, O> =
@@ -61,7 +61,7 @@ where
     .collect()
 }
 
-/// See [`try_ident_list`].
+/// See [`try_ident_list()`].
 #[derive(Debug)]
 pub struct IdentLists<Sep, C, K>(Collect<Repetition<Name<'static, &'static str, C>, By<Sep>>, K>);
 
