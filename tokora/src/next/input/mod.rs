@@ -43,15 +43,15 @@ use super::{
 };
 use crate::{Source, lexer::ReadFrontier, span::Spanned};
 
-type LexerOf<'inp, C> = <C as Context<'inp>>::Lexer;
-type Offset<'inp, C> = <LexerOf<'inp, C> as Lexer<'inp>>::Offset;
-type State<'inp, C> = <LexerOf<'inp, C> as Lexer<'inp>>::State;
+pub(super) type LexerOf<'inp, C> = <C as Context<'inp>>::Lexer;
+pub(super) type Offset<'inp, C> = <LexerOf<'inp, C> as Lexer<'inp>>::Offset;
+pub(super) type State<'inp, C> = <LexerOf<'inp, C> as Lexer<'inp>>::State;
 type Scratch<'inp, C> = <LexerOf<'inp, C> as Lexer<'inp>>::Scratch;
-type Src<'inp, C> = <LexerOf<'inp, C> as Lexer<'inp>>::Source;
-type Sp<'inp, C> = <LexerOf<'inp, C> as Lexer<'inp>>::Span;
-type Tok<'inp, C> = <LexerOf<'inp, C> as Lexer<'inp>>::Token;
-type Kind<'inp, C> = KindOf<'inp, LexerOf<'inp, C>>;
-type Text<'inp, C> = SliceOf<'inp, LexerOf<'inp, C>>;
+pub(super) type Src<'inp, C> = <LexerOf<'inp, C> as Lexer<'inp>>::Source;
+pub(super) type Sp<'inp, C> = <LexerOf<'inp, C> as Lexer<'inp>>::Span;
+pub(super) type Tok<'inp, C> = <LexerOf<'inp, C> as Lexer<'inp>>::Token;
+pub(super) type Kind<'inp, C> = KindOf<'inp, LexerOf<'inp, C>>;
+pub(super) type Text<'inp, C> = SliceOf<'inp, LexerOf<'inp, C>>;
 type LexError<'inp, C> = LexErrorOf<'inp, LexerOf<'inp, C>>;
 type Mark<'inp, C> = <<C as Context<'inp>>::Emitter as Emitter<
   'inp,

@@ -444,6 +444,11 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     &self.emitter
   }
 
+  #[inline(always)]
+  pub(in crate::next) const fn emitter_mut(&mut self) -> &mut C::Emitter {
+    &mut self.emitter
+  }
+
   /// The emitter, at the end of the parse.
   #[inline]
   pub fn into_emitter(self) -> C::Emitter {

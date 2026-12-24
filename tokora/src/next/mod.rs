@@ -11,13 +11,17 @@
 //! | [`context`] | all of that under one name |
 //! | [`memory`] | where lexed items stay while something may ask for them again |
 //! | [`input`] | the next token, looks and takes, going back, looking further |
+//! | [`parse`] | what a parser is, and how to run one |
+//! | [`combinator`] | parsers made of others |
 
+pub mod combinator;
 pub mod context;
 pub mod emitter;
 pub mod failure;
 pub mod input;
 pub mod lexer;
 pub mod memory;
+pub mod parse;
 pub mod problem;
 
 pub use context::{Context, FatalContext, ParserContext};
@@ -26,6 +30,7 @@ pub use failure::{Failure, FailureOf, Halt, PResult};
 pub use input::{Ahead, Checkpoint, Input, Limits, Transaction};
 pub use lexer::{Aside, KindOf, LexErrorOf, Lexer, OffsetOf, Scan, SliceOf, Tokens};
 pub use memory::{DefaultMemory, Memory, Ring, Slot};
+pub use parse::{ParseAttempt, ParseInput, ParseState, TryParseInput};
 pub use problem::{Problem, ProblemKind};
 
 #[cfg(any(feature = "std", feature = "alloc"))]
