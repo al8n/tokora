@@ -475,24 +475,15 @@ impl<'inp, const SKIP: bool, C> ByteCx<'inp, SKIP> for C where
 {
 }
 
-/// What the operand parsers ask: the fixture's token, over whichever of its lexers.
+/// What the operand parsers ask: the fixture's token, over whichever of its lexers. They have
+/// nothing to do with the error.
 pub trait TokCx<'inp>:
-  Context<
-    'inp,
-    Lexer: Lexer<'inp, Token = Tok, Offset = usize, Span = SimpleSpan>,
-    Error = Fail,
-    Lang = (),
-  >
+  Context<'inp, Lexer: Lexer<'inp, Token = Tok, Offset = usize, Span = SimpleSpan>, Lang = ()>
 {
 }
 
 impl<'inp, C> TokCx<'inp> for C where
-  C: Context<
-      'inp,
-      Lexer: Lexer<'inp, Token = Tok, Offset = usize, Span = SimpleSpan>,
-      Error = Fail,
-      Lang = (),
-    >
+  C: Context<'inp, Lexer: Lexer<'inp, Token = Tok, Offset = usize, Span = SimpleSpan>, Lang = ()>
 {
 }
 
@@ -504,6 +495,14 @@ pub type BareCacheCtx<'inp, const SKIP: bool> =
 /// An accepting emitter over the default memory.
 pub type VerboseCtx<'inp, const SKIP: bool> =
   ParserContext<'inp, ByteLexer<'inp, SKIP>, Fail, Verbose<Fail>>;
+
+/// Runs `f` over `src` with a rejecting emitter and the default memory.
+pub fn fatal<'inp, const SKIP: bool, O>(
+  src: &'inp str,
+  f: impl FnOnce(&mut Input<'inp, FatalCtx<'inp, SKIP>>) -> Result<O, Failure<Fail>>,
+) -> O {
+  f(&mut Input::new(src, Fatal)).expect("the parse's own error is caught")
+}
 
 /// The input a closure over [`FatalCtx`] is handed.
 pub type FatalIr<'inp, const SKIP: bool> = Input<'inp, FatalCtx<'inp, SKIP>>;
