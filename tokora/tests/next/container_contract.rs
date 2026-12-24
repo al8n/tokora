@@ -133,7 +133,7 @@ fn collect_into<C>(src: &'static str) -> (Vec<i64>, Vec<Diag>)
 where
   C: Default + Container<i64> + Snapshot,
 {
-  fn go<'inp, C>(inp: &mut Input<'inp, VCtx<'inp>>) -> Result<(Vec<i64>, Vec<Diag>), Diag>
+  fn go<'inp, C>(inp: &mut Input<'inp, VCtx<'inp>>) -> Result<(Vec<i64>, Vec<Diag>), Failure<Diag>>
   where
     C: Default + Container<i64> + Snapshot,
   {
