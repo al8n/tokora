@@ -2789,3 +2789,44 @@ fn a_borrowed_inner_composes_like_an_owned_one() {
     "the borrowed inner is still the one the sink forwarded to"
   );
 }
+
+/// Writes down the tokens that it is told, with their offsets.
+#[derive(Debug, Default)]
+struct Told(Vec<(u8, usize, usize)>);
+
+impl<'inp> Emitter<'inp, MiniLexer<'inp>, TestErr> for Told {
+  type Mark = usize;
+
+  fn mark(&mut self) -> usize {
+    self.0.len()
+  }
+
+  fn rewind(&mut self, _: &usize, mark: usize) {
+    self.0.truncate(mark);
+  }
+
+  fn error(&mut self, _: SimpleSpan, _: TestErr) -> Result<(), TestErr> {
+    Ok(())
+  }
+
+  fn lexer_error(&mut self, _: SimpleSpan, _: MiniErr) -> Result<(), TestErr> {
+    Ok(())
+  }
+
+  fn token(&mut self, kind: u8, start: &usize, end: &usize) {
+    self.0.push((kind, *start, *end));
+  }
+}
+
+/// The inner emitter is told each token with the offsets that it was read at.
+#[test]
+fn the_inner_emitter_is_told_the_offsets_of_each_token() {
+  let mut inp =
+    Ir::<Sink<'_, MiniLexer<'_>, Told>>::new("a!bc", Sink::new("a!bc", Told::default(), profile()));
+  while inp.next().expect("collects").is_some() {}
+
+  assert_eq!(
+    inp.emitter().inner_ref().0,
+    std::vec![(b'a', 0, 1), (b'b', 2, 3), (b'c', 3, 4)]
+  );
+}
