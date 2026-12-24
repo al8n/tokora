@@ -2364,3 +2364,5 @@ fn both_materialization_outcomes_survive_the_ceiling_on_the_minimum_supported_st
     .join()
     .expect("neither outcome may abort or panic on the stack this crate says it needs");
 }
+
+mod driven;
