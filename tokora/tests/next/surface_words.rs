@@ -131,6 +131,8 @@ macro_rules! word_lexer {
     }
   };
 }
+// The tests of the backings make their own, under their features.
+#[allow(unused_imports)]
 pub(crate) use word_lexer;
 
 word_lexer!(Words, str, |src| src.as_bytes());
