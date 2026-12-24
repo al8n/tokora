@@ -48,7 +48,7 @@
 //! assert!(matches!(error.expected(), Some(Expected::One(value)) if *value == "if"));
 //! ```
 
-use core::marker::PhantomData;
+use core::{marker::PhantomData, ops::AddAssign};
 
 use crate::{
   Lexer, Token,
@@ -593,6 +593,7 @@ impl<'a, T, Kind: Clone, S, Lang: ?Sized> UnexpectedToken<'a, T, Kind, S, Lang> 
   pub fn bump(&mut self, offset: &S::Offset)
   where
     S: Span,
+    S::Offset: for<'n> AddAssign<&'n S::Offset>,
   {
     self.span.bump(offset);
   }

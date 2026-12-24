@@ -1,4 +1,4 @@
-use core::marker::PhantomData;
+use core::{marker::PhantomData, ops::AddAssign};
 
 use crate::span::{SimpleSpan, Span};
 
@@ -86,6 +86,7 @@ impl<S, Lang: ?Sized> FullContainer<S, Lang> {
   pub fn bump(&mut self, by: &S::Offset) -> &mut Self
   where
     S: Span,
+    S::Offset: for<'a> AddAssign<&'a S::Offset>,
   {
     self.span.bump(by);
     self

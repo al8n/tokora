@@ -89,7 +89,7 @@
 //! assert_eq!(error.span(), SimpleSpan::new(105, 106));
 //! ```
 
-use core::marker::PhantomData;
+use core::{marker::PhantomData, ops::AddAssign};
 
 use crate::{
   Lexer,
@@ -540,6 +540,7 @@ impl<Delimiter, S, Lang: ?Sized> Unclosed<Delimiter, S, Lang> {
   pub fn bump(&mut self, offset: &S::Offset) -> &mut Self
   where
     S: Span,
+    S::Offset: for<'a> AddAssign<&'a S::Offset>,
   {
     self.span.bump(offset);
     self

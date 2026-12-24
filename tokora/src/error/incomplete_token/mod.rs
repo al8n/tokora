@@ -1,3 +1,5 @@
+use core::ops::AddAssign;
+
 use crate::{
   span::{SimpleSpan, Span},
   utils::DisplayHuman,
@@ -91,6 +93,7 @@ impl<Knowledge, S> IncompleteToken<Knowledge, S> {
   pub fn bump(&mut self, offset: &S::Offset)
   where
     S: Span,
+    S::Offset: for<'a> AddAssign<&'a S::Offset>,
   {
     self.span.bump(offset);
   }

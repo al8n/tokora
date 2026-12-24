@@ -1,4 +1,4 @@
-use core::{fmt, marker::PhantomData};
+use core::{fmt, marker::PhantomData, ops::AddAssign};
 
 use crate::{
   span::{SimpleSpan, Span},
@@ -159,6 +159,7 @@ impl<T, S, Lang> Missing<T, S, Lang> {
   pub fn bump(&mut self, offset: &S::Offset) -> &mut Self
   where
     S: Span,
+    S::Offset: for<'a> AddAssign<&'a S::Offset>,
   {
     self.before.bump(offset);
     if let Some(after) = &mut self.after {

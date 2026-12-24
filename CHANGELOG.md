@@ -216,6 +216,12 @@ method by name.
 
 ### Changed (breaking)
 
+- **Only `Span::bump` asks for arithmetic on offsets.** The bound
+  `Offset: for<'a> AddAssign<&'a Offset>` moved from the impl of `Span` for `SimpleSpan<O>` to the
+  method, and to the `bump` of each error, identifier and literal type that calls it. So
+  `SimpleSpan<O>` is a `Span` over any place that is ordered, such as the index of a token with its
+  line, and a lexer over tokens that were lexed before can use it. Generic code that calls
+  `S::bump` names the bound; code over `usize` compiles as before.
 - **An emitter's mark is a value of its own type: `Emitter::Mark` (#385).** `checkpoint` returns it,
   `rewind` takes it by value, and the input's `Checkpoint` holds it. A kept branch drops its mark, so
   **`Emitter::release` is gone**: a mark that has to know when it dies can have a `Drop`, which also
