@@ -257,6 +257,8 @@ NAMES = [
     (r"\bAny::(?:new|of)\(\)", "any()"),
     (r"\.peek_one\(\)", ".peek()"),
     (r"\binp\.peek_kind\(\)", "inp.peek()"),
+    (r"\binp\.descending\(", "inp.descend("),
+    (r"\binp\.emit_error\((?:tokora::span::)?Spanned::new\((\w+), ((?:[^()]|\([^()]*\))+)\)\)", r"inp.emit(\1, \2)"),
     (r"\bdrop\(inp\.peek::<U\d+>\(\)\?\)", "inp.peek()?"),
     (r"\.(peek_then_try_choice|peek_then_choice)::<_, U\d+>\(\|(\w+), _\w*\| ", r".\1(|\2| "),
     (r"ParseState<'_, 'inp, '_, \w+Lexer<'inp>, Ctx>", "ParseState<'_, 'inp, Ctx>"),
@@ -295,6 +297,7 @@ NAMES = [
     (r"\.located_trimmed\(\)", ".located()"),
     (r"\bcursor: Cursor<'inp, '_, TestLexer<'inp>>", "start: usize"),
     (r"\b_cursor: Cursor<'inp, '_, TestLexer<'inp>>", "_start: usize"),
+    (r"\b(_?)cursor: (?:tokora::input::)?Cursor<'inp, '_, TestLexer<'inp>>", r"\1start: usize"),
     (r"\bIdent::parse_except\(inp, (&[^)]*)\)", r"ident_except(\1).parse_input(inp)"),
     (r"\bIdent::try_parse_except\(inp, (&[^)]*)\)", r"ident_except(\1).try_parse_input(inp)"),
     (r"\bIdent::parse\(inp\)", "ident().parse_input(inp)"),
@@ -511,10 +514,11 @@ def token_folds(text):
         args = re.sub(
             r"(\w+):\s*EmitterView<'_,\s*'inp,\s*" + LEXER + r",\s*\w+>", r"\1: &mut Input<'inp, Ctx>", m["args"], flags=re.S
         )
-        return f"fn {m['name']}<'inp, Ctx: {cx_of(m['args'])}<'inp, {m['error']}>>({args}) -> PResult<'inp, {m['out']}, Ctx> {{"
+        of = "" if m["error"] == "()" else f", {m['error']}"
+        return f"fn {m['name']}<'inp, Ctx: {cx_of(m['args'])}<'inp{of}>>({args}) -> PResult<'inp, {m['out']}, Ctx> {{"
 
     return re.sub(
-        r"fn (?P<name>\w+)<'inp, E>\((?P<args>[^{]*?EmitterView<[^{]*?)\)\s*->\s*Result<(?P<out>[^{]*?),\s*(?P<error>\w+)>\s*\{",
+        r"fn (?P<name>\w+)<'inp, E>\((?P<args>[^{]*?EmitterView<[^{]*?)\)\s*->\s*Result<(?P<out>[^{]*?),\s*(?P<error>\w+|\(\))>\s*\{",
         one,
         text,
         flags=re.S,
@@ -531,6 +535,8 @@ def expressions(text):
     text = re.sub(r"let _ = inp\.peek::<(?:\w+::)*U(\d+)>\(\)\?;", r"let _ = inp.kinds::<\1>()?;", text)
     text = re.sub(r"\binp\.span\(\)\.end\(\)", "inp.offset()", text)
     text = text.replace("tokora::lexer::LogosLexer", "LogosLexer")
+    # The shared test module is the binary's now.
+    text = re.sub(r"(?<![\w:])common::(?=\w)", "crate::common::", text)
     # The folds of `Input::pratt` are generic over the context, no longer over the emitter.
     text = re.sub(r"\b(\w*fold_\w+)::<(?:Ctx::Emitter|Verbose<\w+>)>", r"\1::<_>", text)
     # The width of that window was a type: its import has no user left.
@@ -548,7 +554,7 @@ def tables(text):
     text = re.sub(r"\b(pratt(?:_with_min_precedence)?)::<_, _, _, (\w+), (\w+)>", r"\1::<\2, \3, _, _, _>", text)
     if not re.search(r"impl PrattToken<'_, i64, \w+> for Token\b", text):
         return text
-    text = re.sub(r"(impl PrattToken<'_, )i64(, \w+> for Token\b)", r"\1Table\2", text)
+    text = re.sub(r"(impl PrattToken<'_, )i64(, \w+> for \w+\b)", r"\1Table\2", text)
     text = re.sub(r"\b(pratt(?:_with_min_precedence)?)::<i64, ", r"\1::<Table, ", text)
     return re.sub(
         r"(?m)^(?=(?:(?://|#\[)[^\n]*\n)*+impl PrattToken<'_, Table)",
@@ -567,7 +573,34 @@ def carried(text):
         text,
         flags=re.S,
     )
+    text = re.sub(
+        r"(-> PResult<'inp, Result<[^{]*?\{\n  Ok\(pratt\([^\n]*?\.parse_input\(inp\))(\)\n\}\n)",
+        r"\1.map_err(Failure::into_error)\2",
+        text,
+        flags=re.S,
+    )
+    # A look at what the error is, in a `match` over the parse.
+    text = re.sub(r"(?m)^(\s*)Err\((\w+::\w+ \{[^}\n]*\})\) =>", r"\1Err(Failure::Error(\2)) =>", text)
     return re.sub(r"\bErr\((\w+)\) => Ok\(Err\(\1\)\)", r"Err(\1) => Ok(Err(\1.into_error()))", text)
+
+
+def limits(text):
+    """A file with a `limited(levels)` context parses under `Limits`, and a stop is an error of the
+    test's type there, by `From<Halt>`, as a refused level was one of the grammar's."""
+    if not re.search(r"\bfn limited\b", text):
+        return text
+
+    def one(m):
+        levels = m["levels"] or "Limits::DEFAULT.levels"
+        return f"run_limited({levels}, {m['f']}, {m['s']})"
+
+    return re.sub(
+        r"Parser::with_context\((?:limited\((?P<levels>[^()]*)\)|(?:fatal|unit)_ctx\(\))\)\s*\.apply\((?P<f>\w+(?:::<[^()]*>)?)\)"
+        r"\s*\.parse_str\((?P<s>" + TEXT + r")\)",
+        one,
+        text,
+        flags=re.S,
+    )
 
 
 def unclosed(text):
@@ -584,7 +617,7 @@ def main():
     argv = [a for a in sys.argv[1:] if a != "--all"]
     old, new = argv[:2]
     text = open(old, encoding="utf-8").read()
-    text = drivers(built(spans(own_contexts(text, test_emitter(text)))))
+    text = drivers(built(spans(own_contexts(text, limits(test_emitter(text))))))
     left, gone = [], []
     if "--all" in sys.argv:
         text = unclosed(text)
