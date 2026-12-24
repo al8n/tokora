@@ -20,8 +20,15 @@
 //! cannot say that a frame ends at its `)`. The guide's chapter 5 puts brackets in an operand
 //! parser, on the flat driver.
 
-use crate::support::*;
-
+use tokora::{
+  Emitter, EmitterView, InputRef, Parse, ParseContext, Parser, SimpleSpan, Token as TokenT,
+  emitter::PrattEmitter,
+  error::{NonAssociativeChain, RecursionLimitReached, UnexpectedEoLhs, UnexpectedEoRhs},
+  logos::{self, Logos},
+  pratt::{PrattInfix, PrattLHS, PrattPower, PrattRHS, Precedenced},
+  span::Spanned,
+  token::PrattToken,
+};
 
 // ── Lexer ─────────────────────────────────────────────────────────────────────
 
@@ -126,7 +133,7 @@ impl TokenT<'_> for Token {
   }
 }
 
-type CalcLexer<'a> = LogosLexer<'a, Token>;
+type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Token>;
 
 // ── Errors ────────────────────────────────────────────────────────────────────
 
@@ -156,6 +163,15 @@ impl<O, Lang: ?Sized, Set: Clone + 'static> From<tokora::error::UnexpectedEot<O,
   for CalcError
 {
   fn from(_: tokora::error::UnexpectedEot<O, Lang, Set>) -> Self {
+    CalcError::UnexpectedEot
+  }
+}
+
+impl<'inp, L, Lang: ?Sized> tokora::emitter::FromUnclosed<'inp, L, Lang> for CalcError
+where
+  L: tokora::Lexer<'inp>,
+{
+  fn from_unclosed<D>(_: tokora::error::Unclosed<D, L::Span, Lang>) -> Self {
     CalcError::UnexpectedEot
   }
 }
@@ -234,11 +250,11 @@ impl PrattToken<'_, f64, Power> for Token {
 // Computed f64 values are encoded back into Token::Num so the Spanned<Token, Span>
 // result type used by the token-level API carries the result.
 
-fn fold_prefix<'inp, Ctx: CalcCx<'inp, CalcError>>(
+fn fold_prefix<'inp, E>(
   op: Spanned<Token, SimpleSpan>,
   operand: Spanned<Token, SimpleSpan>,
-  _: &mut Input<'inp, Ctx>,
-) -> PResult<'inp, Spanned<Token, SimpleSpan>, Ctx> {
+  _: EmitterView<'_, 'inp, CalcLexer<'inp>, E>,
+) -> Result<Spanned<Token, SimpleSpan>, CalcError> {
   let (span, op_tok) = op.into_components();
   match op_tok {
     Token::Minus => {
@@ -252,12 +268,12 @@ fn fold_prefix<'inp, Ctx: CalcCx<'inp, CalcError>>(
   }
 }
 
-fn fold_infix<'inp, Ctx: CalcCx<'inp, CalcError>>(
+fn fold_infix<'inp, E>(
   left: Spanned<Token, SimpleSpan>,
   right: Spanned<Token, SimpleSpan>,
   infix: Spanned<PrattInfix<Token, Token, Token>, SimpleSpan>,
-  _: &mut Input<'inp, Ctx>,
-) -> PResult<'inp, Spanned<Token, SimpleSpan>, Ctx> {
+  _: EmitterView<'_, 'inp, CalcLexer<'inp>, E>,
+) -> Result<Spanned<Token, SimpleSpan>, CalcError> {
   let (span, left_tok) = left.into_components();
   let l = match left_tok {
     Token::Num(n) => n,
@@ -281,23 +297,28 @@ fn fold_infix<'inp, Ctx: CalcCx<'inp, CalcError>>(
   Ok(Spanned::new(span, Token::Num(result)))
 }
 
-fn fold_postfix<'inp, Ctx: CalcCx<'inp, CalcError>>(
+fn fold_postfix<'inp, E>(
   operand: Spanned<Token, SimpleSpan>,
   _op: Spanned<Token, SimpleSpan>,
-  _: &mut Input<'inp, Ctx>,
-) -> PResult<'inp, Spanned<Token, SimpleSpan>, Ctx> {
+  _: EmitterView<'_, 'inp, CalcLexer<'inp>, E>,
+) -> Result<Spanned<Token, SimpleSpan>, CalcError> {
   Ok(operand) // the table has no postfix row, so this fold never runs
 }
 
 // ── Expression entry point ────────────────────────────────────────────────────
 
-fn calc_expr<'inp, Ctx: CalcCx<'inp, CalcError>>(
-  inp: &mut Input<'inp, Ctx>,
-) -> PResult<'inp, f64, Ctx> {
-  let result = inp.pratt::<f64, Power, _, _, _>(
-    fold_prefix::<_>,
-    fold_infix::<_>,
-    fold_postfix::<_>,
+fn calc_expr<'inp, Ctx>(
+  inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, Ctx>,
+) -> Result<f64, CalcError>
+where
+  Ctx: ParseContext<'inp, CalcLexer<'inp>>,
+  Ctx::Emitter:
+    Emitter<'inp, CalcLexer<'inp>, Error = CalcError> + PrattEmitter<'inp, CalcLexer<'inp>>,
+{
+  let result = inp.pratt::<_, _, _, f64, Power>(
+    fold_prefix::<Ctx::Emitter>,
+    fold_infix::<Ctx::Emitter>,
+    fold_postfix::<Ctx::Emitter>,
   )?;
 
   match result {
@@ -305,7 +326,7 @@ fn calc_expr<'inp, Ctx: CalcCx<'inp, CalcError>>(
       Token::Num(n) => Ok(n),
       _ => unreachable!(),
     },
-    None => Err(CalcError::UnexpectedEot.into()),
+    None => Err(CalcError::UnexpectedEot),
   }
 }
 
@@ -320,7 +341,7 @@ fn main() {
   ];
 
   for (src, expected) in cases {
-    let result: f64 = run(calc_expr, src).unwrap();
+    let result: f64 = Parser::new().apply(calc_expr).parse_str(src).unwrap();
     println!("{src:20} = {result:>6}  (expected {expected})");
     assert_eq!(result, *expected, "mismatch for `{src}`");
   }
