@@ -19,6 +19,7 @@ mod common;
 mod support;
 
 mod atoms;
+mod atoms_lists;
 mod boost;
 mod capacity_report_timing;
 mod collector_reuse;

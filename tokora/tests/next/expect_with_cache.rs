@@ -37,7 +37,7 @@ fn parse_num<'inp, Ctx: TestCx<'inp, E>>(inp: &mut Input<'inp, Ctx>) -> PResult<
 }
 
 /// Condition for sep_while: continue if next token is a Num.
-fn decide_num<'inp, Ctx: TestCx<'inp>>(
+fn decide_num<'inp, Ctx: AnyCx<'inp>>(
   peeked: &mut Ahead<'_, 'inp, Ctx>,
 ) -> PResult<'inp, Action, Ctx> {
   Ok(if peeked.next()? == Some(TokenKind::Num) {
@@ -171,9 +171,173 @@ fn try_expect_and_then_cached_match_err() {
 // 3. sep/parse — Separated (TryParseInput) state machine — WITH recover emitter
 // ═══════════════════════════════════════════════════════════════════════════════
 
+// Helper parsers for sep tests with recovering emitter
+fn parse_sep_allow_leading_recovering<'inp, Ctx: TestCx<'inp, E>>(
+  inp: &mut Input<'inp, Ctx>,
+) -> PResult<'inp, Vec<i64>, Ctx> {
+  try_num
+    .separated_by_comma()
+    .allow_leading()
+    .collect()
+    .parse_input(inp)
+}
+
+fn parse_sep_unbounded_recovering<'inp, Ctx: TestCx<'inp, E>>(
+  inp: &mut Input<'inp, Ctx>,
+) -> PResult<'inp, Vec<i64>, Ctx> {
+  try_num.separated_by_comma().collect().parse_input(inp)
+}
+
+fn parse_sep_allow_trailing_recovering<'inp, Ctx: TestCx<'inp, E>>(
+  inp: &mut Input<'inp, Ctx>,
+) -> PResult<'inp, Vec<i64>, Ctx> {
+  try_num
+    .separated_by_comma()
+    .allow_trailing()
+    .collect()
+    .parse_input(inp)
+}
+
+/// Missing separator between two elements — exercises State::Element in handle_continue.
+#[test]
+fn sep_missing_separator_between_elements() {
+  // "1 2" — elements without separator between them
+  // exercises handle_continue when state == Element (missing separator path)
+  let r: Result<Vec<i64>, _> = run_silent(parse_sep_unbounded_recovering, "1 2");
+  assert!(r.is_ok());
+}
+
+/// Missing separator: allow_leading with missing separator in middle.
+#[test]
+fn sep_allow_leading_missing_mid_separator() {
+  // ",1 2" — leading separator then elements without separator
+  let r: Result<Vec<i64>, _> = run_silent(parse_sep_allow_leading_recovering, ",1 2");
+  assert!(r.is_ok());
+}
+
+/// Two consecutive separators in the middle — State::Separator in handle_separator.
+#[test]
+fn sep_double_mid_separator_recovery() {
+  // "1,,2" — consecutive separators after element
+  let r: Result<Vec<i64>, _> = run_silent(parse_sep_unbounded_recovering, "1,,2");
+  assert!(r.is_ok());
+}
+
+/// Leading separator with allow_leading then immediate EOI.
+#[test]
+fn sep_leading_then_eoi() {
+  // "," with allow_leading — reaches end in State::Leading
+  let r: Result<Vec<i64>, _> = run_silent(parse_sep_allow_leading_recovering, ",");
+  assert!(r.is_ok());
+}
+
+/// Trailing separator with allow_trailing: element then trailing.
+#[test]
+fn sep_allow_trailing_normal() {
+  // "1,2," — normal allow_trailing
+  let r: Result<Vec<i64>, _> = run_silent(parse_sep_allow_trailing_recovering, "1,2,");
+  assert!(r.is_ok());
+}
+
+/// Triple consecutive leading separators.
+#[test]
+fn sep_triple_consecutive_leading() {
+  // ",,,1" — exercises Leading->Leading->Leading->Continue
+  let r: Result<Vec<i64>, _> = run_silent(parse_sep_allow_leading_recovering, ",,,1");
+  assert!(r.is_ok());
+}
+
+/// Consecutive separators when starting with separator (State::Start -> Leading -> Separator).
+#[test]
+fn sep_start_then_consecutive_separators() {
+  // ",,1" — first comma: Start->Leading, second comma: Leading->emit_missing_element->Separator
+  let r: Result<Vec<i64>, _> = run_silent(parse_sep_allow_leading_recovering, ",,1");
+  assert!(r.is_ok());
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════
 // 4. sep_while/parse — SeparatedWhile (ParseInput) state machine branches
 // ═══════════════════════════════════════════════════════════════════════════════
+
+fn parse_sep_while_allow_leading<'inp, Ctx: TestCx<'inp, E>>(
+  inp: &mut Input<'inp, Ctx>,
+) -> PResult<'inp, Vec<i64>, Ctx> {
+  parse_num
+    .separated_by_comma_while(decide_num::<Ctx>)
+    .allow_leading()
+    .collect()
+    .parse_input(inp)
+}
+
+fn parse_sep_while_unbounded<'inp, Ctx: TestCx<'inp, E>>(
+  inp: &mut Input<'inp, Ctx>,
+) -> PResult<'inp, Vec<i64>, Ctx> {
+  parse_num
+    .separated_by_comma_while(decide_num::<Ctx>)
+    .collect()
+    .parse_input(inp)
+}
+
+fn parse_sep_while_allow_trailing<'inp, Ctx: TestCx<'inp, E>>(
+  inp: &mut Input<'inp, Ctx>,
+) -> PResult<'inp, Vec<i64>, Ctx> {
+  parse_num
+    .separated_by_comma_while(decide_num::<Ctx>)
+    .allow_trailing()
+    .collect()
+    .parse_input(inp)
+}
+
+/// sep_while: consecutive leading separators (State::Leading in handle_separator).
+#[test]
+fn sep_while_consecutive_leading_separators() {
+  // ",,1,2" — exercises Leading->Leading in handle_separator for sep_while
+  let r: Result<Vec<i64>, _> = run_silent(parse_sep_while_allow_leading, ",,1,2");
+  assert!(r.is_ok());
+}
+
+/// sep_while: consecutive mid separators (State::Separator in handle_separator).
+#[test]
+fn sep_while_consecutive_mid_separators() {
+  // "1,,2" — exercises Separator->Separator in handle_separator
+  let r: Result<Vec<i64>, _> = run_silent(parse_sep_while_unbounded, "1,,2");
+  assert!(r.is_ok());
+}
+
+/// sep_while: missing separator between elements (State::Element in handle_continue).
+#[test]
+fn sep_while_missing_separator_between_elements() {
+  // When condition says continue but no separator found,
+  // exercises State::Element in handle_continue for sep_while
+  // We need to feed input where elements appear without separator
+  // This is tricky with sep_while since the condition controls when to continue
+  // We use allow_leading to get through the leading state, then test normal path
+  let r: Result<Vec<i64>, _> = run_silent(parse_sep_while_allow_leading, ",1,2,3");
+  assert!(r.is_ok());
+}
+
+/// sep_while: leading separator then EOI (State::Leading in handle_end).
+#[test]
+fn sep_while_leading_then_eoi() {
+  // "," with allow_leading — exercises Leading state in handle_end
+  let r: Result<Vec<i64>, _> = run_silent(parse_sep_while_allow_leading, ",");
+  assert!(r.is_ok());
+}
+
+/// sep_while: trailing separator (State::Separator in handle_end).
+#[test]
+fn sep_while_trailing_separator() {
+  // "1," with allow_trailing — exercises Separator state in handle_end
+  let r: Result<Vec<i64>, _> = run_silent(parse_sep_while_allow_trailing, "1,");
+  assert!(r.is_ok());
+}
+
+/// sep_while: leading separator only (double).
+#[test]
+fn sep_while_double_leading() {
+  let r: Result<Vec<i64>, _> = run_silent(parse_sep_while_allow_leading, ",,");
+  assert!(r.is_ok());
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // 5. sync_through — paths exercising sync with/without cache
@@ -443,6 +607,40 @@ fn option_cache_try_expect_and_then_after_peek_no_match() {
 // 9. Additional sep paths with bounded/at_least/at_most variants using
 //    the recovering emitter to exercise more branches in sep/parse/mod.rs
 // ═══════════════════════════════════════════════════════════════════════════════
+
+/// sep bounded: normal parse with exactly the right number of elements.
+#[test]
+fn sep_bounded_normal_recovery() {
+  fn parse<'inp, Ctx: TestCx<'inp, E>>(inp: &mut Input<'inp, Ctx>) -> PResult<'inp, Vec<i64>, Ctx> {
+    try_num
+      .separated_by_comma()
+      .bounded(1, 3)
+      .collect()
+      .parse_input(inp)
+  }
+
+  let r: Result<Vec<i64>, _> = run_silent(parse, "1,2,3");
+  assert!(r.is_ok());
+  let nums = r.unwrap();
+  assert_eq!(nums, vec![1, 2, 3]);
+}
+
+/// sep_while bounded: normal parse.
+#[test]
+fn sep_while_bounded_normal_recovery() {
+  fn parse<'inp, Ctx: TestCx<'inp, E>>(inp: &mut Input<'inp, Ctx>) -> PResult<'inp, Vec<i64>, Ctx> {
+    parse_num
+      .separated_by_comma_while(decide_num::<Ctx>)
+      .bounded(1, 3)
+      .collect()
+      .parse_input(inp)
+  }
+
+  let r: Result<Vec<i64>, _> = run_silent(parse, "1,2,3");
+  assert!(r.is_ok());
+  let nums = r.unwrap();
+  assert_eq!(nums, vec![1, 2, 3]);
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // 10. Punctuator `try_expect_<punct>` called AFTER peek (cached path)

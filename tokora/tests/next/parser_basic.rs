@@ -279,6 +279,43 @@ fn test_fold_sum() {
 
 // ── repeated (via TryParseInput::repeated) ────────────────────────────────────
 
+#[test]
+fn test_repeated_collect() {
+  fn parse_nums<'inp, Ctx: TestCx<'inp>>(
+    inp: &mut Input<'inp, Ctx>,
+  ) -> PResult<'inp, Vec<i64>, Ctx> {
+    try_num.repeated().collect().parse_input(inp)
+  }
+
+  assert_eq!(run(parse_nums, "1 2 3").unwrap(), vec![1, 2, 3]);
+  assert_eq!(run(parse_nums, "").unwrap(), vec![]);
+}
+
+#[test]
+fn test_repeated_at_least() {
+  fn parse_nums<'inp, Ctx: TestCx<'inp>>(
+    inp: &mut Input<'inp, Ctx>,
+  ) -> PResult<'inp, Vec<i64>, Ctx> {
+    try_num.repeated().at_least(2).collect().parse_input(inp)
+  }
+
+  assert_eq!(run(parse_nums, "10 20 30").unwrap(), vec![10, 20, 30]);
+  // fewer than 2 should fail
+  assert!(run(parse_nums, "10").is_err());
+}
+
+#[test]
+fn test_repeated_at_most() {
+  fn parse_nums<'inp, Ctx: TestCx<'inp>>(
+    inp: &mut Input<'inp, Ctx>,
+  ) -> PResult<'inp, Vec<i64>, Ctx> {
+    try_num.repeated().at_most(2).collect().parse_input(inp)
+  }
+
+  assert_eq!(run(parse_nums, "10 20").unwrap(), vec![10, 20]);
+  assert_eq!(run(parse_nums, "10").unwrap(), vec![10]);
+}
+
 // ── Parser construction ───────────────────────────────────────────────────────
 // (merged from parser_construction.rs)
 

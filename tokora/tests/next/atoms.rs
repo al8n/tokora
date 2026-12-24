@@ -26,7 +26,7 @@ impl IdentifierToken<'_> for Token {
 // matrix: one concrete lexer, still generic over the emitter, so the same closure
 // runs under a fail-fast `Fatal` and a collecting `Verbose` context.
 
-fn drive<'inp, O, Em>(
+pub(crate) fn drive<'inp, O, Em>(
   emitter: Em,
   f: impl FnOnce(&mut In<'inp, E, Em>) -> Result<O, Failure<E>>,
   input: &'inp str,
@@ -37,7 +37,7 @@ where
   f(&mut In::new(input, emitter)).map_err(|failure| failure.error().expect("no stop"))
 }
 
-type In<'inp, E, Em> = Input<'inp, ParserContext<'inp, TestLexer<'inp>, E, Em>>;
+pub(crate) type In<'inp, E, Em> = Input<'inp, ParserContext<'inp, TestLexer<'inp>, E, Em>>;
 
 // ── `peek_kind` (smear: shape/tests.rs) ──────────────────────────────────────
 //

@@ -46,7 +46,7 @@ fn try_num<'inp, Ctx: TestCx<'inp>>(
     })
 }
 
-fn while_num<'inp, Ctx: TestCx<'inp>>(
+fn while_num<'inp, Ctx: AnyCx<'inp>>(
   peeked: &mut Ahead<'_, 'inp, Ctx>,
 ) -> PResult<'inp, Action, Ctx> {
   Ok(if peeked.next()? == Some(TokenKind::Num) {
@@ -256,9 +256,49 @@ fn peek_then_choice_parse_input_b1() {
 
 // ── repeated/mod.rs (using full_ctx for FullContainerEmitter) ───────────────
 
+#[test]
+fn repeated_collect_basic() {
+  fn parse<'inp, Ctx: TestCx<'inp, E>>(inp: &mut Input<'inp, Ctx>) -> PResult<'inp, Vec<i64>, Ctx> {
+    try_num_e.repeated().collect().parse_input(inp)
+  }
+
+  let result: Vec<i64> = run(parse, "1 2 3").unwrap();
+  assert_eq!(result, vec![1, 2, 3]);
+}
+
+#[test]
+fn repeated_collect_empty() {
+  fn parse<'inp, Ctx: TestCx<'inp, E>>(inp: &mut Input<'inp, Ctx>) -> PResult<'inp, Vec<i64>, Ctx> {
+    try_num_e.repeated().collect().parse_input(inp)
+  }
+
+  let result: Vec<i64> = run(parse, "").unwrap();
+  assert_eq!(result, Vec::<i64>::new());
+}
+
+#[test]
+fn repeated_collect_single() {
+  fn parse<'inp, Ctx: TestCx<'inp, E>>(inp: &mut Input<'inp, Ctx>) -> PResult<'inp, Vec<i64>, Ctx> {
+    try_num_e.repeated().collect().parse_input(inp)
+  }
+
+  let result: Vec<i64> = run(parse, "99").unwrap();
+  assert_eq!(result, vec![99]);
+}
+
+#[test]
+fn repeated_stops_on_non_num() {
+  fn parse<'inp, Ctx: TestCx<'inp, E>>(inp: &mut Input<'inp, Ctx>) -> PResult<'inp, Vec<i64>, Ctx> {
+    try_num_e.repeated().collect().parse_input(inp)
+  }
+
+  let result: Vec<i64> = run(parse, "1 2 +").unwrap();
+  assert_eq!(result, vec![1, 2]);
+}
+
 // ── repeated_while/mod.rs ───────────────────────────────────────────────────
 
-fn while_num_e<'inp, Ctx: TestCx<'inp>>(
+fn while_num_e<'inp, Ctx: AnyCx<'inp>>(
   peeked: &mut Ahead<'_, 'inp, Ctx>,
 ) -> PResult<'inp, Action, Ctx> {
   Ok(if peeked.next()? == Some(TokenKind::Num) {
@@ -281,6 +321,45 @@ fn parse_num_e<'inp, Ctx: TestCx<'inp, E>>(inp: &mut Input<'inp, Ctx>) -> PResul
     Token::Num(n) => n,
     _ => unreachable!(),
   })
+}
+
+#[test]
+fn repeated_while_collect_basic() {
+  fn parse<'inp, Ctx: TestCx<'inp, E>>(inp: &mut Input<'inp, Ctx>) -> PResult<'inp, Vec<i64>, Ctx> {
+    parse_num_e
+      .repeated_while(while_num_e)
+      .collect()
+      .parse_input(inp)
+  }
+
+  let result: Vec<i64> = run(parse, "1 2 3").unwrap();
+  assert_eq!(result, vec![1, 2, 3]);
+}
+
+#[test]
+fn repeated_while_collect_empty() {
+  fn parse<'inp, Ctx: TestCx<'inp, E>>(inp: &mut Input<'inp, Ctx>) -> PResult<'inp, Vec<i64>, Ctx> {
+    parse_num_e
+      .repeated_while(while_num_e)
+      .collect()
+      .parse_input(inp)
+  }
+
+  let result: Vec<i64> = run(parse, "").unwrap();
+  assert_eq!(result, Vec::<i64>::new());
+}
+
+#[test]
+fn repeated_while_stops_on_non_num() {
+  fn parse<'inp, Ctx: TestCx<'inp, E>>(inp: &mut Input<'inp, Ctx>) -> PResult<'inp, Vec<i64>, Ctx> {
+    parse_num_e
+      .repeated_while(while_num_e)
+      .collect()
+      .parse_input(inp)
+  }
+
+  let result: Vec<i64> = run(parse, "1 2 +").unwrap();
+  assert_eq!(result, vec![1, 2]);
 }
 
 // ── parse/driver.rs: builder methods ────────────────────────────────────────────
