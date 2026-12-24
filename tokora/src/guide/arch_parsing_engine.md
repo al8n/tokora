@@ -1,390 +1,289 @@
 # The parsing engine: parse while lexing
 
-Every parser you wrote in Part II — the plain functions over an [`InputRef`](crate::InputRef) from
+Every parser you wrote in Part II — the plain functions over an [`Input`](crate::next::Input) from
 [chapter 2](super::ch02_parsers), the speculative guards of
-[chapter 6](super::ch06_backtracking), the streaming prefixes of
+[chapter 6](super::ch06_backtracking), the partial sources of
 [chapter 9](super::ch09_streaming) — ran on one small engine, and never had to name it. This
-chapter names it. It is the opening chapter of Part III, so it sets the register the rest of the
-part keeps: less *here is how to call it*, more *here is why it is shaped this way*.
+chapter names it. It opens Part III, so it sets the register the rest of the part keeps: less *here
+is how to call it*, more *here is why it is shaped this way*.
 
-The engine is the thing that turns a source and a lexer into a stream of tokens a combinator can
-consume, one token at a time, without ever building a token buffer. Understanding its two objects —
-the input **owner** and the **working handle** every parser is handed — and the single surface a
-combinator drives is the mental model the checkpoint, emitter, and CST chapters all build on.
+The engine turns a source and a lexer into tokens that a parser takes one at a time, without ever
+building a list of them.
 
 ## Lex, then parse — and why tokora does neither in that order
 
-The textbook pipeline runs in two phases: the lexer consumes the whole source into a `Vec<Token>`,
-and then the parser consumes the vector. The phases are clean to reason about and they cost a full
-materialized copy of the token stream — an allocation proportional to the input, touched twice
-(once to fill, once to drain), with the parser starting only after the lexer has finished.
+The textbook pipeline runs in two phases: the lexer reads the whole source into a `Vec<Token>`, and
+then the parser reads the vector. The phases are clean to reason about and they cost a full copy of
+the token stream — an allocation proportional to the input, touched twice, with the parser starting
+only after the lexer has finished.
 
 ```text
 Two-phase:   Source ──▶ Lexer ──▶ [ Vec<Token> ] ──▶ Parser
                                    ↑ one allocation, sized to the whole input
 ```
 
-Tokora runs the lexer and the parser *interleaved*. The parser asks for a token; the engine lexes
-exactly one and hands it over; the parser decides and asks for the next. There is no vector between
-them — only a small, fixed lookahead window, buffered on the stack, for the moments a decision
-needs to see a token or two ahead before committing to consume them.
+Tokora runs the two *interleaved*. The parser asks for a token; the input lexes exactly one and
+hands it over; the parser decides and asks for the next.
 
 ```text
-Parse-while-lexing:   Source ──▶ Lexer ◀──▶ Parser
-                                  └── on demand, one token at a time,
-                                      no token buffer between the two
+Parse-while-lexing:   Source ──▶ Lexer ◀──▶ Input ◀──▶ Parser
+                                  └── on demand, one item at a time
 ```
 
-The payoff is not incidental; it is the design goal the whole input layer is bent toward:
+What this buys:
 
-- **No token buffer.** Memory is `O(1)` in the input length beyond the lookahead window — the
-  engine never holds the stream, only a cursor into the source and a handful of staged tokens.
-- **Single pass.** A token is lexed and consumed in the same breath, so it is still warm in cache
-  when the parser reads it; there is no cold second sweep over a vector.
-- **Streaming falls out for free.** Because the parser pulls rather than the lexer pushing, a
-  source that is only a *prefix* of a growing stream works with the same machinery — the frontier
-  rules of [chapter 9](super::ch09_streaming) live at the one point where a token is pulled.
+- **No list of tokens.** Memory does not grow with the source. Items are kept only while something
+  may ask for them again, and then in a memory of a size you choose.
+- **One pass.** A token is lexed and read in the same breath.
+- **A source that grows falls out.** The parser pulls, so a source that is only the beginning of a
+  stream works with the same machinery: the rules of [chapter 9](super::ch09_streaming) stand at
+  the one place where an item is read.
 
-The cost tokora pays for this is that speculation cannot be "just re-run the lexer from a saved
-`Vec` index" — there is no vector. It has to be a genuine snapshot-and-restore of the engine's
-position, which is exactly what [backtracking](super::ch06_backtracking) is, and why it gets its
-own chapter.
+What it costs: going back cannot be "read the vector from an earlier index". The input has to keep
+a place and come back to it, which is [chapter 6](super::ch06_backtracking) and the
+[next but one chapter](super::arch_checkpoint_rewind).
 
-## Two objects: the input owner and the working handle
+## The lexer is a function
 
-The engine is split in two, and the split is the load-bearing design decision of the whole layer.
+A lexer holds nothing. Where a parse is, and in which mode, is the input's to know, and it hands
+both to each scan:
 
-- The **owner** holds the ground truth: the borrowed source, the live lexer state, the span of the
-  last token, the lookahead cache, the recursion budget every descent draws on, and the bookkeeping
-  the frontier and backtracking machinery keep (the finality flag, the lexer-error dedup watermark,
-  the poison boundary, the checkpoint lineage). It is a crate-internal type; a parser never sees it.
-- The **working handle**, [`InputRef`](crate::InputRef), is what every parser *is* handed. It is not
-  a copy of the owner — it is a bundle of **borrows** into the owner, plus a borrow of the emitter.
-  Every combinator, every guard, every speculative branch operates through one of these.
-
-The entry-point trait [`Parse`](crate::Parse) is the seam between the two. Its driver builds the
-owner, borrows a handle out of it, and runs the parser against the handle — the whole of it:
-
+<!-- api-digest: Lexer @ next/lexer/mod.rs -->
 ```rust,ignore
-fn parse_with_state(self, src: &'inp L::Source, state: L::State) -> Result<O, Error> {
-  let Parser { mut f, ctx, .. } = self;
+fn scan(
+    src: &'inp Self::Source,
+    at: Self::Offset,
+    state: &mut Self::State,
+    out: &mut Aside<Self::Token, LexErrorOf<'inp, Self>>,
+    scratch: &mut Self::Scratch,
+) -> Scan<KindOf<'inp, Self>, Self::Offset>;
+fn token(kind: KindOf<'inp, Self>, text: SliceOf<'inp, Self>) -> Self::Token;
+```
 
-  let mut input = Input::with_state_and_context(src, state, ctx.provide());
-  let mut input_ref = input.as_ref();
-  f.parse_input(&mut input_ref)
+The answer, a [`Scan`](crate::next::Scan), is small: a kind and two borders, or the end of the
+source. What is more than that — a parsed value, the lexer's error — the scan leaves in the
+[`Aside`](crate::next::Aside). A look compares kinds only, so a token is made (from its kind and
+its text, or moved out of the aside) only when somebody takes it or asks to see it.
+
+Nothing is built anew for a scan, and so nothing is forgotten by building it: a limit of the
+lexer's own is an answer ([`Scan::Halt`](crate::next::Scan)), and the state from before it is kept,
+so the same place stops again.
+
+## The input is one value
+
+[`Input`](crate::next::Input) owns everything that a parse changes: the place, the lexer's state,
+the emitter, the budgets. It borrows nothing but the source, so a parse that is kept open is an
+input that is kept. Every parser is handed `&mut Input`. Abbreviated:
+
+```text
+struct Input<'inp, C> {
+    src,        // the source, borrowed
+    head,       // the next item, if it was read: a kind, or the end, or "something stopped"
+    start, end, // its borders; the next scan starts at `end`
+    taken,      // the end of the last token taken
+    fuel,       // scans until the rare things have to be looked at
+    levels,     // how much deeper the parse may go
+    state,      // the lexer's state behind the head
+    before,     // where the head was read from, and the state there
+    aside,      // the head's token or error, where a kind does not say all
+    emitter,
+    cold,       // the stop, the window, the budget, what is open
 }
 ```
 
-Read it as three steps. The [`ParseContext`](crate::ParseContext) hands over what it supplies —
-`provide()` builds an `InputContext`, which is an emitter, a lookahead cache, **and** the recursion
-budget every descent draws on
-([`with_recursion_limiter`](crate::input::InputContext::with_recursion_limiter) is where a caller
-changes it; see the [errors, emitters & context reference](super::ref_errors_emitters_context) for
-the emitter/cache pairing). The owner is built over the immutable source, the initial lexer state
-and that context, and keeps all three for the parse's life. A handle is borrowed out of the owner —
-the emitter borrow comes with it — and the parser runs against the handle, returning a value or the
-emitter's error type.
+**The head.** The next item lies ready once it was looked at. A look compares its kind; a take
+moves two offsets. There is no queue on this way.
 
-Why two objects rather than one? Because the handle being a *borrow* of the owner is what makes
-three separate guarantees hold at once, each enforced by the borrow checker rather than by
-convention:
+**One test on the hot path.** Everything rare — a spent budget, a source that may go on, an open
+checkpoint, items to give again, a lexer that stands still — is behind `fuel`. While it is not
+zero, a read is a scan and nothing else. When it is zero the read takes the long way, which looks
+at each of those in turn. So a parse that needs none of them pays for none.
 
-- **Only the driver can end a stream.** Sealing a partial stream as final takes `&mut Input`, and a
-  live handle already borrows the owner — so no combinator, at any depth, can claim the stream
-  ended. That is the finality law of [chapter 9](super::ch09_streaming), and it is a consequence of
-  the split, not a rule bolted on.
-- **A checkpoint can be a pure copy.** Because the source is one immutable slice the owner merely
-  borrows, saving a position is copying a few offsets and cloning the (typically cheap) lexer state
-  — not journalling edits to a buffer. More on this below, and in the Checkpoint & Rewind chapter.
-- **The scanner keeps its registers.** The hot fields the per-token path touches are packed on the
-  owner ahead of the bookkeeping; the handle borrows them directly. The abbreviated shape:
+**The window.** While a checkpoint is open, and when a parser looks further than the head
+([`ahead`](crate::next::Input::ahead), [`kinds`](crate::next::Input::kinds)), the input keeps what
+it lexes in a queue: the context's [`Memory`](crate::next::Memory). After a rollback the items
+come from there, so nothing is lexed twice while the memory holds it. What it does not hold is
+lexed again: a memory changes how often a place is read, never an answer. `()` holds nothing,
+[`Ring<T, N>`](crate::next::Ring) holds `N` items in place, and the default with a heap holds up to
+4,096.
+
+**`before`.** The input keeps the state from in front of the head. So the state can be asked for and
+changed right after a look (the head is given back and read again under the new state), a token
+that was given away can be made again after a rollback, and a lexer that panics leaves the state
+as it was.
+
+## A failure has two shapes
+
+A read answers [`PResult`](crate::next::PResult): `Ok(None)` is the end of the source and nothing
+else. A stop — a budget, a depth, a lexer's limit, a source that may go on — is
+`Err(Failure::Halt(..))`, and it stays: every read from then on gives it, so that no loop and no
+look can take it for the text not being there. A lexer's error is told to the emitter when it
+reaches the head; if the emitter goes on, the stream goes on behind it.
+
+## A parser is a function over the input
+
+There is one trait that every combinator implements, and it has one method to speak of:
 
 ```rust,ignore
-// Abbreviated: the parked-front-token, front-report and trace/witness fields are elided.
-pub struct InputRef<'inp, 'closure, L, Ctx, Lang: ?Sized = (), Cmpl = Complete>
-where
-  L: Lexer<'inp>,
-  Ctx: ParseContext<'inp, L, Lang>,
-  Cmpl: Completeness,
-{
-  input: &'closure &'inp L::Source,        // the immutable source, borrowed
-  state: &'closure mut L::State,           // the live lexer state
-  span: &'closure mut L::Span,             // span of the most recently consumed token
-  cache: &'closure mut Ctx::Cache,         // the lookahead window
-  finality: Cmpl::Finality,                // a read-only snapshot (see chapter 9)
-  emitted_error_end: &'closure mut L::Offset,       // lexer-error dedup watermark
-  poison_boundary: &'closure mut Option<L::Offset>, // sticky limit-trip frontier
-  recursion: &'closure mut RecursionLimiter,        // descent depth + its budget
-  session: Session<'inp, 'closure, L, Ctx::Emitter, Lang>, // lineage + the emitter borrow
-  _marker: PhantomData<Lang>,
+pub trait ParseInput<'inp, C: Context<'inp>> {
+    type Output;
+    fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, Self::Output, C>;
 }
 ```
 
-### The cursor and the frontier
+A function of this shape is a parser. Composition is threading the same `&mut Input` through each
+in turn: `then` runs one parser and then the next; `repeated` runs its inner parser until it
+declines; a function written by hand calls `next` and `try_expect`. The output is a type of the
+parser's own, so a parser cannot be ambiguous. Its sibling
+[`TryParseInput`](crate::next::TryParseInput) is for parsers that may decline.
 
-The engine's position is a [`Cursor`](crate::InputRef::cursor) — a thin wrapper over the lexer's
-offset. It marks *where the next token will be lexed from*: with the cache empty it is the raw lex
-position, and with tokens staged it points at the start of the first staged token, so it always
-reads as the boundary between what has been consumed and what has not. A consume advances it; a peek
-never does. That single invariant — **a peek commits no progress** — is what makes the lookahead
-window safe to fill speculatively, and it is what the demo at the end of this chapter asserts.
+[`Context`](crate::next::Context) names the rest: the lexer, the error, the emitter, the language
+and the memory. A dialect says them once, as a trait over `Context`, and every production has one
+bound.
 
-The tokens themselves come from the [`Lexer`](crate::Lexer) trait's on-demand pull. The engine
-builds a lexer positioned at the cursor and calls `lex` to produce the next token; `bump` is how it
-fast-forwards a freshly built lexer to the offset it should resume from (the engine constructs a
-lexer per operation rather than holding one across the whole parse):
+## Emission goes with the takes
 
-<!-- api-digest: Lexer -->
-```rust,ignore
-fn lex(&mut self) -> Option<Result<Self::Token, <Self::Token as Token<'inp>>::Error>>;
-fn read_frontier(&self) -> ReadFrontier<Self::Offset>;   // required: there is no default
-fn bump(&mut self, n: &Self::Offset);
-```
+The emitter is a part of the input. What a parser tells ([`emit`](crate::next::Input::emit)), what
+the lexer refuses, and every token that is taken ([`Emitter::token`](crate::next::Emitter::token))
+go to the same object, in the order in which they happen. A recorder of trees is such an emitter:
+it writes down the tokens it is told, so every parser that takes tokens builds a tree without a
+line of its own ([the event-stream chapter](super::arch_event_stream_cst)).
 
-`lex` returning `None` is exhaustion; `Some(Ok(tok))` is a token; `Some(Err(e))` is a lexer error
-the engine routes to the emitter. All three are **required**: `read_frontier` in particular has no
-default, because how far a lexer has safely read is a fact only that lexer knows — see
-[chapter 9](super::ch09_streaming) for what a wrong answer costs a partial drive. It is called exactly as often as the parse demands and no more —
-that "no more" is the whole point.
+## Going back, at a glance
 
-## A parser is a function over the handle
-
-There is one trait every combinator implements, and its whole surface is a single method:
-
-```rust,ignore
-pub trait ParseInput<'inp, L, O, Ctx, Lang: ?Sized = (), Cmpl = Complete> {
-  fn parse_input(
-    &mut self,
-    input: &mut InputRef<'inp, '_, L, Ctx, Lang, Cmpl>,
-  ) -> Result<O, <Ctx::Emitter as Emitter<'inp, L, Lang>>::Error>
-  where
-    L: Lexer<'inp>,
-    Ctx: ParseContext<'inp, L, Lang>,
-    Cmpl: Completeness;
-}
-```
-
-A parser, then, is *a thing that mutates the handle and yields a value or the emitter's error*.
-Composition is nothing more exotic than threading the same `&mut InputRef` through each combinator
-in turn: `then` runs one parser, then the next, on the same handle; `repeated` runs its inner
-parser against the handle until it stops; a hand-written function calls `next()` and `try_expect()`
-directly. There is no separate "parser value" flowing between stages — only the handle, moving
-forward. The tentative sibling [`TryParseInput`](crate::TryParseInput) has the same shape for
-parsers that report "did not match" without emitting.
-
-Since 0.3.0 the trait carries the same [`Completeness`](crate::input::Completeness) typestate as the
-handle it consumes: the trailing `Cmpl` parameter names whether the drive is over a whole input
-([`Complete`](crate::input::Complete), the default) or a still-growing chunk of a stream
-([`Partial`](crate::input::Partial)). The default keeps every existing signature reading exactly as
-before — `ParseInput<'inp, L, O, Ctx>` *is* the complete-mode trait — while a parser written
-generic over `Cmpl` runs under **both** modes: [`Parse`](crate::Parse) drives it at `Complete`
-and [`parse_partial`](crate::parse_partial) drives the same item at `Partial`. The dispatch
-surface stays one vocabulary, not two (see [chapter 9](super::ch09_streaming) for the
-write-once story and the frontier rules the partial instantiation activates).
-
-The consume/peek surface the handle exposes is small and deliberate:
-
-- [`next`](crate::InputRef::next) — consume the next token unconditionally (`Ok(None)` at end of
-  input). This is the one call that advances the committed cursor.
-- [`peek`](crate::InputRef::peek) / `peek_one` — fill the lookahead window *without* committing.
-  `peek` takes a compile-time [`Window`](crate::parse::Window) capacity (`typenum::U1` through `U32`), so
-  the maximum lookahead a grammar uses is fixed at monomorphization — there is no unbounded,
-  hidden lookahead. Peeked tokens land in the cache and are served from there when
-  consumed. (The cache itself is the context's one pluggable seam here: the default is a
-  small, fixed, stack-inline buffer, so the shipped engine allocates nothing for
-  lookahead — a custom [`Cache`](crate::cache::Cache) may choose its own storage and capacity.)
-- [`try_expect`](crate::InputRef::try_expect) — the peek-or-take workhorse: examine the next token
-  and either commit it (the predicate matched) or leave it staged. A predicate that never commits
-  is a one-token peek.
-- [`cursor`](crate::InputRef::cursor), [`slice`](crate::InputRef::slice),
-  [`span`](crate::InputRef::span) — the position, the source text of the last token, and its span.
-
-Because lookahead is explicit and capacity-bounded, dispatch is **deterministic**: a combinator
-looks at a fixed window, decides, and commits — there is no implicit "try this whole branch and
-unwind if it fails" behind the scenes. Speculation exists, but you ask for it by name (the next
-section), which is what keeps the cost of a parse legible.
-
-## Emission rides alongside consumption
-
-A parser does not consume on one channel and report diagnostics on another, disconnected one. The
-emitter is borrowed *by the handle* — it lives in the same `session` cell as the backtracking
-bookkeeping — so the handle's own [`emit_*`](crate::InputRef::emit_error) forwarding methods
-and the crate's structured emission paths write to the same object the consume path is
-driving. (The emitter is reached *through* the handle, never handed out as a value: a
-`&mut Ctx::Emitter` is itself installable as another parse's emitter, which is how a
-recording sink could be aimed at a buffer it was not built over. The callbacks that used to
-receive the emitter — a `*_while` condition, a `peek_then` handler, a token-level pratt fold —
-receive an [`EmitterView`](crate::EmitterView) for the same reason: the same operations, in a
-value no emitter slot can take. The read side,
-[`emitter_ref`](crate::InputRef::emitter_ref), stays open.) Consumption and emission share one
-handle, and — the part that matters for what follows — **one timeline**.
-
-Two channels ride that timeline, and neither is a second pass:
-
-- **Diagnostics.** A mismatched token, a premature end, a lexer error — these are emitted through
-  the [`Emitter`](crate::Emitter) as they are discovered, mid-consume. Whether an emission is fatal
-  (unwind now) or merely recorded (keep going, collect more) is the emitter's choice, not the
-  parser's; the same parser runs fail-fast or collecting depending only on the context it was given.
-  The atomic emitter design behind that is the subject of the [Atomic Emitter chapter](super::arch_atomic_emitter).
-- **Committed tokens.** Every token that settles flows to one emitter hook, once. That hook is the
-  seam the lossless CST rides: a recording sink turns each settled token into a tree event, which is
-  how *every* consuming combinator becomes tree-producing with no per-combinator code. A
-  diagnostics-only emitter leaves the hook a no-op and pays nothing. The
-  [`CstEmitter`](crate::emitter::CstEmitter) capability and the event stream it feeds are the
-  subject of the event-stream CST chapter.
-
-The reason to introduce both channels *here*, in the engine chapter, is that they are why
-backtracking has to rewind more than a cursor.
-
-## Backtracking, at a glance
-
-The handle can save its position and later return to it. You reach for this by name —
-[`attempt`](crate::InputRef::attempt) / `try_attempt` for a single speculative closure,
-[`begin`](crate::InputRef::begin) for an imperative [`Transaction`](crate::input::Transaction) guard — and
-the tutorial covered the full surface in [chapter 6](super::ch06_backtracking).
-
-The one fact the engine chapter needs you to carry forward is this: **a rollback rewinds the whole
-timeline, not just the cursor.** When a speculative branch is abandoned, the engine restores, as a
-unit, the position, the lexer state, the emitted diagnostics, the lexer-error dedup watermark, and
-the poison boundary — so a branch that emitted an error and then backed out leaves *no* diagnostic
-behind, exactly as it leaves no cursor movement behind. Consumption and emission were on one
-timeline going forward; they are on one timeline going backward too.
-
-And because the owner merely borrows an immutable source (there is no growable internal buffer to
-un-edit), a saved checkpoint is a **pure copy** of those few facts, and a restore is copying them
-back — not replaying a journal of edits. That is the shape of it at a glance; the mechanism — how
-the copy stays cheap, how nested checkpoints keep a last-in-first-out discipline, how the emitter is
-told to drop exactly the abandoned branch's emissions — is deliberately left to two later chapters:
-
-- the **Checkpoint & Rewind chapter** for the snapshot/restore machinery and the
-  [`Checkpoint`](crate::input::Checkpoint) it copies;
-- the [Atomic Emitter chapter](super::arch_atomic_emitter) for how an emitter marks and rewinds its
-  own log in step, through [`Emitter::rewind`](crate::Emitter::rewind).
-
-This chapter asserts only the *observable* half — position returns — in code below; the emission
-half is the emitter chapter's to demonstrate.
+A rollback restores the place, the lexer's state and the emitter — what it was told since is taken
+back. A speculative branch that told an error and backed out leaves no diagnostic, as it leaves no
+movement. The one thing it does not undo by itself is a stop. How a place is kept and restored is
+the [checkpoint chapter](super::arch_checkpoint_rewind); how an emitter marks and takes back its
+own record is the [emitter chapter](super::arch_atomic_emitter).
 
 ## The engine, end to end
 
-One compiling parse exercises every claim above: the lexer runs on demand, a peek commits no
-progress, `next` advances the committed cursor, a combinator rides the very same handle, and a
-declined `attempt` returns the position. The lexer here is a tiny hand-written `CharLexer` over
-single-character tokens (digits and `+`), so nothing but core tokora types is in play.
+One parse shows the claims above: a look moves nothing, `next` takes, a combinator runs on the
+same input, and a declined `attempt` gives the place back. The lexer here is written by hand, over
+one-character tokens.
 
 ```rust
-# use core::{convert::Infallible, fmt};
-# use tokora::{
-#   FatalContext, InputRef, Lexer, SimpleSpan, Token, error::{UnexpectedEot, UnexpectedToken},
-# };
-# use tokora::span::Span as _;
-# #[derive(Debug, PartialEq)]
-# struct Error;
-# impl From<Infallible> for Error { fn from(e: Infallible) -> Self { match e {} } }
-# impl<'a, T, K: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, K, S, Lang>> for Error { fn from(_: UnexpectedToken<'a, T, K, S, Lang>) -> Self { Error } }
-# impl<O, Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEot<O, Lang, Set>> for Error { fn from(_: UnexpectedEot<O, Lang, Set>) -> Self { Error } }
-# impl<'inp, L: tokora::Lexer<'inp>, Lang: ?Sized> tokora::emitter::FromUnclosed<'inp, L, Lang> for Error { fn from_unclosed<D>(_: tokora::error::Unclosed<D, L::Span, Lang>) -> Self { Error } }
-# impl tokora::error::MaybeIncomplete for Error {}
-# #[derive(Debug, Clone, PartialEq)]
-# enum Tok { Digit(u32), Plus }
-# #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-# enum Kind { Digit, Plus }
-# impl fmt::Display for Kind { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "{self:?}") } }
-# impl Token<'_> for Tok {
-#   type Kind = Kind;
-#   type Error = Infallible;
-#   const SCAN_LOOKAHEAD: tokora::ScanLookahead = tokora::ScanLookahead::Unbounded;
-#   fn kind(&self) -> Kind { match self { Tok::Digit(_) => Kind::Digit, Tok::Plus => Kind::Plus } }
-#   fn is_trivia(&self) -> bool { false }
-# }
-# struct CharLexer<'a> { src: &'a str, pos: usize, tok: SimpleSpan, state: () }
-# impl<'a> Lexer<'a> for CharLexer<'a> {
-#   type State = (); type Source = str; type Token = Tok; type Span = SimpleSpan; type Offset = usize;
-#   fn new(src: &'a str) -> Self { Self { src, pos: 0, tok: SimpleSpan::new(0, 0), state: () } }
-#   fn with_state(src: &'a str, _: ()) -> Self { Self::new(src) }
-#   fn check(&self) -> Result<(), Infallible> { Ok(()) }
-#   fn state(&self) -> &() { &self.state }
-#   fn state_mut(&mut self) -> &mut () { &mut self.state }
-#   fn into_state(self) -> Self::State {}
-#   fn source(&self) -> &'a str { self.src }
-#   fn span(&self) -> SimpleSpan { self.tok }
-#   fn slice(&self) -> &'a str { &self.src[self.tok.start()..self.tok.end()] }
-#   fn lex(&mut self) -> Option<Result<Tok, Infallible>> {
-#     let bytes = self.src.as_bytes();
-#     while self.pos < bytes.len() && bytes[self.pos] == b' ' { self.pos += 1; }
-#     if self.pos >= bytes.len() { return None; }
-#     let (start, c) = (self.pos, bytes[self.pos] as char);
-#     self.pos += 1;
-#     self.tok = SimpleSpan::new(start, self.pos);
-#     Some(Ok(match c { '+' => Tok::Plus, _ => Tok::Digit(c as u32 - '0' as u32) }))
-#   }
-#   fn read_frontier(&self) -> tokora::ReadFrontier<usize> { tokora::ReadFrontier::SpanEnd }
-#   fn bump(&mut self, n: &usize) { self.pos += n; }
-# }
-# type Ctx<'a> = FatalContext<'a, CharLexer<'a>, Error>;
-use tokora::{Parse, ParseInput as _, Parser, combinator::expect, utils::Expected};
+use tokora::{
+  SimpleSpan, Token,
+  error::{UnexpectedEot, UnexpectedToken},
+  next::{
+    Aside, Failure, FatalContext, Input, Lexer, PResult, ParseInput, Scan, combinator::expect,
+    parse::parse,
+  },
+  utils::Expected,
+};
 
-// A parser is a plain function over the working handle: it drives the same `&mut InputRef`
-// that every combinator drives.
-fn engine_demo<'a>(
-  inp: &mut InputRef<'a, '_, CharLexer<'a>, Ctx<'a>>,
-) -> Result<Vec<(Kind, usize)>, Error> {
-  // The lexer has not run yet: the committed cursor sits at offset 0.
-  assert_eq!(*inp.cursor().as_inner(), 0);
+#[derive(Debug, PartialEq)]
+struct Error;
+impl From<core::convert::Infallible> for Error {
+  fn from(e: core::convert::Infallible) -> Self { match e {} }
+}
+impl<'a, T, K: Clone, S, G: ?Sized> From<UnexpectedToken<'a, T, K, S, G>> for Error {
+  fn from(_: UnexpectedToken<'a, T, K, S, G>) -> Self { Error }
+}
+impl<O, G: ?Sized, K: Clone + 'static> From<UnexpectedEot<O, G, K>> for Error {
+  fn from(_: UnexpectedEot<O, G, K>) -> Self { Error }
+}
 
-  // `try_expect` with a predicate that never commits is a one-token peek. The engine lexes
-  // the token on demand into the lookahead window — but leaves it staged, so the cursor
-  // does NOT move. A peek commits no progress.
-  let peeked = inp.try_expect(|_t| false)?;
-  assert!(peeked.is_none());
-  assert_eq!(*inp.cursor().as_inner(), 0, "a peek commits no progress");
+#[derive(Debug, Clone, PartialEq)]
+enum Tok { Digit(u32), Plus }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Kind { Digit, Plus }
+impl core::fmt::Display for Kind {
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { write!(f, "{self:?}") }
+}
+impl Token<'_> for Tok {
+  type Kind = Kind;
+  type Error = core::convert::Infallible;
+  const SCAN_LOOKAHEAD: tokora::ScanLookahead = tokora::ScanLookahead::Unbounded;
+  fn kind(&self) -> Kind {
+    match self { Tok::Digit(_) => Kind::Digit, Tok::Plus => Kind::Plus }
+  }
+  fn is_trivia(&self) -> bool { false }
+}
 
-  // `next()` serves that staged token from the cache (no re-lex) and commits it. The token
-  // carries the span the lexer computed for it — evidence the work happened on demand.
+/// A lexer is a type without a value.
+struct CharLexer;
+
+impl<'a> Lexer<'a> for CharLexer {
+  type Offset = usize;
+  type Source = str;
+  type Token = Tok;
+  type State = ();
+  type Scratch = ();
+  type Span = SimpleSpan;
+
+  fn scan(
+    src: &'a str,
+    mut at: usize,
+    _: &mut (),
+    out: &mut Aside<Tok, core::convert::Infallible>,
+    _: &mut (),
+  ) -> Scan<Kind> {
+    let bytes = src.as_bytes();
+    while bytes.get(at) == Some(&b' ') { at += 1; }
+    let Some(&c) = bytes.get(at) else { return Scan::End { at } };
+    let kind = if c == b'+' {
+      Kind::Plus
+    } else {
+      // A digit is more than its kind: the token itself is left aside.
+      out.token(Tok::Digit(u32::from(c - b'0')));
+      Kind::Digit
+    };
+    Scan::Token { kind, start: at, end: at + 1 }
+  }
+
+  // Only `+` leaves nothing aside.
+  fn token(_: Kind, _: &'a str) -> Tok { Tok::Plus }
+}
+
+type Cx<'a> = FatalContext<'a, CharLexer, Error>;
+
+fn engine_demo<'a>(inp: &mut Input<'a, Cx<'a>>) -> PResult<'a, Vec<(Kind, usize)>, Cx<'a>> {
+  // Nothing has been lexed yet.
+  assert_eq!(inp.offset(), 0);
+
+  // A look lexes one item, and moves nothing.
+  assert_eq!(inp.peek()?, Some(Kind::Digit));
+  assert_eq!(inp.offset(), 0, "a look takes nothing");
+
+  // `next` takes what was looked at, and nothing is lexed again.
   let first = inp.next()?.expect("a first token");
-  assert_eq!(first.data().kind(), Kind::Digit);
-  assert_eq!(first.span().end(), 1);
-  assert_eq!(*inp.cursor().as_inner(), 1, "one token consumed, cursor advanced");
+  assert_eq!(first.data, Tok::Digit(1));
+  assert_eq!(first.span.end(), 1);
+  assert_eq!(inp.offset(), 1);
 
-  // A combinator rides the very same handle. `expect` consumes through `InputRef` exactly as
-  // the hand-written calls above do — composition is threading one handle forward.
+  // A combinator runs on the same input.
   let plus = expect(|t: &Tok| if matches!(t, Tok::Plus) { Ok(()) }
                     else { Err(Expected::one(Kind::Plus)) })
     .parse_input(inp)?;
-  assert_eq!(plus.kind(), Kind::Plus);
+  assert_eq!(plus, Tok::Plus);
 
-  // Backtracking, at a glance: consume speculatively inside `attempt`, then decline. The
-  // rollback returns the cursor to the begin point (and the lexer state, and any emissions
-  // with it — see the Checkpoint & Rewind chapter).
-  let before = *inp.cursor().as_inner();
+  // Take inside `attempt`, then decline: the input goes back.
+  let before = inp.offset();
   let declined = inp.attempt(|inp| { let _ = inp.next(); None::<()> });
   assert!(declined.is_none());
-  assert_eq!(*inp.cursor().as_inner(), before, "a declined attempt rewinds position");
+  assert_eq!(inp.offset(), before);
 
-  // Drain whatever remains, on demand, recording each token's kind and end offset.
   let mut rest = Vec::new();
   while let Some(tok) = inp.next()? {
-    rest.push((tok.data().kind(), tok.span().end()));
+    rest.push((if tok.data == Tok::Plus { Kind::Plus } else { Kind::Digit }, tok.span.end()));
   }
   Ok(rest)
 }
 
-// Drive it. `parse_str` builds the owner, borrows a handle, and runs `engine_demo` against it.
-let rest = Parser::with_parser(engine_demo).parse_str("1+2").unwrap();
-assert_eq!(rest, vec![(Kind::Digit, 3)]); // only the final `2` is left to drain
+let rest: Result<_, Failure<Error>> = parse::<Cx<'_>, _>(engine_demo, "1+2");
+assert_eq!(rest, Ok(vec![(Kind::Digit, 3)])); // only the final `2` was left
 ```
 
 ## Where to go next
 
-You now have the mental model the rest of Part III refines along four axes:
-
-- **How the input is stored** — the `Source`/`Slice` seam that lets this same engine read `&str`,
-  `&[u8]`, or an owned reference-counted buffer without the grammar changing: the
-  [Source, Slice & storage backends](super::arch_source_slice) chapter.
-- **How a checkpoint is taken and restored** — the pure-copy snapshot, its last-in-first-out
-  discipline, and the [`Checkpoint`](crate::input::Checkpoint) it copies: the Checkpoint & Rewind
-  chapter.
-- **How the emitter marks and rewinds its log in step with the cursor** — the atomic
-  [`Emitter`](crate::Emitter) capability family and [`Emitter::rewind`](crate::Emitter::rewind): the
-  [Atomic Emitter chapter](super::arch_atomic_emitter).
-- **How committed tokens become a lossless tree** — the [`CstEmitter`](crate::emitter::CstEmitter)
-  hook and the [`cst`](crate::cst) event stream it feeds: the event-stream CST chapter.
+- **How the input is stored** — the `Source`/`Slice` seam that lets one engine read `&str`,
+  `&[u8]` or a shared buffer without the grammar changing: the
+  [source and slice chapter](super::arch_source_slice).
+- **How a place is kept and restored** — the [checkpoint chapter](super::arch_checkpoint_rewind).
+- **How the emitter marks and takes back its record** — the
+  [emitter chapter](super::arch_atomic_emitter).
+- **How taken tokens become a lossless tree** — the
+  [event-stream chapter](super::arch_event_stream_cst).
