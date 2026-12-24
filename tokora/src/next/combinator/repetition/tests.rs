@@ -327,10 +327,10 @@ fn read(rules: Rules, text: &[K]) -> Read {
     }
   };
   let (mut elements, mut before) = (vec![], None);
-  for i in begin..begin + run {
+  for (i, &kind) in text.iter().enumerate().skip(begin).take(run) {
     let (start, end) = place(i);
     let found = Some(K::Comma);
-    match (text[i], before, rules.separated) {
+    match (kind, before, rules.separated) {
       (K::Comma, None, Some((End::Refused, _))) => {
         told.push(Told::Separator(Leading, COMMA.into(), found, (start, end)));
       }
@@ -358,13 +358,13 @@ fn read(rules: Rules, text: &[K]) -> Read {
       }
       _ => {}
     }
-    if text[i] == K::Word {
+    if kind == K::Word {
       if elements.len() == rules.max {
         told.push(Told::TooMany(rules.max + 1, rules.max, whole(i + 1)));
       }
       elements.push(start);
     }
-    before = Some(text[i]);
+    before = Some(kind);
   }
   let behind = begin + run;
   let mut taken = behind;

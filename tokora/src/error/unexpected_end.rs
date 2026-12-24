@@ -70,10 +70,11 @@ pub struct TokenHint;
 #[display("character")]
 pub struct CharacterHint;
 
-/// A zero-sized marker indicating the parser expected a right hand side of an expression.
+/// A zero-sized marker indicating that the right hand side of an expression is missing: an operator
+/// has no operand on its right, or an operand follows an operand.
 ///
 /// This hint type is used with [`UnexpectedEnd`] to create natural-reading error messages
-/// like: `"unexpected end of expression, expected either an infix or a postfix"`.
+/// like: `"unexpected end of expression, expected an operator or its operand"`.
 ///
 /// # Example
 ///
@@ -81,18 +82,19 @@ pub struct CharacterHint;
 /// use tokora::error::{UnexpectedEnd, PrattRhsHint};
 ///
 /// let error = UnexpectedEnd::eorhs(100);
-/// assert_eq!(error.to_string(), "unexpected end of expression (right hand side), expected either an infix or a postfix");
+/// assert_eq!(error.to_string(), "unexpected end of expression (right hand side), expected an operator or its operand");
 /// ```
 #[cfg(feature = "pratt")]
 #[cfg_attr(docsrs, doc(cfg(feature = "pratt")))]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Display)]
-#[display("either an infix or a postfix")]
+#[display("an operator or its operand")]
 pub struct PrattRhsHint;
 
-/// A zero-sized marker indicating the parser expected a right hand side of an expression.
+/// A zero-sized marker indicating that an expression, or the operand of a prefix operator, is
+/// missing.
 ///
 /// This hint type is used with [`UnexpectedEnd`] to create natural-reading error messages
-/// like: `"unexpected end of expression, expected one of an operand, an infix or a postfix"`.
+/// like: `"unexpected end of expression, expected an operand or a prefix operator"`.
 ///
 /// # Example
 ///
@@ -100,12 +102,12 @@ pub struct PrattRhsHint;
 /// use tokora::error::{UnexpectedEnd, PrattLhsHint};
 ///
 /// let error = UnexpectedEnd::eolhs(100);
-/// assert_eq!(error.to_string(), "unexpected end of expression (left hand side), expected one of an operand, an infix or a postfix");
+/// assert_eq!(error.to_string(), "unexpected end of expression (left hand side), expected an operand or a prefix operator");
 /// ```
 #[cfg(feature = "pratt")]
 #[cfg_attr(docsrs, doc(cfg(feature = "pratt")))]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Display)]
-#[display("one of an operand, an infix or a postfix")]
+#[display("an operand or a prefix operator")]
 pub struct PrattLhsHint;
 
 /// A zero-copy, composable error type for unexpected end-of-input conditions.

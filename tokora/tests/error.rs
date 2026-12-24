@@ -54,7 +54,7 @@ fn unexpected_end_eorhs() {
   assert_eq!(e.name(), Some("expression (right hand side)"));
   assert_eq!(
     e.to_string(),
-    "unexpected end of expression (right hand side), expected either an infix or a postfix"
+    "unexpected end of expression (right hand side), expected an operator or its operand"
   );
 }
 
@@ -66,7 +66,7 @@ fn unexpected_end_eolhs() {
   assert_eq!(e.name(), Some("expression (left hand side)"));
   assert_eq!(
     e.to_string(),
-    "unexpected end of expression (left hand side), expected one of an operand, an infix or a postfix"
+    "unexpected end of expression (left hand side), expected an operand or a prefix operator"
   );
 }
 
@@ -256,11 +256,8 @@ fn hint_displays() {
 #[cfg(feature = "pratt")]
 #[test]
 fn pratt_hint_displays() {
-  assert_eq!(PrattRhsHint.to_string(), "either an infix or a postfix");
-  assert_eq!(
-    PrattLhsHint.to_string(),
-    "one of an operand, an infix or a postfix"
-  );
+  assert_eq!(PrattRhsHint.to_string(), "an operator or its operand");
+  assert_eq!(PrattLhsHint.to_string(), "an operand or a prefix operator");
 }
 
 #[test]

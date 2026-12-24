@@ -4,12 +4,11 @@
 //! over the table of today's tests, and long ones by chance. Today's engines are read by the same
 //! model.
 
-#[allow(dead_code)]
 mod flat_fixture;
 
-use std::collections::HashMap;
+use std::{cell::RefCell, collections::HashMap};
 
-use flat_fixture::{Expr, Fail, LexErr, Tok};
+use flat_fixture::{Expr, Fail, Fold, LexErr, Tok, take_folds};
 use tokora::{
   SimpleSpan,
   next::{
@@ -340,7 +339,7 @@ fn as_items<const SKIP: bool>(text: &str, floor: u8) -> Came {
 /// Folded into one token, by the tokens' own table. `None`: there is no expression.
 fn as_one_token(text: &str, floor: u8) -> Option<Came> {
   let mut inp = Input::<Cx<'_, true>>::new(text, Fatal);
-  let trees = std::cell::RefCell::new(HashMap::<(usize, usize), String>::new());
+  let trees = RefCell::new(HashMap::<(usize, usize), String>::new());
   let tree = |token: &Sign| {
     let span = (token.span.start(), token.span.end());
     match trees.borrow().get(&span) {
@@ -380,6 +379,107 @@ fn as_one_token(text: &str, floor: u8) -> Option<Came> {
   Some(Came { tree, at })
 }
 
+// ── Folds that read on ────────────────────────────────────────────────────────────────────────
+
+thread_local! {
+  static READ: RefCell<Vec<Fold>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Takes the signs that a fold wants behind its operator, if all of them come next: `0` stands for
+/// any digit. Writes the fold down.
+fn read_on<'inp>(inp: &mut Input<'inp, Cx<'inp, true>>, operator: &Sign, place: char) -> String {
+  let wanted = match (place, operator.data.0) {
+    ('<', b'p') | ('|', b't') => "+",
+    ('|', b'i') => "e0",
+    ('>', b'[') => "0]",
+    _ => "",
+  };
+  let read = inp.attempt(|inp| {
+    let mut read = String::new();
+    for wanted in wanted.bytes() {
+      let next = inp.try_expect(|token| {
+        let sign = token.data.0;
+        sign == wanted || wanted == b'0' && sign.is_ascii_digit()
+      });
+      read.push(sign(&next.ok().flatten()?));
+    }
+    Some(read)
+  });
+  let read = read.unwrap_or_default();
+  let fold = Fold {
+    byte: operator.data.0,
+    at: operator.span.start(),
+    end: inp.offset(),
+    read: !read.is_empty(),
+  };
+  READ.with_borrow_mut(|folds| folds.push(fold));
+  read
+}
+
+fn read_prefix<'inp>(
+  inp: &mut Input<'inp, Cx<'inp, true>>,
+  operand: String,
+  operator: Precedenced<Sign, u8>,
+) -> PResult<'inp, String, Cx<'inp, true>> {
+  let operator = operator.into_data();
+  let read = read_on(inp, &operator, '<');
+  Ok(format!("({}{operand}{read})", sign(&operator)))
+}
+
+fn read_infix<'inp>(
+  inp: &mut Input<'inp, Cx<'inp, true>>,
+  left: String,
+  right: String,
+  operator: Precedenced<PrattInfix<Sign, Sign, Sign>, u8>,
+) -> PResult<'inp, String, Cx<'inp, true>> {
+  let operator = operator.into_data();
+  let operator = written(&operator);
+  let read = read_on(inp, operator, '|');
+  Ok(format!("({left}{}{right}{read})", sign(operator)))
+}
+
+fn read_postfix<'inp>(
+  inp: &mut Input<'inp, Cx<'inp, true>>,
+  operand: String,
+  operator: Precedenced<Sign, u8>,
+) -> PResult<'inp, String, Cx<'inp, true>> {
+  let operator = operator.into_data();
+  let read = read_on(inp, &operator, '>');
+  Ok(format!("({operand}{}{read})", sign(&operator)))
+}
+
+/// Folds that read on, over both engines and today's: the same trees, the same folds in the same
+/// order, each at the same place.
+fn check_reading_on(text: &str, floor: u8) {
+  let case = format!("{text:?} at {floor}");
+  let mut inp = Input::<Cx<'_, true>>::new(text, Fatal);
+  let mut parser = pratt(
+    TABLE.lhs(Digit),
+    TABLE.rhs(),
+    read_prefix,
+    read_infix,
+    read_postfix,
+  )
+  .min_precedence(floor);
+  let tree = error(parser.parse_input(&mut inp));
+  let at = inp.offset();
+  let calls = (Came { tree, at }, READ.take());
+
+  let mut inp = Input::<Cx<'_, true>>::new(text, Fatal);
+  let mut parser =
+    flat(TABLE, Digit)
+      .min_precedence(floor)
+      .folding(read_prefix, read_infix, read_postfix);
+  let tree = error(parser.parse_input(&mut inp));
+  let at = inp.offset();
+  let stack = (Came { tree, at }, READ.take());
+  assert_eq!(calls, stack, "{case}");
+
+  drop(take_folds());
+  let today = (today::reading_on(text, floor), take_folds());
+  assert_eq!(stack, today, "today's folding, {case}");
+}
+
 // ── Today's engines ───────────────────────────────────────────────────────────────────────────
 
 mod today {
@@ -391,7 +491,10 @@ mod today {
 
   use super::{
     Came,
-    flat_fixture::{FatalIr, Operand, TABLE, fold_infix, fold_postfix, fold_prefix},
+    flat_fixture::{
+      FatalIr, Operand, TABLE, fold_infix, fold_postfix, fold_prefix, read_infix, read_postfix,
+      read_prefix,
+    },
   };
 
   fn run<const SKIP: bool>(
@@ -416,6 +519,17 @@ mod today {
       )
       .min_precedence(floor)
       .parse_input(inp);
+      let at = inp.span().end();
+      Came { tree, at }
+    })
+  }
+
+  pub fn reading_on(text: &str, floor: u8) -> Came {
+    run::<true>(text, |inp| {
+      let tree = flat(TABLE, Operand::STRICT)
+        .min_precedence(floor)
+        .folding(read_prefix, read_infix, read_postfix)
+        .parse_input(inp);
       let at = inp.span().end();
       Came { tree, at }
     })
@@ -462,17 +576,17 @@ fn check_today(text: &str, floor: u8, calls: &Came, stack: &Came) {
 /// Every sign of the table that a fold does not read on from, and one that is in no table.
 const SIGNS: &[u8] = b"1-~+&*^=<>!?%@;";
 
-/// Every text of at most `longest` signs.
-fn each_text(longest: usize, mut f: impl FnMut(&str)) {
+/// Every text of at most `longest` signs out of `signs`.
+fn each_text(signs: &[u8], longest: usize, mut f: impl FnMut(&str)) {
   let mut text = String::new();
   let mut at = vec![0];
   while let Some(last) = at.last_mut() {
-    if *last == SIGNS.len() {
+    if *last == signs.len() {
       at.pop();
       text.pop();
       continue;
     }
-    text.push(char::from(SIGNS[*last]));
+    text.push(char::from(signs[*last]));
     *last += 1;
     f(&text);
     if at.len() < longest {
@@ -500,7 +614,7 @@ impl Rng {
   /// A text that is an expression for the most part, with blanks between its signs.
   fn text(&mut self) -> String {
     let mut text = String::new();
-    let mut blank = |rng: &mut Self, text: &mut String| {
+    let blank = |rng: &mut Self, text: &mut String| {
       for _ in 0..rng.below(5).saturating_sub(2) {
         text.push(' ');
       }
@@ -597,7 +711,7 @@ fn check_blanks(text: &str, floor: u8) {
 #[test]
 fn every_short_text_comes_to_what_the_rules_say() {
   let mut n = 0;
-  each_text(4, |text| {
+  each_text(SIGNS, 4, |text| {
     check(text, 0);
     check(text, FLOORS[n % FLOORS.len()]);
     n += 1;
@@ -617,4 +731,17 @@ fn long_texts_come_to_what_the_rules_say() {
     right += usize::from(Model::of(&text, 0, false).tree.is_ok());
   }
   assert!(right > 5_000, "{right} of them are expressions");
+}
+
+#[test]
+fn folds_that_read_on_are_told_what_today_s_are() {
+  let mut n = 0;
+  each_text(b"1+pit[]e", 6, |text| {
+    // Behind these a fold has nothing to read.
+    if text.contains(['p', 'i', 't', '[']) && text.starts_with(['1', 'p']) {
+      check_reading_on(text, FLOORS[n % 3]);
+      n += 1;
+    }
+  });
+  assert!(n > 50_000, "{n}");
 }
