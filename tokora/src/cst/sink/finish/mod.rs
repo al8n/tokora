@@ -1043,11 +1043,12 @@ where
         let text = source
           .get(start as usize..end as usize)
           .ok_or(FinishError::SpanOutOfBounds { index })?;
-        let kind =
-          kind_of(kind, text).map_err(|kind| FinishError::InvalidDialectKind { index, kind })?;
-        if kind == TOMBSTONE {
-          return Err(FinishError::ReservedKind { index });
-        }
+        // The reserved kind first: no dialect admits it, and it is what is wrong then.
+        let kind = match kind_of(kind, text) {
+          Ok(TOMBSTONE) | Err(TOMBSTONE) => return Err(FinishError::ReservedKind { index }),
+          Err(kind) => return Err(FinishError::InvalidDialectKind { index, kind }),
+          Ok(kind) => kind,
+        };
         if cfg!(debug_assertions) && !validator.admits(kind) {
           return Err(FinishError::InvalidDialectKind { index, kind });
         }

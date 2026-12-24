@@ -14,7 +14,6 @@ use crate::{
   support::*,
 };
 use tokora::{
-  Token as _,
   next::{
     CstEmitter,
     cst::{CstProfile, FinishError, KindValidator, LosslessContext, parse_lossless},

@@ -307,9 +307,11 @@ struct Model<S: Subject> {
   /// The stop that was met before the last operation.
   met_before: Option<Halt<Off<S>>>,
   points: Vec<Point<S>>,
-  /// Numbers for whatever can be gone back to, and those that are open but are no points.
+  /// Numbers for whatever can be gone back to.
   made: u64,
-  open: Vec<u64>,
+  /// The guards and expressions that are open, and the savepoints and raw checkpoints.
+  guards: Vec<u64>,
+  by_hand: Vec<u64>,
   /// Several tokens are being taken at once.
   accepting: bool,
   /// How many levels can still be opened.
@@ -342,7 +344,8 @@ impl<S: Subject> Model<S> {
       met_before: None,
       points: vec![],
       made: 0,
-      open: vec![],
+      guards: vec![],
+      by_hand: vec![],
       accepting: false,
       levels: usize::MAX,
       budget: false,
@@ -480,7 +483,7 @@ impl<S: Subject> Model<S> {
       let indent = 2 * depth as usize;
       let cold = &inp.cold;
       std::eprintln!(
-        "{:indent$}{op} at {:?} {:?} | {inp:?} window {}..{} of {}, {} open",
+        "{:indent$}{op} at {:?} {:?} | {inp:?} window {}..{} of {}, {:?} open",
         "",
         self.oracle.at,
         self.read,
@@ -569,10 +572,19 @@ impl<S: Subject> Model<S> {
       17 | 18 if depth < 4 => self.stacked(inp, rng, depth),
       19 if depth < 4 => {
         let made = self.begin();
+        self.by_hand.push(made);
         let place = self.place();
         let to = real(|| inp.save());
         self.steps(inp, rng, depth)?;
         let back = rng.below(2) == 0;
+        if !self.by_hand.contains(&made) {
+          // An older point was gone back to. What is left of it changes nothing.
+          if back {
+            real(|| inp.commit(to));
+          }
+          self.places.pop();
+          return Ok(());
+        }
         if back {
           real(|| inp.restore(to));
         } else {
@@ -661,9 +673,9 @@ impl<S: Subject> Model<S> {
         self.whole = outer.or(Some(self.places.len()));
         self.made += 1;
         let made = self.made;
-        self.open.push(made);
+        self.guards.push(made);
         let out = inp.whole(|inp| self.steps(inp, rng, depth));
-        self.open.retain(|open| *open < made);
+        self.guards.retain(|open| *open < made);
         self.whole = outer;
         out
       }
@@ -707,7 +719,6 @@ impl<S: Subject> Model<S> {
   /// Something that can be gone back to begins.
   fn begin(&mut self) -> u64 {
     self.made += 1;
-    self.open.push(self.made);
     self.places.push(self.stands());
     self.made
   }
@@ -715,7 +726,8 @@ impl<S: Subject> Model<S> {
   /// What was made as `made` ends, with all that was made later, and goes back to `place`, if there
   /// is one. Then a stop `stays` if nobody went back by hand.
   fn end(&mut self, made: u64, place: Option<(Oracle<S>, Option<Read<S>>)>, stays: bool) {
-    self.open.retain(|open| *open < made);
+    self.guards.retain(|open| *open < made);
+    self.by_hand.retain(|open| *open < made);
     self.places.pop();
     if let Some(place) = place {
       self.go_back(place, stays);
@@ -729,6 +741,7 @@ impl<S: Subject> Model<S> {
     W: Memory<Slot<'static, S>> + 'static,
   {
     let made = self.begin();
+    self.guards.push(made);
     let place = self.place();
     let mut by_hand = false;
     let back = match rng.below(8) {
@@ -810,36 +823,52 @@ impl<S: Subject> Model<S> {
     W: Memory<Slot<'static, S>> + 'static,
   {
     let made = self.begin();
+    self.guards.push(made);
+    let places = self.places.len();
     let place = self.place();
     let mut guard = real(|| inp.begin_stacked());
     let mut saves = vec![];
     for _ in 0..rng.below(8) {
       match rng.below(6) {
         0 | 1 => {
+          let places = self.places.len();
           let made = self.begin();
-          saves.push((real(|| guard.savepoint()), made, self.place()));
+          self.by_hand.push(made);
+          saves.push((real(|| guard.savepoint()), made, self.place(), places));
         }
         2 if !saves.is_empty() => {
           let to = rng.below(saves.len() as u64) as usize;
-          let (id, made, place) = saves[to].clone();
+          let (id, made, place, places) = saves[to].clone();
           real(|| guard.rollback_to(id));
-          self
-            .places
-            .truncate(self.places.len() - (saves.len() - to - 1));
-          saves.truncate(to + 1);
-          self.open.retain(|open| *open <= made);
+          self.places.truncate(places + 1);
+          if let Some((newer, ..)) = saves.drain(to + 1..).next() {
+            self.is_stale(rng, || guard.release(newer));
+          }
+          self.by_hand.retain(|open| *open <= made);
           self.go_back(place, false);
           self.points.retain(|point| point.made < made);
         }
         3 if !saves.is_empty() => {
           let to = rng.below(saves.len() as u64) as usize;
-          let (id, made, _) = saves[to].clone();
+          let (id, _, _, places) = saves[to].clone();
           real(|| guard.release(id));
-          self.places.truncate(self.places.len() - (saves.len() - to));
-          saves.truncate(to);
-          self.open.retain(|open| *open < made);
+          self.places.truncate(places);
+          for (id, made, ..) in saves.drain(to..) {
+            self.by_hand.retain(|open| *open != made);
+            self.is_stale(rng, || guard.rollback_to(id));
+          }
         }
-        _ => self.step(&mut guard, rng, depth + 1)?,
+        _ => {
+          self.step(&mut guard, rng, depth + 1)?;
+          // An older point may have been gone back to: those behind it went with it.
+          let gone = |save: &(_, u64, _, _)| !self.by_hand.contains(&save.1);
+          if let Some(first) = saves.iter().position(gone) {
+            assert!(saves[first..].iter().all(gone));
+            for (id, ..) in saves.drain(first..) {
+              self.is_stale(rng, || guard.release(id));
+            }
+          }
+        }
       }
     }
     let back = rng.below(3) != 0;
@@ -849,9 +878,16 @@ impl<S: Subject> Model<S> {
       true => real(|| guard.rollback()),
       false => real(|| drop(guard)),
     }
-    self.places.truncate(self.places.len() - saves.len());
+    self.places.truncate(places);
     self.end(made, back.then_some(place), !by_hand);
     Ok(())
+  }
+
+  /// Now and then: the name that `f` uses is refused, and nothing moved.
+  fn is_stale(&self, rng: &mut Rng, f: impl FnOnce()) {
+    if !self.bomb && rng.below(16) == 0 {
+      assert!(catch_unwind(AssertUnwindSafe(f)).is_err());
+    }
   }
 
   fn settle_point<M, W>(&mut self, inp: &mut In<S, M, W>, rng: &mut Rng)
@@ -870,18 +906,16 @@ impl<S: Subject> Model<S> {
         inp.commit_point(id);
       }
     };
-    if self.open.last().is_some_and(|open| *open > point.made) {
-      // Something that was begun after it is open: refused, and nothing moved.
-      if !self.bomb && rng.below(64) == 0 {
-        assert!(catch_unwind(AssertUnwindSafe(settle)).is_err());
-      }
-      return;
+    if back && self.guards.last().is_some_and(|open| *open > point.made) {
+      // A guard that was begun after it is open.
+      return self.is_stale(rng, settle);
     }
     real(&mut settle);
     if let Some(point) = self.points.pop()
       && back
     {
       self.go_back(point.place, false);
+      self.by_hand.retain(|open| *open < point.made);
     }
   }
 
@@ -1234,6 +1268,9 @@ where
       let budget = matches!(peeked, Err(Failure::Halt(Halt::Budget { .. })));
       assert!(budget || !stopped, "{peeked:?}");
       return;
+    }
+    if model.points.is_empty() {
+      assert_eq!(inp.cold.open, back::Level::NONE, "a level is left over");
     }
     if rng.below(16) == 0 && !model.oracle.whole {
       // The rest of the source came, and it was nothing.

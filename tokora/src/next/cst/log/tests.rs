@@ -53,3 +53,35 @@ fn a_wrap_stops_at_the_newest_checkpoint() {
     Some(Event::FinishNode { kind: 9 })
   ));
 }
+
+/// What a test of the sink reads of its log, and writes into it.
+impl<S: Span, K> Log<S, K> {
+  pub(in crate::next::cst) fn seen(&self) -> &[Event<S, K>] {
+    &self.events
+  }
+
+  pub(in crate::next::cst) fn append(&mut self, event: Event<S, K>) {
+    self.demotes |= matches!(event, Event::Demote { .. });
+    self.push(event);
+  }
+
+  pub(in crate::next::cst) fn depth(&self) -> i64 {
+    self.depth
+  }
+
+  pub(in crate::next::cst) fn floor(&self) -> u64 {
+    self.floor
+  }
+
+  pub(in crate::next::cst) fn diag_tail(&self) -> u64 {
+    self.diag_tail
+  }
+
+  pub(in crate::next::cst) fn journal(&self) -> usize {
+    self.undo.len()
+  }
+
+  pub(in crate::next::cst) fn reserved(&self) -> usize {
+    self.events.capacity()
+  }
+}

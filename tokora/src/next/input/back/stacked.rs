@@ -1,8 +1,6 @@
 //! A branch with several places to come back to.
 
-use std::vec::Vec;
-
-use super::*;
+use super::{points::Holder, *};
 
 /// Names one savepoint of one [`StackedTransaction`].
 ///
@@ -57,8 +55,6 @@ pub struct SavepointId<'t> {
 /// and goes on behind the best. For one place there is [`Transaction`].
 #[must_use = "a transaction that is dropped at once goes back at once"]
 pub struct StackedTransaction<'t, 'inp, C: Context<'inp>, P: DropPolicy = Rollback> {
-  // Dropped before the guard: the newest mark goes first.
-  saves: Vec<(u64, Checkpoint<'inp, C>)>,
   guard: Transaction<'t, 'inp, C, P>,
 }
 
@@ -75,7 +71,6 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   #[inline]
   pub fn begin_stacked_with<P: DropPolicy>(&mut self) -> StackedTransaction<'_, 'inp, C, P> {
     StackedTransaction {
-      saves: Vec::new(),
       guard: self.begin_with(),
     }
   }
@@ -85,27 +80,25 @@ impl<'t, 'inp, C: Context<'inp>, P: DropPolicy> StackedTransaction<'t, 'inp, C, 
   /// Marks this place.
   #[inline]
   pub fn savepoint(&mut self) -> SavepointId<'t> {
-    self.saves.reserve(1);
-    let number = self.guard.cold.points.number();
-    let to = self.guard.input.save();
-    self.saves.push((number, to));
     SavepointId {
-      number,
+      number: self.guard.input.keep_place(None, Holder::Save),
       input: self.input(),
       _guard: PhantomData,
     }
   }
 
-  /// Goes back to `savepoint`, which stays. Newer ones go.
+  /// Goes back to `savepoint`, which stays. Newer ones go, and points that were begun after it.
   ///
   /// # Panics
   ///
   /// When the savepoint is another input's, or is gone.
   pub fn rollback_to(&mut self, savepoint: SavepointId<'t>) {
-    let (number, to) = self.pop_to(savepoint);
-    self.guard.input.restore(to);
-    let to = self.guard.input.save();
-    self.saves.push((number, to));
+    let place = self.place_of(savepoint);
+    self.guard.input.go_back_to(place);
+    self
+      .guard
+      .input
+      .keep_place(Some(savepoint.number), Holder::Save);
   }
 
   /// Stays here. `savepoint` and newer ones go.
@@ -114,26 +107,19 @@ impl<'t, 'inp, C: Context<'inp>, P: DropPolicy> StackedTransaction<'t, 'inp, C, 
   ///
   /// As [`rollback_to`](Self::rollback_to).
   pub fn release(&mut self, savepoint: SavepointId<'t>) {
-    let (_, to) = self.pop_to(savepoint);
-    self.guard.input.commit(to);
+    let place = self.place_of(savepoint);
+    self.guard.input.release_from(place);
   }
 
-  fn pop_to(&mut self, savepoint: SavepointId<'t>) -> (u64, Checkpoint<'inp, C>) {
+  fn place_of(&self, savepoint: SavepointId<'t>) -> usize {
     assert!(
       savepoint.input == self.input(),
       "stacked transaction: savepoint belongs to a different transaction"
     );
-    let place = self
-      .saves
-      .iter()
-      .position(|(number, _)| *number == savepoint.number);
-    let Some(place) = place else {
+    let Some(place) = self.guard.input.place_of_save(savepoint.number) else {
       panic!("stacked transaction: savepoint is stale: it was released, or an older one went back");
     };
-    while self.saves.len() > place + 1 {
-      drop(self.saves.pop());
-    }
-    self.saves.pop().expect("the savepoint was just found")
+    place
   }
 
   /// Two inputs that are alive at once stand at two addresses, and neither moves while it is
@@ -146,24 +132,14 @@ impl<'t, 'inp, C: Context<'inp>, P: DropPolicy> StackedTransaction<'t, 'inp, C, 
   /// Keeps the branch. All savepoints go.
   #[inline]
   pub fn commit(self) {
-    let Self { saves, guard } = self;
-    forget_newest_first(saves);
-    guard.commit();
+    self.guard.commit();
   }
 
   /// Goes back to where the branch began. All savepoints go, and points that were begun in the
   /// branch and are still open.
   #[inline]
   pub fn rollback(self) {
-    let Self { saves, guard } = self;
-    forget_newest_first(saves);
-    guard.rollback();
-  }
-}
-
-fn forget_newest_first<T>(mut saves: Vec<T>) {
-  while let Some(save) = saves.pop() {
-    drop(save);
+    self.guard.rollback();
   }
 }
 
@@ -186,7 +162,6 @@ impl<'inp, C: Context<'inp>, P: DropPolicy> DerefMut for StackedTransaction<'_, 
 impl<'inp, C: Context<'inp>, P: DropPolicy> fmt::Debug for StackedTransaction<'_, 'inp, C, P> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.debug_struct("StackedTransaction")
-      .field("savepoints", &self.saves.len())
       .field("guard", &self.guard)
       .finish()
   }

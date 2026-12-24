@@ -146,7 +146,7 @@ struct Cold<'inp, C: Context<'inp>> {
   empties: Empties,
 
   /// How many checkpoints are open.
-  open: usize,
+  open: back::Level,
   /// Items behind the head: read under an open checkpoint, or looked at from afar.
   window: C::Memory,
   /// The number of the window's first item, and of the next item to be read.
@@ -220,7 +220,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         probed: false,
         is_final: limits.is_final,
         empties: Empties::NONE,
-        open: 0,
+        open: back::Level::NONE,
         window: C::Memory::default(),
         first: FIRST,
         next: FIRST,
@@ -301,7 +301,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     }
     // Nothing to replay, and the last item left nothing aside that its slot wants back.
     let at_the_end = c.next.wrapping_sub(c.first) == len as u64;
-    let usual = if c.open != 0 {
+    let usual = if c.open != back::Level::NONE {
       at_the_end
     } else {
       len == 0 && !c.is_final
@@ -329,7 +329,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     self.start = start;
     self.end = end;
     self.head = Head::Token(kind);
-    if self.cold.open != 0 {
+    if self.cold.open != back::Level::NONE {
       self.keep(What::Token(kind));
     }
     self.cold.next += 1;
@@ -350,7 +350,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         });
         break;
       }
-      if self.cold.open == 0 {
+      if self.cold.open == back::Level::NONE {
         self.forget_behind();
       }
       if self.replay() {
@@ -422,7 +422,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     }
     (self.start, self.end) = (start, end);
     let c = &mut self.cold;
-    if c.open != 0 {
+    if c.open != back::Level::NONE {
       if c.window.len() == 0 {
         c.first = c.next;
       }
@@ -518,7 +518,11 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   #[inline(always)]
   fn heat(&mut self) {
     let c = &mut self.cold;
-    if c.open == 0 && c.is_final && c.empties == Empties::NONE && c.window.is_empty() {
+    if c.open == back::Level::NONE
+      && c.is_final
+      && c.empties == Empties::NONE
+      && c.window.is_empty()
+    {
       self.fuel += mem::take(&mut c.hold);
     }
   }
@@ -598,7 +602,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// Gives the next item from the window, if it is there. It was paid for when it was scanned.
   fn replay(&mut self) -> bool {
     let c = &mut self.cold;
-    let slot = if c.open == 0 && c.first == c.next {
+    let slot = if c.open == back::Level::NONE && c.first == c.next {
       // Nobody comes back for it.
       let slot = c.window.pop_front();
       c.first += u64::from(slot.is_some());
