@@ -9,16 +9,13 @@ and kits (below).
 - `next::cst::tests::moved::driven::a_point_committed_in_a_declined_scope_keeps_the_floor_it_raised`:
   expected no token left to wrap; got the panic "session point settled out of order: ..." from
   `commit_point` inside the scope (a point settles at the level at which it was begun).
-- `next::cst::log::tests::moved::reserved_kind_is_refused_at_finish`: expected
-  `ReservedKind { index: 0 }`, got `InvalidDialectKind { index: 0, kind: 65535 }`: the kind that
-  the mapper gives is held against the validator first.
-- `next::cst::tests::moved::tombstone_mapper_asserts_at_emission_in_every_build`: expected a panic
-  "reserved tombstone kind" when the token is told; got none (the mapper runs when the tree is made).
-- `parser_node::raw_interleaved_bracket_exits_panic_in_debug`: expected "closings INTERLEAVE instead
-  of nesting"; got "... two raw nodes whose closings INTERLEAVE. The inner one is demoted first".
-- `pratt_flat_cst::an_error_of_the_loop_leaves_no_node` (the full stack half): expected
-  `Ok(Err(Halted(Depth { at: 4 })))` and then the rest drained into the tree; got
-  `Err(Halted(Depth { at: 4 }))` from the drain: the stop of a full stack stays.
+- `next::cst::sink::tests::reserved_kind_is_refused_at_finish`: expected `ReservedKind { index: 0 }`,
+  got `InvalidDialectKind { index: 0, kind: 65535 }`: the kind that the mapper gives is held against
+  the validator first.
+
+Changed by the new layer's author, not by the move: `tombstone_mapper_asserts_at_emission_...` is
+now `a_mapper_that_leaks_the_reserved_kind_is_refused_in_every_build`, and
+`pratt_flat_cst::an_error_of_the_loop_leaves_no_node` lifts the stop before it drains.
 
 ## Not moved
 
@@ -49,9 +46,10 @@ and kits (below).
 - `next/cst/tests/moved/driven.rs`: a sink cannot be lent to an input (`&mut Sink` stays borrowed for
   as long as the sink lives), so it is moved in and taken back with `into_emitter`; where a
   recovery's node begins is read off the tree, and what was told off a watcher in front of the sink.
-- `next/cst/log/tests/moved.rs`: the sink's log is private to `sink.rs`, so the cells run the sink's
-  few lines written again over a `Log`. They hold the log, not the sink's forwarding. The helper
-  `depth_matches_oracle` checks the depth alone, without the search structure.
+- `next/cst/sink/tests.rs`: an event holds the lexer's kind, so `Doors::events` puts it through the
+  sink's mapper, and a raw token event is given a byte that the mapper turns into its kind. What a
+  cell reads of the log comes through a few `#[cfg(test)]` readers in `next/cst/log/tests.rs`. The
+  helper `depth_matches_oracle` checks the depth alone, without the search structure.
 
 ## Censuses, journals and kits of `cst/sink/tests.rs` (27, not ported)
 

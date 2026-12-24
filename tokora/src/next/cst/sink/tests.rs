@@ -1,7 +1,9 @@
-//! The cells of `cst/sink/tests.rs` that read the events or the counts, over the log itself.
+//! What a sink writes down, over its own log: the cells of `cst/sink/tests.rs` that read the events
+//! or the counts.
 //!
-//! The sink's log is out of reach from here, so `Sink` below is the few lines that a sink puts in
-//! front of a log, written again: these cells hold the log, and not the sink's own forwarding.
+//! An event holds the lexer's kind of a token now, which the mapper gets when the tree is made.
+//! [`Doors::events`] puts it through the sink's mapper, so that the cells read the kinds that they
+//! read before.
 //!
 //! Not moved: `open_chain_search_stays_subquadratic_on_the_raw_demote_shape` and
 //! `open_chain_search_answers_what_the_parent_walk_answers`, since the log keeps no search
@@ -23,7 +25,7 @@ use crate::{
   input::Balance,
   next::{
     Aside, CstEmitter, Emitter, Fatal, Input, Lexer, ParserContext, Scan,
-    cst::{CstProfile, EventMark, FinishError, KindValidator, TOMBSTONE},
+    cst::{CstProfile, FinishError, KindValidator, SinkMark, TOMBSTONE},
     input::Commit,
     problem::Problem,
   },
@@ -108,7 +110,7 @@ impl<'a, T, Kind: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, Kind, S, L
   }
 }
 
-// ── The sink's lines in front of a log ─────────────────────────────────────────
+// ── The dialect ────────────────────────────────────────────────────────────────
 
 const K_ROOT: u16 = 1;
 const K_NODE: u16 = 2;
@@ -125,247 +127,165 @@ fn in_kind_space(kind: u16) -> bool {
   )
 }
 
-fn map_tok(_: u8, _: &str) -> u16 {
-  K_TOK
+/// No UTF-8 text holds these bytes: a token of one stands for a kind that no text gives.
+const AS_TOMBSTONE: u8 = 0xff;
+const AS_OUTSIDE: u8 = 0xfe;
+const OUTSIDE: u16 = 60_000;
+
+fn map_tok(kind: u8, _: &str) -> u16 {
+  match kind {
+    AS_TOMBSTONE => TOMBSTONE,
+    AS_OUTSIDE => OUTSIDE,
+    _ => K_TOK,
+  }
 }
 
 fn profile() -> CstProfile<u8> {
   CstProfile::new(map_tok, KindValidator::new(in_kind_space), K_ERR, K_GAP)
 }
 
-struct Sink<'inp, M> {
-  log: Log<SimpleSpan, u16>,
-  inner: M,
-  source: &'inp str,
-  profile: CstProfile<u8>,
-}
+// ── What a cell reads of a sink, and the old names of its doors ────────────────
 
-#[derive(Debug)]
-struct SinkMark<M> {
-  log: LogMark,
-  inner: M,
-}
-
-impl<'inp, M> Sink<'inp, M> {
-  fn new(source: &'inp str, inner: M, profile: CstProfile<u8>) -> Self {
-    Self {
-      log: Log::new(source.len()),
-      inner,
-      source,
-      profile,
-    }
-  }
-
-  fn check_kind(&self, kind: u16) {
-    assert!(
-      self.profile.validator().admits(kind),
-      "node kind {kind} outside the dialect's own kind space (u16::MAX is reserved, and no validator \
-       admits it)"
-    );
-  }
-
-  fn events(&self) -> &[Event<SimpleSpan, u16>] {
-    &self.log.events
-  }
-
-  fn inner_ref(&self) -> &M {
-    &self.inner
-  }
-
-  fn record_token(&mut self, _: &MiniTok, span: &SimpleSpan) {
-    self.log.token(K_TOK, *span);
-  }
-
-  fn cst_start(&mut self, kind: u16) -> EventMark {
-    self.check_kind(kind);
-    self.log.start(kind)
-  }
-
-  fn cst_finish(&mut self, kind: u16) {
-    self.log.finish(kind);
-  }
-
-  fn cst_demote(&mut self, mark: EventMark, kind: u16) {
-    self.log.demote(mark, kind);
-  }
-
-  fn cst_mark(&mut self) -> EventMark {
-    self.log.mark()
-  }
-
-  fn cst_start_at(&mut self, mark: EventMark, kind: u16) {
-    self.check_kind(kind);
-    self.log.start_at(mark, kind);
-  }
-
-  fn depth(&self) -> i64 {
-    self.log.depth
-  }
+trait Doors<M>: Sized {
+  fn events(&self) -> Vec<Event<SimpleSpan, u16>>;
+  fn push_raw_event_for_tests(&mut self, event: Event<SimpleSpan, u16>);
+  fn record_token(&mut self, token: &MiniTok, span: &SimpleSpan);
+  fn depth(&self) -> i64;
+  fn floor(&self) -> u64;
+  fn diag_tail(&self) -> u64;
+  fn journal_len(&self) -> usize;
+  fn events_capacity(&self) -> usize;
+  fn finish(self, root: u16) -> (Result<GreenNode, FinishError>, M);
+  fn finish_partial(self, root: u16) -> (Result<GreenNode, FinishError>, M);
 
   fn recount_depth(&self) -> i64 {
-    self.log.events.iter().map(Event::depth_delta).sum()
-  }
-
-  fn floor(&self) -> u64 {
-    self.log.floor
-  }
-
-  fn journal_len(&self) -> usize {
-    self.log.undo.len()
-  }
-
-  fn diag_tail(&self) -> u64 {
-    self.log.diag_tail
+    self.events().iter().map(Event::depth_delta).sum()
   }
 
   fn recount_diag_tail(&self) -> u64 {
-    let kept = self
-      .log
-      .events
+    let events = self.events();
+    let kept = events
       .iter()
       .rev()
       .take_while(|event| matches!(event, Event::Diag { .. }))
       .count();
-    (self.log.events.len() - kept) as u64
-  }
-
-  fn events_capacity(&self) -> usize {
-    self.log.events.capacity()
+    (events.len() - kept) as u64
   }
 
   fn forward_parent_at(&self, index: usize) -> Option<NonZeroU32> {
-    match self.log.events.get(index) {
+    match self.events().get(index) {
       Some(Event::StartNode { forward_parent, .. }) => *forward_parent,
       _ => None,
     }
   }
 
-  fn push_raw_event_for_tests(&mut self, event: Event<SimpleSpan, u16>) {
-    self.log.demotes |= matches!(event, Event::Demote { .. });
-    self.log.push(event);
+  /// Where each open node began, read off the events.
+  fn open_chain(&self) -> Vec<u64> {
+    let mut stack = Vec::new();
+    for (index, event) in self.events().iter().enumerate() {
+      match event.depth_delta() {
+        1 => stack.push(index as u64),
+        -1 => {
+          stack.pop();
+        }
+        _ => {}
+      }
+    }
+    stack
+  }
+}
+
+impl<'inp, M> Doors<M> for Sink<'inp, MiniLexer<'inp>, M>
+where
+  M: Emitter<'inp, MiniLexer<'inp>, TestErr>,
+{
+  fn events(&self) -> Vec<Event<SimpleSpan, u16>> {
+    let map = self.profile().mapper();
+    self
+      .log
+      .seen()
+      .iter()
+      .map(|event| match *event {
+        Event::StartNode {
+          kind,
+          forward_parent,
+        } => Event::StartNode {
+          kind,
+          forward_parent,
+        },
+        Event::Token { kind, ref span } => Event::Token {
+          kind: map(kind, ""),
+          span: *span,
+        },
+        Event::FinishNode { kind } => Event::FinishNode { kind },
+        Event::Demote { target } => Event::Demote { target },
+        Event::StartAt { kind, target, prev } => Event::StartAt { kind, target, prev },
+        Event::Diag { ref error_span } => Event::Diag {
+          error_span: *error_span,
+        },
+      })
+      .collect()
   }
 
-  fn tree(self, root: u16, close: bool) -> (Result<GreenNode, FinishError>, M) {
-    let validator = self.profile.validator();
-    let kind_of = |kind: &u16, _: &str| {
-      if validator.admits(*kind) {
-        Ok(*kind)
-      } else {
-        Err(*kind)
-      }
-    };
-    let gap = self.profile.gap_kind();
-    let tree = self
-      .log
-      .tree(self.source, root, gap, validator, kind_of, close);
-    (tree, self.inner)
+  fn push_raw_event_for_tests(&mut self, event: Event<SimpleSpan, u16>) {
+    self.log.append(match event {
+      Event::StartNode {
+        kind,
+        forward_parent,
+      } => Event::StartNode {
+        kind,
+        forward_parent,
+      },
+      Event::Token { kind, span } => Event::Token {
+        kind: match kind {
+          K_TOK => b'a',
+          TOMBSTONE => AS_TOMBSTONE,
+          OUTSIDE => AS_OUTSIDE,
+          other => unreachable!("no byte stands for the kind {other}"),
+        },
+        span,
+      },
+      Event::FinishNode { kind } => Event::FinishNode { kind },
+      Event::Demote { target } => Event::Demote { target },
+      Event::StartAt { kind, target, prev } => Event::StartAt { kind, target, prev },
+      Event::Diag { error_span } => Event::Diag { error_span },
+    });
+  }
+
+  fn record_token(&mut self, token: &MiniTok, span: &SimpleSpan) {
+    Emitter::<MiniLexer<'inp>, TestErr>::token(self, token.0, &span.start(), &span.end());
+  }
+
+  fn depth(&self) -> i64 {
+    self.log.depth()
+  }
+
+  fn floor(&self) -> u64 {
+    self.log.floor()
+  }
+
+  fn diag_tail(&self) -> u64 {
+    self.log.diag_tail()
+  }
+
+  fn journal_len(&self) -> usize {
+    self.log.journal()
+  }
+
+  fn events_capacity(&self) -> usize {
+    self.log.reserved()
   }
 
   fn finish(self, root: u16) -> (Result<GreenNode, FinishError>, M) {
-    self.tree(root, false)
+    self.into_tree(root, false)
   }
 
   fn finish_partial(self, root: u16) -> (Result<GreenNode, FinishError>, M) {
-    self.tree(root, true)
-  }
-
-  fn told<R>(&mut self, out: R) -> R {
-    self.log.diag(None);
-    out
+    self.into_tree(root, true)
   }
 }
 
-impl<'inp, M> Emitter<'inp, MiniLexer<'inp>, TestErr> for Sink<'inp, M>
-where
-  M: Emitter<'inp, MiniLexer<'inp>, TestErr>,
-{
-  type Mark = SinkMark<M::Mark>;
-
-  fn mark(&mut self) -> Self::Mark {
-    SinkMark {
-      log: self.log.checkpoint(),
-      inner: self.inner.mark(),
-    }
-  }
-
-  fn rewind(&mut self, to: &usize, mark: Self::Mark) {
-    if self.log.rewind(mark.log) {
-      self.inner.rewind(to, mark.inner);
-    }
-  }
-
-  fn error(&mut self, span: SimpleSpan, error: TestErr) -> Result<(), TestErr> {
-    let out = self.inner.error(span, error);
-    self.told(out)
-  }
-
-  fn lexer_error(&mut self, span: SimpleSpan, error: MiniErr) -> Result<(), TestErr> {
-    let out = Emitter::<MiniLexer<'inp>, TestErr>::lexer_error(&mut self.inner, span, error);
-    self.log.diag(Some(span));
-    out
-  }
-
-  fn problem<P: Problem>(&mut self, span: SimpleSpan, problem: P) -> Result<(), TestErr>
-  where
-    TestErr: From<P>,
-  {
-    let out = self.inner.problem(span, problem);
-    self.told(out)
-  }
-
-  fn warning(&mut self, span: SimpleSpan, warning: TestErr) -> Result<(), TestErr> {
-    let out = self.inner.warning(span, warning);
-    self.told(out)
-  }
-
-  fn skipped(&mut self, span: SimpleSpan, tokens: usize) -> Result<(), TestErr> {
-    if tokens > 0 {
-      self.log.wrap(&span, self.profile.error_kind());
-    }
-    let out = self.inner.skipped(span, tokens);
-    self.told(out)
-  }
-
-  fn enter_label(&mut self, label: &'static str) {
-    self.inner.enter_label(label);
-  }
-
-  fn exit_label(&mut self) {
-    self.inner.exit_label();
-  }
-
-  fn token(&mut self, kind: u8, start: &usize, end: &usize) {
-    self.log.token(K_TOK, SimpleSpan::new(*start, *end));
-    self.inner.token(kind, start, end);
-  }
-}
-
-impl<'inp, M> CstEmitter<'inp, MiniLexer<'inp>, TestErr> for Sink<'inp, M>
-where
-  M: Emitter<'inp, MiniLexer<'inp>, TestErr>,
-{
-  fn cst_start(&mut self, kind: u16) -> EventMark {
-    Sink::cst_start(self, kind)
-  }
-
-  fn cst_finish(&mut self, kind: u16) {
-    Sink::cst_finish(self, kind);
-  }
-
-  fn cst_demote(&mut self, mark: EventMark, kind: u16) {
-    Sink::cst_demote(self, mark, kind);
-  }
-
-  fn cst_mark(&mut self) -> EventMark {
-    Sink::cst_mark(self)
-  }
-
-  fn cst_start_at(&mut self, mark: EventMark, kind: u16) {
-    Sink::cst_start_at(self, mark, kind);
-  }
-}
-
-type VerboseSink<'inp> = Sink<'inp, Verbose<TestErr>>;
+type VerboseSink<'inp> = Sink<'inp, MiniLexer<'inp>, Verbose<TestErr>>;
 type Moment = <Verbose<TestErr> as Emitter<'static, MiniLexer<'static>, TestErr>>::Mark;
 
 fn verbose_sink(src: &str) -> VerboseSink<'_> {
@@ -1957,7 +1877,7 @@ fn unreachable_start_at_is_refused_not_dropped() {
 #[cfg(debug_assertions)]
 #[test]
 fn out_of_language_kind_refused() {
-  const OUT_OF_LANGUAGE: u16 = 60_000;
+  const OUT_OF_LANGUAGE: u16 = OUTSIDE;
 
   // A dialect that names only the low kinds — and a stream that leaks one far above them.
   let narrow = CstProfile::new(map_tok, KindValidator::new(|k| k < 100), K_ERR, K_GAP);
@@ -2456,24 +2376,7 @@ fn the_ceiling_catches_the_retro_wrap_shape_the_recorded_depth_cannot_see() {
   );
 }
 
-type FatalSink<'inp> = Sink<'inp, Fatal>;
-
-impl<M> Sink<'_, M> {
-  /// Where each open node began, read off the events.
-  fn open_chain(&self) -> Vec<u64> {
-    let mut stack = Vec::new();
-    for (index, event) in self.log.events.iter().enumerate() {
-      match event.depth_delta() {
-        1 => stack.push(index as u64),
-        -1 => {
-          stack.pop();
-        }
-        _ => {}
-      }
-    }
-    stack
-  }
-}
+type FatalSink<'inp> = Sink<'inp, MiniLexer<'inp>, Fatal>;
 
 fn sink_with_open_nodes(src: &str, depth: usize) -> VerboseSink<'_> {
   let mut sink = verbose_sink(src);
@@ -2683,7 +2586,10 @@ impl<'inp> Emitter<'inp, MiniLexer<'inp>, TestErr> for JournalingEmitter {
   }
 }
 
-fn tokens_of<M>(sink: &Sink<'_, M>) -> usize {
+fn tokens_of<'inp, M>(sink: &Sink<'inp, MiniLexer<'inp>, M>) -> usize
+where
+  M: Emitter<'inp, MiniLexer<'inp>, TestErr>,
+{
   sink
     .events()
     .iter()
@@ -2707,7 +2613,7 @@ fn every_way_to_go_back_over_a_sink() {
 
 #[test]
 fn auto_emission_settle_fatal_emits_no_token_event() {
-  let mut inp = Ir::<Sink<'_, Fatal>>::new("!a", Sink::new("!a", Fatal, profile()));
+  let mut inp = Ir::<Sink<'_, MiniLexer<'_>, Fatal>>::new("!a", Sink::new("!a", Fatal, profile()));
 
   let res = inp.next();
   assert!(res.is_err(), "the fatal emitter rejects the lexer error");
@@ -2731,7 +2637,7 @@ fn counting_pairs(kind: &u8) -> Balance<u8> {
 #[test]
 fn commit_token_forwards_to_the_inner_emitter_recovery_skips_included() {
   let sink = Sink::new("a(b)c;d", CountingEmitter::default(), profile());
-  let mut inp = Ir::<Sink<'_, CountingEmitter>>::new("a(b)c;d", sink);
+  let mut inp = Ir::<Sink<'_, MiniLexer<'_>, CountingEmitter>>::new("a(b)c;d", sink);
 
   inp.next().expect("collects").expect("a token");
 
@@ -2762,7 +2668,7 @@ fn commit_token_forwards_to_the_inner_emitter_recovery_skips_included() {
 
 #[test]
 fn decline_rewinds_inner_to_checkpoint_reading_no_diag() {
-  let mut inp = Ir::<Sink<'_, JournalingEmitter>>::new(
+  let mut inp = Ir::<Sink<'_, MiniLexer<'_>, JournalingEmitter>>::new(
     "abc",
     Sink::new("abc", JournalingEmitter::default(), profile()),
   );
@@ -2864,7 +2770,7 @@ fn stacked_savepoints_leave_the_floor_of_what_stands() {
 fn a_borrowed_inner_composes_like_an_owned_one() {
   let mut verbose = Verbose::<TestErr>::new();
   {
-    let mut inp = Ir::<Sink<'_, &mut Verbose<TestErr>>>::new(
+    let mut inp = Ir::<Sink<'_, MiniLexer<'_>, &mut Verbose<TestErr>>>::new(
       "abcdef",
       Sink::new("abcdef", &mut verbose, profile()),
     );
@@ -2881,5 +2787,46 @@ fn a_borrowed_inner_composes_like_an_owned_one() {
     verbose.errors().len(),
     0,
     "the borrowed inner is still the one the sink forwarded to"
+  );
+}
+
+/// Writes down the tokens that it is told, with their offsets.
+#[derive(Debug, Default)]
+struct Told(Vec<(u8, usize, usize)>);
+
+impl<'inp> Emitter<'inp, MiniLexer<'inp>, TestErr> for Told {
+  type Mark = usize;
+
+  fn mark(&mut self) -> usize {
+    self.0.len()
+  }
+
+  fn rewind(&mut self, _: &usize, mark: usize) {
+    self.0.truncate(mark);
+  }
+
+  fn error(&mut self, _: SimpleSpan, _: TestErr) -> Result<(), TestErr> {
+    Ok(())
+  }
+
+  fn lexer_error(&mut self, _: SimpleSpan, _: MiniErr) -> Result<(), TestErr> {
+    Ok(())
+  }
+
+  fn token(&mut self, kind: u8, start: &usize, end: &usize) {
+    self.0.push((kind, *start, *end));
+  }
+}
+
+/// The inner emitter is told each token with the offsets that it was read at.
+#[test]
+fn the_inner_emitter_is_told_the_offsets_of_each_token() {
+  let mut inp =
+    Ir::<Sink<'_, MiniLexer<'_>, Told>>::new("a!bc", Sink::new("a!bc", Told::default(), profile()));
+  while inp.next().expect("collects").is_some() {}
+
+  assert_eq!(
+    inp.emitter().inner_ref().0,
+    std::vec![(b'a', 0, 1), (b'b', 2, 3), (b'c', 3, 4)]
   );
 }

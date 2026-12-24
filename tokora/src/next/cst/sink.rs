@@ -21,6 +21,9 @@ use crate::{
 
 type Borders<'inp, L> = SimpleSpan<OffsetOf<'inp, L>>;
 
+#[cfg(test)]
+mod tests;
+
 /// An emitter around an emitter: what it is told goes on to the inner one, and it writes down the
 /// tokens and nodes besides.
 ///
