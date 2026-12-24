@@ -968,7 +968,7 @@ fn the_closing_mark_is_looked_for_before_an_element_is() {
 fn a_missing_trailing_separator_is_told_behind_the_last_element() {
   let list = maybe.separated_by_comma().require_trailing();
   let missing = Told::NoSeparator(SeparatorPosition::Trailing, COMMA.into(), 5);
-  assert_eq!(tells!("w , w", list.clone()), [missing]);
+  assert_eq!(tells!("w , w", list), [missing]);
   // Not behind the closing mark, and not in front of it either.
   let missing = Told::NoSeparator(SeparatorPosition::Trailing, COMMA.into(), 7);
   assert_eq!(tells!("( w , w )", list.delimited_by_parens()), [missing]);
