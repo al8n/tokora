@@ -23,14 +23,15 @@ mod tests;
 
 /// The events of a parse. `S` is a span, and `K` the lexer's kind of a token.
 ///
-/// Going back cuts the log. All that is written into an older event is undone then, from `undo`.
+/// Going back cuts the log. All that the events behind the cut wrote into older ones is undone then:
+/// each holds what it wrote over.
 pub(super) struct Log<S, K> {
   events: Vec<Event<S, K>>,
   /// Was a node ever taken back? If not, the pass that looks for them is left out. It is never set
   /// back: too much of it costs one pass.
   demotes: bool,
-  /// The links that were written into older events, newest last.
-  undo: Vec<Undo>,
+  /// No event from here on wrote a link into an older one.
+  unlinked: u64,
   /// Nodes that are open.
   depth: i64,
   /// How long the log is without the diagnostics at its end.
@@ -43,13 +44,6 @@ pub(super) struct Log<S, K> {
   refused: Option<(u64, u64)>,
   /// Which log this is: a mark of another one is refused.
   witness: usize,
-}
-
-struct Undo {
-  /// How long the log was once the link stood.
-  at_len: u64,
-  index: u64,
-  before: Option<NonZeroU32>,
 }
 
 /// A moment of a [`Log`].
@@ -68,7 +62,7 @@ impl<S: Span, K> Log<S, K> {
     Self {
       events: Vec::with_capacity(event_capacity_for(len)),
       demotes: false,
-      undo: Vec::new(),
+      unlinked: 0,
       depth: 0,
       diag_tail: 0,
       floor: 0,
@@ -166,7 +160,7 @@ impl<S: Span, K> Log<S, K> {
     self.check_mark(&mark);
     let target = mark.index();
     let at = self.events.len() as u64;
-    let relative = u32::try_from(at - target).ok().and_then(NonZeroU32::new);
+    let relative = Self::link(at, target);
     let before = match self.events.get(target as usize) {
       Some(Event::StartNode { forward_parent, .. }) if relative.is_some() => *forward_parent,
       _ => None,
@@ -180,12 +174,31 @@ impl<S: Span, K> Log<S, K> {
       && let Some(Event::StartNode { forward_parent, .. }) = self.events.get_mut(target as usize)
     {
       *forward_parent = relative;
-      self.undo.push(Undo {
-        at_len: at + 1,
-        index: target,
-        before,
-      });
+      self.unlinked = at + 1;
     }
+  }
+
+  /// How far the event at `at` lies behind the start at `target`, if the start can say so.
+  #[inline]
+  fn link(at: u64, target: u64) -> Option<NonZeroU32> {
+    u32::try_from(at - target).ok().and_then(NonZeroU32::new)
+  }
+
+  /// Takes back the links that the events from `len` on wrote into older ones, the newest first.
+  #[inline]
+  fn unlink(&mut self, len: u64) {
+    for at in (len..self.unlinked).rev() {
+      let Event::StartAt { target, prev, .. } = self.events[at as usize] else {
+        continue;
+      };
+      if target < len
+        && Self::link(at, target).is_some()
+        && let Some(Event::StartNode { forward_parent, .. }) = self.events.get_mut(target as usize)
+      {
+        *forward_parent = prev;
+      }
+    }
+    self.unlinked = self.unlinked.min(len);
   }
 
   /// Puts a node of `kind` around the tokens at the end that lie in `span`: a recovery passed over
@@ -251,16 +264,9 @@ impl<S: Span, K> Log<S, K> {
     self.floor = self.floor.min(mark.floor);
     if mark.len < len {
       self.ledger.assert_headroom();
+      self.unlink(mark.len);
       self.events.truncate(mark.len as usize);
       (self.depth, self.diag_tail) = (mark.depth, mark.diag_tail);
-      while self.undo.last().is_some_and(|undo| undo.at_len > mark.len) {
-        let Some(undo) = self.undo.pop() else { break };
-        if let Some(Event::StartNode { forward_parent, .. }) =
-          self.events.get_mut(undo.index as usize)
-        {
-          *forward_parent = undo.before;
-        }
-      }
       self.ledger.record_truncation(mark.len);
     }
     true

@@ -26,14 +26,14 @@ fn a_rewind_undoes_the_links_that_were_written_behind_it() {
     Event::StartNode { forward_parent, .. } => forward_parent.map(NonZeroU32::get),
     _ => unreachable!("the mark"),
   };
-  assert_eq!((link(&log), log.undo.len()), (Some(2), 1));
+  assert_eq!((link(&log), log.journal()), (Some(2), 1));
   let to = log.checkpoint();
   log.start_at(mark, 8);
   log.finish(8);
-  assert_eq!((link(&log), log.undo.len()), (Some(4), 2));
+  assert_eq!((link(&log), log.journal()), (Some(4), 2));
   assert!(log.rewind(to));
   assert_eq!(
-    (link(&log), log.undo.len(), log.events.len()),
+    (link(&log), log.journal(), log.events.len()),
     (Some(2), 1, 4)
   );
 }
@@ -77,8 +77,10 @@ impl<S: Span, K> Log<S, K> {
     self.diag_tail
   }
 
+  /// How many events hold what they wrote over.
   pub(in crate::next::cst) fn journal(&self) -> usize {
-    self.undo.len()
+    let holds = |event: &&Event<S, K>| matches!(event, Event::StartAt { .. });
+    self.events.iter().filter(holds).count()
   }
 
   pub(in crate::next::cst) fn reserved(&self) -> usize {
