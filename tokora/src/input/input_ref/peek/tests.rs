@@ -1805,3 +1805,389 @@ fn widest_peek_over_oversized_token_and_state_stays_in_stream_order() {
   let head_state = peeked[0].fold_ref(|cached| cached.state.probe(), |cached| cached.state.probe());
   assert_eq!(head_state, 0, "every entry carries a whole lexer state");
 }
+
+// ── A replayed read at a recorded scanner stop ────────────────────────────────
+//
+// The limiter here is a plain value in the lexer state, so a rollback restores its count and a
+// re-lex below the stop succeeds: the replay reaches the boundary the first trip recorded.
+
+impl From<crate::state::TokenLimitExceeded> for TripErr {
+  fn from(_: crate::state::TokenLimitExceeded) -> Self {
+    TripErr::Limit
+  }
+}
+
+#[derive(Debug, Clone, crate::logos::Logos)]
+#[logos(crate = crate::logos, extras = crate::state::TokenLimiter, skip r"[ \t\r\n]+")]
+enum LimitedTok {
+  #[regex(r"[0-9]+", |lex| { lex.extras.increase(); })]
+  Num,
+}
+
+impl crate::Token<'_> for LimitedTok {
+  type Kind = TripKind;
+  type Error = TripErr;
+
+  const SCAN_LOOKAHEAD: crate::ScanLookahead = crate::ScanLookahead::Unbounded;
+
+  fn kind(&self) -> TripKind {
+    TripKind::Num
+  }
+
+  fn is_trivia(&self) -> bool {
+    false
+  }
+}
+
+type LimitedLexer<'a> = LogosLexer<'a, LimitedTok>;
+type LimitedCtx<'a> = (
+  crate::emitter::Silent<TripErr>,
+  crate::cache::DefaultCache<'a, LimitedLexer<'a>>,
+);
+type UncachedCtx = (crate::emitter::Silent<TripErr>, ());
+
+/// The start of each token in a `$w`-wide peek, and whether the peek reports a terminal stop.
+macro_rules! window {
+  ($inp:expr, $w:ty) => {{
+    use crate::cache::PeekedTokenExt as _;
+    let (peeked, terminal, _) = $inp
+      .peek_with_emitter_terminal::<$w>()
+      .expect("the emitter accepts every diagnostic");
+    let starts = peeked
+      .iter()
+      .map(|t| t.span().start())
+      .collect::<std::vec::Vec<_>>();
+    (starts, terminal)
+  }};
+}
+
+/// Catches a fill that ends at a recorded boundary without saying so: the first replayed peek
+/// then reads like end of input, and only the next one, answered ahead of the fill, is terminal.
+#[test]
+fn every_replayed_peek_at_a_recorded_stop_is_terminal() {
+  use hybrid_arraydeque::typenum::U2;
+
+  let cache = crate::cache::DefaultCache::<'_, LimitedLexer<'_>>::default();
+  let mut input =
+    crate::input::Input::<LimitedLexer<'_>, LimitedCtx<'_>, ()>::with_state_and_context(
+      "1 2",
+      crate::state::TokenLimiter::with_limitation(1),
+      crate::input::InputContext::new(crate::emitter::Silent::<TripErr>::new(), cache),
+    );
+  let mut inp = input.as_ref();
+
+  assert_eq!(window!(inp, U2), (std::vec![0], true), "the trip itself");
+  let ckp = inp.save();
+  assert!(inp.next().unwrap().is_some());
+  inp.restore(ckp);
+  assert_eq!(*inp.offset(), 0, "nothing is cached up to the boundary");
+
+  for read in 1..=3 {
+    assert_eq!(
+      window!(inp, U2),
+      (std::vec![0], true),
+      "replayed peek {read}"
+    );
+  }
+}
+
+/// Catches a repair that calls every peek which reaches the boundary terminal: a window the stop
+/// does not cut short is an ordinary full one.
+#[test]
+fn a_window_the_recorded_stop_does_not_shorten_is_not_terminal() {
+  use hybrid_arraydeque::typenum::U1;
+
+  let cache = crate::cache::DefaultCache::<'_, LimitedLexer<'_>>::default();
+  let mut input =
+    crate::input::Input::<LimitedLexer<'_>, LimitedCtx<'_>, ()>::with_state_and_context(
+      "1 2",
+      crate::state::TokenLimiter::with_limitation(1),
+      crate::input::InputContext::new(crate::emitter::Silent::<TripErr>::new(), cache),
+    );
+  let mut inp = input.as_ref();
+
+  // A two-wide peek trips on `2` and records the boundary after `1`.
+  assert_eq!(
+    window!(inp, hybrid_arraydeque::typenum::U2),
+    (std::vec![0], true)
+  );
+  let ckp = inp.save();
+  assert!(inp.next().unwrap().is_some());
+  inp.restore(ckp);
+
+  for read in 1..=3 {
+    assert_eq!(
+      window!(inp, U1),
+      (std::vec![0], false),
+      "full window {read}"
+    );
+  }
+  assert!(inp.next().unwrap().is_some());
+  for read in 1..=3 {
+    assert_eq!(window!(inp, U1), (std::vec![], true), "empty window {read}");
+  }
+}
+
+/// Catches a repair that treats a recorded boundary like a fresh trip and truncates the tokens
+/// staged past the cache: those lie below the boundary, and a consume still reads them.
+///
+/// The cache holds nothing, so every peeked token that is not parked is staged.
+#[test]
+fn tokens_staged_below_a_recorded_stop_stay_in_the_window() {
+  use hybrid_arraydeque::typenum::U2;
+
+  let mut input = crate::input::Input::<LimitedLexer<'_>, UncachedCtx, ()>::with_state_and_context(
+    "1 2",
+    crate::state::TokenLimiter::with_limitation(1),
+    crate::input::InputContext::new(crate::emitter::Silent::<TripErr>::new(), ()),
+  );
+  let mut inp = input.as_ref();
+
+  // Declining `1` parks it, so the trip on `2` records the boundary after `1`.
+  assert!(inp.try_expect(|_| false).unwrap().is_none());
+  assert_eq!(window!(inp, U2), (std::vec![0], true), "the trip itself");
+  let ckp = inp.save();
+  assert!(inp.next().unwrap().is_some());
+  inp.restore(ckp);
+
+  for read in 1..=3 {
+    assert_eq!(
+      window!(inp, U2),
+      (std::vec![0], true),
+      "replayed peek {read}"
+    );
+  }
+  assert!(inp.next().unwrap().is_some(), "the staged token is read");
+  assert!(
+    inp.next().unwrap().is_none(),
+    "and nothing past the boundary"
+  );
+}
+
+/// Catches a fill that takes every stop of the lexing step for a terminal one.
+#[test]
+fn a_replayed_peek_at_the_end_of_the_source_is_never_terminal() {
+  use hybrid_arraydeque::typenum::U2;
+
+  let cache = crate::cache::DefaultCache::<'_, LimitedLexer<'_>>::default();
+  let mut input =
+    crate::input::Input::<LimitedLexer<'_>, LimitedCtx<'_>, ()>::with_state_and_context(
+      "1",
+      crate::state::TokenLimiter::with_limitation(1),
+      crate::input::InputContext::new(crate::emitter::Silent::<TripErr>::new(), cache),
+    );
+  let mut inp = input.as_ref();
+
+  assert_eq!(window!(inp, U2), (std::vec![0], false));
+  let ckp = inp.save();
+  assert!(inp.next().unwrap().is_some());
+  inp.restore(ckp);
+
+  for read in 1..=3 {
+    assert_eq!(
+      window!(inp, U2),
+      (std::vec![0], false),
+      "replayed peek {read}"
+    );
+  }
+}
+
+/// Catches a replay that reports a spent token budget's stop as end of input. A rollback refunds
+/// nothing, so here the re-lex of `1` is refused and the window is empty.
+#[test]
+fn every_replayed_peek_under_a_spent_token_budget_is_terminal() {
+  use hybrid_arraydeque::typenum::U2;
+
+  let cache = crate::cache::DefaultCache::<'_, LimitedLexer<'_>>::default();
+  let mut input =
+    crate::input::Input::<LimitedLexer<'_>, LimitedCtx<'_>, ()>::with_state_and_context(
+      "1 2",
+      crate::state::TokenLimiter::new(),
+      crate::input::InputContext::new(crate::emitter::Silent::<TripErr>::new(), cache)
+        .with_token_budget(crate::input::TokenBudget::with_limitation(1)),
+    );
+  let mut inp = input.as_ref();
+
+  assert_eq!(window!(inp, U2), (std::vec![0], true), "the refusal itself");
+  let ckp = inp.save();
+  assert!(inp.next().unwrap().is_some());
+  inp.restore(ckp);
+
+  for read in 1..=3 {
+    assert_eq!(
+      window!(inp, U2),
+      (std::vec![], true),
+      "replayed peek {read}"
+    );
+  }
+}
+
+// The reads that scan on past a token reach the recorded boundary inside the scan; the others meet
+// it at the cursor. Both must answer as the trip did.
+
+impl From<crate::error::UnexpectedEot<usize>> for TripErr {
+  fn from(_: crate::error::UnexpectedEot<usize>) -> Self {
+    TripErr::Limit
+  }
+}
+
+/// Records the kind of each diagnostic, and drops the ones a rollback rewinds.
+#[derive(Debug, Default)]
+struct Log(std::vec::Vec<&'static str>);
+
+impl<'inp> crate::emitter::Emitter<'inp, LimitedLexer<'inp>> for Log {
+  type Error = TripErr;
+  type Mark = usize;
+
+  fn emit_lexer_error(
+    &mut self,
+    _: crate::span::Spanned<
+      <<LimitedLexer<'inp> as crate::Lexer<'inp>>::Token as crate::Token<'inp>>::Error,
+      <LimitedLexer<'inp> as crate::Lexer<'inp>>::Span,
+    >,
+  ) -> Result<(), TripErr> {
+    self.0.push("lexer");
+    Ok(())
+  }
+
+  fn emit_unexpected_token(
+    &mut self,
+    _: crate::error::UnexpectedTokenOf<'inp, LimitedLexer<'inp>, ()>,
+  ) -> Result<(), TripErr> {
+    self.0.push("unexpected");
+    Ok(())
+  }
+
+  fn emit_error(
+    &mut self,
+    _: crate::span::Spanned<TripErr, <LimitedLexer<'inp> as crate::Lexer<'inp>>::Span>,
+  ) -> Result<(), TripErr> {
+    self.0.push("error");
+    Ok(())
+  }
+
+  fn checkpoint(&mut self) -> usize {
+    self.0.len()
+  }
+
+  fn rewind(&mut self, _: &crate::input::Cursor<'inp, '_, LimitedLexer<'inp>>, mark: usize) {
+    self.0.truncate(mark);
+  }
+}
+
+type LogCtx<'a> = (Log, crate::cache::DefaultCache<'a, LimitedLexer<'a>>);
+
+/// Runs `$read` over `"1 2"`, where `2` trips the limit, and yields its result, the cursor, the
+/// diagnostics and the trip count. With `$replayed`, a peek records the stop first, and a `next`
+/// consumes `1` and is rolled back, so the read meets a recorded stop instead of tripping.
+macro_rules! read_to_the_stop {
+  ($replayed:expr, |$inp:ident| $read:expr) => {{
+    let cache = crate::cache::DefaultCache::<'_, LimitedLexer<'_>>::default();
+    let mut input = crate::input::Input::<LimitedLexer<'_>, LogCtx<'_>, ()>::with_state_and_context(
+      "1 2",
+      crate::state::TokenLimiter::with_limitation(1),
+      crate::input::InputContext::new(Log::default(), cache),
+    );
+    let mut $inp = input.as_ref();
+    if $replayed {
+      assert_eq!(
+        window!($inp, hybrid_arraydeque::typenum::U2),
+        (std::vec![0], true)
+      );
+      let ckp = $inp.save();
+      assert!($inp.next().unwrap().is_some());
+      $inp.restore(ckp);
+    }
+    let result = $read;
+    let cursor = *$inp.cursor().as_inner();
+    let trips = *$inp.scanner_trips;
+    drop($inp);
+    let mut log = input.emitter().0.clone();
+    log.sort_unstable();
+    (result, cursor, log, trips)
+  }};
+}
+
+/// Catches a scan that takes a recorded boundary for end of input, where `sync_through` rewinds
+/// the call: the skipped `1` and its report must stay.
+#[test]
+fn sync_through_keeps_what_it_skipped_at_a_recorded_stop() {
+  let want = (Ok(false), 1, std::vec!["lexer", "unexpected"], 1);
+  for replayed in [false, true] {
+    let got = read_to_the_stop!(replayed, |inp| inp
+      .sync_through(|_| false, || None)
+      .map(|found| found.is_some()));
+    assert_eq!(got, want, "replayed: {replayed}");
+  }
+}
+
+/// The same mistake through `sync_balanced`, which settles an end of input as `sync_through` does.
+#[test]
+fn sync_balanced_keeps_what_it_skipped_at_a_recorded_stop() {
+  let want = (Ok(false), 1, std::vec!["lexer"], 1);
+  for replayed in [false, true] {
+    let got = read_to_the_stop!(replayed, |inp| inp
+      .sync_balanced(
+        |_: &TripKind| crate::input::Balance::<()>::Neutral,
+        |_| false
+      )
+      .map(|hole| hole.is_some()));
+    assert_eq!(got, want, "replayed: {replayed}");
+  }
+}
+
+/// Catches a repair that settles a recorded stop by losing the skipped run or reporting it twice.
+#[test]
+fn sync_to_answers_a_recorded_stop_as_the_trip() {
+  let want = (Ok(false), 1, std::vec!["lexer", "unexpected"], 1);
+  for replayed in [false, true] {
+    let got = read_to_the_stop!(replayed, |inp| inp
+      .sync_to(|_| false, || None)
+      .map(|found| found.is_some()));
+    assert_eq!(got, want, "replayed: {replayed}");
+  }
+}
+
+/// Catches a repair that leaves the run `skip_while` skipped uncommitted at a recorded stop.
+#[test]
+fn skip_while_answers_a_recorded_stop_as_the_trip() {
+  let want = (Ok(()), 1, std::vec!["lexer"], 1);
+  for replayed in [false, true] {
+    let got = read_to_the_stop!(replayed, |inp| inp.skip_while(|_| true));
+    assert_eq!(got, want, "replayed: {replayed}");
+  }
+}
+
+/// Catches a recorded stop that is diagnosed or counted again, or read as anything but the trip:
+/// `next` folds it into `None`.
+#[test]
+fn next_answers_a_recorded_stop_as_the_trip() {
+  let want = ([Ok(true), Ok(false)], 1, std::vec!["lexer"], 1);
+  for replayed in [false, true] {
+    let got = read_to_the_stop!(replayed, |inp| [(); 2]
+      .map(|()| inp.next().map(|t| t.is_some())));
+    assert_eq!(got, want, "replayed: {replayed}");
+  }
+}
+
+/// Catches a recorded stop that `next_or_stop`, the read behind `expect_*`, takes for end of input.
+#[test]
+fn next_or_stop_answers_a_recorded_stop_as_the_trip() {
+  let want = ([Ok(true), Err(TripErr::Limit)], 1, std::vec!["lexer"], 1);
+  for replayed in [false, true] {
+    let got = read_to_the_stop!(replayed, |inp| [(); 2]
+      .map(|()| inp.next_or_stop().map(|t| t.is_some())));
+    assert_eq!(got, want, "replayed: {replayed}");
+  }
+}
+
+/// Catches a recorded stop that `try_expect_or_stop` takes for a decline.
+#[test]
+fn try_expect_or_stop_answers_a_recorded_stop_as_the_trip() {
+  let want = ([Ok(true), Err(TripErr::Limit)], 1, std::vec!["lexer"], 1);
+  for replayed in [false, true] {
+    let got = read_to_the_stop!(replayed, |inp| [(); 2]
+      .map(|()| inp.try_expect_or_stop(|_| true).map(|t| t.is_some())));
+    assert_eq!(got, want, "replayed: {replayed}");
+  }
+}

@@ -4798,29 +4798,15 @@ where
         self.commit_token(tok.data(), tok.span_ref(), resume.into_lexer().into_state());
         Ok(Some(tok))
       }
-      // A fresh trip whose diagnostic a recovering emitter accepted (a fatal emitter's rejection
-      // already propagated out of `scan_with`), marked terminal so recovery re-raises it. Mirrors
+      // A trip, fresh or recorded (a fatal emitter's rejection of a fresh one already propagated
+      // out of `scan_with`), marked terminal so recovery re-raises it. Mirrors
       // `try_expect_or_stop`'s E3.
       Scan::Tripped => Err(
         UnexpectedEot::eot_of(self.span().end())
           .into_terminal()
           .into(),
       ),
-      Scan::Eof => {
-        // An exhaustion produced by refusing to cross a pre-latched boundary is terminal, not genuine
-        // end of input (under `Partial` non-final, `scan_with` already surfaced `Incomplete` for every
-        // non-boundary exhaustion, so `Eof` implies boundary there — this makes it explicit in
-        // `Complete` mode too). One cold compare. Mirrors `try_expect_or_stop`'s E5.
-        if self.reached_boundary(resume.at()) {
-          Err(
-            UnexpectedEot::eot_of(self.span().end())
-              .into_terminal()
-              .into(),
-          )
-        } else {
-          Ok(None) // genuine end of input — the documented plain-EOT case.
-        }
-      }
+      Scan::Eof => Ok(None), // genuine end of input — the documented plain-EOT case.
     }
   }
 
@@ -5052,8 +5038,8 @@ where
   ///
   /// Returns to the caller only on an event it must decide: a valid
   /// [`Scan::Token`] (the caller applies its per-path policy and either commits
-  /// or keeps scanning), a [`Scan::Tripped`] limit trip (already latched, and
-  /// emitted where there was anything to emit), or [`Scan::Eof`]. `frontier` chooses where a trip latches —
+  /// or keeps scanning), a [`Scan::Tripped`] limit trip or the boundary an earlier one recorded
+  /// (already latched, and emitted where there was anything to emit), or [`Scan::Eof`]. `frontier` chooses where a trip latches —
   /// [`AtCursor`] for scans that commit no progress first, [`AtFrontier`] for
   /// scans that consume tokens as they go — and advances over each error the
   /// loop skips on the way to the next event.
@@ -5159,13 +5145,16 @@ where
         }
       }
 
+      // `LexStep::Stop` left the loop. At a recorded boundary this is the exit that the trip took,
+      // with nothing left to count or diagnose, in every input mode: more input cannot lift it.
+      if self.reached_boundary(&lex_at) {
+        break 'scan Ok(Scan::Tripped);
+      }
+
       // Non-final EOF (rule 3): the lexer is exhausted, but in partial non-final mode more input
-      // may still arrive, so this is not genuine end of input — surface Incomplete. A
-      // poison-boundary trip is exempt: it is a terminal limit outcome (re-lexing the same prefix
-      // re-trips), so it stands as `Eof` — the same precedence `classify` applies to an item,
-      // applied to exhaustion. Const-gated, so `Complete` never reaches this and yields `Eof` as
-      // before.
-      if Cmpl::PARTIAL && !self.is_final() && !self.reached_boundary(&lex_at) {
+      // may still arrive, so this is not genuine end of input — surface Incomplete. Const-gated,
+      // so `Complete` never reaches this and yields `Eof`.
+      if Cmpl::PARTIAL && !self.is_final() {
         // Report where the LEXER stopped, not where the last item it handed back ended. A driver
         // reads this offset to decide how much of its buffer was consumed, and the lexer's
         // position is that fact: the lex position only advances on an item, so every byte the
@@ -5376,8 +5365,10 @@ where
   /// The budget authorized the step and the lexer produced an item, which has been charged.
   Item(Spanned<Lexed<'inp, L::Token>, L::Span>),
   /// No item, and no terminal fact of this step's own: either the poison boundary was already
-  /// reached, or the lexer is exhausted. Which one it was is the caller's existing end-of-input
-  /// question — a `reached_boundary` read — and this variant deliberately does not pre-empt it.
+  /// reached, or the lexer is exhausted. The step does not say which. Each driver asks once, with
+  /// `reached_boundary`: [`scan_with`](InputRef::scan_with) behind its loop, where a boundary is
+  /// answered with [`Scan::Tripped`], and the peek fill in its arm for this variant, where a
+  /// boundary makes its short window terminal.
   ///
   /// A **met ceiling reaches it too**, whenever the ceiling was met at a position that has no item
   /// after it: the end of the source, or a tail the lexer skips. That is the point — a budget that
@@ -5648,12 +5639,6 @@ impl<L, Off> Resume<L, Off> {
   #[inline(always)]
   const fn lexer(&self) -> &L {
     &self.lexer
-  }
-
-  /// The position the next token will be lexed at.
-  #[inline(always)]
-  const fn at(&self) -> &Off {
-    &self.at
   }
 
   /// The two halves the single lexing site advances together. RESUME_CENSUS — the one

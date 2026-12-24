@@ -399,30 +399,15 @@ where
           Ok(None) // E1: definite absence — the token stays at the cache front.
         }
       }
-      // E3: a fresh trip whose diagnostic a recovering emitter accepted. (A fatal
-      // emitter never reaches this arm — its rejection propagated out of
-      // `scan_with` above.) Marked terminal so recovery re-raises it.
+      // E3: a trip, fresh or recorded. (A fatal emitter's rejection of a fresh one
+      // never reaches this arm — it propagated out of `scan_with` above.) Marked
+      // terminal so recovery re-raises it.
       Scan::Tripped => Err(
         UnexpectedEot::eot_of(self.span().end())
           .into_terminal()
           .into(),
       ),
-      Scan::Eof => {
-        // E5 belt-and-braces: an exhaustion produced by refusing to cross a
-        // pre-latched boundary is terminal, not genuine end of input. (Under
-        // Partial non-final, `scan_with` already surfaced Incomplete for every
-        // non-boundary exhaustion, so Eof implies boundary there — this check
-        // makes that explicit in Complete mode too.) One cold compare.
-        if self.reached_boundary(resume.at()) {
-          Err(
-            UnexpectedEot::eot_of(self.span().end())
-              .into_terminal()
-              .into(),
-          )
-        } else {
-          Ok(None) // E2: genuine end of input — the documented decline.
-        }
-      }
+      Scan::Eof => Ok(None), // E2: genuine end of input — the documented decline.
     }
   }
 
@@ -510,18 +495,10 @@ where
           Ok(CloseStatus::WrongToken(self.close_miss()))
         }
       }
-      // A fresh trip whose diagnostic a recovering emitter accepted. (A fatal emitter
-      // never reaches this arm — its rejection propagated out of `scan_with` above.)
+      // A trip, fresh or recorded. (A fatal emitter's rejection of a fresh one never
+      // reaches this arm — it propagated out of `scan_with` above.)
       Scan::Tripped => Ok(CloseStatus::Tripped),
-      Scan::Eof => {
-        // An exhaustion produced by refusing to cross a pre-latched boundary is
-        // terminal, not genuine end of input — mirrors `try_expect_or_stop`'s E5.
-        if self.reached_boundary(resume.at()) {
-          Ok(CloseStatus::Tripped)
-        } else {
-          Ok(CloseStatus::Eof)
-        }
-      }
+      Scan::Eof => Ok(CloseStatus::Eof),
     }
   }
 
@@ -971,27 +948,15 @@ where
           Ok(None) // definite absence — the token stays at the cache front.
         }
       },
-      // A fresh trip whose diagnostic a recovering emitter accepted. (A fatal emitter never
-      // reaches this arm — its rejection propagated out of `scan_with` above.) Marked terminal
-      // so recovery re-raises it — mirrors `try_expect_or_stop`'s E3.
+      // A trip, fresh or recorded. (A fatal emitter's rejection of a fresh one never reaches
+      // this arm — it propagated out of `scan_with` above.) Marked terminal so recovery
+      // re-raises it — mirrors `try_expect_or_stop`'s E3.
       Scan::Tripped => Err(
         UnexpectedEot::eot_of(self.span().end())
           .into_terminal()
           .into(),
       ),
-      Scan::Eof => {
-        // An exhaustion produced by refusing to cross a pre-latched boundary is terminal,
-        // not genuine end of input — mirrors `try_expect_or_stop`'s E5.
-        if self.reached_boundary(resume.at()) {
-          Err(
-            UnexpectedEot::eot_of(self.span().end())
-              .into_terminal()
-              .into(),
-          )
-        } else {
-          Ok(None)
-        }
-      }
+      Scan::Eof => Ok(None),
     }
   }
 
