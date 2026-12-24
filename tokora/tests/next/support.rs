@@ -1,0 +1,63 @@
+//! What the moved tests have in common.
+
+#![allow(unused_imports)]
+
+pub use tokora::{
+  ScanLookahead, Token as TokenT,
+  emitter::Verbose,
+  error::{Unclosed, UnexpectedEnd, UnexpectedEot, UnexpectedToken},
+  input::{Balance, DelimClass, Hole},
+  logos::{self, Logos},
+  next::{
+    Ahead, Context, Emitter, Failure, FatalContext, Halt, Input, Limits, PResult, ParseAttempt,
+    ParseInput, ParseState, ParserContext, TryParseInput,
+    combinator::{
+      Action, Decide, angles, any, braces, brackets, delimited, empty, expect, fail, fail_with,
+      ident, ident_except, just, keyword, keyword_exact, labelled, opt, parens, peek_kind, punct,
+      todo, try_expect, until, while_head, while_kind,
+    },
+    emitter::{Fatal, Silent},
+    lexer::logos::LogosLexer,
+    parse::{Branch, ParseChoice, ParseTokenChoice, parse_with},
+    problem::{UnclosedOf, UnexpectedEndOf, UnexpectedTokenOf},
+  },
+  punct::*,
+  slice::Sliced,
+  span::{Located, SimpleSpan, Spanned},
+  token::{IdentifierToken, KeywordToken},
+  types::{Ident, Keyword},
+  utils::Expected,
+};
+
+pub use crate::common::{Token, TokenKind};
+
+pub type TestLexer<'a> = LogosLexer<'a, Token>;
+
+/// What the tests' productions ask of their context.
+pub trait TestCx<'inp, E = ()>:
+  Context<'inp, Lexer = TestLexer<'inp>, Error = E, Lang = ()>
+{
+}
+
+impl<'inp, E, C> TestCx<'inp, E> for C where
+  C: Context<'inp, Lexer = TestLexer<'inp>, Error = E, Lang = ()>
+{
+}
+
+/// The context that most of them run in.
+pub type Cx<'inp, E = ()> = FatalContext<'inp, TestLexer<'inp>, E>;
+
+/// Runs a parser over a text. None of these tests comes to a stop.
+pub fn run<'inp, E, P>(mut parser: P, src: &'inp str) -> Result<P::Output, E>
+where
+  E: From<()> + 'inp,
+  P: ParseInput<'inp, Cx<'inp, E>>,
+{
+  let mut inp = Input::<Cx<'inp, E>>::new(src, Fatal);
+  parser
+    .parse_input(&mut inp)
+    .map_err(|failure| match failure {
+      Failure::Error(error) => error,
+      Failure::Halt(halt) => panic!("{halt}"),
+    })
+}

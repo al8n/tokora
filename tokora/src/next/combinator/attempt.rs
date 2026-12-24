@@ -12,6 +12,61 @@ pub struct Opt<P>(pub(in crate::next) P);
 #[derive(Debug, Clone, Copy)]
 pub struct Accepted<P>(pub(in crate::next) P);
 
+/// What it gives is changed inside of the attempt: a parser that only may decline has no
+/// [`ParseInput::map`].
+impl<P> Accepted<P> {
+  /// Changes the output, if there is one.
+  #[inline(always)]
+  pub fn map<'inp, C, U, F>(self, f: F) -> Accepted<Map<P, F>>
+  where
+    C: Context<'inp>,
+    P: TryParseInput<'inp, C>,
+    F: FnMut(P::Output) -> U,
+  {
+    Accepted(Map { parser: self.0, f })
+  }
+
+  /// [`map`](Self::map) with the view of [`ParseInput::map_with`].
+  #[inline(always)]
+  pub fn map_with<'inp, C, U, F>(self, f: F) -> Accepted<MapWith<P, F>>
+  where
+    C: Context<'inp>,
+    P: TryParseInput<'inp, C>,
+    F: FnMut(P::Output, ParseState<'_, 'inp, C>) -> U,
+  {
+    Accepted(MapWith { parser: self.0, f })
+  }
+
+  /// Changes the output, if there is one, or fails.
+  #[inline(always)]
+  pub fn and_then<'inp, C, U, F>(self, f: F) -> Accepted<AndThen<P, F>>
+  where
+    C: Context<'inp>,
+    P: TryParseInput<'inp, C>,
+    F: FnMut(P::Output) -> Result<U, C::Error>,
+  {
+    Accepted(AndThen { parser: self.0, f })
+  }
+
+  /// The output with its span.
+  #[inline(always)]
+  pub fn spanned(self) -> Accepted<InSpan<P>> {
+    Accepted(InSpan(self.0))
+  }
+
+  /// The output with its text.
+  #[inline(always)]
+  pub fn sliced(self) -> Accepted<InText<P>> {
+    Accepted(InText(self.0))
+  }
+
+  /// The output with both.
+  #[inline(always)]
+  pub fn located(self) -> Accepted<InPlace<P>> {
+    Accepted(InPlace(self.0))
+  }
+}
+
 /// `Some` output of `parser`, or `None` where it declines.
 #[inline]
 pub const fn opt<P>(parser: P) -> Opt<P> {
@@ -49,16 +104,16 @@ impl<'inp, C: Context<'inp>, P: TryParseInput<'inp, C>> TryParseInput<'inp, C> f
 }
 
 /// See [`empty`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Empty;
+#[derive(Debug)]
+pub struct Empty<C>(PhantomData<fn(C)>);
 
 /// Takes nothing, and gives `()`.
 #[inline]
-pub const fn empty() -> Empty {
-  Empty
+pub const fn empty<C>() -> Empty<C> {
+  Empty(PhantomData)
 }
 
-impl<'inp, C: Context<'inp>> ParseInput<'inp, C> for Empty {
+impl<'inp, C: Context<'inp>> ParseInput<'inp, C> for Empty<C> {
   type Output = ();
 
   #[inline(always)]
@@ -68,8 +123,8 @@ impl<'inp, C: Context<'inp>> ParseInput<'inp, C> for Empty {
 }
 
 /// See [`todo`].
-#[derive(Debug, Clone, Copy)]
-pub struct Todo<T>(PhantomData<fn() -> T>);
+#[derive(Debug)]
+pub struct Todo<T, C>(PhantomData<fn(C) -> T>);
 
 /// Stands for a parser that is not written yet.
 ///
@@ -77,11 +132,11 @@ pub struct Todo<T>(PhantomData<fn() -> T>);
 ///
 /// When it is asked to parse.
 #[inline]
-pub const fn todo<T>() -> Todo<T> {
+pub const fn todo<T, C>() -> Todo<T, C> {
   Todo(PhantomData)
 }
 
-impl<'inp, C: Context<'inp>, T> ParseInput<'inp, C> for Todo<T> {
+impl<'inp, C: Context<'inp>, T> ParseInput<'inp, C> for Todo<T, C> {
   type Output = T;
 
   #[track_caller]
@@ -91,38 +146,46 @@ impl<'inp, C: Context<'inp>, T> ParseInput<'inp, C> for Todo<T> {
 }
 
 /// See [`fail`].
-#[derive(Debug, Clone, Copy)]
-pub struct Fail<F, T> {
+#[derive(Debug)]
+pub struct Fail<F, T, C> {
   error: F,
-  _out: PhantomData<fn() -> T>,
+  _types: PhantomData<fn(C) -> T>,
 }
 
 /// See [`fail_with`].
-#[derive(Debug, Clone, Copy)]
-pub struct FailWith<F, T> {
+#[derive(Debug)]
+pub struct FailWith<F, T, C> {
   error: F,
-  _out: PhantomData<fn() -> T>,
+  _types: PhantomData<fn(C) -> T>,
 }
 
 /// Fails with what `error` gives.
 #[inline]
-pub const fn fail<F, T>(error: F) -> Fail<F, T> {
+pub const fn fail<'inp, F, T, C>(error: F) -> Fail<F, T, C>
+where
+  C: Context<'inp>,
+  F: FnMut() -> C::Error,
+{
   Fail {
     error,
-    _out: PhantomData,
+    _types: PhantomData,
   }
 }
 
 /// Fails with what `error` makes of the place.
 #[inline]
-pub const fn fail_with<F, T>(error: F) -> FailWith<F, T> {
+pub const fn fail_with<'inp, F, T, C>(error: F) -> FailWith<F, T, C>
+where
+  C: Context<'inp>,
+  F: FnMut(ParseState<'_, 'inp, C>) -> C::Error,
+{
   FailWith {
     error,
-    _out: PhantomData,
+    _types: PhantomData,
   }
 }
 
-impl<'inp, C, F, T> ParseInput<'inp, C> for Fail<F, T>
+impl<'inp, C, F, T> ParseInput<'inp, C> for Fail<F, T, C>
 where
   C: Context<'inp>,
   F: FnMut() -> C::Error,
@@ -135,7 +198,7 @@ where
   }
 }
 
-impl<'inp, C, F, T> TryParseInput<'inp, C> for Fail<F, T>
+impl<'inp, C, F, T> TryParseInput<'inp, C> for Fail<F, T, C>
 where
   C: Context<'inp>,
   F: FnMut() -> C::Error,
@@ -148,7 +211,7 @@ where
   }
 }
 
-impl<'inp, C, F, T> ParseInput<'inp, C> for FailWith<F, T>
+impl<'inp, C, F, T> ParseInput<'inp, C> for FailWith<F, T, C>
 where
   C: Context<'inp>,
   F: FnMut(ParseState<'_, 'inp, C>) -> C::Error,
@@ -162,7 +225,7 @@ where
   }
 }
 
-impl<'inp, C, F, T> TryParseInput<'inp, C> for FailWith<F, T>
+impl<'inp, C, F, T> TryParseInput<'inp, C> for FailWith<F, T, C>
 where
   C: Context<'inp>,
   F: FnMut(ParseState<'_, 'inp, C>) -> C::Error,
