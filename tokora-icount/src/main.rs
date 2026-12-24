@@ -45,6 +45,7 @@
 
 mod compat;
 #[cfg(feature = "cst")]
+#[cfg_attr(next_cst, path = "cst_next.rs")]
 mod cst_rows;
 #[cfg_attr(feature = "cst", allow(dead_code))]
 mod fixture;

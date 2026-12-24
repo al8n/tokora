@@ -466,7 +466,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         if let Aside::Error(error) = self.aside.take()
           && let Err(error) = self.report(error, self.start.clone(), self.end.clone())
         {
-          return self.fail_with(Failure::Error(error));
+          self.fail_with(Failure::Error(error));
         }
       }
     }
