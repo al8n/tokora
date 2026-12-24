@@ -127,15 +127,20 @@ trait Snapshot {
   fn snapshot(&self) -> Vec<i64>;
 }
 
+/// What a container says of its room, and of the marks that it does not look at.
+trait Holds: Capacity<Room: for<'a> Room<'a, VCtx<'a>>> {}
+
+impl<C: Capacity<Room: for<'a> Room<'a, VCtx<'a>>>> Holds for C {}
+
 /// Collects `src` into a `Default`-constructed `C` and returns what it held and the diagnostics
 /// in emission order.
 fn collect_into<C>(src: &'static str) -> (Vec<i64>, Vec<Diag>)
 where
-  C: Default + Container<i64> + Snapshot,
+  C: Default + Container<i64> + Snapshot + Holds,
 {
   fn go<'inp, C>(inp: &mut Input<'inp, VCtx<'inp>>) -> Result<(Vec<i64>, Vec<Diag>), Failure<Diag>>
   where
-    C: Default + Container<i64> + Snapshot,
+    C: Default + Container<i64> + Snapshot + Holds,
   {
     let collected: C = try_num.repeated().collect().parse_input(inp)?;
     let diags = inp
@@ -215,6 +220,10 @@ fn a_repetition_parse_overflowing_a_slice_vec_reports_instead_of_unwinding() {
 #[derive(Default)]
 struct ConstantLen<const N: usize>(Option<i64>);
 
+impl<const N: usize> Capacity for ConstantLen<N> {
+  type Room = Limited;
+}
+
 impl<const N: usize> Container<i64> for ConstantLen<N> {
   fn push(&mut self, item: i64) -> Result<(), i64> {
     match self.0 {
@@ -291,6 +300,10 @@ fn a_saturated_len_cannot_overflow_the_reported_count() {
 /// One report per construct is a diagnostic policy, not an inference that a refusal repeats.
 #[derive(Default)]
 struct Selective(Vec<i64>);
+
+impl Capacity for Selective {
+  type Room = Limited;
+}
 
 impl Container<i64> for Selective {
   fn push(&mut self, item: i64) -> Result<(), i64> {

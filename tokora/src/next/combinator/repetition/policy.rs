@@ -774,6 +774,28 @@ sees_no_marks! {
   [O] std::collections::VecDeque<O>: Endless;
 }
 
+#[cfg(feature = "heapless_0_9")]
+sees_no_marks! {
+  [O, N: heapless_0_9::LenType, const LEN: usize] heapless_0_9::Vec<O, LEN, N>: Limited;
+  [O, const LEN: usize] heapless_0_9::Deque<O, LEN>: Limited;
+}
+
+#[cfg(feature = "tinyvec_1")]
+sees_no_marks! {
+  [O] tinyvec_1::SliceVec<'_, O>: Limited;
+  [A: tinyvec_1::Array] tinyvec_1::ArrayVec<A>: Limited;
+}
+
+#[cfg(all(feature = "tinyvec_1", any(feature = "std", feature = "alloc")))]
+sees_no_marks! {
+  [A: tinyvec_1::Array] tinyvec_1::TinyVec<A>: Endless;
+}
+
+#[cfg(all(feature = "smallvec_1", any(feature = "std", feature = "alloc")))]
+sees_no_marks! {
+  [A: smallvec_1::Array] smallvec_1::SmallVec<A>: Endless;
+}
+
 impl<'inp, C, K> SeparatorHandler<'inp, C> for &mut K
 where
   C: Context<'inp>,
