@@ -47,6 +47,8 @@ pub use crate::common::{E, Token, TokenKind};
 
 #[cfg(feature = "pratt")]
 pub use crate::common::Power;
+pub use crate::common::{WallClock, bounded_wait};
+pub use tokora::state::RecursionLimiter;
 #[cfg(feature = "pratt")]
 pub use tokora::{
   error::{

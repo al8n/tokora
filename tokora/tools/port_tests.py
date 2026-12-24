@@ -215,13 +215,13 @@ def drivers(text):
     for emitter, run in (("Fatal", "run"), ("Verbose", "run_verbose"), ("Silent", "run_silent")):
         text = re.sub(
             r"let (\w+)(?::[^=;]*)? =\s*ParserContext::new\(" + emitter + r"(?:::<\w+>)?::new\(\)\);\s*(?P<let>(?:let [^=;]*=\s*)?)"
-            r"Parser::with_context\(\1\)\s*\.apply\((?P<f>\w+)\)\s*\.parse_str\((?P<s>" + TEXT + r")\)",
+            r"Parser::with_context\(\1\)\s*\.apply\((?P<f>\w+(?:::<[^()]*>)?)\)\s*\.parse_str\((?P<s>" + TEXT + r")\)",
             r"\g<let>" + run + r"(\g<f>, \g<s>)",
             text,
             flags=re.S,
         )
         text = re.sub(
-            r"Parser::with_context\(ParserContext::new\(" + emitter + r"(?:::<\w+>)?::new\(\)\)\)\s*\.apply\((?P<f>\w+)\)"
+            r"Parser::with_context\(ParserContext::new\(" + emitter + r"(?:::<\w+>)?::new\(\)\)\)\s*\.apply\((?P<f>\w+(?:::<[^()]*>)?)\)"
             r"\s*\.parse_str\((?P<s>" + TEXT + r")\)",
             run + r"(\g<f>, \g<s>)",
             text,
@@ -256,6 +256,7 @@ NAMES = [
     (r"(PResult<'inp, Option<[^{]*?>, Ctx> \{\n\s*\w+)\.accepted\(\)", r"\1.opt()"),
     (r"\bAny::(?:new|of)\(\)", "any()"),
     (r"\.peek_one\(\)", ".peek()"),
+    (r"\binp\.peek_kind\(\)", "inp.peek()"),
     (r"\bdrop\(inp\.peek::<U\d+>\(\)\?\)", "inp.peek()?"),
     (r"\.(peek_then_try_choice|peek_then_choice)::<_, U\d+>\(\|(\w+), _\w*\| ", r".\1(|\2| "),
     (r"ParseState<'_, 'inp, '_, \w+Lexer<'inp>, Ctx>", "ParseState<'_, 'inp, Ctx>"),
@@ -531,7 +532,7 @@ def expressions(text):
     text = re.sub(r"\binp\.span\(\)\.end\(\)", "inp.offset()", text)
     text = text.replace("tokora::lexer::LogosLexer", "LogosLexer")
     # The folds of `Input::pratt` are generic over the context, no longer over the emitter.
-    text = re.sub(r"\b(\w*fold_(?:prefix|infix|postfix))::<(?:Ctx::Emitter|Verbose<\w+>)>", r"\1::<_>", text)
+    text = re.sub(r"\b(\w*fold_\w+)::<(?:Ctx::Emitter|Verbose<\w+>)>", r"\1::<_>", text)
     # The width of that window was a type: its import has no user left.
     text = re.sub(
         r"\n[ \t]*use (?:hybrid_arraydeque|tokora::utils)::typenum::U(\d+);((?:\n[ \t]*//[^\n]*)*\n[ \t]*let _ = inp\.kinds::<\1>\(\)\?;)",
@@ -557,6 +558,18 @@ def tables(text):
     )
 
 
+def carried(text):
+    """A parse whose result is carried out as a value: it fails with the test's own error, as it
+    did. A stop goes into that error by `From<Halt>`, which the file says by hand."""
+    text = re.sub(
+        r"(-> PResult<'inp, Result<[^{]*?\{\n  Ok\((?:(?!\n\}\n).)*?\.parse_input\(inp\))(,?\n  \)\n\}\n)",
+        r"\1.map_err(Failure::into_error)\2",
+        text,
+        flags=re.S,
+    )
+    return re.sub(r"\bErr\((\w+)\) => Ok\(Err\(\1\)\)", r"Err(\1) => Ok(Err(\1.into_error()))", text)
+
+
 def unclosed(text):
     """The conversion of a pair without its closing mark, which a file wrote for the old emitters."""
     return re.sub(
@@ -578,6 +591,8 @@ def main():
     else:
         text, left, gone = without_later(text)
     text = tables(expressions(token_folds(text)))
+    if "--all" in sys.argv:
+        text = carried(text)
     text = uses(accepted(names(closed_looks(errors(inputs(contexts(decisions(one_context(closures(looks(signatures(text))))))))))))
     open(new, "w", encoding="utf-8").write(text)
     seen = {}
