@@ -21,6 +21,7 @@ mod combinators;
 mod combinators_old;
 mod dispatch;
 mod expect;
+mod expect_with_cache;
 mod fold;
 mod input_ref;
 mod keyword;

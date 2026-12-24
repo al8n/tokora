@@ -87,3 +87,15 @@ macro_rules! ignored_parser {
   };
 }
 pub(crate) use ignored_parser;
+
+pub type OneAhead<'inp> =
+  ParserContext<'inp, TestLexer<'inp>, (), Silent, (), Ring<Slot<'inp, TestLexer<'inp>>, 1>>;
+
+/// Over a memory of one token.
+macro_rules! small_window {
+  ($parser:expr, $src:expr) => {
+    $parser(&mut Input::<OneAhead<'_>>::new($src, Silent))
+      .map_err(|failure: Failure<()>| failure.error().expect("no stop"))
+  };
+}
+pub(crate) use small_window;

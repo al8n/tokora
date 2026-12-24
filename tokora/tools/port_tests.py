@@ -249,6 +249,8 @@ def uses(text):
     """The imports: the module's own, whatever it needs, stands in `support`."""
     text = re.sub(r"\n(?:pub )?use (?:tokora|common|hybrid_arraydeque)(?:::[^;]*)?;", "", text, flags=re.S)
     text = re.sub(r"\nmod common;", "", text)
+    inner = r"\n +use tokora::\{(?:\s*(?:Emitter|InputRef|Parse|ParseContext|Parser|ParserContext|ParseInput|TryParseInput),?)+\s*\};\n"
+    text = re.sub(inner, "\n", text)
     text = re.sub(r"#!\[cfg\([^\n]*\)\]\n", "", text)
     text = re.sub(r"#!\[allow\([^\n]*\)\]\n", "", text)
     docs = re.match(r"\s*((?://![^\n]*\n)*)", text)

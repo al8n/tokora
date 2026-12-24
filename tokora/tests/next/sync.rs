@@ -38,17 +38,6 @@ fn to_then_look<'inp, Ctx: TestCx<'inp>, const N: usize>(
   look::<_, N>(inp)
 }
 
-type OneAhead<'inp> =
-  ParserContext<'inp, TestLexer<'inp>, (), Silent, (), Ring<Slot<'inp, TestLexer<'inp>>, 1>>;
-
-/// Over a memory of one token.
-macro_rules! small_window {
-  ($parser:expr, $src:expr) => {
-    $parser(&mut Input::<OneAhead<'_>>::new($src, Silent))
-      .map_err(|failure: Failure<()>| failure.error().expect("no stop"))
-  };
-}
-
 // ── sync_through_then_peek ──────────────────────────────────────────────────
 
 #[test]

@@ -498,5 +498,7 @@ fn a_pair_without_its_closing_mark_goes_on() {
       "{src}"
     );
     assert_eq!(inp.emitter().errors().len(), errors);
+    let whole = inp.since(0);
+    assert_eq!(whole, out.span(), "what encloses it ends where it ends");
   }
 }
