@@ -420,6 +420,8 @@ where
     // Set when a limit trip latches the input mid-scan: the staged overflow
     // tokens then become unreachable and must be truncated away (see below).
     let mut tripped = false;
+    // Why the lexing step had no item, if that is what ended the fill.
+    let mut stopped = None;
 
     // Otherwise, lex additional tokens to fill the request. `lex_within_boundary`
     // stops the fill at the durable frontier during a replay, so an overflow peek
@@ -517,14 +519,11 @@ where
             }
           }
         }
-        // A recorded boundary: the stop is terminal. Nothing is truncated for it: every token
-        // staged so far was lexed below the boundary, so a later consume can lex it again.
-        LexStep::Boundary => {
-          terminal = true;
+        // No item: the fill stops short. Which of the two cases it was is asked behind the loop.
+        LexStep::Stop(why) => {
+          stopped = Some(why);
           break;
         }
-        // The lexer is exhausted: the fill simply stops short.
-        LexStep::Eof => break,
         // The withheld-head memo answered for lexing from here: the fill stops short exactly as
         // at the `Withheld` arm above, without lexing the item or charging for it.
         LexStep::Withheld => break,
@@ -539,6 +538,12 @@ where
       }
     }
     *at_slot = lex_at;
+
+    // A recorded boundary is terminal. Nothing is truncated for it: every token staged so far was
+    // lexed below the boundary, so a later consume can lex it again.
+    if let Some(Stopped::Boundary) = stopped {
+      terminal = true;
+    }
 
     if tripped {
       // The fill was cut short by a fresh trip: report it terminal so a decision-window
