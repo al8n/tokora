@@ -18,6 +18,9 @@ use crate::{
   span::Span,
 };
 
+#[cfg(test)]
+mod tests;
+
 /// The events of a parse. `S` is a span, and `K` the lexer's kind of a token.
 ///
 /// Going back cuts the log. All that is written into an older event is undone then, from `undo`.
@@ -122,7 +125,8 @@ impl<S: Span, K> Log<S, K> {
   pub(super) fn finish(&mut self, kind: u16) {
     debug_assert!(
       self.depth > 0,
-      "cst_finish with no open node: its start was rolled back, or there was none"
+      "cst_finish with no open node anywhere in the buffer (global underflow): the matching start \
+       was rolled back (or never emitted), and no enclosing node is open to close instead"
     );
     self.push(Event::FinishNode { kind });
   }
@@ -288,12 +292,20 @@ impl<S: Span, K> Log<S, K> {
     let index = mark.index();
     let slot = self.events.get(index as usize);
     let is_current = !self.ledger.is_stale(mark.era(), index);
-    assert!(
-      is_current && slot.is_some_and(Event::is_tombstone),
-      "stale EventMark: this mark no longer names a live tombstone. A rewind truncated it away with \
-       the branch that made it, or it came from cst_start, whose node is ended by cst_finish or \
-       taken back by cst_demote"
-    );
+    if is_current && slot.is_some_and(Event::is_tombstone) {
+      return;
+    }
+    let why = match slot {
+      _ if !is_current => {
+        "a rewind truncated it away, so the wrap intent died with the branch that conceived it"
+      }
+      Some(Event::StartNode { .. }) => {
+        "the slot holds a real-kind StartNode, so the mark came from `cst_start` and not from \
+         `cst_mark`. Such a node is closed by `cst_finish` or taken back by `cst_demote`"
+      }
+      _ => "the slot holds no node start at all",
+    };
+    panic!("stale EventMark: this mark no longer names a live tombstone — {why}");
   }
 
   /// Is the node that began at `index` still open? It is a mistake of the grammar if not, which the
@@ -303,11 +315,23 @@ impl<S: Span, K> Log<S, K> {
     let mut depth = 0;
     for event in &self.events[index as usize + 1..] {
       depth += event.depth_delta();
-      assert!(
-        depth >= 0,
-        "cst_demote below a closing event this mark's node did not open: the node was finished or \
-         demoted already, or one around it was demoted first"
-      );
+      if depth >= 0 {
+        continue;
+      }
+      let why = match event {
+        Event::Demote { target } if *target == index => {
+          "a prior cst_demote already named THIS slot — a DOUBLE demote, and a node ends once"
+        }
+        Event::Demote { .. } => {
+          "a cst_demote of an ENCLOSING start was emitted while this node was still open: two raw \
+           nodes whose closings INTERLEAVE. The inner one is demoted first"
+        }
+        _ => {
+          "a surviving cst_finish closed this node: it already took its SUCCESS exit, and a node \
+           ends once"
+        }
+      };
+      panic!("cst_demote below a closing event this mark's node did not open: {why}");
     }
   }
 
