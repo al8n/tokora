@@ -1622,7 +1622,25 @@ is the combinator half of the table; the
 | `bytes` / `bstr` / `hipstr` / `packvec` | more [`Source`](crate::Source)/[`Slice`](crate::Slice) backends | none implies `std` |
 | `smallvec` / `heapless` / `tinyvec` | more [`Container`](crate::container::Container) backends | `smallvec` needs `alloc` or `std` beside it |
 
-`combinators` is an umbrella over the family gates `any`, `fail`, `filter`, `fold`, `ident`,
-`keyword`, `many`, `map`, `peek`, `pratt`, `punct`, `then` and `validate`, each settable on its
-own. What the families sit on stays unconditional: `parse`, the parser traits, `expect`,
-`delimited`, the recoveries, `opt`, `padded`, `node` and `labelled`.
+### The combinator gates
+
+`combinators` is an umbrella over thirteen family gates, each settable on its own. What the
+families sit on stays unconditional: `parse`, the parser traits, `expect`, `delimited`, the
+recoveries, `opt`, `padded`, `node` and `labelled`.
+
+| Feature | Enables |
+|---------|---------|
+| `combinators` *(default)* | every family below |
+| `any` | `any()` and its `spanned`/`sliced`/`located` forms |
+| `fail` | `fail` / `fail_with` |
+| `filter` | `filter`, `filter_with`, `filter_map`, `filter_map_with` |
+| `fold` | the fold drivers (`fold_while`, `try_fold*`, `rfold*`); implies `many` |
+| `ident` | `ident()` and `ident_except` |
+| `keyword` | `keyword()` and `keyword_exact` |
+| `many` | `repeated*`, `separated*`, the rules of a repetition, `list` and `separated1` |
+| `map` | `map` / `map_with` |
+| `peek` | `peek_then*`, `peek_then_choice`, `dispatch_on_kind` and its fused form |
+| `pratt` | the Pratt drivers and `PrattToken` |
+| `punct` | the punctuation parsers and `parens`/`braces`/`brackets`/`angles` |
+| `then` | `then`, `then_ignore`, `ignore_then`, `then_value`, `and_then`, `and_then_with` |
+| `validate` | `validate` / `validate_with` |

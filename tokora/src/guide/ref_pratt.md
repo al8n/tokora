@@ -96,7 +96,7 @@ non-associative and `<` left-associative at the same power is **refused**, while
 
 ---
 
-## Depth
+## Recursion limits
 
 **The engines bound their own descent, and the bound is on by default.** Each operand is one level
 of [`Input::descend`](crate::next::Input::descend), on the levels that
