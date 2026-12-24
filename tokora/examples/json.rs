@@ -1,37 +1,32 @@
 //! JSON parser example demonstrating advanced tokora features.
 //!
 //! This example parses JSON (objects, arrays, strings, numbers, booleans, null)
-//! using `peek_then_choice` for deterministic dispatch, `separated_by` for
-//! comma-separated lists, and `DelimitedBy` for bracket/brace-delimited containers.
+//! using `dispatch_on_kind` for deterministic choice, `separated_by` for
+//! comma-separated lists, and `delimited` for bracket/brace-delimited containers.
 //!
 //! Run: `cargo run --example json --features logos`
+
+use tokora::{
+  Token as TokenT,
+  delimiter::DelimiterKind,
+  error::{MissingSyntax, Unclosed, UnexpectedEot, UnexpectedToken},
+  logos::{self, Logos},
+  next::{
+    Ahead, Context, FatalContext, Input, PResult, ParseAttempt, ParseInput, TryParseInput,
+    combinator::{Action, expect, punct},
+    lexer::logos::LogosLexer,
+    parse::{Branch, ParseChoice, parse},
+    problem::{Leading, MissingSeparator, Trailing, UnexpectedSeparator},
+  },
+  punct::{Brace, Bracket, CloseBrace, CloseBracket, Colon, Comma, OpenBrace, OpenBracket},
+  span::{SimpleSpan, Spanned},
+  token::PunctuatorToken,
+  utils::Expected,
+};
 
 use std::num::ParseFloatError;
 
 use derive_more::{Display, From, Unwrap};
-use hybrid_arraydeque::typenum::U1;
-
-use tokora::{
-  Accumulator, Emitter, EmitterView, InputRef, Parse, ParseAttempt, ParseChoice, ParseContext,
-  ParseInput, Parser, Token as TokenT, TryParseInput,
-  cache::Peeked,
-  combinator::expect,
-  delimiter::DelimiterKind,
-  emitter::{
-    FromUnclosed, FullContainerEmitter, SeparatedEmitter, UnclosedEmitter,
-    UnexpectedLeadingSeparatorEmitter, UnexpectedTrailingSeparatorEmitter,
-  },
-  error::{
-    FullContainer, MissingSyntaxOf, MissingTokenOf, SeparatedErrorOf, Unclosed, UnexpectedEot,
-    UnexpectedToken, UnexpectedTokenOf,
-  },
-  logos::{self, Logos},
-  parse::{Action, Branch},
-  punct::{Brace, Bracket, CloseBrace, CloseBracket, Colon, Comma, OpenBrace, OpenBracket},
-  span::Spanned,
-  token::PunctuatorToken,
-  utils::Expected,
-};
 
 #[derive(Clone, Debug, From, PartialEq, Eq)]
 enum JsonLexerError {
@@ -63,18 +58,44 @@ impl From<()> for JsonLexerError {
 #[derive(Clone, From, Unwrap)]
 enum JsonError<'a> {
   Parse(Spanned<ParseFloatError>),
-  MissingSeparator(MissingTokenOf<'a, JsonLexer<'a>>),
-  MissingElement(MissingSyntaxOf<'a, JsonLexer<'a>>),
-  Separator(SeparatedErrorOf<'a, JsonLexer<'a>>),
-  UnexpectedToken(UnexpectedTokenOf<'a, JsonLexer<'a>>),
-  FullContainer(FullContainer),
-  // Typed migration arms preserve the concrete delimiter marker the parser emitted.
-  // JSON arrays and objects use distinct `Unclosed` types, so a consuming error needs
-  // one conversion for each delimiter pair it parses.
+  // The separator problems are no `Clone`, so what the example shows of them is kept.
+  #[from(skip)]
+  MissingSeparator(usize),
+  MissingElement(MissingSyntax<usize>),
+  #[from(skip)]
+  LeadingSeparator(SimpleSpan),
+  #[from(skip)]
+  TrailingSeparator(SimpleSpan),
+  UnexpectedToken(UnexpectedToken<'a, Token<'a>, TokenKind, SimpleSpan>),
+  // Typed arms keep the pair that the parser raised: arrays and objects are told apart by type.
+  #[from(skip)]
   UnclosedBracket(Unclosed<Bracket>),
+  #[from(skip)]
   UnclosedBrace(Unclosed<Brace>),
   Eot(UnexpectedEot),
   Other(&'a str),
+}
+
+impl<'a> From<MissingSeparator<'a, TokenKind>> for JsonError<'_> {
+  fn from(err: MissingSeparator<'a, TokenKind>) -> Self {
+    JsonError::MissingSeparator(*err.offset())
+  }
+}
+
+impl<'a> From<UnexpectedSeparator<'a, Token<'a>, TokenKind, SimpleSpan, Leading>>
+  for JsonError<'_>
+{
+  fn from(err: UnexpectedSeparator<'a, Token<'a>, TokenKind, SimpleSpan, Leading>) -> Self {
+    JsonError::LeadingSeparator(err.token().span())
+  }
+}
+
+impl<'a> From<UnexpectedSeparator<'a, Token<'a>, TokenKind, SimpleSpan, Trailing>>
+  for JsonError<'_>
+{
+  fn from(err: UnexpectedSeparator<'a, Token<'a>, TokenKind, SimpleSpan, Trailing>) -> Self {
+    JsonError::TrailingSeparator(err.token().span())
+  }
 }
 
 impl Default for JsonError<'_> {
@@ -98,26 +119,11 @@ impl From<()> for JsonError<'_> {
   }
 }
 
-// One umbrella conversion covers every delimiter pair. `from_unclosed` is generic over the
-// pair, so the typed arm is chosen by the `DelimiterKind` the `Unclosed` carries — a machine
-// identity, not the display name, so a custom pair that calls itself "[]" does not land in the
-// `Bracket` arm by accident: it cannot spell the built-in kind. The braces on the built-in
-// arms are that fence showing through: those variants are `#[non_exhaustive]`, so a crate
-// other than tokora can match one but never write one.
-//
-// Never *write* one. A built-in value is still obtainable, and the `Unclosed::of`
-// calls below are one of the routes — this file is a separate crate, and it rebuilds an
-// `Unclosed` around a built-in kind it read out rather than wrote. That use is legitimate
-// (the diagnostic is tokora's, only re-spelled), which is precisely why the route cannot be
-// closed without cost. `DelimiterKind`'s docs list all three routes and why they stay open.
-//
-// The catch-all is mandatory — `DelimiterKind` is `#[non_exhaustive]` and no arm set is
-// exhaustive over a generic `D` — and must diagnose, not panic.
-impl<'inp, L> FromUnclosed<'inp, L> for JsonError<'_>
-where
-  L: tokora::Lexer<'inp, Span = tokora::SimpleSpan>,
-{
-  fn from_unclosed<D>(err: Unclosed<D, tokora::SimpleSpan>) -> Self {
+// One conversion covers every delimiter pair. It is generic over the pair's type, so the arm is
+// chosen by the `DelimiterKind` that the `Unclosed` carries: a machine identity, not the display
+// name. The catch-all is mandatory, since `DelimiterKind` is `#[non_exhaustive]`.
+impl<D> From<Unclosed<D, SimpleSpan>> for JsonError<'_> {
+  fn from(err: Unclosed<D, SimpleSpan>) -> Self {
     let kind = err.kind();
     let (span, name) = err.into_components();
     match kind {
@@ -145,13 +151,10 @@ impl core::fmt::Debug for JsonError<'_> {
       Self::Parse(err) => write!(f, "{err:?}"),
       Self::UnexpectedToken(err) => err.debug_fmt(f),
       Self::Eot(err) => write!(f, "{err:?}"),
-      Self::Separator(err) => {
-        write!(f, "{:?} separator: ", err.position())?;
-        err.inner_ref().debug_fmt(f)
-      }
-      Self::MissingSeparator(err) => err.debug_fmt(f),
+      Self::LeadingSeparator(span) => write!(f, "leading separator at {span}"),
+      Self::TrailingSeparator(span) => write!(f, "trailing separator at {span}"),
+      Self::MissingSeparator(at) => write!(f, "missing separator at {at}"),
       Self::MissingElement(err) => write!(f, "{err:?}"),
-      Self::FullContainer(err) => write!(f, "{err:?}"),
       Self::UnclosedBracket(err) => write!(f, "{err:?}"),
       Self::UnclosedBrace(err) => write!(f, "{err:?}"),
       Self::Other(msg) => write!(f, "{}", msg),
@@ -165,13 +168,10 @@ impl core::fmt::Display for JsonError<'_> {
       Self::Parse(err) => write!(f, "parse float error: {}", err),
       Self::UnexpectedToken(err) => err.display_fmt(f),
       Self::Eot(err) => write!(f, "{}", err),
-      Self::Separator(err) => {
-        write!(f, "unexpected {} separator: ", err.position())?;
-        err.inner_ref().display_fmt(f)
-      }
-      Self::MissingSeparator(err) => err.display_fmt(f),
+      Self::LeadingSeparator(span) => write!(f, "leading separator at {span}"),
+      Self::TrailingSeparator(span) => write!(f, "trailing separator at {span}"),
+      Self::MissingSeparator(at) => write!(f, "missing separator at {at}"),
       Self::MissingElement(err) => write!(f, "{err}"),
-      Self::FullContainer(err) => write!(f, "{err}"),
       // Both typed variants are formatted from their carried delimiter name.
       Self::UnclosedBracket(err) => write!(f, "unclosed delimiter {}", err.name_ref()),
       Self::UnclosedBrace(err) => write!(f, "unclosed delimiter {}", err.name_ref()),
@@ -266,20 +266,6 @@ impl core::fmt::Display for Token<'_> {
 }
 
 impl<'a> Token<'a> {
-  #[inline]
-  fn is_value_start(&self) -> bool {
-    matches!(
-      self,
-      Token::Bool(_)
-        | Token::Null
-        | Token::Number(_)
-        | Token::String(_)
-        | Token::EscapedString(_)
-        | Token::BraceOpen
-        | Token::BracketOpen
-    )
-  }
-
   /// The raw source slice of either string variant, quotes included.
   ///
   /// A consumer that needs the *decoded* value branches on the variant instead: `String` can be
@@ -430,7 +416,16 @@ impl From<CloseBracket> for TokenKind {
   }
 }
 
-type JsonLexer<'a> = tokora::lexer::LogosLexer<'a, Token<'a>>;
+type JsonLexer<'a> = LogosLexer<'a, Token<'a>>;
+
+/// What the productions ask of their context: its lexer and its error.
+trait JsonCx<'inp>: Context<'inp, Lexer = JsonLexer<'inp>, Error = JsonError<'inp>, Lang = ()> {}
+impl<'inp, C> JsonCx<'inp> for C where
+  C: Context<'inp, Lexer = JsonLexer<'inp>, Error = JsonError<'inp>, Lang = ()>
+{
+}
+
+type Cx<'inp> = FatalContext<'inp, JsonLexer<'inp>, JsonError<'inp>>;
 
 // Example of using map combinator to extract token values
 #[derive(Debug, Clone)]
@@ -444,36 +439,23 @@ pub enum JsonValue<'a> {
 }
 
 impl<'inp> JsonValue<'inp> {
-  fn decide<Ctx>(
-    mut peeked: Peeked<'_, 'inp, JsonLexer<'inp>, U1>,
-    _: EmitterView<'_, 'inp, JsonLexer<'inp>, Ctx::Emitter>,
-  ) -> Result<Action, <Ctx::Emitter as Emitter<'inp, JsonLexer<'inp>>>::Error>
-  where
-    Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-  {
-    Ok(match peeked.pop_front() {
-      None => Action::Stop,
-      Some(tok) => {
-        let tok = tok
-          .as_maybe_ref()
-          .map(|t| t.token().copied(), |t| t.token())
-          .into_inner();
-        match tok.data().is_value_start() {
-          true => Action::Continue,
-          _ => Action::Stop,
-        }
-      }
+  /// Is there another field? As long as the next token begins a value.
+  fn decide<Ctx: JsonCx<'inp>>(ahead: &mut Ahead<'_, 'inp, Ctx>) -> PResult<'inp, Action, Ctx> {
+    Ok(match ahead.next()? {
+      Some(
+        TokenKind::Bool
+        | TokenKind::Null
+        | TokenKind::Number
+        | TokenKind::String
+        | TokenKind::BracketOpen
+        | TokenKind::BraceOpen,
+      ) => Action::Continue,
+      _ => Action::Stop,
     })
   }
 }
 
-fn boolean<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, JsonLexer<'inp>, Ctx>,
-) -> Result<bool, JsonError<'inp>>
-where
-  Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, JsonLexer<'inp>, Error = JsonError<'inp>>,
-{
+fn boolean<'inp, Ctx: JsonCx<'inp>>(inp: &mut Input<'inp, Ctx>) -> PResult<'inp, bool, Ctx> {
   expect(|t: &Token<'inp>| {
     if matches!(t, Token::Bool(_)) {
       Ok(())
@@ -485,13 +467,7 @@ where
   .parse_input(inp)
 }
 
-fn null<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, JsonLexer<'inp>, Ctx>,
-) -> Result<(), JsonError<'inp>>
-where
-  Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, JsonLexer<'inp>, Error = JsonError<'inp>>,
-{
+fn null<'inp, Ctx: JsonCx<'inp>>(inp: &mut Input<'inp, Ctx>) -> PResult<'inp, (), Ctx> {
   expect(|t: &Token<'inp>| {
     if matches!(t, Token::Null) {
       Ok(())
@@ -503,13 +479,7 @@ where
   .parse_input(inp)
 }
 
-fn number<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, JsonLexer<'inp>, Ctx>,
-) -> Result<f64, JsonError<'inp>>
-where
-  Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, JsonLexer<'inp>, Error = JsonError<'inp>>,
-{
+fn number<'inp, Ctx: JsonCx<'inp>>(inp: &mut Input<'inp, Ctx>) -> PResult<'inp, f64, Ctx> {
   expect(|t: &Token<'inp>| {
     if matches!(t, Token::Number(_)) {
       Ok(())
@@ -521,13 +491,7 @@ where
   .parse_input(inp)
 }
 
-fn string<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, JsonLexer<'inp>, Ctx>,
-) -> Result<&'inp str, JsonError<'inp>>
-where
-  Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, JsonLexer<'inp>, Error = JsonError<'inp>>,
-{
+fn string<'inp, Ctx: JsonCx<'inp>>(inp: &mut Input<'inp, Ctx>) -> PResult<'inp, &'inp str, Ctx> {
   expect(|t: &Token<'inp>| {
     if matches!(t, Token::String(_) | Token::EscapedString(_)) {
       Ok(())
@@ -542,17 +506,9 @@ where
   .parse_input(inp)
 }
 
-fn list<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, JsonLexer<'inp>, Ctx>,
-) -> Result<Vec<JsonValue<'inp>>, JsonError<'inp>>
-where
-  Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-  Ctx::Emitter: SeparatedEmitter<'inp, JsonLexer<'inp>, Error = JsonError<'inp>>
-    + FullContainerEmitter<'inp, JsonLexer<'inp>>
-    + UnclosedEmitter<'inp, JsonLexer<'inp>>
-    + UnexpectedLeadingSeparatorEmitter<'inp, JsonLexer<'inp>>
-    + UnexpectedTrailingSeparatorEmitter<'inp, JsonLexer<'inp>>,
-{
+fn list<'inp, Ctx: JsonCx<'inp>>(
+  inp: &mut Input<'inp, Ctx>,
+) -> PResult<'inp, Vec<JsonValue<'inp>>, Ctx> {
   try_json_value
     .separated_by_comma()
     .delimited::<Bracket>()
@@ -560,53 +516,29 @@ where
     .parse_input(inp)
 }
 
-fn field<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, JsonLexer<'inp>, Ctx>,
-) -> Result<(&'inp str, JsonValue<'inp>), JsonError<'inp>>
-where
-  Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-  Ctx::Emitter: SeparatedEmitter<'inp, JsonLexer<'inp>, Error = JsonError<'inp>>
-    + FullContainerEmitter<'inp, JsonLexer<'inp>>
-    + UnclosedEmitter<'inp, JsonLexer<'inp>>
-    + UnexpectedLeadingSeparatorEmitter<'inp, JsonLexer<'inp>>
-    + UnexpectedTrailingSeparatorEmitter<'inp, JsonLexer<'inp>>,
-{
+fn field<'inp, Ctx: JsonCx<'inp>>(
+  inp: &mut Input<'inp, Ctx>,
+) -> PResult<'inp, (&'inp str, JsonValue<'inp>), Ctx> {
   string
-    .then_ignore(Colon::parse)
+    .then_ignore(punct::<Colon, _>())
     .then(json_value::<Ctx>)
     .parse_input(inp)
 }
 
-fn object<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, JsonLexer<'inp>, Ctx>,
-) -> Result<Vec<(&'inp str, JsonValue<'inp>)>, JsonError<'inp>>
-where
-  Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-  Ctx::Emitter: SeparatedEmitter<'inp, JsonLexer<'inp>, Error = JsonError<'inp>>
-    + FullContainerEmitter<'inp, JsonLexer<'inp>>
-    + UnclosedEmitter<'inp, JsonLexer<'inp>>
-    + UnexpectedLeadingSeparatorEmitter<'inp, JsonLexer<'inp>>
-    + UnexpectedTrailingSeparatorEmitter<'inp, JsonLexer<'inp>>,
-{
+fn object<'inp, Ctx: JsonCx<'inp>>(
+  inp: &mut Input<'inp, Ctx>,
+) -> PResult<'inp, Vec<(&'inp str, JsonValue<'inp>)>, Ctx> {
   field
-    .separated_by_comma_while::<_, U1>(JsonValue::decide::<Ctx>)
+    .separated_by_comma_while(JsonValue::decide::<Ctx>)
     .delimited::<Brace>()
     .collect()
     .parse_input(inp)
 }
 
-fn try_json_value<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, JsonLexer<'inp>, Ctx>,
-) -> Result<ParseAttempt<JsonValue<'inp>>, JsonError<'inp>>
-where
-  Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-  Ctx::Emitter: SeparatedEmitter<'inp, JsonLexer<'inp>, Error = JsonError<'inp>>
-    + FullContainerEmitter<'inp, JsonLexer<'inp>>
-    + UnclosedEmitter<'inp, JsonLexer<'inp>>
-    + UnexpectedLeadingSeparatorEmitter<'inp, JsonLexer<'inp>>
-    + UnexpectedTrailingSeparatorEmitter<'inp, JsonLexer<'inp>>,
-{
-  let end = inp.source().len();
+fn try_json_value<'inp, Ctx: JsonCx<'inp>>(
+  inp: &mut Input<'inp, Ctx>,
+) -> PResult<'inp, ParseAttempt<JsonValue<'inp>>, Ctx> {
+  let ahead_end = inp.source().len();
   (
     boolean.map(JsonValue::Bool),
     null.map(|_| JsonValue::Null),
@@ -615,43 +547,34 @@ where
     list.map(JsonValue::List),
     object.map(JsonValue::Object),
   )
-    // Use `peek_then_try_choice` here as we want to return None if the next token is not a valid start of a JSON value
-    .peek_then_try_choice::<_, U1>(
-      |mut peeked: Peeked<'_, 'inp, JsonLexer<'inp>, U1>, _emitter| match peeked.pop_front() {
-        None => Err(JsonError::Eot(UnexpectedEot::eot(end))),
-        Some(tok) => {
-          let tok = tok
-            .as_maybe_ref()
-            .map(|t| t.token().copied(), |t| t.token())
-            .into_inner();
-
-          Ok(Some(match tok.data() {
-            Token::Bool(_) => Branch::B0,
-            Token::Null => Branch::B1,
-            Token::Number(_) => Branch::B2,
-            Token::String(_) | Token::EscapedString(_) => Branch::B3,
-            Token::BracketOpen => Branch::B4,
-            Token::BraceOpen => Branch::B5,
-            _ => return Ok(None),
-          }))
-        }
-      },
-    )
+    // `peek_then_try_choice`: a token that begins no value is an answer, `None`.
+    .peek_then_try_choice(|ahead: &mut Ahead<'_, 'inp, Ctx>| {
+      Ok(match ahead.next()? {
+        None => return Err(JsonError::Eot(UnexpectedEot::eot(ahead_end)).into()),
+        Some(TokenKind::Bool) => Some(Branch::B0),
+        Some(TokenKind::Null) => Some(Branch::B1),
+        Some(TokenKind::Number) => Some(Branch::B2),
+        Some(TokenKind::String) => Some(Branch::B3),
+        Some(TokenKind::BracketOpen) => Some(Branch::B4),
+        Some(TokenKind::BraceOpen) => Some(Branch::B5),
+        Some(_) => None,
+      })
+    })
     .try_parse_input(inp)
 }
 
-fn json_value<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, JsonLexer<'inp>, Ctx>,
-) -> Result<JsonValue<'inp>, JsonError<'inp>>
-where
-  Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-  Ctx::Emitter: SeparatedEmitter<'inp, JsonLexer<'inp>, Error = JsonError<'inp>>
-    + FullContainerEmitter<'inp, JsonLexer<'inp>>
-    + UnclosedEmitter<'inp, JsonLexer<'inp>>
-    + UnexpectedLeadingSeparatorEmitter<'inp, JsonLexer<'inp>>
-    + UnexpectedTrailingSeparatorEmitter<'inp, JsonLexer<'inp>>,
-{
-  let end = inp.source().len();
+fn json_value<'inp, Ctx: JsonCx<'inp>>(
+  inp: &mut Input<'inp, Ctx>,
+) -> PResult<'inp, JsonValue<'inp>, Ctx> {
+  /// The first token of each branch, in the order of the branches.
+  static STARTS: [TokenKind; 6] = [
+    TokenKind::Bool,
+    TokenKind::Null,
+    TokenKind::Number,
+    TokenKind::String,
+    TokenKind::BracketOpen,
+    TokenKind::BraceOpen,
+  ];
   (
     boolean.map(JsonValue::Bool),
     null.map(|_| JsonValue::Null),
@@ -660,48 +583,15 @@ where
     list.map(JsonValue::List),
     object.map(JsonValue::Object),
   )
-    // Use `peek_then_choice` here as we want to return an error if the next token is not a valid start of a JSON value
-    .peek_then_choice::<_, U1>(
-      |mut peeked: Peeked<'_, 'inp, JsonLexer<'inp>, U1>, _emitter| match peeked.pop_front() {
-        None => Err(JsonError::Eot(UnexpectedEot::eot(end))),
-        Some(tok) => {
-          let tok = tok
-            .as_maybe_ref()
-            .map(|t| t.token().copied(), |t| t.token())
-            .into_inner();
-          let span = tok.span();
-          match tok.data() {
-            Token::Bool(_) => Ok(Branch::B0),
-            Token::Null => Ok(Branch::B1),
-            Token::Number(_) => Ok(Branch::B2),
-            Token::String(_) | Token::EscapedString(_) => Ok(Branch::B3),
-            Token::BracketOpen => Ok(Branch::B4),
-            Token::BraceOpen => Ok(Branch::B5),
-            tok => Err(JsonError::UnexpectedToken(
-              UnexpectedToken::expected_one_of(
-                *span,
-                &[
-                  TokenKind::Bool,
-                  TokenKind::Null,
-                  TokenKind::Number,
-                  TokenKind::String,
-                  TokenKind::BracketOpen,
-                  TokenKind::BraceOpen,
-                ],
-              )
-              .with_found((*tok).clone()),
-            )),
-          }
-        }
-      },
-    )
+    // `dispatch_on_kind`: any other token is an error that names the six.
+    .dispatch_on_kind(&STARTS)
     .parse_input(inp)
 }
 
 const SRC: &str = include_str!("sample.json");
 
 fn main() {
-  let output = Parser::new().apply(json_value).parse_str(SRC).unwrap();
+  let output = parse::<Cx<'_>, _>(json_value, SRC).unwrap();
   println!("{:#?}", output);
 }
 

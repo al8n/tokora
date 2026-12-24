@@ -36,11 +36,13 @@ Every type in this chapter carries a *span* — but tokora does not hardcode wha
 and by `core::ops::Range<usize>`, so generic code can be written once against `S: Span` and used
 with either (or a span type you write yourself).
 
+<!-- api-digest: Span; complete; names-only -->
 ```text
 trait Span {
     type Offset: Ord + Clone + Hash;
     fn new(start: Self::Offset, end: Self::Offset) -> Self;
-    fn start(&self) -> Self::Offset;        fn end(&self) -> Self::Offset;
+    fn start(&self) -> Self::Offset;
+    fn end(&self) -> Self::Offset;
     fn start_ref/end_ref(&self) -> &Self::Offset;
     fn start_mut/end_mut(&mut self) -> &mut Self::Offset;
     fn into_start/into_end(self) -> Self::Offset;
@@ -201,15 +203,15 @@ assert!(Ident::<&str, SimpleSpan, MyLang>::from_components(parts).is_error());
 Both also have real combinator entry points, not just bare constructors. Once the token type opts
 in by implementing [`IdentifierToken`](crate::token::IdentifierToken) /
 [`KeywordToken`](crate::token::KeywordToken) — the [custom-lexer recipe](super::recipe_custom_lexer)
-implements both — `Ident::<(), ()>` and `Keyword::<(), ()>` host parsers that read the next token
-and wrap it:
+implements both — [`ident`](crate::next::combinator::ident) and
+[`keyword`](crate::next::combinator::keyword) are parsers that read the next token and wrap it:
 
 ```text
-Ident::<(), ()>::parse(inp)       -> Result<Ident<Slice, L::Span, Lang>, Error>        // errors on mismatch/EOI
-Ident::<(), ()>::try_parse(inp)   -> Result<ParseAttempt<Ident<Slice, L::Span, Lang>>, Error>  // declines instead
-Keyword::<(), ()>::parse(inp)     -> Result<Keyword<L::Token, L::Span, Lang>, Error>   // captures the WHOLE token
-Keyword::<(), ()>::try_parse(inp) -> Result<ParseAttempt<Keyword<L::Token, L::Span, Lang>>, Error>
-// one spelling each: `Lang` is read off `inp`, so `()` and a brand look identical at the call
+ident()                 // Ident<Slice, Span, Lang>: a token that says it is an identifier
+ident_except(&["true"]) // the same, but for the words named
+keyword()               // Keyword<Token, Span, Lang>: captures the WHOLE token
+keyword_exact("let")    // the keyword that is this word
+// as `ParseInput` they fail on a mismatch or at the end; as `TryParseInput` they may decline
 ```
 
 [`IdentList<S, Span = SimpleSpan, Container = Vec<Ident<S, Span>>, Lang: ?Sized = ()>`](crate::types::IdentList)
@@ -229,7 +231,7 @@ assert!(!list.is_valid()); // false as soon as one element is
 assert!(list.is_error());
 ```
 
-Built by [`try_ident_list`](crate::combinator::try_ident_list) in the
+Built by [`try_ident_list`](crate::next::combinator::repetition::try_ident_list) in the
 [combinator reference](super::ref_combinators) when every token is an `IdentifierToken`.
 
 ## Literals
@@ -301,6 +303,7 @@ assert_eq!(bad.data_ref(), &"<error>");
 Every type above implements [`ErrorNode<S = SimpleSpan>`](crate::error::ErrorNode) once its
 payload does — the trait behind every `::error(span)`/`::missing(span)` call used so far:
 
+<!-- api-digest: ErrorNode; complete -->
 ```text
 trait ErrorNode<S = SimpleSpan> {
     fn error(span: S) -> Self;     // malformed: content was there, but wrong
@@ -350,6 +353,7 @@ accumulates the result.
 
 [`Language`](crate::syntax::Language) comes first — `Syntax` is generic over it:
 
+<!-- api-digest: Language; complete -->
 ```text
 trait Language: Sized + Copy + Debug + Eq + Ord + Hash {
     type SyntaxKind: Sized + Copy + Debug + Eq + Ord + Hash;
@@ -372,6 +376,10 @@ trait Syntax {
     fn possible_components() -> &'static ArrayDeque<Self::Component, Self::COMPONENTS>;
     fn required_components() -> &'static ArrayDeque<Self::Component, Self::REQUIRED>;
 }
+```
+
+<!-- api-digest: AstNode; complete -->
+```text
 trait AstNode<Lang> { type Syntax: Syntax<Lang = Lang>; }  // bridge: AST node type -> its Syntax
 ```
 

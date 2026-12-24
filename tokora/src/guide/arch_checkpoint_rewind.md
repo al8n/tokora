@@ -1,389 +1,230 @@
-# Checkpoint, rewind, and the LIFO contract
+# Checkpoint, rewind, and what a place is
 
-The [engine chapter](super::arch_parsing_engine) closed on a promise it deferred: a rollback
-rewinds the *whole timeline*, not just the cursor — the position, the lexer state, the emitted
-diagnostics, the lexer-error dedup watermark, and the poison boundary all return together — and it
-does so by *copying a snapshot back*, not by replaying a journal of edits. This chapter is that
-promise, made precise. It is the load-bearing internals chapter of Part III, and it keeps the
-part's register: less *how to call it*, more *why it is shaped this way*.
+The [engine chapter](super::arch_parsing_engine) closed on a claim: a rollback restores the place,
+the lexer's state and the emitter together. This chapter makes it precise. It keeps the part's
+register: less *how to call it*, more *why it is shaped this way*.
 
-The tutorial already taught the surface. [Chapter 6](super::ch06_backtracking) walked the whole
-public backtracking vocabulary — [`attempt`](crate::InputRef::attempt) / `try_attempt`, the
-[`Transaction`](crate::input::Transaction) guard, the stacked savepoints, the session points — and stated
-the two laws they all obey: *restores are last-in, first-out*, and *restoring is a snapshot copy,
-not a journal replay*. This chapter explains the single mechanism beneath all of them, why those
-two laws are the shape they are, and how one checkpoint manages to rewind two independent
-channels — the input cursor and the emitter's diagnostic/event log — as one unit.
+[Chapter 6](super::ch06_backtracking) walked the whole public vocabulary —
+[`attempt`](crate::next::Input::attempt) / `try_attempt`, the
+[`Transaction`](crate::next::Transaction) guard, savepoints, session points. All of it is one
+mechanism: keep a place, and maybe come back to it.
 
-## What a checkpoint captures
+## What a checkpoint is
 
-A [`Checkpoint`](crate::input::Checkpoint) is a snapshot of one **lineage**: the concrete history
-of tokens lexed and diagnostics emitted up to the instant of the save. It is a handful of copied
-facts and nothing more — no borrow of the input, no journal, no diff:
+A [`Checkpoint`](crate::next::Checkpoint) is a value: what the input needs to stand again where it
+stood. Abbreviated:
 
-```rust,ignore
-// Abbreviated: the debug-only cross-input witness id and the allocator-only lineage id
-// (both explained below) are elided.
-pub struct Checkpoint<'inp, 'closure, L: Lexer<'inp>, M> {
-  cursor: Cursor<'inp, 'closure, L>,  // where the next token will be lexed from
-  span: L::Span,                      // the last-consumed token's span
-  state: L::State,                    // the live lexer regime, cloned
-  emitter_mark: M,                    // the emitter's own mark (the diagnostic channel)
-  emitted_error_end: L::Offset,       // the lexer-error dedup watermark
-  poison_boundary: Option<L::Offset>, // the sticky terminal frontier (a latched limit trip)
-  cache_pushes: u64,                  // the cache's monotone push count
+```text
+struct Checkpoint<'inp, C> {
+    head, start, end, taken,   // the next item, if it was read, and the borders
+    state, before,             // the lexer's state behind the head, and in front of it
+    halt,                      // a stop that had already happened
+    number, branch,            // which item comes next, on which course of states
+    open,                      // what was open with this one
+    mark,                      // the emitter's own mark
 }
 ```
 
-Saving is amortized `O(1)`: it clones the lexer state (typically cheap — often a `Copy` regime
-enum) and copies a few offsets. It never touches the source, because the source is one immutable
-slice the input merely borrows — the design decision the [engine chapter](super::arch_parsing_engine)
-called load-bearing. There is no growable internal buffer to un-edit, so a saved position is
-*genuinely* just those few facts, and a restore is *genuinely* just copying them back.
+It borrows nothing but the source's lifetime, and saving costs a clone of the lexer's state and a
+few copies. It never touches the source: the source does not change, so a place in it needs no
+journal to come back to.
 
-That immutability is why the primitive is a snapshot rather than a diff. A mutable-buffer parser
-has to record what it changed and play the changes backward; tokora has nothing to play backward.
-The whole of "rewind" is: overwrite the live scanning cells with the saved ones, and truncate the
-one growable thing — the emitter's log — back to the saved mark.
+## Going back
 
-## One save, two channels
+[`restore`](crate::next::Input::restore) puts the place back from the value, and then hands the
+emitter its own mark ([`Emitter::rewind`](crate::next::Emitter::rewind)), which takes back what it
+was told since. The order matters where a caller's code can fail: the input's place is installed
+first, so when a `rewind`, or the `Drop` of something that falls out, panics, the input stands at
+the place where the operation began, or where it was going, and nothing is left half done.
 
-The subtle part is that a checkpoint spans *two* logs that a parser writes to independently.
+A checkpoint in any order, or dropped without a word, is harmless for the input: a place is a
+place. What a record of the parse makes of a mark that is no longer good is the emitter's to say.
 
-The **position channel** is the scanning state: the cursor, the last-consumed span, the lexer
-regime, the token cache, the dedup watermark, and the poison boundary. This is the input's own
-ground truth and its lineage bookkeeping, and the checkpoint carries a copy of all of it.
+### What comes back, and what does not
 
-The **emission channel** is the emitter's log — the diagnostics a parser reports and, for a
-recording sink, the CST events it builds. The checkpoint does *not* copy that log; it holds a
-**mark** into it, a value of the emitter's own [`Mark`](crate::Emitter::Mark) type, taken with
-[`Emitter::checkpoint`](crate::Emitter::checkpoint) at
-save time. On restore, the input hands that mark back through
-[`Emitter::rewind`](crate::Emitter::rewind), and the emitter drops exactly the emissions recorded
-after it.
+| | on a rollback |
+|---|---|
+| the place in the source, the lexer's state | restored |
+| what the emitter was told | taken back, by its mark |
+| items that were lexed | kept in the window, and given again from there |
+| the budget of items that is spent | **not** given back |
+| the depth of descent | not a matter of a place: [`descend`](crate::next::Input::descend) puts it back on the way out |
+| that the source is whole ([`seal`](crate::next::Input::seal)) | not undone: a stream does not un-end |
+| a stop | kept by `attempt` and `look_ahead`; taken back by a rollback that was asked for by hand |
 
-One `save` captures both channels; one `restore` replays both. That is the entire reason a declined
-speculative branch leaves *no diagnostic* behind, exactly as it leaves no cursor movement behind —
-the two were saved as a unit and are restored as a unit. The reference emitter,
-[`Verbose`](crate::emitter::Verbose), makes the mechanism concrete: its `checkpoint` counts what it
-holds (the length of its emission log, plus the errors it refused if it was built with a ceiling),
-and its `rewind` uncounts the errors refused past the mark and then pops every entry recorded past
-it, newest first. A branch that is *kept* drops its mark, and nothing is called. The demo at the end of
-this chapter drives exactly this pair.
+**The budget** counts scans. A rollback does not give it back — that would make a loop of attempts
+free — but the items that were paid for are given again from the window, also when the budget is
+spent. What has to be lexed anew is charged.
 
-The engine chapter framed all of this as *"consumption and emission share one handle, and one
-timeline"*. The checkpoint is the object that makes the timeline rewindable: it is the seam where
-the two channels are pinned to a single point and released from it together.
+**A stop** is why the last row has two answers. A speculative closure that meets a spent budget and
+makes nothing of it has not learned that the text is not there. So `attempt` and `look_ahead` give
+the place back and keep the stop: the next read gives it. A parser that goes back by hand —
+[`Transaction::rollback`](crate::next::Transaction), `restore`, a session point — knows what it
+goes back over, and takes the stop back with it.
 
-## Why a copy, not a merge — and the cell taxonomy
+**The items** are kept by number. A new lexer state set by
+[`set_state`](crate::next::Input::set_state) starts another course: a checkpoint of another course
+drops what was kept and lexes again from its place. A token that was given away, and is wanted
+again after a rollback, is scanned again from the place in front of it; all others are replayed.
 
-The predecessor design tried to be cleverer, and that is where the bugs lived. When restore
-*reconciles* saved and current state — as the previous `Verbose` rewind did, keeping or dropping
-live diagnostics by a **span-end offset heuristic** (*retain every diagnostic whose span ends at
-or before the restore offset*) rather than truncating by emission order — it cannot tell two
-diagnostics at the same offset apart, and it silently keeps or drops the wrong one. The
-golden model refuses reconciliation on principle: restore **overwrites** the scanning cells and
-**truncates** the emission log by mark. There is no heuristic to be wrong, because there is no
-merge.
+## The guards are the surface
 
-Making that refusal hold as the code grows takes a discipline, because "restore" means something
-*different* for each cell an input owns, and a cell added without deciding which meaning it has is
-precisely the defect that has shipped — twice (a cache-push counter, then the finality bit, each
-added *next to* the backtracking bookkeeping instead of *through* it). So every mutable cell an
-input owns is classified into exactly one of six classes, and the class **is** the restore rule:
+Beneath the guards sit [`save`](crate::next::Input::save),
+[`restore`](crate::next::Input::restore) and [`commit`](crate::next::Input::commit). The guards are
+the way to use them: each settles its own checkpoint exactly once.
 
-| Class | Cells | What restore does |
-|---|---|---|
-| **Ground truth** | lexer state, last-consumed span, token cache, the parked front token, the emitter's log | overwrite from the snapshot (the log by truncation to the saved mark; the parked token is cleared, not replayed) |
-| **Lineage memos** | dedup watermark, poison boundary, cache-push count, the live-checkpoint stack, the pin set, the open session points | pure-copy the saved value — with two structural exceptions noted below |
-| **Monotone id sources** | the checkpoint-id counter, the savepoint sequence | **nothing** — rewinding a counter would reissue a live id, and a colliding id is worse than none |
-| **World facts** | the `is_final` finality bit | **nothing** — a rollback rewinds the *parse*, not the *world* (a stream cannot un-end) |
-| **Control-stack facts** | the recursion budget's descent depth | **nothing** — depth is a property of the live frames, not of input progress, so a checkpoint has nothing to save |
-| **Witness / instrumentation** | the input's identity, the `trace` nesting depth | **nothing** — neither affects scanning |
+- [`Transaction`](crate::next::Transaction), from [`begin`](crate::next::Input::begin). Parse
+  *through* it, then [`commit`](crate::next::Transaction::commit) or
+  [`rollback`](crate::next::Transaction::rollback). Say nothing and the drop decides; the default
+  is to go back, so every early exit — a `break`, a `?`, a return — goes back on the way out.
+  [`begin_with::<Commit>`](crate::next::Input::begin_with) flips the
+  [policy](crate::next::input::DropPolicy) for loops whose common path is success — except when a
+  panic drops the guard, which goes back whatever the policy says (with `std`), since what the
+  branch did was not finished. A guard that is nested borrows its parent, so deciding the parent
+  while the child is open does not compile.
+- [`StackedTransaction`](crate::next::input::StackedTransaction), from
+  [`begin_stacked`](crate::next::Input::begin_stacked), for several places to fall back to.
+  [`rollback_to`](crate::next::input::StackedTransaction::rollback_to) an older savepoint destroys
+  every younger one and keeps the target;
+  [`release`](crate::next::input::StackedTransaction::release) forgets savepoints and keeps the
+  progress.
+- [Session points](crate::next::Input::begin_point), for a driver whose steps are separate calls:
+  the input keeps the checkpoint, and the caller holds a name. Points settle newest first. Going
+  back to a point is refused while a guard that was begun after it is not over.
 
-The three lineage memos in the middle row are the checkpoint's `emitted_error_end`,
-`poison_boundary`, and `cache_pushes` fields: facts *about* the saved lineage that a last-in,
-first-out restore returns to exactly, so they copy back verbatim. They move together for a reason —
-a speculative peek that trips a resource limit latches the poison boundary, emits the limit
-diagnostic, and lifts the dedup watermark in one step, so a restore that unwinds that peek must put
-all three back paired. The two structural exceptions are still lineage memos, but their mechanics
-differ: the live-checkpoint stack is *popped through* the restored id rather than snapshot-copied,
-and the pin set is left untouched (a restore never changes which guards are live) — as is the
-open session-point stack, a restore below whose base is refused by its pin.
+`attempt` and `try_attempt` are the same thing as a closure.
 
-The **world fact** row is the one place the discipline must *not* reach, and it is enforced
-structurally rather than remembered. A working handle borrows the input for its whole life, so the
-finality bit — which only the driver can flip, and only with `&mut Input` — is *unreachable* while
-any parser, guard, or speculative branch runs. It cannot change during a handle's life, so no
-rollback can observe it change, so a checkpoint has nothing to save. Restoring it would be the
-mirror bug: a rollback across a legitimate seal would un-end an ended stream, and the parser would
-wait forever for input that will never come. This is the finality law of
-[chapter 9](super::ch09_streaming), seen from the checkpoint's side.
+## A recorder of trees goes back too
 
-The **control-stack fact** row is that argument arriving from the other direction. A save and the
-restore that returns to it sit at the same frame depth by construction, so the recursion budget
-cannot be observed to change across the pair and there is nothing for a checkpoint to save; while
-an unwind pops frames a state-restore knows nothing about, so the only witness that can be right
-is one that pops *with* the frame. That witness is the [`Descent`](crate::input::Descent) guard's
-destructor, which behaves identically under both drop policies and in `std` and `no_std` alike.
-A depth carried in checkpoint state would instead be double-restored on a `std` unwind and leaked
-on a `no_std` one.
+A [`Sink`](crate::next::cst::Sink) keeps a record of its own besides what its inner emitter keeps,
+and its mark holds both: the length of its events and the inner emitter's mark. On `rewind` it cuts
+its events to that length, undoes the links that were written into older events, and hands the inner
+emitter its mark, so the two go back to one moment. A commit-heavy loop leaves nothing behind.
 
-The taxonomy is not a comment that hopes to stay true. A single crate-internal function
-destructures the input **exhaustively** — no `..` — and binds every field. Adding a cell is
-therefore a *compile error at the guardian*, at the table that asks which class the new cell is in
-and what restore must do to it. It is generic and never instantiated, so it costs zero bytes; it is
-purely a wall. (It is greppable, too: `grep CELL_CENSUS` finds it from anywhere in the tree.)
-
-## The last-in, first-out contract, and how misuse is caught
-
-Restoring a checkpoint **invalidates every checkpoint saved after it**. This is the one law the
-type system does not, on its own, enforce — so it is worth being exact about *why* it holds and how
-a violation is caught.
-
-The reason is structural, not stylistic. Restoring an older checkpoint truncates the emission log
-below a younger checkpoint's mark and un-lexes the tokens the younger position depends on. A
-truncated log cannot be rebuilt, so there is simply *no correct state* a later restore of the
-younger checkpoint could produce. Last-in, first-out is not a convention laid over the mechanism;
-it is the only order in which the mechanism has a defined answer.
-
-Three layers guard it, strongest first:
-
-- **The lifetime brand (compile time).** A `Checkpoint` is branded with the invariant `'closure`
-  lifetime of the handle that saved it. Every handle a parser receives arrives through a
-  `for<'closure>` closure, so any two handles carry rigidly distinct brands that cannot unify —
-  and restoring a checkpoint one handle saved into a *different* handle is a **compile error**, not
-  a runtime check. This is what makes the [`Transaction`](crate::input::Transaction) guard's nesting
-  safe: an inner guard mutably borrows its parent for its whole life, so deciding the parent while
-  a child is still live does not *compile*. The most common LIFO violation is unrepresentable.
-
-- **The pin set (every allocator build, detect-at-cause).** A guard, an `attempt`, or a session
-  point logically borrows the timeline from its begin point forward, so it **pins** that begin
-  point on the input's lineage. A raw restore that would pop a pinned checkpoint off the lineage —
-  a restore reaching *below* a live guard's foundation — **panics at the restore itself**, where
-  the mistake is made, rather than letting the guard continue on a torn base. This is a real
-  runtime check kept in release, not a debug assertion.
-
-- **The live-checkpoint witness (debug builds).** Debug builds track the live checkpoints exactly
-  and panic on any out-of-order restore, with a message that begins `non-LIFO checkpoint restore`.
-  Because `cargo test` compiles with debug assertions on, exercising a parser's backtracking paths
-  in tests surfaces a violation immediately. A companion assert re-checks that a checkpoint belongs
-  to *this* input — a backstop for the one construction the brand cannot separate (two inputs
-  borrowed in a single crate-internal scope).
-
-Release builds without the pin trip do not check a raw non-LIFO restore, and the contract is honest
-about what that costs: the input is left **unspecified but bounded**. Even then — no undefined
-behavior, no leak, no panic originating in the *input layer*, every scan terminates (the
-resource-limiter state travels *inside* the checkpoint, so a re-reached limit re-trips rather than
-rescanning without bound), and the input stays usable. What is *not* guaranteed is diagnostic
-fidelity: a diagnostic may go missing or be attributed to the wrong branch. That
-bounded-but-imperfect floor is the whole reason the raw triple is gated away behind a feature and
-the guards are the supported surface.
-
-The attached **emitter** answers for itself, and one of them is louder. A violation still arrives at
-[`Emitter::rewind`](crate::Emitter::rewind), and an emitter that can *detect* the unpaired settle it
-produces is allowed to say so. The recording CST `Sink` does — see the end of this chapter. A restore
-the emitter refuses is not rolled back either: the emitter's own state is untouched, but the raw
-restore raises from the middle of its own rollback, so the lineage is popped through the target while
-the position and the reporting witnesses are not restored. That sits inside the bounded envelope
-above, and reaching it needs the violation being reported.
-
-## The guards are the surface; raw save/restore is the valve
-
-The raw `save` / `restore` / `commit` triple is the primitive everything is built on, and it is
-**not** the API you are meant to reach for. It is public only under the `unstable-raw` feature;
-without it the three methods are crate-internal, so a downstream crate cannot even *express* a
-non-LIFO restore, and the whole hazard class of the previous section is unrepresentable. The
-supported surface upholds the contract by construction:
-
-- [`Transaction`](crate::input::Transaction) — the guard from [`begin`](crate::InputRef::begin). Parse
-  *through* it (it dereferences to the handle), then [`commit`](crate::input::Transaction::commit) to keep
-  the work or [`rollback`](crate::input::Transaction::rollback) to discard it. Say nothing and the drop
-  decides; the default is rollback, so every early exit — a `break`, a `?`, a return — rewinds on
-  the way out. The drop policy is a zero-sized [typestate](crate::input::DropPolicy): `begin_with::<Commit>`
-  flips it to keep-on-drop for operator loops whose common path is success — except on a panic
-  unwind, which takes the rollback arm whatever the policy says (std builds), because an unwind
-  aborts the region rather than completing it. Deciding is one branch over an `Option<Checkpoint>`;
-  there is no journaling to unwind.
-
-- [`StackedTransaction`](crate::input::StackedTransaction) — the guard from
-  [`begin_stacked`](crate::InputRef::begin_stacked), for several live fallback points at once.
-  Its [`savepoint`](crate::input::StackedTransaction::savepoint)s follow SQL semantics:
-  [`rollback_to`](crate::input::StackedTransaction::rollback_to) an older one destroys every younger one
-  (out-of-order revival is impossible *by construction* — the savepoint vector truncates from the
-  top), while the target stays valid for a later rollback;
-  [`release`](crate::input::StackedTransaction::release) forgets savepoints while keeping the progress. A
-  [`SavepointId`](crate::input::SavepointId) is lifetime-branded to its transaction, so it cannot outlive
-  it, and a foreign or stale id panics in every build.
-
-- [`attempt`](crate::InputRef::attempt) / `try_attempt` and the
-  [session points](crate::InputRef::begin_point) round out the surface for closure-shaped and
-  externally-driven speculation respectively. Chapter 6 is the usage reference for all of these;
-  the point *here* is only that each holds its begin-point checkpoint internally, settles it in
-  exactly one of restore-or-commit, and never hands it out — so the LIFO contract is theirs to keep,
-  not yours.
-
-The through-line: the raw triple has a contract a human must uphold by hand, and every guard
-upholds it mechanically — a nested guard's out-of-order decision is a borrow error, a raw restore
-below a live guard is a pinned-base panic, and a merely-dropped guard settles safely. Guards first,
-always.
-
-## Composing with a tree-building emitter
-
-The one-timeline promise has to survive one more composition: the lossless CST. When a parse builds
-a tree, committed tokens and structure flow to a recording emitter — a `cst::Sink`
-wrapping an inner diagnostics emitter — through the same
-[`Emitter::commit_token`](crate::Emitter::commit_token) hook the engine chapter named. The sink
-buffers a second log (the event stream) *and* forwards every diagnostic to its inner emitter, and
-its `checkpoint` / `rewind` must rewind **both** under the one mark the input already
-manages. Get that wrong and a rolled-back branch leaves a phantom node in the tree even though its
-diagnostic vanished — the two channels sheared apart.
-
-The sink keeps them together because its mark holds the inner emitter's (the lossless-CST chapter —
-chapter 16 — and the
-emitter reference carry the API detail). At each `checkpoint` it returns a small struct: the length of
-its event log, three facts about that prefix, and the mark that the inner emitter gave in the same
-call. On `rewind` it truncates its event log to that length, replays its undo journal, copies the
-facts back, and hands the inner emitter its own mark. Every inner record has a slot in the event
-log, so the two logs go back to the same moment. No table of captures is kept anywhere: a commit-heavy
-loop (a Pratt operator loop saves per iteration) leaves nothing behind.
-
-A mark is good as long as the log still holds the prefix it names. The guards, `attempt` and session
-points cannot hand in another one. A raw restore can: restore an older checkpoint, then a younger. The
-input's witness above is debug-only, so in a release build the sink is the wall: it asks its record of
-truncations whether something cut below the mark's length, and if so it **panics in every build**.
-The verdict is a **preflight**, decided before anything is written, so a caught panic leaves the
-sink exactly as it was. The sole exception is a panic already
-unwinding, where reporting would abort the process instead: there the rewind degrades to a **total
-no-op** on every channel and **latches**, and `finish`/`finish_partial` then refuse with
-`FinishError::UnpairedSettle` rather than return the tree of a rollback that never ran. (Named
-without a link: this chapter is not `rowan`-gated, and the variant is.)
+A mark is good as long as the record still holds what it names. The guards cannot hand in another
+one; a raw `restore` of an older checkpoint and then of a younger one can, and the sink **panics**
+then, in every build, before it writes anything. When a panic is already on its way it does not add
+one: it remembers that its record is wrong, and no tree is made of it
+(`FinishError::UnpairedSettle`).
 
 ## The rewind, end to end
 
-One compiling parse exercises the headline claim: a speculative branch that consumes a token **and**
-files a diagnostic, then declines — and *both* the cursor and the diagnostic rewind together. The
-emitter is [`Verbose`](crate::emitter::Verbose) so the dropped diagnostic is observable after the
-parse; the lexer is the same tiny hand-written `CharLexer` over single-character tokens the
-[engine chapter](super::arch_parsing_engine) used, so nothing but core tokora types is in play.
+A speculative branch takes a token **and** tells a diagnostic, then declines — and both go back
+together. The emitter is [`Verbose`](crate::emitter::Verbose), so that the diagnostic that was
+taken back can be counted; the lexer is the one-character lexer of the
+[engine chapter](super::arch_parsing_engine).
 
 ```rust
-# use core::{convert::Infallible, fmt};
-# use tokora::{InputRef, Lexer, SimpleSpan, Token, error::{UnexpectedEot, UnexpectedToken}};
-# use tokora::span::Span as _;
+# use tokora::{
+#   SimpleSpan, Token,
+#   error::{UnexpectedEot, UnexpectedToken},
+#   next::{Aside, Lexer, Scan},
+# };
 # #[derive(Debug, PartialEq)]
 # struct Error;
-# impl From<Infallible> for Error { fn from(e: Infallible) -> Self { match e {} } }
-# impl<'a, T, K: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, K, S, Lang>> for Error { fn from(_: UnexpectedToken<'a, T, K, S, Lang>) -> Self { Error } }
-# impl<O, Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEot<O, Lang, Set>> for Error { fn from(_: UnexpectedEot<O, Lang, Set>) -> Self { Error } }
-# impl tokora::error::MaybeIncomplete for Error {}
+# impl From<core::convert::Infallible> for Error {
+#   fn from(e: core::convert::Infallible) -> Self { match e {} }
+# }
+# impl<'a, T, K: Clone, S, G: ?Sized> From<UnexpectedToken<'a, T, K, S, G>> for Error {
+#   fn from(_: UnexpectedToken<'a, T, K, S, G>) -> Self { Error }
+# }
+# impl<O, G: ?Sized, K: Clone + 'static> From<UnexpectedEot<O, G, K>> for Error {
+#   fn from(_: UnexpectedEot<O, G, K>) -> Self { Error }
+# }
+#
 # #[derive(Debug, Clone, PartialEq)]
 # enum Tok { Digit(u32), Plus }
 # #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 # enum Kind { Digit, Plus }
-# impl fmt::Display for Kind { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "{self:?}") } }
+# impl core::fmt::Display for Kind {
+#   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { write!(f, "{self:?}") }
+# }
 # impl Token<'_> for Tok {
 #   type Kind = Kind;
-#   type Error = Infallible;
+#   type Error = core::convert::Infallible;
 #   const SCAN_LOOKAHEAD: tokora::ScanLookahead = tokora::ScanLookahead::Unbounded;
-#   fn kind(&self) -> Kind { match self { Tok::Digit(_) => Kind::Digit, Tok::Plus => Kind::Plus } }
+#   fn kind(&self) -> Kind {
+#     match self { Tok::Digit(_) => Kind::Digit, Tok::Plus => Kind::Plus }
+#   }
 #   fn is_trivia(&self) -> bool { false }
 # }
-# struct CharLexer<'a> { src: &'a str, pos: usize, tok: SimpleSpan, state: () }
-# impl<'a> Lexer<'a> for CharLexer<'a> {
-#   type State = (); type Source = str; type Token = Tok; type Span = SimpleSpan; type Offset = usize;
-#   fn new(src: &'a str) -> Self { Self { src, pos: 0, tok: SimpleSpan::new(0, 0), state: () } }
-#   fn with_state(src: &'a str, _: ()) -> Self { Self::new(src) }
-#   fn check(&self) -> Result<(), Infallible> { Ok(()) }
-#   fn state(&self) -> &() { &self.state }
-#   fn state_mut(&mut self) -> &mut () { &mut self.state }
-#   fn into_state(self) -> Self::State {}
-#   fn source(&self) -> &'a str { self.src }
-#   fn span(&self) -> SimpleSpan { self.tok }
-#   fn slice(&self) -> &'a str { &self.src[self.tok.start()..self.tok.end()] }
-#   fn lex(&mut self) -> Option<Result<Tok, Infallible>> {
-#     let bytes = self.src.as_bytes();
-#     while self.pos < bytes.len() && bytes[self.pos] == b' ' { self.pos += 1; }
-#     if self.pos >= bytes.len() { return None; }
-#     let (start, c) = (self.pos, bytes[self.pos] as char);
-#     self.pos += 1;
-#     self.tok = SimpleSpan::new(start, self.pos);
-#     Some(Ok(match c { '+' => Tok::Plus, _ => Tok::Digit(c as u32 - '0' as u32) }))
+#
+# /// A lexer is a type without a value.
+# struct CharLexer;
+#
+# impl<'a> Lexer<'a> for CharLexer {
+#   type Offset = usize;
+#   type Source = str;
+#   type Token = Tok;
+#   type State = ();
+#   type Scratch = ();
+#   type Span = SimpleSpan;
+#
+#   fn scan(
+#     src: &'a str,
+#     mut at: usize,
+#     _: &mut (),
+#     out: &mut Aside<Tok, core::convert::Infallible>,
+#     _: &mut (),
+#   ) -> Scan<Kind> {
+#     let bytes = src.as_bytes();
+#     while bytes.get(at) == Some(&b' ') { at += 1; }
+#     let Some(&c) = bytes.get(at) else { return Scan::End { at } };
+#     let kind = if c == b'+' {
+#       Kind::Plus
+#     } else {
+#       // A digit is more than its kind: the token itself is left aside.
+#       out.token(Tok::Digit(u32::from(c - b'0')));
+#       Kind::Digit
+#     };
+#     Scan::Token { kind, start: at, end: at + 1 }
 #   }
-#   fn read_frontier(&self) -> tokora::ReadFrontier<usize> { tokora::ReadFrontier::SpanEnd }
-#   fn bump(&mut self, n: &usize) { self.pos += n; }
+#
+#   // Only `+` leaves nothing aside.
+#   fn token(_: Kind, _: &'a str) -> Tok { Tok::Plus }
 # }
+#
 use tokora::{
-  Emitter, Parse, ParseContext, Parser,
-  cache::DefaultCache, emitter::Verbose, span::Spanned,
+  emitter::Verbose,
+  next::{Input, PResult, ParserContext},
 };
 
-// Generic over the parse context, so the very same parser can run under any emitter —
-// here it will run under `Verbose`, which records diagnostics instead of failing fast.
-fn rewind_demo<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, CharLexer<'inp>, Ctx>,
-) -> Result<Vec<Kind>, Error>
-where
-  Ctx: ParseContext<'inp, CharLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, CharLexer<'inp>, Error = Error>,
-{
-  let start = *inp.cursor().as_inner();
+type Cx<'a> = ParserContext<'a, CharLexer, Error, Verbose<Error>>;
 
-  // A speculative branch that consumes a token AND files a diagnostic, then declines.
-  // Both live on one timeline, so the decline rewinds both: the cursor returns to `start`,
-  // and the diagnostic is dropped from the emitter's log.
+fn rewind_demo<'a>(inp: &mut Input<'a, Cx<'a>>) -> PResult<'a, Vec<Kind>, Cx<'a>> {
+  let start = inp.offset();
+
   let declined = inp.attempt(|inp| {
-    let _ = inp.next();                     // consume: the cursor moves forward
-    let at = *inp.span();
-    // File a real diagnostic. Under `Verbose` this is recorded (and returns `Ok`); the
-    // branch is about to decline, so it should not survive.
-    let _ = inp.emit_error(Spanned::new(at, Error));
-    None::<()>                              // decline → roll the whole branch back
+    let token = inp.next().ok().flatten()?; // take: the place moves forward
+    // Tell a diagnostic. `Verbose` records it, and the branch is about to decline.
+    let _ = inp.emit(token.span, Error);
+    None::<()> // decline: the whole branch goes back
   });
   assert!(declined.is_none());
-  assert_eq!(*inp.cursor().as_inner(), start, "position rewound to the begin point");
+  assert_eq!(inp.offset(), start, "the place is where it was");
 
-  // The real parse now sees every token the speculation had consumed — proof the cursor
-  // came back. It emits nothing of its own.
+  // The real parse sees every token that the branch had taken.
   let mut kinds = Vec::new();
-  while let Some(tok) = inp.next()? {
-    kinds.push(tok.data().kind());
+  while let Some(kind) = inp.peek()? {
+    kinds.push(kind);
+    inp.next()?;
   }
   Ok(kinds)
 }
 
-let mut emitter = Verbose::<Error>::new();
-let cache = DefaultCache::<'_, CharLexer<'_>>::default();
-let kinds = Parser::with_context((&mut emitter, cache))
-  .apply(rewind_demo)
-  .parse_str("1+2")
-  .expect("Verbose files diagnostics rather than failing the parse");
+let mut inp = Input::<Cx<'_>>::new("1+2", Verbose::new());
+let kinds = rewind_demo(&mut inp).expect("Verbose records, and ends nothing");
 
-// Position rewound: the real parse saw all three tokens the speculation had consumed. Had
-// the cursor NOT come back, it would have seen only the two after the speculated token.
+// The place went back: the real parse saw all three tokens.
 assert_eq!(kinds, vec![Kind::Digit, Kind::Plus, Kind::Digit]);
-
-// Diagnostics rewound: the error the declined branch filed is gone. Had the emission
-// timeline NOT rewound with the cursor, this count would be exactly one.
-assert_eq!(emitter.errors().values().flatten().count(), 0);
+// The diagnostic went back with it.
+assert_eq!(inp.emitter().errors().values().flatten().count(), 0);
 ```
-
-The two assertions are the chapter in miniature: the token count proves the position channel
-rewound, the error count proves the emission channel rewound, and they rewound because a single
-checkpoint pinned both to the begin point and a single restore released both from it.
 
 ## Where to go next
 
-The checkpoint is one of the four seams Part III opens onto the same engine:
-
-- **How the input is stored** — the `Source` / `Slice` seam that lets this same machinery, and the
-  same pure-copy checkpoint, read `&str`, `&[u8]`, or an owned reference-counted buffer without the
-  grammar changing: the [Source, Slice & storage backends](super::arch_source_slice) chapter.
-- **How the emitter marks and rewinds its own log** — the atomic
-  [`Emitter`](crate::Emitter) capability family, the [`checkpoint`](crate::Emitter::checkpoint) /
-  [`rewind`](crate::Emitter::rewind) pair this chapter leaned on, and how `Fatal` / `Verbose` /
-  `Silent` get their rewind behavior: the [Atomic Emitter chapter](super::arch_atomic_emitter).
-- **How committed tokens become a lossless tree** — the [`CstEmitter`](crate::emitter::CstEmitter)
-  hook and the [`cst`](crate::cst) event stream the `cst::Sink` buffers and
-  rewinds under this chapter's mark: the event-stream CST chapter, which is where the
-  composition sketched above is developed in full.
+- **How the emitter marks and takes back its own record** — the
+  [emitter chapter](super::arch_atomic_emitter).
+- **How taken tokens become a lossless tree** — the
+  [event-stream chapter](super::arch_event_stream_cst).
+- **How the input is stored** — the [source and slice chapter](super::arch_source_slice).

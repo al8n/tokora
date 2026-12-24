@@ -62,6 +62,7 @@ representation, character type, and iterator behavior of their underlying `T`.
 
 ### `Source`: addressing the medium
 
+<!-- api-digest: Source; complete -->
 ```rust,ignore
 pub trait Source<Cursor>: core::fmt::Debug {
     type Slice<'source>: Slice<'source> where Self: 'source;
@@ -74,6 +75,8 @@ pub trait Source<Cursor>: core::fmt::Debug {
 
     fn find_boundary(&self, index: Cursor) -> Cursor { index } // default
     fn is_boundary(&self, index: Cursor) -> bool;
+
+    const REFERENT_IS_BYTES: bool = false; // default; true where a reference is the data
 }
 ```
 
@@ -81,9 +84,10 @@ Three things are worth reading closely.
 
 - **`Cursor` is a type parameter, not `usize`.** A `Source` is addressed by whatever offset type
   its lexer uses; the core impls fix it to `usize`, but the trait does not. This is the same
-  `Offset` a [`Lexer`](crate::Lexer) declares (`Lexer::Source: Source<Lexer::Offset>`), so the
-  offset arithmetic the engine does and the addressing the source understands are the same type by
-  construction.
+  `Offset` a [`Lexer`](crate::next::Lexer) declares (`Lexer::Source: Source<Lexer::Offset>`), so
+  the places that a lexer gives and the addressing that the source understands are one type. The
+  input compares and clones offsets and never computes one, so a source may be a list of tokens
+  lexed before, with a token's number for an offset.
 - **`slice` is fallible and zero-copy.** It returns `Option<Self::Slice<'_>>` — `None` for an
   out-of-range or (for text) boundary-splitting range, mirroring `slice::get`. The `'_` selects
   the associated slice for that call. Borrowing sources such as `str` tie it to the borrow of
@@ -118,15 +122,13 @@ place in tokora where "text" and "bytes" mean different things:
 For bytes every in-range index is a boundary, so `find_boundary` is the identity and costs
 nothing. For text, `find_boundary` walks *down* from `i` until it lands on a code-point boundary
 (indices at or past the end are returned unchanged, matching the byte behavior). A lexer that
-advances by a byte count it computed from a regex can therefore call `find_boundary` and be
-guaranteed a slice position that will not split a multi-byte scalar — the same call is a no-op on
-a byte source and a safety net on a text source. This is why [`Lexer::bump`](crate::Lexer) can
-promise it never lands "in the middle of a UTF-8 code point (does not apply when lexing raw
-`&[u8]`)": the promise is delegated to the `Source` impl, made once, and inherited by every
-backend of the same shape.
+finds an end by counting bytes can call `find_boundary` and be sure of a position that does not
+split a multi-byte scalar — the same call is a no-op on a byte source and a safety net on a text
+source.
 
 ### `Slice`: reading a span
 
+<!-- api-digest: Slice; complete -->
 ```rust,ignore
 pub trait Slice<'source>: PartialEq + Eq + core::fmt::Debug + 'source {
     type Char: Copy + core::fmt::Debug + PartialEq + Eq + core::hash::Hash;
@@ -229,37 +231,18 @@ whole abstraction rests on.
 
 The feature graph layers up from there:
 
-- **no feature** → `core` only. Core `str` / `[u8]` sources, the parser itself, and its
-  stack-buffered lookahead machinery (peek windows of 1-32 tokens over a small inline
-  cache) — no allocator in sight.
+- **no feature** → `core` only. Core `str` / `[u8]` sources, the parser, and looks of any width —
+  no allocator in sight. What the input lexes and may be asked for again it keeps in a
+  [`Memory`](crate::next::Memory) that the context names: without a heap that is a
+  [`Ring`](crate::next::Ring) of four items by default, in place; with one, a
+  [`Heap`](crate::next::Heap) of at most 4,096 items, allocated when the first one is kept.
 
-  Stack-buffered means the lookahead is on **your** stack, so the bound is worth stating.
-  A `peek::<W>()` reserves **one** window and its worst case is the whole array live at
-  once:
-
-  ```text
-  W::CAPACITY × size_of::<Maybe<CachedToken<&Token, &State, &Span>,
-                                CachedToken<Token, State, Span>>>()
-  ```
-
-  which for every realistic type is `W::CAPACITY × (size_of::<Token>() + size_of::<State>() +
-  size_of::<Span>())` plus per-entry padding and a discriminant. `W::CAPACITY` is at most
-  **32** — `U32` is the widest window the crate offers — so that expression, evaluated at
-  32, is the maximum a single peek can cost. Everything else on the frame is O(1) in the
-  window width: single-entry temporaries, one clone of the lexer (`size_of::<L>()`, which
-  contains `State`), and a small fixed part.
-
-  The coefficient is **one**, not two, and that is recent: through 0.7.3 a peek that looked
-  past the cache staged the extra tokens in a *second* `W::CAPACITY`-slot array, so a cache
-  miss cost twice the figure above. At `U32` over a 1 KiB token beside a 1 KiB lexer state —
-  2,072 bytes an entry — that second array was 66,312 bytes of stack nobody asked for, and the
-  peek's owned storage was 132,632 bytes rather than 66,320. Those tokens are now staged in
-  the window the caller already owns.
-
-  `Token`, `State` and `Span` are yours and unconstrained in size, so this is the one place
-  an embedded target has to do the arithmetic itself: pick the narrowest window that decides
-  the production, and use `peek_kind` / `head_satisfies` — which run at `U1` — for a head
-  test. Nothing here is heap-allocated and nothing scales with the length of the input.
+  A memory never decides an answer, only how often a place is lexed: what it does not hold is
+  lexed again. So an embedded target chooses the size by what its stack can carry
+  (`N × size_of` of an item: a kind, two borders, the lexer's state behind it, and the token where
+  a kind and a text do not make it), and `()` keeps nothing at all. A
+  [`kinds::<N>()`](crate::next::Input::kinds) look is an array of `N` kinds and no more, and
+  nothing grows with the length of the input.
 - **`alloc`** → adds the allocator-backed pieces (growable containers, the session stack) while
   staying `no_std`.
 - **`std`** (default) → everything, plus it turns on the upstream backends' own default features.
@@ -282,23 +265,16 @@ However far down you turn the graph, the parser you write does not change. It is
 `L: Lexer`, and `L::Source` is *some* `Source`; the concrete choice of representation lives at the
 call site, not in the grammar.
 
-### The entry-point family
+### The front doors
 
-The [`Parse`](crate::Parse) trait's methods are the ergonomic front door to all of this.
-[`parse`](crate::Parse::parse) / [`parse_with_state`](crate::Parse::parse_with_state) are the
-general form — they take `&L::Source` for whatever source your lexer declared, so a lexer whose
-`Source` is `bytes::Bytes` or `packvec::Utf8Bytes` is driven through exactly these. On top
-of them sit conveniences: [`parse_str`](crate::Parse::parse_str) and
-[`parse_slice`](crate::Parse::parse_slice) for the core `str` / `[u8]` shapes, and — behind their
-respective backend features — `parse_bytes`, `parse_bstr`, and `parse_hipstr`.
+[`parse`](crate::next::parse::parse), [`parse_with`](crate::next::parse::parse_with) and
+[`Input::new`](crate::next::Input::new) are the front doors. Each takes `&L::Source` for whatever
+source your lexer declares, so a lexer whose `Source` is `bytes::Bytes` or `packvec::Utf8Bytes`
+is run through exactly these, and its tokens are views into a shared buffer.
 
-There is a subtlety worth naming, because it explains why those last three exist. `parse_bytes`,
-`parse_bstr`, and `parse_hipstr` are *convenience over a core-sourced lexer*: each requires
-`L::Source` to be `[u8]` (or `str`) and simply borrows your owned buffer down to `&[u8]` / `&str`
-before parsing. They are for "I am holding a `bytes::Bytes` but my lexer reads `[u8]`." The
-owned-type `Source` impls in the table above are the *other* path — they are what a lexer uses
-when its `Source` associated type genuinely *is* the owned type, and it is that path that gives
-you owned, refcount-sliced tokens.
+A lexer that reads `[u8]` (or `str`) runs over a buffer of another kind by borrowing it:
+`parse::<Cx, _>(parser, &bytes[..])`. The two ways differ in what a token's text is: a borrow in
+the second, a slice of the owned type — a reference count, not a copy — in the first.
 
 ## The abstraction, exercised
 

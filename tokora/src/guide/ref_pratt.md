@@ -9,51 +9,46 @@ signature and a compact compiling use. Reach here to look an item up; reach for
 
 ## Two surfaces, one engine
 
-tokora exposes Pratt parsing at two altitudes. Both run the same precedence-climbing loop; they
-differ only in the *currency* the folds trade in.
+tokora has Pratt parsing at two altitudes. Both run the same precedence-climbing loop; they differ
+only in what the folds are handed.
 
 | | **Token-level** | **AST-level** |
 |---|---|---|
-| Entry | [`InputRef::pratt`](crate::InputRef::pratt) / [`pratt_with_min_precedence`](crate::InputRef::pratt_with_min_precedence) | [`pratt`](crate::pratt::pratt) → [`Pratt`](crate::pratt::Pratt) |
-| Classifier | [`PrattToken`](crate::token::PrattToken) on the token type | `parse_lhs` / `parse_rhs` sub-parsers |
-| Fold currency | `Spanned<Token, Span>` → `Spanned<Token, Span>` | your node type `O` → `O` |
+| Entry | [`Input::pratt`](crate::next::Input::pratt) / [`pratt_with_min_precedence`](crate::next::Input::pratt_with_min_precedence) | [`pratt`](crate::next::pratt::pratt) → [`Pratt`](crate::next::pratt::Pratt) |
+| Classifier | [`PrattToken`](crate::token::PrattToken) on the token type | the parsers of the two sides |
+| Fold currency | `Spanned<Token, Span>` | your node type `O` |
 | Result | `Option<Spanned<Token, Span>>` | `O` |
-| Extra emitter capability | [`PrattEmitter`](crate::emitter::PrattEmitter) | none (folds hold the `InputRef`) |
-| CST | unsupported (synthetic tokens) | [`with_cst_kinds`](crate::pratt::Pratt::with_cst_kinds) |
+| CST | unsupported (tokens of its own) | [`with_cst_kinds`](crate::next::pratt::Pratt::with_cst_kinds) |
 | Worked example | [ch05](super::ch05_pratt) | [ch15](super::ch15_c_expression_example) |
 
-Reach for the token-level API when an expression's value is itself a token — a calculator that
-folds `1 + 2` into `Int(3)`. Reach for the AST-level API when the result is a tree over your own
-node type.
+Reach for the token-level one when an expression's value is itself a token — a calculator that
+folds `1 + 2` into `Int(3)`. Reach for the AST-level one when the result is a tree of your own.
 
-Both recurse once for each pending operator. A third driver, [`flat`](crate::pratt::flat), keeps
-them on a stack of its own instead: see [Flat driver](#flat-driver).
+Both recurse once for each pending operator. A third driver, [`flat`](crate::next::pratt::flat),
+keeps them on a stack of its own instead: see [Flat driver](#flat-driver).
 
-## Folds are `fn` items, not closures
-
-Every fold parameter — on both surfaces — is bound by a *higher-ranked* `FnMut` (the emitter
-borrow on the token folds, the `InputRef`'s inner lifetime on the AST folds are each `for<'lt>`).
-A closure is monomorphic in those lifetimes and does **not** satisfy the bound; the error is a
-mismatched-types complaint mentioning a `for<'lt>` signature. Function *items* are generic over
-their lifetime parameters and satisfy it for free. **Write the folds as named `fn`s.** Every
-example below does.
+A fold is handed what it folds and the input, and answers a `PResult`; an `Err` out of a fold ends
+the expression. An error type covers what an expression can find wrong: an operator without an
+operand ([`UnexpectedEoLhs`](crate::error::UnexpectedEoLhs),
+[`UnexpectedEoRhs`](crate::error::UnexpectedEoRhs)) and two operators that do not associate
+([`NonAssociativeChain`](crate::error::NonAssociativeChain)).
 
 ---
 
 ## Binding power: `PrattPower`
 
-The precedence of an operator: an ordered level, and nothing else. The engine only ever
-*compares* two powers, so the trait adds no methods of its own — anything
-`Default + Clone + Ord` can be a ladder. tokora implements it for every standard integer type,
-so a plain `i64` — the default `Power` throughout — works with no newtype. Implement it
+The precedence of an operator: an ordered level, and nothing else. The engine only ever *compares*
+two powers, so anything `Default + Clone + Ord` can be a ladder. tokora implements it for every
+standard integer type, so a plain `i64` — the default — works with no newtype. Implement it
 yourself when you want *named* levels and a type-checked ladder.
 
+<!-- api-digest: PrattPower; complete -->
 ```text
 trait PrattPower: Default + Clone + Ord {}
 ```
 
 ```rust
-use tokora::pratt::PrattPower;
+use tokora::next::pratt::PrattPower;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Prec(i32);
@@ -75,104 +70,52 @@ table is the whole rule:
 
 | Written | Right operand admits | Effect |
 |---|---|---|
-| [`PrattInfix::Left`](crate::pratt::PrattInfix) | powers `> power` | equal-power operator to the right folds into the *outer* call → `a - b - c` = `(a - b) - c` |
-| [`PrattInfix::Right`](crate::pratt::PrattInfix) | powers `>= power` | equal-power operator to the right is consumed by the *inner* call → `a ^ b ^ c` = `a ^ (b ^ c)` |
-| [`PrattInfix::Neither`](crate::pratt::PrattInfix) | powers `> power`, then refuses a second **infix** operator of the same power | `a == b == c` fails with [`NonAssociativeChain`](crate::error::NonAssociativeChain) |
+| [`PrattInfix::Left`](crate::next::pratt::PrattInfix) | powers `> power` | equal-power operator to the right folds into the *outer* call → `a - b - c` = `(a - b) - c` |
+| [`PrattInfix::Right`](crate::next::pratt::PrattInfix) | powers `>= power` | equal-power operator to the right is consumed by the *inner* call → `a ^ b ^ c` = `a ^ (b ^ c)` |
+| [`PrattInfix::Neither`](crate::next::pratt::PrattInfix) | powers `> power`, then refuses a second **infix** operator of the same power | `a == b == c` fails with [`NonAssociativeChain`](crate::error::NonAssociativeChain) |
 
-**What "refuses" means, exactly.** Both engines raise the *same* error and leave the second
-operator on the input, unconsumed. The offset it carries is the **handback position**, and that is
-one specific, checkable number: catch the error and
-[`InputRef::span().end()`](crate::InputRef::span) is the offset. Nothing before it is still
-available to you; everything from it onward is. That is what makes the error usable: the offset
-names a real boundary in your own input, not a position derived from something near it.
+**What "refuses" means.** The second operator is left on the input, not taken, and
+[`NonAssociativeChain`](crate::error::NonAssociativeChain) is **returned** — never told to the
+emitter, so a recording emitter cannot turn it into a truncated success. It is an error of the
+grammar, not a stop, so a grammar that wants the tolerant reading asks for it, with
+[`recover`](crate::next::ParseInput::recover) or
+[`skip_then_retry`](crate::next::ParseInput::skip_then_retry) around the parser, or by declaring
+the operator `Left`. Those two go back to where their attempt began before they go on;
+[`inplace_recover`](crate::next::ParseInput::inplace_recover) goes on where the expression stopped.
 
-It is **not** the second operator's own start, and you should not read it as a pointer at the
-operator. Anything the handback also returned sits between the two: whitespace your lexer skipped,
-trivia *tokens* a [`ParsePrattRHS`](crate::pratt::ParsePrattRHS) would have skipped, the gap
-inside a multi-token spelling (`not in`, `<>`), or a region a non-fatal lexer error was reported
-over. On `1 ; 2 ; 3` the offset is 5 and the repeated `;` is at 6. If you are rendering a caret,
-skip forward from the offset the way your own grammar would; if you are resuming a parse, start
-exactly there. The AST-level driver could not report the operator's head even in principle:
-finding it means running the classifier, and the driver has to decide the repeat before it may.
-And
-[`NonAssociativeChain`](crate::error::NonAssociativeChain) is **returned** — never emitted, so a
-recording emitter cannot turn it back into a truncated success. It is *not* terminal, so a
-grammar that wants the tolerant reading asks for it explicitly, by wrapping the pratt parser in
-[`recover`](crate::ParseInput::recover) / [`skip_then_retry`](crate::ParseInput::skip_then_retry)
-or by declaring the operator [`Left`](crate::pratt::PrattInfix::Left). The latch is armed by a
-`Neither` fold, cleared by folding an infix at a different power, and untouched by a postfix
-fold — so `a == b! == c` still trips.
+**Known limit: the rule is per operator, not of whole chains.** `a == b < c` with `==`
+non-associative and `<` left-associative at the same power is **refused**, while `a < b == c` is
+**accepted** as `(a < b) == c`. Haskell and Rust refuse both.
 
-**The offset is where the handback left the input — not where a recovery combinator restarts.** Two
-of the three roll back further before they run: [`recover`](crate::ParseInput::recover) and
-[`skip_then_retry`](crate::ParseInput::skip_then_retry) speculate through
-[`try_attempt`](crate::InputRef::try_attempt), whose failure path restores the pre-attempt
-checkpoint, so what they hand a handler — or begin skipping from — is their own attempt origin. On
-`1 ; 2 ; 3` with the whole pratt parser wrapped, the error carries offset **5** and:
-
-| Path | The position it observes |
-|---|---|
-| catching the `Err` in your own grammar | **5** |
-| [`inplace_recover`](crate::ParseInput::inplace_recover) | **5** — it never backtracks; the [`Cursor`](crate::input::Cursor) it is *also* handed names where the primary parser started, 0 |
-| [`recover`](crate::ParseInput::recover) | **0** |
-| [`skip_then_retry`](crate::ParseInput::skip_then_retry) | **0**, and it scans forward from there — on this input it synchronises on the *first* `;` at 2, behind the repeat, and its first skipped region is `0..1` |
-
-So a `.recover(…)` handler may render a caret at the offset it was handed, but must not assume the
-input is positioned there. If you want a recovery that resumes at the offset, catch the `Err`
-yourself or reach for [`inplace_recover`](crate::ParseInput::inplace_recover).
-
-**Known limitation: the contract is per-operator, not whole-chain fixity resolution.** `a == b < c`
-with `==` non-associative and `<` left-associative at the same power is **rejected**, while
-`a < b == c` is **accepted** as `(a < b) == c`: the latch only exists once a `Neither` operator has
-folded. Haskell and Rust reject both. Tightening tokora to match is a semantic expansion, not a
-fix, and is deliberately out of scope for the table above.
-
-One further knob shares the same mechanism, and one idiom does not exist:
-
-- **A floor.** A parse runs against a *minimum* binding power (`Power::default()` at the top —
-  `0` for an integer power). Operators below the floor are left on the input for the surrounding
-  grammar. A token that is not an operator at all is not a power: an AST-level classifier says
-  [`PrattRHS::End`](crate::pratt::PrattRHS) and a token-level one returns `None`.
-- **Grouping is not an operator pair.** A `(` prefix and a `)` postfix at one power below the
-  floor do not close a group: a static floor cannot say that a frame ends at its `)`, so the frame
-  the `(` opened takes everything after it, and `2 * (1 + 2) + 3` reads as `2 * ((1 + 2) + 3)`.
-  Brackets belong in an operand parser, as the AST-level example below has them and
-  [chapter 5](super::ch05_pratt) has them on the flat driver. The token-level surface has no
-  grouping idiom.
+- **A floor.** A parse runs against a *minimum* binding power (`Power::default()` at the top).
+  Operators below it are left on the input for the surrounding grammar. A token that is no operator
+  is not a power: an AST-level classifier says [`PrattRHS::End`](crate::next::pratt::PrattRHS) and
+  a token-level one `None`.
+- **Grouping is not an operator pair.** A `(` prefix and a `)` postfix below the floor do not close
+  a group: a static floor cannot say that a frame ends at its `)`. Brackets belong in an operand
+  parser.
 
 ---
 
 ## Recursion limits
 
-**Both engines bound their own descent, and the bound is on by default.** Each pratt frame enters
-one level of the input's shared
-[`RecursionLimiter`](crate::state::RecursionLimiter) through
-[`InputRef::descend`](crate::InputRef::descend), whose [`Descent`](crate::input::Descent) guard
-releases the level on every exit — return, `?`, or unwind, identically in `std` and `no_std`.
-Exceeding the limit fails the parse with
-[`RecursionLimitReached`](crate::error::RecursionLimitReached). Your own recursive combinators
-draw on the same budget through
-[`InputRef::descending`](crate::InputRef::descending) — see
-[Bounding your own recursion](#bounding-your-own-recursion).
+**The engines bound their own descent, and the bound is on by default.** Each operand is one level
+of [`Input::descend`](crate::next::Input::descend), on the levels that
+[`Limits::levels`](crate::next::Limits) gives the input. One level too many is
+[`Halt::Depth`](crate::next::Halt): a stop, not an error of the grammar, so no recovery takes it
+and no `From` is asked for it. [`Input::levels_left`](crate::next::Input::levels_left) says how
+much there is.
 
-- **The default is [`RecursionLimiter::PARSE_DEFAULT_DEPTH`](crate::state::RecursionLimiter::PARSE_DEFAULT_DEPTH)**,
-  so an unconfigured parse of a deeply nested expression fails cleanly instead of risking a native
-  stack abort. Set your own with
-  [`ParserContext::with_recursion_limiter`](crate::ParserContext::with_recursion_limiter) or
-  [`InputContext::with_recursion_limiter`](crate::input::InputContext::with_recursion_limiter);
-  spell "no limit" as
-  [`RecursionLimiter::unlimited()`](crate::state::RecursionLimiter::unlimited).
-  It is deliberately conservative, because the two failure modes are not symmetric — too low
-  returns a catchable error telling you to raise it, too high aborts the process with no
-  diagnostic. A grammar that parses deep untrusted input should still pick a limit against the
-  stack it will actually run on rather than inherit this one.
+The default is
+[`RecursionLimiter::PARSE_DEFAULT_DEPTH`](crate::state::RecursionLimiter::PARSE_DEFAULT_DEPTH),
+so a deeply nested expression stops cleanly instead of risking the native stack. It is deliberately
+conservative: too low is a stop that says to raise it, too high aborts the process. A grammar that
+parses deep untrusted input should pick a limit against the stack that it will run on.
 
-### The three published depths
+### The published depths
 
 Read them, do not memorise them. Each is derived from measured frame prices against a **2 MiB**
-stack — what a spawned thread and a libtest harness thread get — and the derivation has already
-moved the shipped default more than once. This block is a doctest, so the numbers below cannot
-go stale quietly:
+stack. This block is a doctest, so the numbers cannot go stale quietly:
 
 ```rust
 use tokora::state::RecursionLimiter;
@@ -196,156 +139,31 @@ assert_eq!(RecursionLimiter::OPTIMIZED_PARSE_DEPTH, 256);
 assert_eq!(RecursionLimiter::new().limitation(), 500);
 ```
 
-The default is one figure in both profiles on purpose. `debug_assertions` is not `opt-level` —
-a build with `debug-assertions = false` at `opt-level = 0` selects the release arm and pays debug
-frame prices — so a default that diverged by profile shipped a process-level abort once already.
-The release figure is real and published as `OPTIMIZED_PARSE_DEPTH` for a caller to opt into
-rather than shipped as the default. See
-[`PARSE_DEFAULT_DEPTH`](crate::state::RecursionLimiter::PARSE_DEFAULT_DEPTH)
-for the two-tier rule both parse-side figures are derived by, and the measured rows behind it.
-
-`SEGMENTED_PRATT_DEPTH` is the one that interacts with something else in this guide: it is 1024,
-and so is [`cst::MAX_TREE_DEPTH`](crate::cst::MAX_TREE_DEPTH). A caller who takes the full
-segmented budget **and** attaches a CST hook, whose grammar opens a node at every level, lands one
-past the tree ceiling once the root wrapper is counted — see
-[the lossless-CST chapter](super::ch16_lossless_cst#tree-depth-has-its-own-ceiling). The two
-numbers bound different resources and meet by coincidence; where they meet the answer is a typed
-refusal rather than an abort.
-
-- **`stacker` is not a substitute for the budget.** The feature puts a fresh heap stack segment
-  under each Pratt frame prologue, which is what makes `SEGMENTED_PRATT_DEPTH` defensible; it does
-  not make a too-deep input refusable. Without a budget a segmented run ends when the machine's
-  memory does.
-- **One budget per input, not per parser.** Two pratt parsers composed into one grammar share the
-  depth, because what the limit protects — the native stack — is shared too. The root expression
-  counts as one level.
-- **Terminal, for every grammar error type — the stop does not travel in the payload.** No amount
-  of further input clears a depth budget, so [`recover`](crate::ParseInput::recover),
-  [`InplaceRecover`](crate::combinator::InplaceRecover) and
-  [`skip_then_retry`](crate::ParseInput::skip_then_retry) re-raise a trip untouched rather than
-  synthesizing a node. That holds for an error type that stores the value and delegates
-  [`is_terminal`](crate::error::MaybeTerminal::is_terminal), and equally for a discarding sink such
-  as `()`: the trip latches the **input session** before any conversion runs, and the three
-  combinators read that latch beside `is_terminal()`. A discarding sink loses the offset, the depth
-  and the limitation; it does not lose the stop.
-
-  The **resilient collection loops** — `repeated`, `separated` and their delimited forms — read the
-  same session cell on every exit that could otherwise spend a trip without ever raising it as the
-  grammar's own error: an element's `Err` re-raises instead of filing among the collection's
-  diagnostics, and so do the two exits that would otherwise conclude the construct ended with no
-  `Err` in hand at all — the element declining (or a cycle making no progress), and a real closer
-  committed just after either. None of that is a discarding-sink repair: those families spent a
-  trip on all three exits, for *every* error type, until tokora 0.9, so an element that trips one of
-  them now fails its collection where it used to truncate it.
-
-  **One exit is not closed, and will not be.** An element that catches the trip itself and still
-  answers `Accept` has produced a value rather than concluded absence, so the driver is faithfully
-  collecting what it was handed instead of manufacturing a stop of its own — and that exit spends
-  the trip regardless of error type, exactly as it always did. Refusing it would mean a
-  value-producing element could never recover from a budget it deliberately caught, which is a
-  broader contract than this crate makes for any other error a grammar is free to catch and answer.
-  See `combinator::many`'s module docs for the reasoning and the pinned boundary.
-
-  Every one of those sites reads the cell **relative to the attempt it is judging** — the
-  speculative parse, or the one element — by snapshotting it beforehand and asking whether it moved.
-  What the cell records is a monotone session fact ("this parse tripped a budget"); what a site asks
-  is a per-attempt one ("did *this* fail because of a trip"). They differ exactly where grammar code
-  catches a trip and parses on, and answering the second with the first would have suppressed every
-  later diagnostic in the document.
-
-  The resolution of that per-attempt question is **one attempt** — one speculative parse, one
-  `skip_then_retry` cycle, one element — and no finer. Inside that unit the witness proves that *a*
-  trip happened, not that the error in hand is it, so grammar code that catches a trip itself and
-  then fails **ordinarily before the same attempt ends** has the ordinary failure re-raised rather
-  than recovered or filed. Move the catch one construct further out and it behaves exactly as an
-  untripped parse. The floor fails closed — a real trip reaching one of these sites as an `Err`, or
-  as an element concluding absence, is never recovered from and never filed as a diagnostic — and
-  it cannot be lowered by inspecting the error, because the sink this whole design exists for has
-  discarded it. That floor is about what a site does with a trip it is asked to judge; it says
-  nothing about the one exit above that a caught trip never reaches at all.
-
-  This was not true before tokora 0.9. A `()`-errored grammar used to get `is_terminal() == false`
-  on the converted value and **spend** the trip: `recover` synthesized a node for a construct the
-  budget forbade reading, and `skip_then_retry` handed the surrounding grammar back offset 68 — a
-  32-deep chain and the sync token committed and gone — where a delegating error type re-raised
-  before any skip and handed back offset 0. Same verdict, different input, decided by an unrelated
-  error sink. Both now read offset 0.
-
-  What the limiter's own job never depended on: by the time the error surfaces anywhere outside the
-  engine, the native stack is fully unwound and the depth budget is back to what it was before the
-  parse. Measured over a 200-level trip, the surfacing frame sits 48 bytes from the pre-parse
-  baseline in a debug build and 0 in a release one, against a descent that reached about 1 MiB and
-  97 KiB respectively. See
-  [`RecursionLimitReached`](crate::error::RecursionLimitReached#the-stop-does-not-travel-in-the-payload-so-a-discarding-sink-cannot-drop-it)
-  for the measurements in full and a compiling example of an error type that keeps the details.
-- **What is latched, and what is not.** A *scanner* limit trip latches the poison boundary, because
-  the lexer's tally is monotone in the input. A descent trip latches the fact that a budget was
-  exceeded, for the same reason at one remove: that cannot be un-exceeded either. What is **not**
-  latched is the *depth* — it is the opposite kind of fact and is fully restored by the unwind that
-  carries the error out. So a scanner trip latches *where* and stops lexing; a descent trip latches
-  *whether* and stops recovery — including the emit-and-continue kind a collection driver does.
-  Because the second is a session fact rather than a per-error one, it is counted rather than
-  flagged and consulted as a difference across one attempt: a failure is charged to the budget only
-  where the count moved while that attempt ran.
+`SEGMENTED_PRATT_DEPTH` (with the `stacker` feature) is 1024, and so is
+[`cst::MAX_TREE_DEPTH`](crate::cst::MAX_TREE_DEPTH): a caller who takes the full segmented budget
+and builds a tree with a node at every level lands one past the tree ceiling once the root is
+counted — see [the lossless-CST chapter](super::ch16_lossless_cst#tree-depth-has-its-own-ceiling).
 
 ### Bounding your own recursion
 
-A hand-written recursive combinator can draw on the same budget, and the way to do it is
-[`InputRef::descending`](crate::InputRef::descending) — the level is the closure:
+A recursive parser of your own draws on the same levels with
+[`descend`](crate::next::Input::descend) — the level is the closure, and is given back on every way
+out, a panic included:
 
 ```rust,ignore
-fn nested(inp: &mut InputRef<'_, '_, L, Ctx>, remaining: usize) -> Result<usize, MyError> {
-  inp.descending(|inp| match remaining {   // one level, for exactly this body
-    0 => Ok(inp.recursion().depth()),
+fn nested<'inp, C: Context<'inp>>(inp: &mut Input<'inp, C>, n: usize) -> PResult<'inp, usize, C> {
+  inp.descend(|inp| match n {   // one level, for exactly this body
+    0 => Ok(inp.levels_left()),
     n => nested(inp, n - 1),
   })
 }
 ```
 
-`f`'s error is returned untouched, so `?` inside the body composes with everything the frame
-already returns, and the trip is built as the frame's own error type. Write the *whole* frame body
-as the closure and its `return`s keep their meaning — the closure returns the same `Result` the
-frame does. If the body panics, the level is released on the unwind.
-
-**Why a closure and not just a guard.** [`descend`](crate::InputRef::descend) is also public and
-hands the level back as an ordinary value, and then *where the level ends is your code*. The
-correct spelling is a binding held for the whole frame:
-
-```rust,ignore
-let mut frame = inp.descend()?;   // one level, for as long as `frame` lives
-let inp = &mut *frame;            // the body below is unchanged
-```
-
-and there are at least four spellings that end it one statement too early, of which the compiler
-catches exactly one:
-
-```rust,ignore
-inp.descend()?;                                  // warns: `unused_must_use`
-let _ = inp.descend()?;                          // silent
-if inp.descend().is_ok() { recurse(inp, n - 1) } // silent
-let d = inp.descend()?.recursion().depth();      // silent
-drop(inp.descend()?);                            // silent
-```
-
-All five compile, and all five were measured: against a limit of 8, 200 recursive calls return
-`Ok` with the depth cell reading 0 (or 1 for the chain), and by 4 000–5 000 levels each one aborts
-a 2 MiB thread with `fatal runtime error: stack overflow` — the failure the budget exists to
-delete. [`Descent`](crate::input::Descent) is `#[must_use]`, which is what catches the first
-line, and `tests/ui/descent_dropped_early.rs` pins that it does; the other four are not a closed
-list, because *any* expression that consumes the guard and lets it die before the recursion does
-the same. Early release cannot be made unrepresentable — a frame that finishes recursing and then
-keeps parsing shallower wants exactly it — so what closes the question for a given frame is
-choosing a shape where the level's scope and the body are the same region. `descending` is that
-shape without the discipline; the bound guard is that shape with it. Reach for `descend` when the
-body cannot be a closure — a `return` out of an enclosing function, a `break` aimed at an outer
-loop — and then bind it.
-
 ---
 
 ## `Precedenced<T, Power>`
 
-The carrier that pairs a value (an operand marker, an operator, or an associativity tag) with its
-binding power. Every prefix/infix/postfix classification wraps its payload in one.
+The carrier that pairs a value with its binding power.
 
 ```text
 Precedenced::new(token: T, precedence: Power) -> Precedenced<T, Power>
@@ -355,7 +173,7 @@ Precedenced::new(token: T, precedence: Power) -> Precedenced<T, Power>
 ```
 
 ```rust
-use tokora::pratt::Precedenced;
+use tokora::next::pratt::Precedenced;
 
 let p = Precedenced::new("*", 2i64);
 assert_eq!(*p.token_ref(), "*");
@@ -396,43 +214,26 @@ over an unsigned `Power` there is no value below the default floor to give it.
 
 ### `Adjacent`: juxtaposition as an operator
 
-`Adjacent` is for the case where two operands sit next to each other and *that* is the operator —
-LogQL's `labelFilter labelFilter`, where the same connective is also spelled `and`, `,` and `|`.
-Reach for it only when the juxtaposition has to compete on the precedence ladder with spellings
-that *do* have tokens. A plain repetition (`pipelineExpr`, `lineFilters`) is a `while` loop at the
-production and wants nothing from this enum.
+`Adjacent` is for two operands side by side where *that* is the operator — LogQL's
+`labelFilter labelFilter`. Reach for it only when the juxtaposition has to compete on the ladder
+with spellings that have tokens. A plain repetition is a loop at the production.
 
-Three properties are worth knowing before you reach for it:
+- **It is left-associative.** The fold sees `PrattInfix::Left`.
+- **The report takes nothing**, which is the point. Trivia taken before deciding is fine.
+- **The right operand has to take something.** One that takes nothing stops the parse
+  ([`Halt::Stuck`](crate::next::Halt)), and so does a second unwritten operator with no token in
+  between.
 
-* **it is left-associative and does not offer a choice.** The payload is the `Infix` arm's `L`
-  type and the fold sees `PrattInfix::Left`. The driver descends the right operand on `> power`,
-  which is what keeps a chain of them iterating in one frame instead of descending once per
-  operand on input nothing consumed;
-* **the report is exempt from "consume what you report".** Consuming nothing is the point.
-  Consuming trivia before deciding is fine too — and what you consumed pays the adjacency your
-  frame is already inside, never the one you are reporting;
-* **the right operand carries the obligation instead, and pays twice.** A continuation whose right
-  operand consumed nothing past where your classifier left the input is refused with a terminal
-  `UnexpectedEoRhs`, before the fold runs — and so is one reported in a frame that has committed
-  nothing, your own classifier's bytes included, since the enclosing continuation descended, before
-  the recursion runs. The second is what stops a classifier from escalating its powers over
-  zero-width operands and buying a frame per rung with one byte; together they mean an adjacency
-  chain is never deeper than the bytes under it. If your grammar can answer a zero-width operand —
-  a recovery hole, typically — that is the shape that reaches either.
-
-The token-level engine (`InputRef::pratt`) does not serve this report: it has no token to commit
-for it and none to hand `fold_infix`. It raises the end-of-RHS diagnostic instead of ending the
-expression silently.
+The token-level driver does not serve this report: it has no token to hand the fold.
 
 ---
 
 ## Token-level surface
 
-### `PrattToken`
+The token type classifies *itself*. The `Expr` marker tells grammars over one token type apart, and
+is what the [`PrattTable`](crate::next::pratt::PrattTable) value names.
 
-The token type classifies *itself*. The `Expr` marker disambiguates multiple grammars over one
-token type; `Power` defaults to `i64`.
-
+<!-- api-digest: PrattToken; complete -->
 ```text
 trait PrattToken<'a, Expr: ?Sized, Power = i64>: Token<'a> {
     fn try_pratt_lhs(&self) -> Option<PrattLHS<(), (), Power>>;
@@ -440,117 +241,89 @@ trait PrattToken<'a, Expr: ?Sized, Power = i64>: Token<'a> {
 }
 ```
 
-### `InputRef::pratt` / `pratt_with_min_precedence`
-
-The engine. `pratt` starts at `Power::default()`; `pratt_with_min_precedence` names the floor
-(parse only what binds at least that tightly, leaving the rest to the caller).
-
 ```text
-InputRef::pratt::<FoldPrefix, FoldInfix, FoldPostfix, Expr, Power>(
-    fold_prefix, fold_infix, fold_postfix,
-) -> Result<Option<Spanned<Token, Span>>, Error>
-InputRef::pratt_with_min_precedence(fold_prefix, fold_infix, fold_postfix, min_precedence: Power)
-// where Token: PrattToken<'inp, Expr, Power>, Emitter: PrattEmitter, Power: PrattPower
+Input::pratt(table, fold_prefix, fold_infix, fold_postfix) -> PResult<Option<Spanned<Token, Span>>>
+Input::pratt_with_min_precedence(table, fold_prefix, fold_infix, fold_postfix, min_precedence)
 ```
 
-`Ok(None)` means the cursor was not looking at an operand or prefix at all.
+`Ok(None)` means that the next token is neither an operand nor a prefix operator; it stays.
 
-### The token folds
-
-Named `fn`s (see above). Note the operator position: **first** for prefix, **last** for infix
-and postfix; the emitter is always last.
+The folds, with the operator **first** for prefix and **last** for infix and postfix:
 
 ```text
-fn fold_prefix (operator, operand,                          EmitterView) -> Result<Spanned<Token, Span>, Error>
-fn fold_infix  (left,     right,   Spanned<PrattInfix<…>>,  EmitterView) -> Result<Spanned<Token, Span>, Error>
-fn fold_postfix(operand,  operator,                         EmitterView) -> Result<Spanned<Token, Span>, Error>
-```
-
-### `PrattEmitter`
-
-The extra capability the token-level engine needs: it reports a prefix/infix operator that ran
-out of operand. [`Fatal`](crate::emitter::Fatal)/[`Verbose`](crate::emitter::Verbose)/[`Silent`](crate::emitter::Silent)
-all implement it, so a [`FatalContext`](crate::FatalContext) satisfies the bound with no extra work.
-
-```text
-trait PrattEmitter<'inp, L, Lang = ()>: Emitter<'inp, L, Lang> {
-    fn emit_unexpected_end_of_lhs(&mut self, err: UnexpectedEoLhs<…>) -> Result<(), Self::Error>;
-    fn emit_unexpected_end_of_rhs(&mut self, err: UnexpectedEoRhs<…>) -> Result<(), Self::Error>;
-}
+fn fold_prefix (operator, operand,                          input) -> PResult<Spanned<Token, Span>>
+fn fold_infix  (left,     right,   Spanned<PrattInfix<…>>,  input) -> PResult<Spanned<Token, Span>>
+fn fold_postfix(operand,  operator,                         input) -> PResult<Spanned<Token, Span>>
 ```
 
 ### End to end
 
-A one-character-per-token arithmetic grammar. `+ -` bind loosest (left), `*` tighter (left), `^`
-tightest (**right**), and unary `-` is a prefix. This surface has no grouping idiom, so the
-table has no row for `(` or `)`. The folds evaluate as they go, re-encoding each result as a
-`Digit` token.
+A one-character arithmetic grammar. `+ -` bind loosest (left), `*` tighter (left), `^` tightest
+(**right**), and unary `-` is a prefix.
 
 ```rust
-# use core::convert::Infallible;
+# use core::{convert::Infallible, fmt};
 # use tokora::{
-#   EmitterView, FatalContext, InputRef, Lexer, Parse, Parser, SimpleSpan, Token, emitter::Fatal,
-#   error::{UnexpectedEnd, UnexpectedToken}, span::{Span as _, Spanned},
+#   SimpleSpan, Token,
+#   next::{Aside, FatalContext, Input, Lexer, PResult, Scan},
+#   span::Spanned,
 # };
 # #[derive(Debug, PartialEq)]
 # struct Error;
 # impl From<Infallible> for Error { fn from(e: Infallible) -> Self { match e {} } }
-# impl<'a, T, K: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, K, S, Lang>> for Error { fn from(_: UnexpectedToken<'a, T, K, S, Lang>) -> Self { Error } }
-# impl<H, O, Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEnd<H, O, Lang, Set>> for Error { fn from(_: UnexpectedEnd<H, O, Lang, Set>) -> Self { Error } }
-# impl<O, Lang: ?Sized> From<tokora::error::RecursionLimitReached<O, Lang>> for Error { fn from(_: tokora::error::RecursionLimitReached<O, Lang>) -> Self { Error } }
-# impl<O, Lang: ?Sized> From<tokora::error::NonAssociativeChain<O, Lang>> for Error { fn from(_: tokora::error::NonAssociativeChain<O, Lang>) -> Self { Error } }
-# impl<'inp, L: tokora::Lexer<'inp>, Lang: ?Sized> tokora::emitter::FromUnclosed<'inp, L, Lang> for Error { fn from_unclosed<D>(_: tokora::error::Unclosed<D, L::Span, Lang>) -> Self { Error } }
-# impl tokora::error::MaybeIncomplete for Error {}
+# impl<O, G: ?Sized> From<tokora::error::UnexpectedEoLhs<O, G>> for Error { fn from(_: tokora::error::UnexpectedEoLhs<O, G>) -> Self { Error } }
+# impl<O, G: ?Sized> From<tokora::error::UnexpectedEoRhs<O, G>> for Error { fn from(_: tokora::error::UnexpectedEoRhs<O, G>) -> Self { Error } }
+# impl<O, G: ?Sized> From<tokora::error::NonAssociativeChain<O, G>> for Error { fn from(_: tokora::error::NonAssociativeChain<O, G>) -> Self { Error } }
 # #[derive(Debug, Clone, PartialEq)]
-# enum Tok { Digit(i64), Ident(char), Plus, Minus, Star, Caret, LParen, RParen, Semi }
+# enum Tok { Digit(i64), Plus, Minus, Star, Caret, LParen, RParen }
 # #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-# enum Kind { Digit, Ident, Plus, Minus, Star, Caret, LParen, RParen, Semi }
-# impl core::fmt::Display for Kind { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { write!(f, "{self:?}") } }
+# enum Kind { Digit, Plus, Minus, Star, Caret, LParen, RParen }
+# impl fmt::Display for Kind { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "{self:?}") } }
 # impl Token<'_> for Tok {
 #   type Kind = Kind;
 #   type Error = Infallible;
 #   const SCAN_LOOKAHEAD: tokora::ScanLookahead = tokora::ScanLookahead::Unbounded;
 #   fn kind(&self) -> Kind { match self {
-#     Tok::Digit(_) => Kind::Digit, Tok::Ident(_) => Kind::Ident, Tok::Plus => Kind::Plus,
-#     Tok::Minus => Kind::Minus, Tok::Star => Kind::Star, Tok::Caret => Kind::Caret,
-#     Tok::LParen => Kind::LParen, Tok::RParen => Kind::RParen, Tok::Semi => Kind::Semi } }
+#     Tok::Digit(_) => Kind::Digit, Tok::Plus => Kind::Plus, Tok::Minus => Kind::Minus, Tok::Star => Kind::Star,
+#     Tok::Caret => Kind::Caret, Tok::LParen => Kind::LParen, Tok::RParen => Kind::RParen } }
 #   fn is_trivia(&self) -> bool { false }
 # }
-# struct CharLexer<'a> { src: &'a str, pos: usize, tok: SimpleSpan, state: () }
-# impl<'a> Lexer<'a> for CharLexer<'a> {
-#   type State = (); type Source = str; type Token = Tok; type Span = SimpleSpan; type Offset = usize;
-#   fn new(src: &'a str) -> Self { Self { src, pos: 0, tok: SimpleSpan::new(0, 0), state: () } }
-#   fn with_state(src: &'a str, _: ()) -> Self { Self::new(src) }
-#   fn check(&self) -> Result<(), Infallible> { Ok(()) }
-#   fn state(&self) -> &() { &self.state }
-#   fn state_mut(&mut self) -> &mut () { &mut self.state }
-#   fn into_state(self) -> Self::State {}
-#   fn source(&self) -> &'a str { self.src }
-#   fn span(&self) -> SimpleSpan { self.tok }
-#   fn slice(&self) -> &'a str { &self.src[self.tok.start()..self.tok.end()] }
-#   fn lex(&mut self) -> Option<Result<Tok, Infallible>> {
-#     let bytes = self.src.as_bytes();
-#     while self.pos < bytes.len() && bytes[self.pos] == b' ' { self.pos += 1; }
-#     if self.pos >= bytes.len() { return None; }
-#     let (start, c) = (self.pos, bytes[self.pos] as char);
-#     self.pos += 1;
-#     self.tok = SimpleSpan::new(start, self.pos);
-#     Some(Ok(match c {
-#       '0'..='9' => Tok::Digit(c as i64 - '0' as i64),
-#       '+' => Tok::Plus, '-' => Tok::Minus, '*' => Tok::Star, '^' => Tok::Caret,
-#       '(' => Tok::LParen, ')' => Tok::RParen, ';' => Tok::Semi,
-#       c => Tok::Ident(c),
-#     }))
+# struct CharLexer;
+# impl<'a> Lexer<'a> for CharLexer {
+#   type Offset = usize; type Source = str; type Token = Tok; type State = (); type Scratch = (); type Span = SimpleSpan;
+#   fn scan(src: &'a str, mut at: usize, _: &mut (), out: &mut Aside<Tok, Infallible>, _: &mut ()) -> Scan<Kind> {
+#     let bytes = src.as_bytes();
+#     while bytes.get(at) == Some(&b' ') { at += 1; }
+#     let Some(&byte) = bytes.get(at) else { return Scan::End { at } };
+#     let kind = match byte {
+#       b'+' => Kind::Plus, b'-' => Kind::Minus, b'*' => Kind::Star, b'^' => Kind::Caret,
+#       b'(' => Kind::LParen, b')' => Kind::RParen,
+#       digit => { out.token(Tok::Digit(i64::from(digit - b'0'))); Kind::Digit }
+#     };
+#     Scan::Token { kind, start: at, end: at + 1 }
 #   }
-#   fn read_frontier(&self) -> tokora::ReadFrontier<usize> { tokora::ReadFrontier::SpanEnd }
-#   fn bump(&mut self, n: &usize) { self.pos += n; }
+#   fn token(kind: Kind, _: &'a str) -> Tok {
+#     match kind {
+#       Kind::Plus => Tok::Plus, Kind::Minus => Tok::Minus, Kind::Star => Tok::Star, Kind::Caret => Tok::Caret,
+#       Kind::LParen => Tok::LParen, Kind::RParen => Tok::RParen,
+#       Kind::Digit => unreachable!("left aside"),
+#     }
+#   }
 # }
-# type Ctx<'a> = FatalContext<'a, CharLexer<'a>, Error>;
-use tokora::{pratt::{PrattInfix, PrattLHS, PrattRHS, Precedenced}, token::PrattToken};
+# type Ctx<'a> = FatalContext<'a, CharLexer, Error>;
+# type In<'a> = Input<'a, Ctx<'a>>;
+use tokora::{
+  next::{parse::parse, pratt::{PrattInfix, PrattLHS, PrattRHS, PrattTable, Precedenced}},
+  token::PrattToken,
+};
+
+/// The table's marker.
+struct Arith;
+const ARITH: PrattTable<Arith, i64> = PrattTable::new();
 
 // The table: each token says what it is at each position. `None` = "not part of an
 // expression here" — the loop leaves the token on the input and stops.
-impl PrattToken<'_, (), i64> for Tok {
+impl PrattToken<'_, Arith, i64> for Tok {
   fn try_pratt_lhs(&self) -> Option<PrattLHS<(), (), i64>> {
     Some(match self {
       Tok::Digit(_) => PrattLHS::Operand(()),
@@ -568,28 +341,25 @@ impl PrattToken<'_, (), i64> for Tok {
   }
 }
 
-// The folds. Named `fn`s; token-level currency is `Spanned<Tok, Span>`.
-fn fold_prefix<'a>(
-  op: Spanned<Tok, SimpleSpan>,
-  operand: Spanned<Tok, SimpleSpan>,
-  _: EmitterView<'_, 'a, CharLexer<'a>, Fatal<Error>>,
-) -> Result<Spanned<Tok, SimpleSpan>, Error> {
-  let (span, op) = op.into_components();
-  Ok(match op {
-    Tok::Minus => Spanned::new(span, Tok::Digit(-int(operand))),
+// The folds: the token-level driver trades in `Spanned<Tok, Span>`.
+type Item = Spanned<Tok, SimpleSpan>;
+
+fn fold_prefix<'a>(op: Item, operand: Item, _: &mut In<'a>) -> PResult<'a, Item, Ctx<'a>> {
+  Ok(match op.data {
+    Tok::Minus => Spanned::new(op.span, Tok::Digit(-int(operand))),
     _ => operand,
   })
 }
 fn fold_infix<'a>(
-  left: Spanned<Tok, SimpleSpan>,
-  right: Spanned<Tok, SimpleSpan>,
+  left: Item,
+  right: Item,
   op: Spanned<PrattInfix<Tok, Tok, Tok>, SimpleSpan>,
-  _: EmitterView<'_, 'a, CharLexer<'a>, Fatal<Error>>,
-) -> Result<Spanned<Tok, SimpleSpan>, Error> {
-  let span = left.span();
+  _: &mut In<'a>,
+) -> PResult<'a, Item, Ctx<'a>> {
+  let span = left.span;
   let (a, b) = (int(left), int(right));
   // Associativity already did its job in the engine; the fold just wants the operator.
-  let (PrattInfix::Left(o) | PrattInfix::Right(o) | PrattInfix::Neither(o)) = op.into_data();
+  let (PrattInfix::Left(o) | PrattInfix::Right(o) | PrattInfix::Neither(o)) = op.data;
   let v = match o {
     Tok::Plus => a + b,
     Tok::Minus => a - b,
@@ -599,29 +369,25 @@ fn fold_infix<'a>(
   };
   Ok(Spanned::new(span, Tok::Digit(v)))
 }
-fn fold_postfix<'a>(
-  operand: Spanned<Tok, SimpleSpan>,
-  _close: Spanned<Tok, SimpleSpan>,
-  _: EmitterView<'_, 'a, CharLexer<'a>, Fatal<Error>>,
-) -> Result<Spanned<Tok, SimpleSpan>, Error> {
+fn fold_postfix<'a>(operand: Item, _close: Item, _: &mut In<'a>) -> PResult<'a, Item, Ctx<'a>> {
   Ok(operand) // the table has no postfix row, so this fold never runs
 }
-fn int(t: Spanned<Tok, SimpleSpan>) -> i64 {
-  match t.into_data() {
+fn int(t: Item) -> i64 {
+  match t.data {
     Tok::Digit(n) => n,
     _ => 0,
   }
 }
 
 // The entry point — one call, the whole expression grammar.
-fn eval<'a>(inp: &mut InputRef<'a, '_, CharLexer<'a>, Ctx<'a>>) -> Result<i64, Error> {
-  match inp.pratt::<_, _, _, (), i64>(fold_prefix, fold_infix, fold_postfix)? {
+fn expression<'a>(inp: &mut In<'a>) -> PResult<'a, i64, Ctx<'a>> {
+  match inp.pratt(ARITH, fold_prefix, fold_infix, fold_postfix)? {
     Some(tok) => Ok(int(tok)),
-    None => Err(Error),
+    None => Err(Error.into()),
   }
 }
 
-let eval = |src| Parser::with_parser(eval).parse_str(src);
+let eval = |src| parse::<Ctx<'_>, _>(expression, src);
 assert_eq!(eval("1 + 2 * 3"), Ok(7)); //   `*` outranks `+`        → 1 + (2 * 3)
 assert_eq!(eval("2 ^ 3 ^ 2"), Ok(512)); // `^` is RIGHT-assoc      → 2 ^ (3 ^ 2)
 assert_eq!(eval("-2 ^ 2"), Ok(-4)); //     `^` outranks unary `-`  → -(2 ^ 2)
@@ -631,116 +397,81 @@ assert_eq!(eval("-2 ^ 2"), Ok(-4)); //     `^` outranks unary `-`  → -(2 ^ 2)
 
 ## AST-level surface
 
-### `pratt`
-
-Build a [`Pratt`](crate::pratt::Pratt) combinator from two sub-parsers and three folds. It is
-generic over the language marker and reads it off the input the result is driven with — there is
-one spelling for branded and unbranded grammars alike (the `Lang` convention runs through the
-whole crate — see the [combinator reference](super::ref_combinators)). The result implements
-[`ParseInput`](crate::ParseInput), so you drive it with `.parse_input(inp)`.
-
 ```text
-pratt(parse_lhs, parse_rhs, fold_prefix, fold_infix, fold_postfix) -> Pratt<…, Lang>
-// parse_lhs: any parser producing PrattLHS<O, PreOp, Power>
-// parse_rhs: any parser producing PrattRHS<LeftAssoc, RightAssoc, NeitherAssoc, PostOp, Power>
-```
+pratt(parse_lhs, parse_rhs, fold_prefix, fold_infix, fold_postfix) -> Pratt<…>   // a ParseInput
+// parse_lhs: any parser that gives a PrattLHS<O, PreOp, Power>
+// parse_rhs: any parser that gives a PrattRHS<LeftAssoc, RightAssoc, NeitherAssoc, PostOp, Power>
 
-`parse_lhs` and `parse_rhs` are ordinary parsers whose output is a classification: any
-`ParseInput` yielding a `PrattLHS`/`PrattRHS` qualifies (via the blanket
-[`ParsePrattLHS`](crate::pratt::ParsePrattLHS) / [`ParsePrattRHS`](crate::pratt::ParsePrattRHS)),
-so a plain `fn(&mut InputRef) -> Result<PrattLHS<…>, Error>` is enough.
-
-### The `Pratt` builder
-
-Swap folds or set the floor after construction; every method returns a reconfigured `Pratt`.
-
-```text
-Pratt::prefix(self, folder)          Pratt::infix(self, folder)     Pratt::postfix(self, folder)
+Pratt::prefix(self, folder)      Pratt::infix(self, folder)      Pratt::postfix(self, folder)
 Pratt::min_precedence(self, p: Power)              // start above Power::default()
-Pratt::with_cst_kinds(self, kinds: PrattCstKinds<…>) -> Pratt<…, WithCstKinds<…>>
+Pratt::with_cst_kinds(self, kinds)
+
+fn fold_prefix (input, operand: O,           operator: Precedenced<PreOp, Power>)         -> PResult<O>
+fn fold_infix  (input, left: O,   right: O,  operator: Precedenced<PrattInfix<…>, Power>) -> PResult<O>
+fn fold_postfix(input, operand: O,           operator: Precedenced<PostOp, Power>)        -> PResult<O>
 ```
 
-### The AST folds
-
-Named `fn`s. The `InputRef` comes **first** (a fold may consume further tokens — that is how a
-postfix `[` reads an index and its `]`); the operator is a [`Precedenced`](crate::pratt::Precedenced)
-and comes **last**. Each returns your node type `O`.
-
-```text
-fn fold_prefix (&mut InputRef, operand: O,           operator: Precedenced<PreOp, Power>)                                           -> Result<O, Error>
-fn fold_infix  (&mut InputRef, left: O,   right: O,  operator: Precedenced<PrattInfix<LeftAssoc, RightAssoc, NeitherAssoc>, Power>) -> Result<O, Error>
-fn fold_postfix(&mut InputRef, operand: O,           operator: Precedenced<PostOp, Power>)                                          -> Result<O, Error>
-```
+A fold may take further tokens: that is how a postfix `[` reads an index and its `]`.
 
 ### End to end
 
-The same arithmetic, folded into a tree instead of evaluated. A non-operator token answers
-`PrattRHS::End`, and the engine rolls back the token it read and leaves it for the surrounding
-grammar. The last stanza adds
-[`with_cst_kinds`](crate::pratt::Pratt::with_cst_kinds).
+The same arithmetic folded into a tree. A token that is no operator answers `PrattRHS::End`, and
+the engine gives back what was read for it.
 
 ```rust
-# use core::convert::Infallible;
+# use core::{convert::Infallible, fmt};
 # use tokora::{
-#   FatalContext, InputRef, Lexer, Parse, Parser, SimpleSpan, Token,
-#   error::{UnexpectedEnd, UnexpectedToken}, span::Span as _,
+#   SimpleSpan, Token,
+#   next::{Aside, FatalContext, Input, Lexer, PResult, Scan},
+#   span::Spanned,
 # };
 # #[derive(Debug, PartialEq)]
 # struct Error;
 # impl From<Infallible> for Error { fn from(e: Infallible) -> Self { match e {} } }
-# impl<'a, T, K: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, K, S, Lang>> for Error { fn from(_: UnexpectedToken<'a, T, K, S, Lang>) -> Self { Error } }
-# impl<H, O, Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEnd<H, O, Lang, Set>> for Error { fn from(_: UnexpectedEnd<H, O, Lang, Set>) -> Self { Error } }
-# impl<O, Lang: ?Sized> From<tokora::error::RecursionLimitReached<O, Lang>> for Error { fn from(_: tokora::error::RecursionLimitReached<O, Lang>) -> Self { Error } }
-# impl<O, Lang: ?Sized> From<tokora::error::NonAssociativeChain<O, Lang>> for Error { fn from(_: tokora::error::NonAssociativeChain<O, Lang>) -> Self { Error } }
-# impl<'inp, L: tokora::Lexer<'inp>, Lang: ?Sized> tokora::emitter::FromUnclosed<'inp, L, Lang> for Error { fn from_unclosed<D>(_: tokora::error::Unclosed<D, L::Span, Lang>) -> Self { Error } }
-# impl tokora::error::MaybeIncomplete for Error {}
+# impl<O, G: ?Sized> From<tokora::error::UnexpectedEoLhs<O, G>> for Error { fn from(_: tokora::error::UnexpectedEoLhs<O, G>) -> Self { Error } }
+# impl<O, G: ?Sized> From<tokora::error::UnexpectedEoRhs<O, G>> for Error { fn from(_: tokora::error::UnexpectedEoRhs<O, G>) -> Self { Error } }
+# impl<O, G: ?Sized> From<tokora::error::NonAssociativeChain<O, G>> for Error { fn from(_: tokora::error::NonAssociativeChain<O, G>) -> Self { Error } }
 # #[derive(Debug, Clone, PartialEq)]
-# enum Tok { Digit(i64), Ident(char), Plus, Minus, Star, Caret, LParen, RParen, Semi }
+# enum Tok { Digit(i64), Plus, Minus, Star, Caret, LParen, RParen }
 # #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-# enum Kind { Digit, Ident, Plus, Minus, Star, Caret, LParen, RParen, Semi }
-# impl core::fmt::Display for Kind { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { write!(f, "{self:?}") } }
+# enum Kind { Digit, Plus, Minus, Star, Caret, LParen, RParen }
+# impl fmt::Display for Kind { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "{self:?}") } }
 # impl Token<'_> for Tok {
 #   type Kind = Kind;
 #   type Error = Infallible;
 #   const SCAN_LOOKAHEAD: tokora::ScanLookahead = tokora::ScanLookahead::Unbounded;
 #   fn kind(&self) -> Kind { match self {
-#     Tok::Digit(_) => Kind::Digit, Tok::Ident(_) => Kind::Ident, Tok::Plus => Kind::Plus,
-#     Tok::Minus => Kind::Minus, Tok::Star => Kind::Star, Tok::Caret => Kind::Caret,
-#     Tok::LParen => Kind::LParen, Tok::RParen => Kind::RParen, Tok::Semi => Kind::Semi } }
+#     Tok::Digit(_) => Kind::Digit, Tok::Plus => Kind::Plus, Tok::Minus => Kind::Minus, Tok::Star => Kind::Star,
+#     Tok::Caret => Kind::Caret, Tok::LParen => Kind::LParen, Tok::RParen => Kind::RParen } }
 #   fn is_trivia(&self) -> bool { false }
 # }
-# struct CharLexer<'a> { src: &'a str, pos: usize, tok: SimpleSpan, state: () }
-# impl<'a> Lexer<'a> for CharLexer<'a> {
-#   type State = (); type Source = str; type Token = Tok; type Span = SimpleSpan; type Offset = usize;
-#   fn new(src: &'a str) -> Self { Self { src, pos: 0, tok: SimpleSpan::new(0, 0), state: () } }
-#   fn with_state(src: &'a str, _: ()) -> Self { Self::new(src) }
-#   fn check(&self) -> Result<(), Infallible> { Ok(()) }
-#   fn state(&self) -> &() { &self.state }
-#   fn state_mut(&mut self) -> &mut () { &mut self.state }
-#   fn into_state(self) -> Self::State {}
-#   fn source(&self) -> &'a str { self.src }
-#   fn span(&self) -> SimpleSpan { self.tok }
-#   fn slice(&self) -> &'a str { &self.src[self.tok.start()..self.tok.end()] }
-#   fn lex(&mut self) -> Option<Result<Tok, Infallible>> {
-#     let bytes = self.src.as_bytes();
-#     while self.pos < bytes.len() && bytes[self.pos] == b' ' { self.pos += 1; }
-#     if self.pos >= bytes.len() { return None; }
-#     let (start, c) = (self.pos, bytes[self.pos] as char);
-#     self.pos += 1;
-#     self.tok = SimpleSpan::new(start, self.pos);
-#     Some(Ok(match c {
-#       '0'..='9' => Tok::Digit(c as i64 - '0' as i64),
-#       '+' => Tok::Plus, '-' => Tok::Minus, '*' => Tok::Star, '^' => Tok::Caret,
-#       '(' => Tok::LParen, ')' => Tok::RParen, ';' => Tok::Semi,
-#       c => Tok::Ident(c),
-#     }))
+# struct CharLexer;
+# impl<'a> Lexer<'a> for CharLexer {
+#   type Offset = usize; type Source = str; type Token = Tok; type State = (); type Scratch = (); type Span = SimpleSpan;
+#   fn scan(src: &'a str, mut at: usize, _: &mut (), out: &mut Aside<Tok, Infallible>, _: &mut ()) -> Scan<Kind> {
+#     let bytes = src.as_bytes();
+#     while bytes.get(at) == Some(&b' ') { at += 1; }
+#     let Some(&byte) = bytes.get(at) else { return Scan::End { at } };
+#     let kind = match byte {
+#       b'+' => Kind::Plus, b'-' => Kind::Minus, b'*' => Kind::Star, b'^' => Kind::Caret,
+#       b'(' => Kind::LParen, b')' => Kind::RParen,
+#       digit => { out.token(Tok::Digit(i64::from(digit - b'0'))); Kind::Digit }
+#     };
+#     Scan::Token { kind, start: at, end: at + 1 }
 #   }
-#   fn read_frontier(&self) -> tokora::ReadFrontier<usize> { tokora::ReadFrontier::SpanEnd }
-#   fn bump(&mut self, n: &usize) { self.pos += n; }
+#   fn token(kind: Kind, _: &'a str) -> Tok {
+#     match kind {
+#       Kind::Plus => Tok::Plus, Kind::Minus => Tok::Minus, Kind::Star => Tok::Star, Kind::Caret => Tok::Caret,
+#       Kind::LParen => Tok::LParen, Kind::RParen => Tok::RParen,
+#       Kind::Digit => unreachable!("left aside"),
+#     }
+#   }
 # }
-# type Ctx<'a> = FatalContext<'a, CharLexer<'a>, Error>;
-use tokora::{
-  ParseInput as _, pratt::{PrattFoldOp, PrattInfix, PrattLHS, PrattRHS, Precedenced, pratt},
+# type Ctx<'a> = FatalContext<'a, CharLexer, Error>;
+# type In<'a> = Input<'a, Ctx<'a>>;
+use tokora::next::{
+  ParseInput as _, parse::parse,
+  pratt::{PrattFoldOp, PrattInfix, PrattLHS, PrattRHS, Precedenced, pratt},
 };
 
 #[derive(Debug, PartialEq)]
@@ -756,33 +487,29 @@ const NEG: i64 = 3;
 const EXP: i64 = 4;
 
 // lhs — an operand, a prefix operator, or a parenthesised sub-expression.
-fn parse_lhs<'a>(
-  inp: &mut InputRef<'a, '_, CharLexer<'a>, Ctx<'a>>,
-) -> Result<PrattLHS<Expr, char, i64>, Error> {
+fn parse_lhs<'a>(inp: &mut In<'a>) -> PResult<'a, PrattLHS<Expr, char, i64>, Ctx<'a>> {
   match inp.next()? {
-    None => Err(Error),
-    Some(tok) => match tok.into_data() {
+    None => Err(Error.into()),
+    Some(tok) => match tok.data {
       Tok::Digit(n) => Ok(PrattLHS::Operand(Expr::Num(n))),
       Tok::Minus => Ok(PrattLHS::Prefix(Precedenced::new('-', NEG))),
       Tok::LParen => {
         let inner = parse_expr(inp)?; // recurse; the inner call stops before `)`
         if inp.try_expect(|t| matches!(t.data, Tok::RParen))?.is_none() {
-          return Err(Error);
+          return Err(Error.into());
         }
         Ok(PrattLHS::Operand(inner))
       }
-      _ => Err(Error),
+      _ => Err(Error.into()),
     },
   }
 }
 
-// rhs — an infix operator, else `End`; the engine rolls the token back.
-fn parse_rhs<'a>(
-  inp: &mut InputRef<'a, '_, CharLexer<'a>, Ctx<'a>>,
-) -> Result<PrattRHS<char, char, char, char, i64>, Error> {
+// rhs — an infix operator, else `End`; the engine gives the token back.
+fn parse_rhs<'a>(inp: &mut In<'a>) -> PResult<'a, PrattRHS<char, char, char, char, i64>, Ctx<'a>> {
   match inp.next()? {
     None => Ok(PrattRHS::End),
-    Some(tok) => Ok(match tok.into_data() {
+    Some(tok) => Ok(match tok.data {
       Tok::Plus => PrattRHS::Infix(Precedenced::new(PrattInfix::Left('+'), SUM)),
       Tok::Minus => PrattRHS::Infix(Precedenced::new(PrattInfix::Left('-'), SUM)),
       Tok::Star => PrattRHS::Infix(Precedenced::new(PrattInfix::Left('*'), PROD)),
@@ -792,36 +519,36 @@ fn parse_rhs<'a>(
   }
 }
 
-// The folds build tree nodes. Named `fn`s again; the `InputRef` comes first.
+// The folds build tree nodes; the input comes first.
 fn fold_prefix<'a>(
-  _inp: &mut InputRef<'a, '_, CharLexer<'a>, Ctx<'a>>,
+  _: &mut In<'a>,
   operand: Expr,
   _op: Precedenced<char, i64>,
-) -> Result<Expr, Error> {
+) -> PResult<'a, Expr, Ctx<'a>> {
   Ok(Expr::Neg(Box::new(operand)))
 }
 fn fold_infix<'a>(
-  _inp: &mut InputRef<'a, '_, CharLexer<'a>, Ctx<'a>>,
+  _: &mut In<'a>,
   left: Expr,
   right: Expr,
   op: Precedenced<PrattInfix<char, char, char>, i64>,
-) -> Result<Expr, Error> {
+) -> PResult<'a, Expr, Ctx<'a>> {
   let (PrattInfix::Left(c) | PrattInfix::Right(c) | PrattInfix::Neither(c)) = op.into_data();
   Ok(Expr::Bin(c, Box::new(left), Box::new(right)))
 }
 fn fold_postfix<'a>(
-  _inp: &mut InputRef<'a, '_, CharLexer<'a>, Ctx<'a>>,
+  _: &mut In<'a>,
   operand: Expr,
   _op: Precedenced<char, i64>,
-) -> Result<Expr, Error> {
+) -> PResult<'a, Expr, Ctx<'a>> {
   Ok(operand)
 }
 
-fn parse_expr<'a>(inp: &mut InputRef<'a, '_, CharLexer<'a>, Ctx<'a>>) -> Result<Expr, Error> {
+fn parse_expr<'a>(inp: &mut In<'a>) -> PResult<'a, Expr, Ctx<'a>> {
   pratt(parse_lhs, parse_rhs, fold_prefix, fold_infix, fold_postfix).parse_input(inp)
 }
 
-let tree = Parser::with_parser(parse_expr).parse_str("1 + 2 * 3").unwrap();
+let tree = parse::<Ctx<'_>, _>(parse_expr, "1 + 2 * 3").unwrap();
 assert_eq!(
   tree,
   Expr::Bin(
@@ -831,9 +558,8 @@ assert_eq!(
   ),
 );
 
-// `with_cst_kinds` wraps each fold in a CST node of the classifier's chosen kind. Over a
-// `Fatal` emitter (a no-op `CstEmitter`) the wraps cost nothing and the value is unchanged;
-// over a recording sink they build the lossless tree. The classifier is a plain `fn` pointer.
+// `with_cst_kinds` wraps each fold in a node of the classifier's kind. Over a `Fatal`
+// emitter, which builds no tree, the value is unchanged.
 fn classify(op: PrattFoldOp<'_, char, char, char, char, char>) -> Option<u16> {
   match op {
     PrattFoldOp::Prefix(_) => Some(1),
@@ -841,32 +567,30 @@ fn classify(op: PrattFoldOp<'_, char, char, char, char, char>) -> Option<u16> {
     PrattFoldOp::Postfix(_) => Some(3),
   }
 }
-fn parse_expr_cst<'a>(inp: &mut InputRef<'a, '_, CharLexer<'a>, Ctx<'a>>) -> Result<Expr, Error> {
+fn parse_expr_cst<'a>(inp: &mut In<'a>) -> PResult<'a, Expr, Ctx<'a>> {
   pratt(parse_lhs, parse_rhs, fold_prefix, fold_infix, fold_postfix)
     .with_cst_kinds(classify)
     .parse_input(inp)
 }
-assert_eq!(Parser::with_parser(parse_expr_cst).parse_str("1 + 2 * 3").unwrap(), tree);
+assert_eq!(parse::<Ctx<'_>, _>(parse_expr_cst, "1 + 2 * 3").unwrap(), tree);
 ```
 
 ---
 
 ## Flat driver
 
-[`flat`](crate::pratt::flat) makes a [`Flat`](crate::pratt::Flat): one loop over the machine,
-[`PrattResolver`](crate::pratt::PrattResolver), so it enters no level of the recursion budget. With
+[`flat`](crate::next::pratt::flat) makes a [`Flat`](crate::next::pratt::Flat): one loop over the machine,
+[`PrattResolver`](crate::next::pratt::PrattResolver), so it takes no level of the depth budget. With
 an allocator it has no recursion of its own; with none, `folding` over its default storage recurses
-once for each four pending operators. A [`PrattTable`](crate::pratt::PrattTable) reads the token's
+once for each four pending operators. A [`PrattTable`](crate::next::pratt::PrattTable) reads the token's
 own [`PrattToken`](crate::token::PrattToken) rows, and the operand parser, any
-[`TryParseInput`](crate::TryParseInput), is asked first at every term, so the left-hand rows need
+[`TryParseInput`](crate::next::TryParseInput), is asked first at every term, so the left-hand rows need
 only the prefix operators. [Chapter 5](super::ch05_pratt) works a calculator on it.
 
-**Which adapter.** [`parse_into`](crate::pratt::Flat::parse_into) to collect, and resolve later:
-it tells a [`PrattHandler`](crate::pratt::PrattHandler) each item in written order and resolves
-nothing, and a later pass gives the expression its tree. [`folding`](crate::pratt::Flat::folding)
-to evaluate as you parse: the reductions arrive in precedence order, and a fold's `Err` ends the
-parse at its operator. Driving the machine yourself does what `folding` does, for an operator a
-table cannot classify. [Chapter 5](super::ch05_pratt) has what `folding` takes against the typed driver, measured.
+**Which adapter.** [`parse_into`](crate::next::pratt::Flat::parse_into) to collect, and resolve
+later: it tells a [`PrattHandler`](crate::next::pratt::PrattHandler) each item in written order and
+resolves nothing. [`folding`](crate::next::pratt::Flat::folding) to evaluate as you parse: the
+reductions arrive in precedence order, and a fold's `Err` ends the parse at its operator.
 
 ```text
 flat(table: PrattTable<Expr, Power>, operand) -> Flat<…>
@@ -874,71 +598,57 @@ Flat::min_precedence(self, floor: Power)     // inclusive
 Flat::max_depth(self, cap: usize)            // pending operators
 Flat::bare(self)                             // no machine; only with neither bound set
 Flat::with_cst_kind(self, kind: u16)         // one node around each expression
-Flat::parse_into(&mut self, input, handler: &mut H) -> Result<(), Error>
+Flat::parse_into(&mut self, input, handler: &mut H) -> PResult<()>
 Flat::folding(self, fold_prefix, fold_infix, fold_postfix) -> FlatFold<…>   // a ParseInput
 FlatFold::with_stack(self, stack)            // lend the machine a storage of your own
 ```
 
-The two modes of `parse_into`:
-
 | | `Checked`, the default | `Bare`, by `bare()` |
 |---|---|---|
 | A floor | `min_precedence`, inclusive | none: every operator the table names is taken |
-| A repeated non-associative operator | refused with [`NonAssociativeChain`](crate::error::NonAssociativeChain) | told to the handler |
-| A cap | `max_depth`, refused with [`PrattStackFull`](crate::error::PrattStackFull) | none |
-| Storage | the driver's stack of unit frames | none |
+| A repeated non-associative operator | [`NonAssociativeChain`](crate::error::NonAssociativeChain) | told to the handler |
+| A cap | `max_depth`: one operator too many is [`Halt::Depth`](crate::next::Halt) | none |
 
 `folding` always runs the machine, with the floor and the cap set on the driver. Its folds are the
-AST driver's three fold traits, each handed the operator's committed token with its span. The
-handler is told each item once, after its token is committed, with the input at the item's end:
+AST driver's three, each handed the operator's token with its span. The handler is told each item
+once, after its token is taken:
 
+<!-- api-digest: PrattHandler @ next/pratt/flat.rs; complete; names-only -->
 ```text
-fn on_prefix (&mut self, input, operator: Precedenced<Spanned<Token, Span>, Power>) -> Result<(), Error>
-fn on_operand(&mut self, input, operand: O)                                        -> Result<(), Error>
-fn on_infix  (&mut self, input, operator: Precedenced<PrattInfix<…>, Power>)        -> Result<(), Error>
-fn on_postfix(&mut self, input, operator: Precedenced<Spanned<Token, Span>, Power>) -> Result<(), Error>
+fn on_prefix (&mut self, input, operator: Precedenced<Spanned<Token, Span>, Power>) -> PResult<()>
+fn on_operand(&mut self, input, operand: O)                                        -> PResult<()>
+fn on_infix  (&mut self, input, operator: Precedenced<PrattInfix<…>, Power>)        -> PResult<()>
+fn on_postfix(&mut self, input, operator: Precedenced<Spanned<Token, Span>, Power>) -> PResult<()>
 ```
 
-`()` keeps nothing, and `&mut H` tells `H`. What the driver promises about lexing, the head after a
-fold, scanner trips, the seam and its storage is
-[listed in chapter 5](super::ch05_pratt#what-the-flat-driver-promises).
+`()` keeps nothing, and `&mut H` tells `H`. [Chapter 5](super::ch05_pratt#what-the-flat-driver-promises)
+lists what the driver promises.
 
 ---
 
-## Building a CST while you fold
+## Trees
 
-Only the AST driver carries a CST seam. [`with_cst_kinds`](crate::pratt::Pratt::with_cst_kinds)
-takes a classifier mapping each fold's operator to a node kind (`None` records no node); the
-driver mints one mark before the expression and spends it once per fold, so same-target wraps
-nest inside-out and `1 + 2 * 3` materializes as `Bin[1, +, Bin[2, *, 3]]`. The fold hooks are
-untouched — they never see the event channel.
+[`with_cst_kinds`](crate::next::pratt::Pratt::with_cst_kinds) takes a function from a fold's
+operator to a node kind (`None` records no node); the driver takes one mark before the expression
+and spends it once for each fold, so `1 + 2 * 3` becomes `Bin[1, +, Bin[2, *, 3]]`. The folds do
+not change.
 
 ```text
-type PrattCstKinds<PreOp, LeftAssoc, RightAssoc, NeitherAssoc, PostOp> =
-    fn(PrattFoldOp<'_, PreOp, LeftAssoc, RightAssoc, NeitherAssoc, PostOp>) -> Option<u16>;
 enum PrattFoldOp<'op, PreOp, LeftAssoc, RightAssoc, NeitherAssoc, PostOp> {
     Prefix(&'op PreOp), Infix(&'op PrattInfix<…>), Postfix(&'op PostOp),
 }
 ```
 
-Two implementation types back the seam (both re-exported, rarely named): the default
-[`NoCst`](crate::pratt::NoCst) — inert, zero-cost, no bound beyond the core emitter — and
-[`WithCstKinds`](crate::pratt::WithCstKinds), whose `ParseInput` impl carries
-`Ctx::Emitter: CstEmitter`. That bound is a **structural gate**: a kinds-configured Pratt parser
-over an emitter without the event channel is a compile error, never a silently tree-less parse.
+A driver with kinds asks its context for a [`CstEmitter`](crate::next::CstEmitter). The token-level
+driver folds into tokens of its own and has no such hook.
 
-The **token-level** API is CST-unsupported in this version: it folds into synthetic tokens with
-no node-kind seam to classify. Build the tree with the typed driver instead. (See the lossless
-CST chapter for the recording sink; it is behind the `rowan` feature and named here without a
-link.)
+---
 
-## Expression-end errors
+## The errors of an operator without an operand
 
-The two errors the token-level engine emits through [`PrattEmitter`](crate::emitter::PrattEmitter)
-when an operator is missing its operand. Both are aliases of
-[`UnexpectedEnd`](crate::error::UnexpectedEnd); the base constructor fixes `Lang = ()` and the
-`_of` twin ([`eolhs_of`](crate::error::UnexpectedEnd::eolhs_of) /
-[`eorhs_of`](crate::error::UnexpectedEnd::eorhs_of)) is language-generic.
+Both are aliases of [`UnexpectedEnd`](crate::error::UnexpectedEnd); the base constructor fixes
+`Lang = ()` and the `_of` twin ([`eolhs_of`](crate::error::UnexpectedEnd::eolhs_of) /
+[`eorhs_of`](crate::error::UnexpectedEnd::eorhs_of)) is generic over the language.
 
 ```rust
 use tokora::error::{UnexpectedEoLhs, UnexpectedEoRhs};
@@ -953,12 +663,8 @@ assert_eq!(rhs.name(), Some("expression (right hand side)"));
 
 ## See also
 
-- [Chapter 5 — Pratt parsing](super::ch05_pratt): the token-level engine taught with the full
-  calculator ladder (right-associativity, prefix operators), and the flat driver with grouping in
-  its operand parser.
+- [Chapter 5 — Pratt parsing](super::ch05_pratt): the token-level driver on the full calculator
+  ladder, and the flat driver with grouping in its operand parser.
 - [Chapter 15 — C expressions](super::ch15_c_expression_example): the AST-level driver with folds
-  that consume further input (index, call, ternary).
-- [Combinator & atom reference](super::ref_combinators): the `Lang` convention and the
-  broader parser surface the folds compose with.
-- [Errors, emitters & context reference](super::ref_errors_emitters_context): the emitter
-  capability model that [`PrattEmitter`](crate::emitter::PrattEmitter) extends.
+  that take further input.
+- [Errors, emitters & context reference](super::ref_errors_emitters_context).
