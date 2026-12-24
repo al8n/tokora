@@ -50,6 +50,8 @@ mod place;
 mod punct;
 mod recover;
 mod repeated_while_max_hook_order;
+mod repetition_behavioural_matrix;
+mod repetition_diagnostic_order;
 mod sep_delim;
 mod sep_parse;
 mod sep_require;

@@ -88,7 +88,7 @@ def signatures(text):
         return f"fn {name}<'inp, Ctx: {cx}<'inp{of}>{extra}>({args}) -> {out}{where}{{"
 
     pattern = re.compile(
-        r"fn\s+(?P<name>\w+)<'inp,(?:\s*'cx,)?\s*Ctx(?P<extra>(?:,\s*[^>]*?)?)>\s*\((?P<args>[^{]*?)\)\s*->\s*(?P<out>[^{]*?)"
+        r"fn\s+(?P<name>\$?\w+)<'inp,(?:\s*'cx,)?\s*Ctx(?P<extra>(?:,\s*[^>]*?)?)>\s*\((?P<args>[^{]*?)\)\s*->\s*(?P<out>[^{]*?)"
         r"\s*where\s*(?P<where>[^{]*?)\{",
         re.S,
     )
@@ -185,6 +185,13 @@ def drivers(text):
             r"let (\w+)(?::[^=;]*)? =\s*ParserContext::new\(" + emitter + r"(?:::<\w+>)?::new\(\)\);\s*(?P<let>(?:let [^=;]*=\s*)?)"
             r"Parser::with_context\(\1\)\s*\.apply\((?P<f>\w+)\)\s*\.parse_str\((?P<s>" + TEXT + r")\)",
             r"\g<let>" + run + r"(\g<f>, \g<s>)",
+            text,
+            flags=re.S,
+        )
+        text = re.sub(
+            r"Parser::with_context\(ParserContext::new\(" + emitter + r"(?:::<\w+>)?::new\(\)\)\)\s*\.apply\((?P<f>\w+)\)"
+            r"\s*\.parse_str\((?P<s>" + TEXT + r")\)",
+            run + r"(\g<f>, \g<s>)",
             text,
             flags=re.S,
         )
