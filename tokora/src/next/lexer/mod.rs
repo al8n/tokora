@@ -418,7 +418,7 @@ impl<'inp, L: Lexer<'inp>> Iterator for Tokens<'inp, L> {
 ///
 /// A lawful lexer gives such an item for something that it read before, as one for each block that
 /// ends here. It has an end.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Empties(u32);
 
 impl Empties {

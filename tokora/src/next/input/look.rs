@@ -561,12 +561,18 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
 
   /// Was a token taken since then?
   ///
-  /// A token without a width does not move the offset. It does count as an empty item: taken, it
-  /// leaves the head unread and the count as it was; read further, the count is another one.
+  /// A token without a width does not move the offset. It does count as an empty item, and the head
+  /// was counted when it was read. So a head that is read anew has another count, and one that is
+  /// unread has at least the old one; an element that only changed the lexer's state gave its head
+  /// back, and has one less.
   #[inline]
   pub(in crate::next) fn moved(&self, since: &Step<Offset<'inp, C>>) -> bool {
-    let same_count = self.cold.empties == since.empties;
+    let now = self.cold.empties;
     self.taken != since.taken
-      || since.empties != Empties::NONE && same_count == (self.head == Head::Unread)
+      || since.empties != Empties::NONE
+        && match self.head {
+          Head::Unread => now >= since.empties,
+          _ => now != since.empties,
+        }
   }
 }

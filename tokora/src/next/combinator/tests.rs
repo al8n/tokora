@@ -1,1 +1,502 @@
-//
+//! What no test of the old layer asks. Those that do were moved: `tests/next/`.
+
+use std::{format, string::String, vec, vec::Vec};
+
+use super::*;
+use crate::{
+  ScanLookahead, SimpleSpan, Token,
+  emitter::Verbose,
+  input::Balance,
+  next::{
+    context::{FatalContext, ParserContext},
+    emitter::Fatal,
+    failure::Halt,
+    input::Limits,
+    lexer::{Aside, Lexer, Scan},
+    parse::{Branch, ParseChoice},
+  },
+  span::Spanned,
+  token::{IdentifierToken, KeywordToken},
+  types::Ident,
+};
+
+/// Words, numbers, `(` and `)`, `;`, and `~`, which stands for three tokens without a width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum K {
+  Word,
+  Number,
+  Open,
+  Close,
+  Semi,
+  Dedent,
+}
+
+impl core::fmt::Display for K {
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    write!(f, "{self:?}")
+  }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Tok<'a>(K, &'a str);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Bad;
+
+impl<'a> Token<'a> for Tok<'a> {
+  type Kind = K;
+  type Error = Bad;
+
+  const SCAN_LOOKAHEAD: ScanLookahead = ScanLookahead::WithinSpan;
+
+  fn kind(&self) -> K {
+    self.0
+  }
+
+  fn is_trivia(&self) -> bool {
+    false
+  }
+}
+
+impl<'a> IdentifierToken<'a> for Tok<'a> {
+  fn is_identifier(&self) -> bool {
+    self.0 == K::Word
+  }
+}
+
+impl<'a> KeywordToken<'a> for Tok<'a> {
+  fn keyword(&self) -> Option<&'static str> {
+    ["let", "in"].into_iter().find(|word| *word == self.1)
+  }
+}
+
+struct Lex;
+
+impl<'inp> Lexer<'inp> for Lex {
+  type Offset = usize;
+  type Source = str;
+  type Token = Tok<'inp>;
+  /// Dedents that are still to come.
+  type State = u8;
+  type Scratch = ();
+  type Span = SimpleSpan;
+
+  fn scan(
+    src: &'inp str,
+    mut at: usize,
+    dedents: &mut u8,
+    out: &mut Aside<Tok<'inp>, Bad>,
+    (): &mut (),
+  ) -> Scan<K> {
+    let bytes = src.as_bytes();
+    while *dedents == 0 && bytes.get(at) == Some(&b' ') {
+      at += 1;
+    }
+    let one = |kind, len| Scan::Token {
+      kind,
+      start: at,
+      end: at + len,
+    };
+    if *dedents != 0 {
+      *dedents -= 1;
+      return one(K::Dedent, 0);
+    }
+    let run = |of: fn(&u8) -> bool| bytes[at..].iter().take_while(|byte| of(byte)).count();
+    match bytes.get(at) {
+      None => Scan::End { at },
+      Some(b'a'..=b'z') => one(K::Word, run(u8::is_ascii_lowercase)),
+      Some(b'0'..=b'9') => one(K::Number, run(u8::is_ascii_digit)),
+      Some(b'(') => one(K::Open, 1),
+      Some(b')') => one(K::Close, 1),
+      Some(b';') => one(K::Semi, 1),
+      Some(b'~') => {
+        *dedents = 3;
+        one(K::Semi, 1)
+      }
+      Some(_) => out.error(Bad, at, at + 1),
+    }
+  }
+
+  fn token(kind: K, text: &'inp str) -> Tok<'inp> {
+    Tok(kind, text)
+  }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Wrong(String);
+
+impl From<Bad> for Wrong {
+  fn from(_: Bad) -> Self {
+    Self("lexer".into())
+  }
+}
+
+impl<'a, S> From<crate::error::UnexpectedToken<'_, Tok<'a>, K, S>> for Wrong {
+  fn from(token: crate::error::UnexpectedToken<'_, Tok<'a>, K, S>) -> Self {
+    let found = token.found().map(|token| token.1);
+    Self(format!(
+      "{found:?} for {:?}",
+      token.expected().map(|kinds| format!("{kinds}"))
+    ))
+  }
+}
+
+impl From<crate::error::UnexpectedEot<usize, (), K>> for Wrong {
+  fn from(end: crate::error::UnexpectedEot<usize, (), K>) -> Self {
+    Self(format!("end at {}", end.offset()))
+  }
+}
+
+impl<D, S> From<crate::error::Unclosed<D, S>> for Wrong {
+  fn from(_: crate::error::Unclosed<D, S>) -> Self {
+    Self("unclosed".into())
+  }
+}
+
+type Cx<'a> = FatalContext<'a, Lex, Wrong>;
+type In<'a> = Input<'a, Cx<'a>>;
+type Out<'a, T> = PResult<'a, T, Cx<'a>>;
+
+fn input(src: &str) -> In<'_> {
+  Input::new(src, Fatal)
+}
+
+fn wrong<T>(text: &str) -> Out<'_, T> {
+  Err(Failure::Error(Wrong(text.into())))
+}
+
+/// Tokens without a width are tokens: a loop over them goes on until they end, and a loop over an
+/// element that takes nothing runs it once.
+#[test]
+fn a_loop_goes_on_while_tokens_are_taken() {
+  let mut inp = input("a ~ b");
+  assert_eq!(inp.skip_while(|token| token.data.0 != K::Dedent), Ok(2));
+  let count = |n: usize, _: SimpleSpan| n + 1;
+  let mut dedents = just::<K, Cx<'_>>(K::Dedent).fold(|| 0, count);
+  assert_eq!(dedents.parse_input(&mut inp), Ok(3));
+  assert_eq!(dedents.parse_input(&mut inp), Ok(0));
+
+  let mut inp = input("~ b");
+  drop(inp.next());
+  let mut nothing = (|_: &mut In<'_>| Ok(ParseAttempt::Accept(()))).fold(|| 0, |n, ()| n + 1);
+  assert_eq!(
+    nothing.parse_input(&mut inp),
+    Ok(1),
+    "at a token without a width"
+  );
+  assert_eq!(inp.skip_while(|token| token.data.0 == K::Dedent), Ok(3));
+  assert_eq!(nothing.parse_input(&mut inp), Ok(1), "at another one");
+  // One that looks further, and one that takes and goes back, took nothing.
+  let mut looks = (|inp: &mut In<'_>| {
+    let _ = inp.kinds::<2>()?;
+    inp.look_ahead(|inp| inp.next())?;
+    Ok(ParseAttempt::Accept(()))
+  })
+  .fold(|| 0, |n, ()| n + 1);
+  assert_eq!(looks.parse_input(&mut inp), Ok(1));
+  // One that only changes the lexer's state took nothing either.
+  let mut mode = (|inp: &mut In<'_>| {
+    let state = *inp.state();
+    inp.set_state(state);
+    Ok(ParseAttempt::Accept(()))
+  })
+  .fold(|| 0, |n, ()| n + 1);
+  assert_eq!(mode.parse_input(&mut input("a")), Ok(1));
+  let mut inp = input("~");
+  drop(inp.next());
+  assert_eq!(mode.parse_input(&mut inp), Ok(1));
+}
+
+/// The two last dedents are taken in one step: the offset stays, and the count is another one.
+#[test]
+fn an_element_may_take_several_tokens_without_a_width() {
+  let mut inp = input("~~");
+  drop(inp.next());
+  let mut two = (|inp: &mut In<'_>| {
+    Ok(match (inp.eat(K::Dedent)?, inp.eat(K::Dedent)?) {
+      (Some(_), _) => ParseAttempt::Accept(()),
+      _ => ParseAttempt::Decline,
+    })
+  })
+  .fold(|| 0, |n, ()| n + 1);
+  assert_eq!(two.parse_input(&mut inp), Ok(2), "two, and the third alone");
+}
+
+/// Recovery is from errors. A stop passes through each of its forms.
+#[test]
+fn no_recovery_from_a_stop() {
+  let limits = Limits {
+    items: 1,
+    ..Limits::DEFAULT
+  };
+  let stop = Err(Failure::Halt(Halt::Budget { at: 1 }));
+  let two = |inp: &mut In<'static>| -> Out<'static, usize> {
+    inp.next()?;
+    inp.next()?;
+    Ok(2)
+  };
+  let new = || In::with("a b c", 0, Fatal, limits);
+  assert_eq!(two.recover(|_, _| Ok(0)).parse_input(&mut new()), stop);
+  assert_eq!(
+    two.inplace_recover(|_, _, _| Ok(0)).parse_input(&mut new()),
+    stop
+  );
+  let neutral = |_: &K| Balance::<()>::Neutral;
+  assert_eq!(
+    two
+      .skip_then_retry(neutral, |_| true)
+      .parse_input(&mut new()),
+    stop
+  );
+}
+
+#[test]
+fn a_recovery_stands_where_it_says() {
+  fn pair<'a>(inp: &mut In<'a>) -> Out<'a, usize> {
+    inp.expect(K::Word)?;
+    inp.expect(K::Number)?;
+    Ok(2)
+  }
+  let mut inp = input("a b 1");
+  let from_the_start = pair.recover(|inp, error| {
+    assert_eq!((inp.offset(), error.0.contains("Number")), (0, true));
+    Ok(0)
+  });
+  let mut from_the_start = from_the_start;
+  assert_eq!(from_the_start.parse_input(&mut inp), Ok(0));
+  let mut from_there = pair.inplace_recover(|inp, start, _| {
+    assert_eq!((start, inp.offset()), (0, 1));
+    Ok(1)
+  });
+  assert_eq!(from_there.parse_input(&mut inp), Ok(1));
+  assert_eq!(pair.parse_input(&mut inp), Ok(2), "`b 1` is left");
+}
+
+/// `skip_then_retry` tries at each place that it finds, and the last error is its own.
+#[test]
+fn a_retry_goes_from_place_to_place() {
+  let item = |inp: &mut In<'static>| inp.expect(K::Number);
+  let pairs = |kind: &K| match kind {
+    K::Open => Balance::Open(()),
+    K::Close => Balance::Close(()),
+    _ => Balance::Neutral,
+  };
+  let at_semi = |token: Spanned<&Tok<'_>, &SimpleSpan>| matches!(token.data.0, K::Semi | K::Number);
+  let mut retry = item.skip_then_retry(pairs, at_semi);
+  let mut inp = input("a ( 1 ) ; b 7");
+  assert_eq!(
+    retry.parse_input(&mut inp),
+    Ok(SimpleSpan::new(12, 13)),
+    "the one in brackets is none"
+  );
+  let mut inp = input("a ; b ;");
+  assert_eq!(
+    retry.parse_input(&mut inp),
+    wrong("Some(\";\") for Some(\"expected 'Number'\")")
+  );
+  let mut inp = input("a b");
+  assert_eq!(
+    retry.parse_input(&mut inp),
+    wrong("Some(\"a\") for Some(\"expected 'Number'\")")
+  );
+}
+
+#[test]
+fn names_and_words() {
+  let mut name = ident_except::<_, Cx<'_>>(&["let", "in"]);
+  let at = |start, end, text| Ident::new(SimpleSpan::new(start, end), text);
+  assert_eq!(name.parse_input(&mut input(" abc")), Ok(at(1, 4, "abc")));
+  assert_eq!(
+    name.parse_input(&mut input("let")),
+    wrong("Some(\"let\") for None")
+  );
+  assert_eq!(name.parse_input(&mut input("")), wrong("end at 0"));
+  let mut inp = input("let");
+  assert_eq!(name.try_parse_input(&mut inp), Ok(ParseAttempt::Decline));
+  assert_eq!(inp.offset(), 0);
+  assert_eq!(ident::<Cx<'_>>().parse_input(&mut inp), Ok(at(0, 3, "let")));
+
+  let mut inp = input("in let x");
+  assert_eq!(
+    keyword_exact::<str, Cx<'_>>("let").try_parse_input(&mut inp),
+    Ok(ParseAttempt::Decline)
+  );
+  let word = keyword::<Cx<'_>>()
+    .parse_input(&mut inp)
+    .expect("a keyword");
+  assert_eq!(
+    (word.span(), word.source_ref().1),
+    (SimpleSpan::new(0, 2), "in")
+  );
+  assert!(
+    keyword_exact::<str, Cx<'_>>("let")
+      .parse_input(&mut inp)
+      .is_ok()
+  );
+  assert_eq!(
+    keyword::<Cx<'_>>().parse_input(&mut inp).map(drop),
+    wrong("Some(\"x\") for None")
+  );
+}
+
+#[test]
+fn a_selection_takes_the_token_that_picked_it() {
+  fn value<'a>(inp: &mut In<'a>) -> Out<'a, (char, &'a str)> {
+    crate::next_select!(inp, {
+      K::Word => (_, Tok(K::Word, text)) => ('w', text),
+      K::Number => (_, Tok(K::Number, text)) => ('n', text),
+      K::Semi => (_, Tok(K::Open, _)) => ('?', ""),
+    })
+  }
+  let mut inp = input("a 12 ( ;");
+  assert_eq!(value(&mut inp), Ok(('w', "a")));
+  assert_eq!(value(&mut inp), Ok(('n', "12")));
+  let table = "expected one of: 'Word', 'Number', 'Semi'";
+  let missed = value(&mut inp);
+  assert!(
+    format!("{missed:?}").contains("Some(\\\"(\\\")"),
+    "{missed:?}, {table}"
+  );
+  assert_eq!(
+    inp.eat(K::Open),
+    Ok(Some(SimpleSpan::new(5, 6))),
+    "a kind that is not in it stays"
+  );
+  let no_arm = value(&mut inp);
+  assert!(
+    format!("{no_arm:?}").contains("Some(\\\";\\\")"),
+    "{no_arm:?}"
+  );
+  assert_eq!(value(&mut inp), wrong("end at 8"));
+
+  fn attempt<'a>(inp: &mut In<'a>) -> Out<'a, ParseAttempt<&'a str>> {
+    crate::next_try_select!(inp, { K::Word => (_, Tok(K::Word, text)) => text })
+  }
+  let mut inp = input("a 1");
+  assert_eq!(attempt(&mut inp), Ok(ParseAttempt::Accept("a")));
+  assert_eq!(attempt(&mut inp), Ok(ParseAttempt::Decline));
+}
+
+/// A label holds for what is told inside of it, and ends on every way out.
+#[test]
+fn a_label_ends_with_its_parser() {
+  type V<'a> = ParserContext<'a, Lex, Wrong, Verbose<Wrong>>;
+  fn tell<'a>(inp: &mut Input<'a, V<'a>>, text: &str) -> PResult<'a, (), V<'a>> {
+    let at = inp.here()?;
+    inp.emit(SimpleSpan::new(at, at), Wrong(text.into()))?;
+    inp.next().map(drop)
+  }
+  fn inner<'a>(inp: &mut Input<'a, V<'a>>) -> PResult<'a, (), V<'a>> {
+    tell(inp, "in both")
+  }
+  fn body<'a>(inp: &mut Input<'a, V<'a>>) -> PResult<'a, (), V<'a>> {
+    tell(inp, "in one")?;
+    inner.labelled("inner").parse_input(inp)?;
+    Err(Failure::Error(Wrong("out".into())))
+  }
+  let mut inp = Input::<V<'_>>::new("a b c d", Verbose::new());
+  let mut outer = labelled("outer", body);
+  assert!(outer.parse_input(&mut inp).is_err());
+  assert_eq!(tell(&mut inp, "in none"), Ok(()));
+  let labels: Vec<_> = inp.emitter().labels().values().flatten().cloned().collect();
+  assert_eq!(labels, vec![vec!["outer"], vec!["outer", "inner"], vec![]]);
+}
+
+/// A callback sees from the first token that its parser took to the last, and may tell something.
+#[test]
+fn a_callback_sees_the_place() {
+  type V<'a> = ParserContext<'a, Lex, Wrong, Verbose<Wrong>>;
+  let mut inp = Input::<V<'_>>::new("  a 1  b", Verbose::new());
+  let mut pair = just::<_, V<'_>>(K::Word)
+    .then(just(K::Number))
+    .and_then_with(|_, mut state| {
+      let (span, text) = (state.span(), state.text());
+      state.emit(span, Wrong(text.into()))?;
+      Ok(state.span())
+    });
+  assert_eq!(pair.parse_input(&mut inp), Ok(SimpleSpan::new(2, 5)));
+  assert_eq!(
+    inp.emitter().errors()[&SimpleSpan::new(2, 5)],
+    vec![Wrong("a 1".into())]
+  );
+  let mut fatal = input("a 1");
+  let mut told = just(K::Word).map_with(|_, mut state: ParseState<'_, '_, Cx<'_>>| {
+    let span = state.span();
+    state.emit(span, Wrong("no".into()))
+  });
+  assert_eq!(told.parse_input(&mut fatal), Ok(Err(Wrong("no".into()))));
+}
+
+/// The first of several that a look ahead picks, by as many tokens as that takes.
+#[test]
+fn a_choice_looks_as_far_as_it_takes() {
+  let mut statement = (
+    just::<_, Cx<'_>>(K::Word).map(|_| "a call"),
+    just::<_, Cx<'_>>(K::Word).map(|_| "a name"),
+  )
+    .peek_then_try_choice(|ahead| {
+      Ok(match (ahead.next()?, ahead.next()?) {
+        (Some(K::Word), Some(K::Open)) => Some(Branch::B0),
+        (Some(K::Word), _) => Some(Branch::B1),
+        _ => None,
+      })
+    });
+  for (src, out) in [
+    ("f(", ParseAttempt::Accept("a call")),
+    ("f", ParseAttempt::Accept("a name")),
+    ("1", ParseAttempt::Decline),
+  ] {
+    assert_eq!(statement.try_parse_input(&mut input(src)), Ok(out), "{src}");
+  }
+}
+
+/// What a wrong closing mark costs an emitter that goes on: the token stays, and the mark is empty.
+#[test]
+fn a_pair_without_its_closing_mark_goes_on() {
+  type V<'a> = ParserContext<'a, Lex, Wrong, Verbose<Wrong>>;
+  struct Round;
+  impl<'a> crate::next::punct::Punct<'a, Tok<'a>> for (Round, K) {
+    type At<S, Lang: ?Sized> = S;
+    fn name() -> crate::utils::CowStr {
+      crate::utils::CowStr::from_static("(")
+    }
+    fn kind() -> K {
+      K::Open
+    }
+    fn at<S, Lang: ?Sized>(span: S) -> S {
+      span
+    }
+  }
+  impl<'a> crate::next::punct::Punct<'a, Tok<'a>> for Round {
+    type At<S, Lang: ?Sized> = S;
+    fn name() -> crate::utils::CowStr {
+      crate::utils::CowStr::from_static(")")
+    }
+    fn kind() -> K {
+      K::Close
+    }
+    fn at<S, Lang: ?Sized>(span: S) -> S {
+      span
+    }
+  }
+  impl<'a> crate::next::punct::Pair<'a, Tok<'a>> for Round {
+    type Open = (Round, K);
+    type Close = Round;
+    const KIND: crate::delimiter::DelimiterKind = crate::delimiter::DelimiterKind::Custom("round");
+    fn name() -> crate::utils::CowStr {
+      crate::utils::CowStr::from_static("()")
+    }
+  }
+  for (src, errors) in [("(a ;", 1), ("(a", 1), ("(a)", 0)] {
+    let mut inp = Input::<V<'_>>::new(src, Verbose::new());
+    let out = delimited::<Round, _>(just(K::Word)).parse_input(&mut inp);
+    let out = out.expect("the emitter goes on");
+    let end = if errors == 0 { 3 } else { 2 };
+    assert_eq!(
+      (out.span(), out.close()),
+      (SimpleSpan::new(0, end), SimpleSpan::new(2, end)),
+      "{src}"
+    );
+    assert_eq!(inp.emitter().errors().len(), errors);
+  }
+}
