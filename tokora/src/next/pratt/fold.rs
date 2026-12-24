@@ -435,16 +435,16 @@ where
               (PrattOffer::Chain, _) => return Err(chain(inp)),
               (PrattOffer::Take, Some(kind)) => {
                 let token = inp.take_token(kind)?;
-                let power = core::mem::take(&mut power);
+                let binds = core::mem::take(&mut power);
                 if sign == Sign::Postfix {
                   let (operand, operator) = machine
-                    .take_postfix(Precedenced::new(token, power))
+                    .take_postfix(Precedenced::new(token, binds))
                     .into_components();
                   let value = steps.folds.2.fold_postfix(inp, operand, operator)?;
                   machine.put_reduced(value);
                   continue;
                 }
-                let operator = Precedenced::new(sign.infix(token), power);
+                let operator = Precedenced::new(sign.infix(token), binds);
                 if let Err(operator) = machine.push_infix(operator) {
                   Self::past_cap(machine.depth(), steps.cap, inp)?;
                   #[cfg(any(test, not(any(feature = "std", feature = "alloc"))))]
