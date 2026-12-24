@@ -24,11 +24,11 @@ facts and nothing more — no borrow of the input, no journal, no diff:
 ```rust,ignore
 // Abbreviated: the debug-only cross-input witness id and the allocator-only lineage id
 // (both explained below) are elided.
-pub struct Checkpoint<'inp, 'closure, L: Lexer<'inp>> {
+pub struct Checkpoint<'inp, 'closure, L: Lexer<'inp>, M> {
   cursor: Cursor<'inp, 'closure, L>,  // where the next token will be lexed from
   span: L::Span,                      // the last-consumed token's span
   state: L::State,                    // the live lexer regime, cloned
-  emitter_checkpoint: u64,            // the emitter's emission mark (the diagnostic channel)
+  emitter_mark: M,                    // the emitter's own mark (the diagnostic channel)
   emitted_error_end: L::Offset,       // the lexer-error dedup watermark
   poison_boundary: Option<L::Offset>, // the sticky terminal frontier (a latched limit trip)
   cache_pushes: u64,                  // the cache's monotone push count
@@ -55,8 +55,9 @@ regime, the token cache, the dedup watermark, and the poison boundary. This is t
 ground truth and its lineage bookkeeping, and the checkpoint carries a copy of all of it.
 
 The **emission channel** is the emitter's log — the diagnostics a parser reports and, for a
-recording sink, the CST events it builds. The checkpoint does *not* copy that log; it copies a
-single `u64` **mark** into it, taken with [`Emitter::checkpoint`](crate::Emitter::checkpoint) at
+recording sink, the CST events it builds. The checkpoint does *not* copy that log; it holds a
+**mark** into it, a value of the emitter's own [`Mark`](crate::Emitter::Mark) type, taken with
+[`Emitter::checkpoint`](crate::Emitter::checkpoint) at
 save time. On restore, the input hands that mark back through
 [`Emitter::rewind`](crate::Emitter::rewind), and the emitter drops exactly the emissions recorded
 after it.
@@ -67,8 +68,7 @@ the two were saved as a unit and are restored as a unit. The reference emitter,
 [`Verbose`](crate::emitter::Verbose), makes the mechanism concrete: its `checkpoint` counts what it
 holds (the length of its emission log, plus the errors it refused if it was built with a ceiling),
 and its `rewind` uncounts the errors refused past the mark and then pops every entry recorded past
-it, newest first. Its `release` — the settle for a branch that was *kept* rather than abandoned — is
-a deliberate no-op, because a kept mark is just a number going out of scope. The demo at the end of
+it, newest first. A branch that is *kept* drops its mark, and nothing is called. The demo at the end of
 this chapter drives exactly this pair.
 
 The engine chapter framed all of this as *"consumption and emission share one handle, and one
@@ -235,53 +235,29 @@ a tree, committed tokens and structure flow to a recording emitter — a `cst::S
 wrapping an inner diagnostics emitter — through the same
 [`Emitter::commit_token`](crate::Emitter::commit_token) hook the engine chapter named. The sink
 buffers a second log (the event stream) *and* forwards every diagnostic to its inner emitter, and
-its `checkpoint` / `rewind` / `release` must rewind **both** under the one mark the input already
+its `checkpoint` / `rewind` must rewind **both** under the one mark the input already
 manages. Get that wrong and a rolled-back branch leaves a phantom node in the tree even though its
 diagnostic vanished — the two channels sheared apart.
 
-The sink keeps them together with a **value-keyed inner** contract, and the discipline is worth
-naming at the architecture level (the lossless-CST chapter — chapter 16 — and the
-emitter reference carry the API detail). The sink's own mark is the event-log length; at each
-`checkpoint` it freezes that mark, on a small stack, beside the inner emitter's *own* checkpoint
-reading — a plain `u64`, captured by value, not a resource to reclaim. The value `checkpoint` returns
-is neither: it is the capture's own number, because two captures with nothing recorded between them
-have one mark and a settle has to say which it means. On `rewind` the sink truncates its event log
-to the mark, replays its undo journal, and then rewinds the inner emitter **only to a reading it
-knows exactly**:
+The sink keeps them together because its mark holds the inner emitter's (the lossless-CST chapter —
+chapter 16 — and the
+emitter reference carry the API detail). At each `checkpoint` it returns a small struct: the length of
+its event log, three facts about that prefix, and the mark that the inner emitter gave in the same
+call. On `rewind` it truncates its event log to that length, replays its undo journal, copies the
+facts back, and hands the inner emitter its own mark. Every inner record has a slot in the event
+log, so the two logs go back to the same moment. No table of captures is kept anywhere: a commit-heavy
+loop (a Pratt operator loop saves per iteration) leaves nothing behind.
 
-- the captured reading of the row being rewound to — every disciplined path (a guard, an `attempt`,
-  the scan family, a correct raw pair) lands here;
-- nothing at all when the mark is the current length — a rewind that truncates nothing must leave
-  the inner alone, because the surviving events are the whole log and every inner-side record they
-  reference must survive with them;
-- the inner's **construction-time** reading for a full unwind to the origin (an empty event log
-  provably pairs with the reading the inner had at construction).
-
-Everything else is refused rather than guessed. A value that no capture was ever given is a
-**total no-op on every channel**: events, the mark stack, the journal, the era ledger, and the inner
-alike. And a rewind to a capture that an earlier settle already spent has no exact inner reading
-anywhere — an **unpaired settle**, which is a parser bug rather than anything a document can provoke
-— so, unless the sink can tell that nothing would be truncated, it **panics in every
-build**, release included, never fabricating a reading. It used to be a `debug_assertions`-only wall
-deferring to the input's LIFO witness above; that witness is itself debug-only, so release builds had
-no wall on either layer and the two logs sheared in silence. The verdict is a **preflight**: it is
-decided against the unchanged mark stack, before the row spend, the truncation, the journal replay
-and the ledger write, so a caught panic leaves the sink exactly as it was rather than half rewound —
-a wall raised after the damage would only be narrating it. The sole exception is a panic already
+A mark is good as long as the log still holds the prefix it names. The guards, `attempt` and session
+points cannot hand in another one. A raw restore can: restore an older checkpoint, then a younger. The
+input's witness above is debug-only, so in a release build the sink is the wall: it asks its record of
+truncations whether something cut below the mark's length, and if so it **panics in every build**.
+The verdict is a **preflight**, decided before anything is written, so a caught panic leaves the
+sink exactly as it was. The sole exception is a panic already
 unwinding, where reporting would abort the process instead: there the rewind degrades to a **total
 no-op** on every channel and **latches**, and `finish`/`finish_partial` then refuse with
 `FinishError::UnpairedSettle` rather than return the tree of a rollback that never ran. (Named
-without a link: this chapter is not `rowan`-gated, and the variant is.) The sink hands the inner
-only readings it can prove, or nothing.
-
-Two consequences fall out of "value-keyed". First, the inner emitter must itself be value-keyed —
-`checkpoint` a pure monotone reading, `rewind` a drop-by-value, `release` a no-op — which is exactly
-the shape of `Verbose`, `Fatal`, `Silent`, and `Ignored`. Second, `release` on the sink pops its own
-row *without forwarding* to the inner, because a kept reading needs no cleanup; this is what keeps a
-commit-heavy loop (a Pratt operator loop saves per iteration) from stranding one dead row per
-committed branch. The [`Emitter::release`](crate::Emitter::release) hook exists precisely so the
-input can tell a buffering sink *"this mark will never be rewound to"* and let it reclaim the row —
-one timeline, kept bounded.
+without a link: this chapter is not `rowan`-gated, and the variant is.)
 
 ## The rewind, end to end
 
@@ -404,10 +380,10 @@ The checkpoint is one of the four seams Part III opens onto the same engine:
   same pure-copy checkpoint, read `&str`, `&[u8]`, or an owned reference-counted buffer without the
   grammar changing: the [Source, Slice & storage backends](super::arch_source_slice) chapter.
 - **How the emitter marks and rewinds its own log** — the atomic
-  [`Emitter`](crate::Emitter) capability family, the value-keyed `checkpoint` / `rewind` /
-  [`release`](crate::Emitter::release) trio this chapter leaned on, and how `Fatal` / `Verbose` /
+  [`Emitter`](crate::Emitter) capability family, the [`checkpoint`](crate::Emitter::checkpoint) /
+  [`rewind`](crate::Emitter::rewind) pair this chapter leaned on, and how `Fatal` / `Verbose` /
   `Silent` get their rewind behavior: the [Atomic Emitter chapter](super::arch_atomic_emitter).
 - **How committed tokens become a lossless tree** — the [`CstEmitter`](crate::emitter::CstEmitter)
   hook and the [`cst`](crate::cst) event stream the `cst::Sink` buffers and
   rewinds under this chapter's mark: the event-stream CST chapter, which is where the
-  value-keyed-inner composition sketched above is developed in full.
+  composition sketched above is developed in full.

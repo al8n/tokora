@@ -165,8 +165,8 @@ pub(crate) enum Event<S> {
   /// the span rewinds with the branch that saw it — an abandoned lexer error stops covering
   /// anything, for free.
   ///
-  /// The inner emitter's rewind target is **not** kept here: it rides on the sink's
-  /// mark-stack row, captured at [`checkpoint`](crate::emitter::Emitter::checkpoint) and
+  /// The inner emitter's rewind target is **not** kept here: it rides in the sink's
+  /// mark, captured at [`checkpoint`](crate::emitter::Emitter::checkpoint) and
   /// handed back at [`rewind`](crate::emitter::Emitter::rewind), so one positional mark still
   /// governs both the event log and the diagnostic log.
   Diag {

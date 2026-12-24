@@ -111,7 +111,7 @@ SECTIONS = {
         "The rewind, end to end",
     ),
     "arch_atomic_emitter.md": (
-        "checkpoint / rewind / release: the emitter's transactional surface",
+        "checkpoint / rewind: the emitter's transactional surface",
         "The built-ins as design points", "One assembly, two effect channels",
     ),
     "arch_event_stream_cst.md": (

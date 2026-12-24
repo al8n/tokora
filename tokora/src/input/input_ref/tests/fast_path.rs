@@ -1177,7 +1177,7 @@ enum Effect {
   OffsetClone,
   /// `Emitter::checkpoint` — a mark taken.
   Checkpoint,
-  /// `Emitter::release` — a mark settled as kept.
+  /// A mark dropped with a kept branch.
   MarkKept,
   /// `Emitter::rewind` — a mark settled as unwound.
   Rewind,

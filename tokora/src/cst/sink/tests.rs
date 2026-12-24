@@ -2075,7 +2075,7 @@ fn hole_wrap_covers_a_post_checkpoint_hole_whole() {
 /// No capture at all: the floor is 0 and the wrap may start at the very first event, which
 /// is what an unguarded top-level recovery has always done.
 #[test]
-fn hole_wrap_with_no_rows_floors_at_zero() {
+fn hole_wrap_with_no_capture_floors_at_zero() {
   let mut sink = verbose_sink("ab");
   sink.record_token(&MiniTok(b'a'), &span(0, 1));
   sink.record_token(&MiniTok(b'b'), &span(1, 2));
@@ -2100,7 +2100,7 @@ fn hole_wrap_with_no_rows_floors_at_zero() {
       Event::FinishNode { kind: K_ERR },
       Event::Diag { error_span: None },
     ],
-    "an empty mark stack floors at 0 — the whole buffer is wrappable"
+    "no capture floors at 0 — the whole buffer is wrappable"
   );
 }
 

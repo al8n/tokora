@@ -216,6 +216,26 @@ method by name.
 
 ### Changed (breaking)
 
+- **An emitter's mark is a value of its own type: `Emitter::Mark` (#385).** `checkpoint` returns it,
+  `rewind` takes it by value, and the input's `Checkpoint` holds it. A kept branch drops its mark, so
+  **`Emitter::release` is gone**: a mark that has to know when it dies can have a `Drop`, which also
+  sees a raw checkpoint that is merely dropped. `checkpoint` has no default any more.
+
+  Migration of an emitter: add `type Mark = u64;` if it returns a count now; otherwise
+  `type Mark = ();` with `fn checkpoint(&mut self) {}`, or the inner emitter's `Mark` in a wrapper.
+  Then delete `release`.
+
+  Every way to go back keeps its name and its behaviour: `attempt`, `look_ahead`, `begin`,
+  `begin_stacked`, session points, and the raw `save`/`restore`/`commit`. What else changes:
+  - `Checkpoint<'a, 'closure, L>` is `Checkpoint<'a, 'closure, L, M>`, with `M` the mark;
+    `input::CheckpointOf<'a, 'closure, L, Ctx, Lang>` names it from the context;
+  - the CST sink's mark is the opaque `cst::SinkMark`. The sink keeps no table of captures, and any
+    emitter can be its inner one: `cst::parse_lossless` and `parse_lossless_partial` lose their
+    marker bound;
+  - `emitter::ValueKeyedEmitter` is **`emitter::ReplaySafeEmitter`**, since what is left of it is what
+    `PartialSession::parse` asks: that a prefix told twice does no harm;
+  - a raw `restore` of a checkpoint that an older restore has cut below still panics in the sink, in
+    every build. `FinishError::UnpairedSettle::mark` is the log length that the refused mark names.
 - **`utils::CowStr` is a type alias for a `cower::Cow` over `str`, no longer a struct of tokora's
   own.** It is the name a `Delimiter` and a `Punctuator` report, the name `Unclosed`, `Unopened`,
   `Undelimited` and `UnexpectedEnd` carry, and the separator name a `SeparatedEmitter` is handed,
@@ -447,11 +467,7 @@ method by name.
   sink's hole-wrap floor raised; so did an inner accept with nothing recorded. A later
   `emit_skipped_region` then stopped short of tokens it should wrap. A rollback can no longer lower
   that floor below an earlier commit either, which let a hole wrap tokens already committed. The
-  value that the sink's `Emitter::checkpoint` returns is now the capture's own number, with `0` for
-  the empty log, and not the event-log length. No signature changes, but a value computed from the
-  log's length no longer names a capture, and a rewind to a capture that was already settled is
-  refused also where its old mark was at or above the present length, unless the sink can tell that
-  nothing would be truncated. `FinishError::UnpairedSettle::mark` carries that checkpoint value.
+  sink's mark now holds the floor (see [above](#unreleased-changed-breaking)).
 - **`input::TokenBudget`'s docs say when a read is charged again with no rollback (#380).** A read
   lexes again what an earlier read lexed past the newest token the input holds: a token the cache
   had no room for, or a run of lexer errors with no token after it. So a run of lexer errors at the
@@ -465,6 +481,9 @@ method by name.
 
 ### Performance
 
+- **A speculation over the CST sink writes no row.** `checkpoint` copies a few facts into the mark and
+  a commit does nothing; both used to go through a table of captures, with an allocation at the first
+  one. A settled token and a forwarded diagnostic no longer prime the inner emitter's base mark.
 - **In an unoptimised build, the Pratt drivers' token reads are calls.** Every Pratt driver's loop
   reads each head with `InputRef::try_expect_map_or_stop`, which was forced inline in every build.
   At opt-level 0 LLVM's always-inliner still runs while no two stack slots share storage, so the

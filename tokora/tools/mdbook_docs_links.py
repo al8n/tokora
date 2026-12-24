@@ -42,8 +42,9 @@ DOCS_RS_MAP = {
   "crate::input::DelimClass": "input/trait.DelimClass.html",
   "crate::input::DropPolicy": "input/trait.DropPolicy.html",
   "crate::Emitter": "emitter/trait.Emitter.html",
+  "crate::Emitter::Mark": "emitter/trait.Emitter.html#associatedtype.Mark",
   "crate::Emitter::bound_source": "emitter/trait.Emitter.html#method.bound_source",
-  "crate::Emitter::checkpoint": "emitter/trait.Emitter.html#method.checkpoint",
+  "crate::Emitter::checkpoint": "emitter/trait.Emitter.html#tymethod.checkpoint",
   "crate::Emitter::commit_lexer_error": "emitter/trait.Emitter.html#method.commit_lexer_error",
   "crate::Emitter::commit_token": "emitter/trait.Emitter.html#method.commit_token",
   "crate::Emitter::emit_error": "emitter/trait.Emitter.html#tymethod.emit_error",
@@ -51,7 +52,6 @@ DOCS_RS_MAP = {
   "crate::Emitter::emit_skipped_region": "emitter/trait.Emitter.html#method.emit_skipped_region",
   "crate::Emitter::emit_warning": "emitter/trait.Emitter.html#method.emit_warning",
   "crate::Emitter::exit_label": "emitter/trait.Emitter.html#method.exit_label",
-  "crate::Emitter::release": "emitter/trait.Emitter.html#method.release",
   "crate::Emitter::rewind": "emitter/trait.Emitter.html#tymethod.rewind",
   # `EmitterView` is re-exported from the crate root AND from `tokora::emitter`; rustdoc's
   # canonical page for it is the latter, so the value follows the same rule the `InputRef`
@@ -229,6 +229,7 @@ DOCS_RS_MAP = {
   "crate::cst::NodeChildren": "cst/struct.NodeChildren.html",
   "crate::cst::Sink": "cst/struct.Sink.html",
   "crate::cst::Sink::inner_ref": "cst/struct.Sink.html#method.inner_ref",
+  "crate::cst::SinkMark": "cst/struct.SinkMark.html",
   "crate::cst::parse_lossless": "cst/fn.parse_lossless.html",
   "crate::cst::parse_lossless_partial": "cst/fn.parse_lossless_partial.html",
   "crate::cst::SyntaxTreeBuilder": "cst/struct.SyntaxTreeBuilder.html",

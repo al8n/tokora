@@ -262,18 +262,19 @@ parser code, opposite behavior, chosen by the context you hand in.
 ```text
 trait Emitter<'a, L, Lang = ()> {
     type Error;                                                    // your error model
+    type Mark;                                                     // what you need to go back
     fn emit_lexer_error(&mut self, Spanned<Token::Error, Span>)     -> Result<(), Error>;
     fn emit_unexpected_token(&mut self, UnexpectedTokenOf<'a,L,Lang>) -> Result<(), Error>;
     fn emit_error(&mut self, Spanned<Error, Span>)                  -> Result<(), Error>;
     // REQUIRED, no default — how does your state unwind? A speculative branch
-    // unwinds position + diagnostics + CST events together (chapter 6); the
-    // stateless emitters write the trivially empty body by hand.
-    fn rewind(.., u64);
+    // unwinds position + diagnostics + CST events together (chapter 6). A stateless
+    // emitter has `type Mark = ()` and writes the two empty bodies by hand. A branch
+    // that is kept just drops its mark.
+    fn checkpoint(&mut self) -> Mark;
+    fn rewind(.., Mark);
     // defaulted surface — override only what your emitter records:
     fn emit_warning(..)              // second, never-fatal channel
     fn emit_skipped_region(..)       // one note per recovery hole (chapter 8)
-    fn checkpoint(&mut self) -> u64  //  ┐ the marks of that rewindable timeline: a reading
-    fn release(&mut self, u64)       //  ┘ taken at a save, reclaimed when a branch is kept
     fn commit_token(.., ..)          // the auto-CST hook (see CstEmitter)
     fn commit_lexer_error(..)        // its refusal-side twin: the INPUT LAYER's own lexer error,
                                      // whose span is what licenses an untokenized byte in a CST
@@ -288,11 +289,12 @@ trait Emitter<'a, L, Lang = ()> {
 ```
 
 `Ok(())` means non-fatal (parsing continues); `Err(Self::Error)` is fatal (the `?` stops the
-parse). Four members are required: the three emit verbs, plus [`rewind`](crate::Emitter::rewind),
-which deliberately has **no default body** — an emitter must say how its state unwinds, because a
+parse). Five methods are required: the three emit verbs, plus [`checkpoint`](crate::Emitter::checkpoint)
+and [`rewind`](crate::Emitter::rewind),
+which deliberately have **no default body** — an emitter must say how its state unwinds, because a
 recording emitter that inherited a no-op rewind would keep the diagnostics of abandoned branches
 (the [atomic-emitter chapter](super::arch_atomic_emitter) develops why; `Fatal`/`Silent`/`Ignored`
-each write the trivially empty body explicitly). Everything past those four has a blanket no-op
+each write the trivially empty bodies explicitly). Everything past those five has a blanket no-op
 default, so a fail-fast emitter inherits empty bodies and the calls inline to nothing.
 
 ### Capability sub-traits

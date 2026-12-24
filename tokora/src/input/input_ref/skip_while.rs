@@ -208,7 +208,7 @@ where
   /// the difference is not academic: `L::Span`, `L::State` and `L::Offset` are the **caller's own
   /// types**, so every operation the input layer performs on one of them — clone, drop, compare,
   /// hash, format — is caller code, as are [`Emitter::checkpoint`](crate::Emitter::checkpoint) and
-  /// [`release`](crate::Emitter::release), every [`Cache`](crate::cache::Cache) method, and the
+  /// the `Drop` of a [`Mark`](crate::Emitter::Mark), every [`Cache`](crate::cache::Cache) method, and the
   /// [`Lexer`](crate::Lexer) with its [`Source`](crate::Source). This route runs a **different**
   /// set of them. Some are measured, on the same stream in the same residency, by the effect
   /// ledger in `tests::fast_path`, for the call that dominates the census — a skip that skips
@@ -287,7 +287,7 @@ where
   ///   the `Clone` and `Drop` of `L::Span`, `L::State` and `L::Offset`, and the `Ord` and `Hash`
   ///   the bounds also ask of the span and the offset;
   ///   [`Emitter::checkpoint`](crate::Emitter::checkpoint) and
-  ///   [`release`](crate::Emitter::release); every [`Cache`](crate::cache::Cache) method; the
+  ///   the `Drop` of a [`Mark`](crate::Emitter::Mark); every [`Cache`](crate::cache::Cache) method; the
   ///   [`Lexer`](crate::Lexer) and its [`Source`](crate::Source). Those are named because they are
   ///   the ones you are likely to write, **not because they are the boundary** — the boundary is
   ///   the sentence above them, and each time this contract named a set instead, the next reading
@@ -357,11 +357,10 @@ where
   ///   (`an_unwinding_caller_clone_leaves_the_predicate_with_a_different_call_count`,
   ///   `a_no_op_skip_over_a_resident_head_reaches_no_panicking_caller_clone`)
   /// * **an emitter or a cache that counts** — the first clause, with the second deciding whether
-  ///   it matters. Under `Partial` a mark-keyed emitter sees one fewer complete, empty
-  ///   `checkpoint`/`release` cycle per no-op skip, and a counting cache sees one `front` where
+  ///   it matters. Under `Partial` an emitter that counts its marks sees one fewer mark
+  ///   taken and dropped per no-op skip, and a counting cache sees one `front` where
   ///   the scan makes a `pop_front` and a `push_front`. Neither can see a difference in what it
-  ///   *holds*: the cycle is empty and balanced and [`release`](crate::Emitter::release) is
-  ///   documented advisory, and the pop/push pair leaves the cache with the contents `front` read.
+  ///   *holds*: nothing is emitted while the mark is alive, and the pop/push pair leaves the cache with the contents `front` read.
   ///   The count becomes a parse only once it reaches `pred`.
   /// * **a `Drop` that is not inert** — the first clause again, and the one a list of clone counts
   ///   would have missed: a frontier clone this route never takes is a value it never drops.

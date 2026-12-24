@@ -230,10 +230,8 @@ where
 ///    per-channel mark, so "keep the diagnostics, drop the events" is not expressible against it
 ///    at all.
 /// 3. **The probe's mark is already spent.** The narrowing commits the probe the instant the
-///    operator is accepted, and a commit *releases* its emitter mark —
-///    [`release`](crate::emitter::Emitter::release) says the mark "will never be rewound to", and
-///    the crate's own recording sink reclaims its row on it and panics in debug if a later rewind
-///    asks for it back. Holding the mark instead of releasing it is holding the checkpoint, which
+///    operator is accepted, and a commit *drops* its emitter mark with the checkpoint. Holding the
+///    mark instead is holding the checkpoint, which
 ///    is the per-depth retention this driver exists to have removed.
 /// 4. **Preserving would manufacture duplicates, not save diagnostics.** The dedup watermarks
 ///    travel in the same checkpoint as the log. Carry the log across the restore and they
@@ -829,7 +827,7 @@ where
     doc = "   and a session point any hook opened and abandoned inside"
   )]
   ///   this expression is exactly such a pin. The reconciling one abandons every point younger
-  ///   than the base (unpinned, lineage entry dropped, emitter mark released) and the restore
+  ///   than the base (unpinned, lineage entry dropped, emitter mark dropped) and the restore
   ///   then subsumes its progress. Three reasons that is the right one of the two answers the
   ///   input layer offers:
   ///   1. this exit already carries a grammar bug out as a typed terminal error; refusing it
@@ -1153,7 +1151,7 @@ where
 /// does not, and on which exits — because a caller cannot be expected to infer an empty diagnostic
 /// list from a driver's retention strategy. The four mechanical reasons it cannot be narrowed
 /// (one checkpoint carries the position *and* the emitter mark; one emitter mark carries the
-/// diagnostics *and* the CST token events; the probe's mark is released, not held; and preserving
+/// diagnostics *and* the CST token events; the probe's mark is dropped, not held; and preserving
 /// across the restore desynchronises the dedup watermarks into duplicates) live there too, in the
 /// docs a downstream grammar author can actually read. The short version for this file: emission
 /// scope is a **function of** rollback scope, so the only way to discard less is to retract less,

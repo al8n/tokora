@@ -54,6 +54,8 @@ shape is:
 ```rust,ignore
 pub trait Emitter<'a, L, Lang: ?Sized = ()> {
     type Error;
+    // What this emitter needs to go back: `()`, a count, a struct, or the inner emitter's.
+    type Mark;
 
     // The three required diagnostic verbs. `Ok(())` is non-fatal (continue);
     // `Err(Self::Error)` is fatal (the `?` unwinds the parse).
@@ -61,16 +63,15 @@ pub trait Emitter<'a, L, Lang: ?Sized = ()> {
     fn emit_unexpected_token(&mut self, err: UnexpectedTokenOf<'a, L, Lang>) -> Result<(), Self::Error>;
     fn emit_error(&mut self, err: Spanned<Self::Error, L::Span>) -> Result<(), Self::Error>;
 
-    // The one non-diagnostic method with no default (see below): the emitter must
+    // The two non-diagnostic methods with no default (see below): the emitter must
     // say how its state unwinds.
-    fn rewind(&mut self, cursor: &Cursor<'a, '_, L>, checkpoint: u64);
+    fn checkpoint(&mut self) -> Self::Mark;
+    fn rewind(&mut self, cursor: &Cursor<'a, '_, L>, mark: Self::Mark);
 
     // Everything past here has a blanket no-op (or inert-value) default, so a
     // fail-fast emitter inherits empty bodies and the calls inline to nothing.
     fn emit_warning(&mut self, warning: Spanned<Self::Error, L::Span>) -> Result<(), Self::Error> { Ok(()) }
     fn emit_skipped_region(&mut self, span: L::Span, skipped: usize) -> Result<(), Self::Error> { Ok(()) }
-    fn checkpoint(&mut self) -> u64 { 0 }
-    fn release(&mut self, checkpoint: u64) {}
     fn commit_token(&mut self, tok: &L::Token, span: &L::Span) {}
     fn commit_lexer_error(&mut self, err: Spanned<..>) -> Result<(), Self::Error> { self.emit_lexer_error(err) }
     fn enter_label(&mut self, label: &'static str) {}
@@ -83,7 +84,7 @@ pub trait Emitter<'a, L, Lang: ?Sized = ()> {
 one with a forwarding obligation: an emitter that binds a particular source — the CST
 `Sink` does — overrides it so a mismatched drive is refused, and a
 **wrapper** that forwards every emission but inherits the `None` default silently disables
-that check for whatever it wraps. It is the same obligation `checkpoint`/`rewind`/`release`
+that check for whatever it wraps. It is the same obligation `checkpoint`/`rewind`
 carry.
 
 Three verbs are not enough for a real grammar. A bounded repetition can report *too few* elements; a
@@ -183,10 +184,10 @@ diagnostic. Nothing in the crate can detect that: it surfaces as wrong output, n
 contracts on [`emit_warning`](crate::Emitter::emit_warning) and
 [`rewind`](crate::Emitter::rewind) spell this out). By refusing to default the method, the design
 forces every emitter author to answer *how does my state unwind?* For a stateless emitter the answer
-is a trivially empty body — [`Fatal`](crate::emitter::Fatal), [`Silent`](crate::emitter::Silent),
-and [`Ignored`](crate::emitter::Ignored) each write one — but the compiler makes them write it, so
-the question is never skipped by accident. `checkpoint` defaults to `0` and `release` defaults to a
-no-op precisely because a stateless emitter genuinely has nothing to mark or reclaim; `rewind` is
+is a mark of `()` and a trivially empty body — [`Fatal`](crate::emitter::Fatal),
+[`Silent`](crate::emitter::Silent),
+and [`Ignored`](crate::emitter::Ignored) each write them — but the compiler makes them write it, so
+the question is never skipped by accident. This is
 the one place where silence would be a correctness bug, so silence is not allowed to be the default.
 
 [`CstEmitter::cst_demote`](crate::emitter::CstEmitter::cst_demote) is the same decision taken again
@@ -195,57 +196,47 @@ inheriting it fails toward an *absence* something downstream reports, and refuse
 fails toward a *presence* nothing can. `rewind` is a phantom diagnostic; `cst_demote` is a phantom
 node. Every other method on both traits keeps its default because its absence announces itself.
 
-## checkpoint / rewind / release: the emitter's transactional surface
+## checkpoint / rewind: the emitter's transactional surface
 
-Three methods make the emitter's log rewindable in step with the cursor, and together they are a
-**value-keyed reading model** — no per-save resource, no journal of edits.
+Two methods and a type make the emitter's log rewindable in step with the cursor.
 
-- [`checkpoint`](crate::Emitter::checkpoint)`(&self) -> u64` returns a *reading*: a monotone mark
-  that names how much has been emitted so far. It borrows `&self` and allocates nothing — it is a
-  measurement, not a save. It is also **fail-atomic**: if it unwinds, nothing may have changed. The
-  `&self` receiver is the tell — an emitter that registers per-mark state needs interior mutability
-  to do it, and owning that atomicity is the price: *reserve before you publish*. That is why there
-  is no `reserve_checkpoint` hook to pair with it; reserve-then-publish is already expressible
-  inside the body, and the input layer orders its own capture so nothing crate-side is pending when
-  the call is made.
-- [`rewind`](crate::Emitter::rewind)`(cursor, mark)` restores the emission state *to that reading*,
-  dropping exactly what was recorded after it. Like `release`, it can be called **from a drop that
+- [`Mark`](crate::Emitter::Mark) is whatever the emitter needs to go back. The input stores it by
+  value inside its own checkpoint and never looks into it.
+- [`checkpoint`](crate::Emitter::checkpoint)`(&mut self) -> Mark` takes one. It takes `&mut self`
+  because a capture may move something in the emitter — the CST sink moves the floor of its recovery
+  wrap. It is **fail-atomic**: if it unwinds, nothing may have changed.
+- [`rewind`](crate::Emitter::rewind)`(cursor, mark)` restores the emission state *to that mark*,
+  dropping exactly what was recorded after it. It can be called **from a drop that
   is already unwinding** — a rolling-back guard settles in its `Drop` — so it must not panic there;
   a panic mid-unwind aborts. The same rider is on
   [`exit_label`](crate::Emitter::exit_label), whose pop `labelled` performs from a drop guard. The
-  binding property is *never abort*, not *never panic*: an emitter that can **detect** an unpaired
-  settle may report it by panicking on the normal path, so long as it checks
+  binding property is *never abort*, not *never panic*: an emitter that can **detect** a dead
+  mark may report it by panicking on the normal path, so long as it checks
   `std::thread::panicking` first. Two riders come with that: the report must be raised **before
   the rewind mutates anything**, so a caught panic leaves the emitter whole rather than half
   rewound; and when the report is suppressed mid-unwind the emitter must **latch** the fact and
   refuse at whatever surface hands its output onward, rather than degrade in silence. The
   recording CST `Sink` (the `rowan` feature) is the one implementation here that has anything to
   detect, and it takes that door under both riders.
-- [`release`](crate::Emitter::release)`(mark)` is the eviction dual: it tells the emitter a mark was
-  **kept** rather than rewound, so any per-mark bookkeeping can be reclaimed.
+
+There is no third method for a branch that is **kept**. Its mark is dropped, and for a mark that is a
+plain value that is the end of it, in whatever order the commits come. An emitter that wants to know
+when a mark is dead gives its `Mark` a `Drop`, which also sees a raw checkpoint that nobody committed.
 
 [`Verbose`](crate::emitter::Verbose) is the reference. Its `checkpoint` counts what it holds: the
 length of its emission log, plus the errors it refused if it was built with a ceiling; its `rewind`
 uncounts the errors refused past the mark and then pops every entry recorded past it, newest first,
-each dropping from the channel the log entry names; and its `release` is a deliberate no-op, because
-its rollback state lives *in the recorded values themselves* — a kept mark is just a number going
-out of scope, with nothing to evict. That the model keys on emission **order** rather than on a
+each dropping from the channel the log entry names. That the model keys on emission **order** rather
+than on a
 source offset is what lets `rewind` drop a speculative zero-width diagnostic while keeping an
 earlier one at the *same* offset — the distinction a span-offset heuristic could not make, and the
 exact defect the predecessor design shipped (see the checkpoint chapter's
 [why-a-copy-not-a-merge](super::arch_checkpoint_rewind) discussion).
 
-The advisory status of `release` is the subtle half. A mark can be abandoned with *neither* a rewind
-nor a release — a raw checkpoint merely dropped, say — so an emitter whose correctness depended on
-`release` being called would leak. It must not: `release` is strictly bookkeeping, and releasing may
-never change the observable emission state. Value-keyed emitters (`Verbose`, `Fatal`, `Silent`,
-`Ignored`) inherit the no-op and are correct; only an emitter that keeps a genuine per-mark *table* —
-a buffering sink with a checkpoint stack — overrides `release` to pop the kept row, and even a missed
-release there is bounded-but-unswept, reclaimed by the next enclosing rewind, never wrong. This is
-why the reference posture is value-keyed: the property "correctness does not depend on `release`"
-falls out of it for free.
+A **wrapper** has the inner emitter's mark for its own, or a struct with that and its own part, and
+forwards both calls. The sink is one: its mark holds the inner emitter's.
 
-How the *input* drives this trio — one save pinning both the cursor and this mark, and a recording
+How the *input* drives this pair — one save pinning both the cursor and this mark, and a recording
 `cst::Sink` buffering a second (event) log under the very same mark so the tree
 rewinds exactly as the diagnostics do — is the [checkpoint chapter](super::arch_checkpoint_rewind)'s
 subject, developed there in full. This chapter owns only the emitter's half of the contract.
@@ -288,8 +279,8 @@ reading them side by side is the clearest way to see the trait's range.
   [`Parser::new()`](crate::Parser) installs. Every emit verb returns `Err`, so the first diagnostic
   *is* the `Err` the caller already handles; it stores nothing, allocates nothing, and its `rewind`
   is empty because there is nothing to unwind.
-- **[`Verbose`](crate::emitter::Verbose)** is record-and-continue, and the reference value-keyed
-  emitter. It collects hard errors and soft warnings into parallel span-keyed channels — plus a
+- **[`Verbose`](crate::emitter::Verbose)** is record-and-continue, and the reference
+  recording emitter. It collects hard errors and soft warnings into parallel span-keyed channels — plus a
   third channel for recovery holes — all threaded on *one* emission log, so a rewind unwinds an
   abandoned branch's records together and its read-side [`diagnostics()`](crate::emitter::Verbose::diagnostics)
   view can replay every channel interleaved in true emission order. (Whether a diagnostic is an error
@@ -429,7 +420,7 @@ The emitter is one of the four seams Part III opens onto the same engine:
 - **How the input drives this log in step with the cursor** — one save pinning both channels, the
   LIFO contract, and how a `cst::Sink` buffers a second event log under this
   chapter's mark: the [Checkpoint, rewind & the LIFO contract](super::arch_checkpoint_rewind)
-  chapter, which develops the value-keyed-inner composition in full.
+  chapter, which develops the composition with an inner emitter in full.
 - **How committed tokens become a lossless tree** — the [`CstEmitter`](crate::emitter::CstEmitter)
   structuring surface and the [`commit_token`](crate::Emitter::commit_token) auto-emission hook this
   chapter named, and the [`cst`](crate::cst) event stream the `cst::Sink`

@@ -2874,7 +2874,7 @@ where
   /// returned.
   ///
   /// The rollback itself runs caller code before it restores anything: `Source::len`, offset
-  /// comparisons, `Emitter::release`, and the destructors of what it evicts. If that unwinds,
+  /// comparisons, and the destructors of what it evicts. If that unwinds,
   /// nothing is installed and nothing is excluded. The input is as [`attempt`](Self::attempt)
   /// leaves it on the same edge, and what the look-ahead lexed stays in the difference.
   ///
@@ -3398,7 +3398,7 @@ where
   ///
   /// What the drop *does* do is **release the bookkeeping**: each remaining point's pin and its
   /// live-checkpoint lineage entry are dropped from the input's lineage memos, and its emitter
-  /// mark is [`release`](crate::emitter::Emitter::release)d (see the session cell's `Drop` in
+  /// mark is dropped with it (see the session cell's `Drop` in
   /// `input_ref::session`).
   /// It has to, precisely because the point is split across lifetimes — the [`Checkpoint`] dies
   /// with the handle, but the pin lives on the *input* and the mark-keyed bookkeeping in the
@@ -3614,8 +3614,7 @@ where
 
   /// Drops `id` from the live-checkpoint lineage stack because its checkpoint was kept
   /// (committed) rather than restored. Lineage-only, and deliberately private to this module:
-  /// the sole caller is [`forget_kept_checkpoint`](Self::forget_kept_checkpoint), which pairs
-  /// this with the emitter-mark [`release`](Emitter::release) so the two cannot come apart
+  /// the sole caller is [`forget_kept_checkpoint`](Self::forget_kept_checkpoint)
   /// (RELEASE_CENSUS). See [`Lineage::forget`](super::Lineage::forget) for the bounding
   /// invariant and its cost.
   #[cfg(any(feature = "std", feature = "alloc"))]

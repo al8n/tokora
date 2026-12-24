@@ -31,7 +31,7 @@
 //!
 //! That second half is newer than the first. [`Emitter::checkpoint`] took `&self` through 0.9.1,
 //! so the observation-only door handed out a capture — and the recording sink, whose `checkpoint`
-//! pushes a mark-stack row, gained a row no settle would ever spend and a structural floor that
+//! raises its floor, gained a structural floor that nothing would take back and that
 //! changed which tokens recovery wrapped (al8n/tokora#257). The repair is the receiver rather
 //! than a warning: capture is not an observation, so it does not travel on the observation door.
 //!
@@ -41,7 +41,7 @@
 //! `SETTLE_CENSUS` / `RELEASE_CENSUS` / `LEXER_ERROR_CENSUS` source censuses in `tests/census.rs`
 //! exist to keep it that way:
 //!
-//! - [`Emitter::checkpoint`], [`Emitter::rewind`] and [`Emitter::release`] are the emitter half
+//! - [`Emitter::checkpoint`] and [`Emitter::rewind`] are the emitter half
 //!   of the handle's own checkpoint lineage. A caller-driven call desynchronizes the emitter
 //!   from the input that is supposed to own its marks; the disciplined doors are
 //!   [`begin`](InputRef::begin), [`begin_stacked`](InputRef::begin_stacked),
@@ -111,7 +111,7 @@ where
   ///
   /// `Ctx::Emitter` is the caller's own type, and Rust has no bound that excludes interior
   /// mutability, so an emitter that mutates itself through `&self` can be driven to do so from
-  /// here. Nothing the crate accounts for is reachable that way — the event log, the mark stack
+  /// here. Nothing the crate accounts for is reachable that way — the event log, its floor
   /// and the checkpoint lineage all sit behind `&mut` receivers — but an emitter's own
   /// guarantees about its own state are its own to keep, in the terms
   /// [`HashSet`](https://doc.rust-lang.org/std/collections/struct.HashSet.html) uses for a key

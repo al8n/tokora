@@ -172,13 +172,12 @@ declaring which class it is in and what a rewind must do to it.
 ### One timeline: events beside diagnostics
 
 The sink's [`checkpoint`](crate::Emitter::checkpoint) captures the event-log length: one positional
-mark over one unified log. The value it returns is the capture's own number, not that length, so two
-captures with nothing recorded between them stay apart; `0` is the origin, the empty log. Every diagnostic forwarded to the inner
+mark over one unified log. Every diagnostic forwarded to the inner
 emitter occupies a `Diag` slot *inside* the event buffer, appended by one census-marked helper on
 `Ok` and `Err` alike (record-then-propagate: a fatal unwind that skipped the slot on the `Err` edge
 would drop an `error_span` a later `finish` needs). So the whole of [`rewind`](crate::Emitter::rewind)
 is: truncate the buffer to the mark, reverse-replay the undo journal, and rewind the inner emitter to
-the reading its mark-stack row captured. One mark governs both channels because both channels *are*
+the mark that it gave at the same capture. One mark governs both channels because both channels *are*
 the one log — the tree events and the diagnostic order-slots interleaved on a single timeline.
 
 There is deliberately **no** `&mut` accessor to the inner emitter, only a shared
@@ -187,24 +186,21 @@ directly would shear the event log from the diagnostic log with no witness — t
 one-timeline law forbids. Ownership of the inner comes back only from materialization, which consumes
 the [`Cst`](crate::cst::Cst) handle.
 
-### The mark stack, the journal, and the era ledger
+### The mark, the journal, and the era ledger
 
-Three cells carry the rewind machinery, and each has a *distinct* restore rule — the reason the
+Three things carry the rewind machinery, and each has a *distinct* restore rule — the reason the
 census matters.
 
-The **mark stack** (`rows`) holds one `MarkRow` per live checkpoint capture, found by the capture's
-number. A row holds facts about the prefix it names: the captured `mark` (the event-log length), the
-open-node `depth` and the start of the trailing `Diag` run at capture time, and the **inner emitter's
-own checkpoint reading**, captured by value. A rewind restores each by a copy. A capture of the empty
-log needs no row: every one of those facts is known.
+The **mark** ([`SinkMark`](crate::cst::SinkMark)) is a value, and the sink keeps no table of the ones
+it gave. It holds facts about the prefix it names: the event-log length, the open-node `depth` and the
+start of the trailing `Diag` run at capture time, and the **inner emitter's own mark**. A rewind
+restores each by a copy. It is neither `Copy` nor `Clone`, so a capture is spent once at most.
 
-A row also holds the *floor*. A recovery hole wraps its tokens in an error node, and the wrap must not
-reach below a capture that is live or was committed: the sink keeps the highest committed mark as the
-floor of that scan. A rewind undoes the commits made inside the branch it abandons and no others, so
-it restores the floor its row holds; and the release of an *older* capture raises the floor of every
-younger row, because that commit stands whatever the younger branch decides. Each row is spent by *exactly one* of
-[`release`](crate::Emitter::release) (the branch was kept) or `rewind` (it was abandoned) — the
-settle discipline the input layer's release census locks.
+It also holds the *floor*. A recovery hole wraps its tokens in an error node, and the wrap must not
+reach below a capture that is live or was committed. So a capture raises the sink's floor to the
+present length, and its mark keeps the floor from before. A commit does nothing: the floor stays, and
+the commit stands. A rewind brings the mark's floor back, which undoes the captures made inside the
+branch it abandons and no others, whatever the order in which they were committed.
 
 The **undo journal** exists for the one law-breaking write the design permits. When
 [`cst_start_at`](crate::emitter::CstEmitter::cst_start_at) appends a `StartAt`, it also writes back
@@ -228,7 +224,8 @@ instinct, and the inversion is the point:
 - The era source is bumped by `+1` on every recorded truncation and **never rolled back**. Rewinding
   it would reissue an era a dead mark was minted under, and let that dead mark validate.
 - The truncation stack is a *witness of truncations*: a rewind **appends** to it (a rewind *is* a
-  truncation) and never removes from it. Forgetting a truncation would false-accept exactly the stale
+  truncation), a recovery-hole wrap does too (it renames the events above it), and nothing removes
+  from it. Forgetting a truncation would false-accept exactly the stale
   mark the record existed to kill.
 
 A mark is stale iff **some truncation younger than the mark's era reached the mark's index or below**.
@@ -250,55 +247,31 @@ allocator is a `fetch_update` that *aborts* on overflow rather than wrapping `us
 move and a dead sink's address can be reused, so an address would not do; a monotone counter is never
 reused for the process's life.
 
-### The value-keyed inner, developed
+### The inner emitter, developed
 
-Here is the composition the checkpoint chapter sketched and deferred, developed in full. The sink
-composes with its wrapped emitter through checkpoint **readings**, never mark **resources**:
-`checkpoint` captures `inner.checkpoint()` onto the mark-stack row as a plain `u64`, `rewind` hands a
-captured reading back to `inner.rewind`, and `release` pops the sink's own row *without forwarding* —
-the inner is never told about kept branches, because a kept reading is just a number going out of
-scope. This requires the inner to be **value-keyed**: a pure monotone `checkpoint`, a drop-by-value
-`rewind`, a no-op `release` — the shape of [`Verbose`](crate::emitter::Verbose),
-[`Fatal`](crate::emitter::Fatal), [`Silent`](crate::emitter::Silent), and
-[`Ignored`](crate::emitter::Ignored), and of every `Verbose`-shaped collector. (A *table-keyed* inner
-that allocated per-`checkpoint` bookkeeping is explicitly unsupported here; it belongs at the input
-layer's direct seam, where the settle discipline is 1:1.)
+Here is the composition the checkpoint chapter sketched and deferred. `checkpoint` takes the inner
+emitter's mark in the same call and puts it into the sink's own. `rewind` hands it back. A kept branch
+drops both. So the inner emitter sees exactly the calls it would see without the sink, and **any**
+emitter can be the inner one, whatever its mark is.
 
-The rule that keeps the two logs pinned together is that the sink rewinds the inner **only to a
-reading it knows exactly** — it never fabricates one. On a `rewind` to `mark`:
+What keeps the two logs together is that every inner advance appends an event: a forwarded diagnostic
+takes a `Diag` slot, a settled token a `Token`. An inner mark is therefore good exactly as long as
+the sink's own mark is, and one question answers for both: does the log still hold the prefix that this
+mark names? The era ledger knows.
 
-- The sink spends the row the capture's number names, and every younger row dies with the branch. The
-  row's stored inner reading is the exact target. Every disciplined path (a guard, an [`attempt`](crate::InputRef::attempt),
-  the scan family, a correct raw save/restore) lands here.
-- If nothing was truncated — `mark` equals the current length — the inner is left **untouched**. The
-  surviving events are the whole log, so every inner-side record they reference must survive too; this
-  is the trait's rewind-to-current no-op law, upheld on every channel.
-- For an unwind to the **origin** (`0`, an empty event log), which has no row, the target is the inner's
-  **construction-time reading**. That reading is primed lazily at the first inner-advancing touch (a
-  forwarded diagnostic or a settled token — the sink's only two advancing surfaces), and it *provably*
-  equals the reading at construction: the sink exposes no `&mut` path to the inner, so the inner
-  cannot advance before the sink's own first advancing call, and every advancing surface primes the
-  base before forwarding. An empty event log therefore pairs with exactly the construction reading.
-
-Everything else is **refused rather than guessed**. A value that no capture was ever given is a **total
-no-op on every channel**: events, the mark stack, the floor, the journal, the era ledger, and the inner
-alike. And a rewind to a capture that an earlier settle already **spent** has no exact inner reading
-anywhere: it went with the row. That is an **unpaired settle**: a parser bug, never something a document
-can provoke, so, unless the sink can tell that nothing would be truncated, it **panics in every build**.
-The wall used to be `debug_assertions`-only, deferring
-to the input layer's LIFO witness one level up; that witness is itself debug-only, so a release build
-had no wall at all and the event log silently sheared away from the diagnostic log — bounded only
-because materialization reads the whole log at once, and a wrong tree the moment any of it is
-flushed incrementally. The condition is decided by a **preflight** over the unchanged mark stack,
-ahead of the row spend, the truncation, the journal replay and the ledger write, so a host that
-catches the panic holds the sink it had rather than the sheared one the wall exists to prevent.
+The types leave one way to hand in a mark for which it does not: the raw `restore` of the
+`unstable-raw` feature, an older checkpoint first and then a younger. That is a parser bug, never
+something a document can provoke, and the input's own witness for it is debug-only. The sink **panics
+in every build**. The condition is decided by a **preflight**, ahead of the truncation, the journal
+replay and the ledger write, so a host that catches the panic holds the sink it had.
+(A younger checkpoint of the *same* length is not dead: nothing below it was cut, and going back to it
+is exact.)
 The one exception is a panic already unwinding, where raising a second one aborts the process rather
 than reporting anything: there the rewind degrades to a **total no-op** — both logs left describing
 the same history, rather than one of them rewound — and **latches**, so
 [`finish`](crate::cst::Cst::finish) and [`finish_partial`](crate::cst::Cst::finish_partial) refuse
 afterwards with [`UnpairedSettle`](crate::cst::FinishError::UnpairedSettle). Silence there is
-permissible only because it is recorded. The sink hands the inner only readings it can prove, or
-nothing.
+permissible only because it is recorded.
 
 One more append-shaped write deserves a note, because it is the single censused exception to
 "append + suffix-truncate": the **recovery-hole wrap**. When [chapter 8](super::ch08_recovery)'s
@@ -306,7 +279,7 @@ recovery skips a garbage region, the sink brackets the hole's already-buffered t
 `StartNode(error_kind) … FinishNode` pair. Those tokens are the buffer's *suffix* by construction —
 they settled during the scan, after every live mark was captured, and the scanner runs no user code —
 so the wrap is a *prefix-preserving splice* entirely above every live mark: one insert at the first
-hole token, one appended finish, with the journal's positions bumped to stay exact. It never disturbs
+hole token, one appended finish. It never disturbs
 a slot any live mark can name, which is why it is a lawful member of the append family rather than a
 violation of it.
 
@@ -327,7 +300,7 @@ of arising from it: a sink that had to degrade a rewind it could not perform ref
 describes a rollback that never happened.
 
 Two pre-passes run ahead of that walk, and both are legal for one reason: `finish` has consumed the
-sink, so no [`EventMark`](crate::cst::EventMark) and no checkpoint row can still name a slot,
+sink, so no [`EventMark`](crate::cst::EventMark) and no checkpoint can still name a slot,
 and nothing can observe the buffer between them and the walk. This is the one moment an interior
 kind write is unconditionally safe.
 
@@ -670,9 +643,9 @@ This chapter is the last of Part III's four seams onto the one engine:
 - **The mark the sink rides** — the pure-copy checkpoint, its last-in-first-out contract, and the
   cell taxonomy this chapter's own census mirrors: the
   [Checkpoint, rewind & the LIFO contract](super::arch_checkpoint_rewind) chapter, where the
-  value-keyed-inner composition developed above was first sketched.
+  composition developed above was first sketched.
 - **The emitter the sink wraps** — the atomic [`Emitter`](crate::Emitter) capability family, the
-  value-keyed `checkpoint` / `rewind` / `release` trio, and the `CstEmitter` structuring surface the
+  `checkpoint` / `rewind` pair, and the `CstEmitter` structuring surface the
   `node` combinators drive: the [Atomic Emitter chapter](super::arch_atomic_emitter).
 - **The tutorial, end to end** — building a real GraphQL-shaped CST with the `node` combinators, the
   typed tree views, recovery error-nodes, and the round-trip oracle, without ever touching an event:

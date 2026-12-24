@@ -523,7 +523,7 @@ where
 /// position still behind it, and a host that catches it resumes past a token it never saw — the
 /// crate cannot detect that, and for a stateful lexer it is silent stream corruption. This is the
 /// same posture the crate already takes on
-/// [`Emitter::release`](crate::Emitter::release)/[`rewind`](crate::Emitter::rewind) and the
+/// [`Emitter::rewind`](crate::Emitter::rewind) and the
 /// [`Cache`](crate::cache::Cache) restore-path operations, and for the same reason: the operation
 /// runs at a point where nothing else can repair it.
 ///

@@ -62,7 +62,7 @@
 //! defect class this module exists for.
 //!
 //! `names-only` is the one downgrade, for a digest written as prose rather than as Rust
-//! (`fn rewind(.., u64);`, `fn enter_label / exit_label`). It keeps level 1 in both directions —
+//! (`fn rewind(.., Mark);`, `fn enter_label / exit_label`). It keeps level 1 in both directions —
 //! which is what catches a missing member — and gives up 2 and 3. It is a word in the tree, so it
 //! shows in a diff, and the census still refuses any line of such a digest it cannot read.
 //!

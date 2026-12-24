@@ -11,8 +11,7 @@
 //!   tiling), `finish` is the balance oracle (depth ends at zero — the only refusals a
 //!   combinator-driven buffer may earn are the two coverage laws: the token-channel wall on
 //!   the tokenless-structure signature, or an uncovered gap when the script left source bytes
-//!   unconsumed; the twins must agree on either), and the sink's mark-stack must end empty
-//!   (the release no-growth law).
+//!   unconsumed; the twins must agree on either).
 //!
 //! The sinkless halves of these ops run in every build through the consume tree (over
 //! `CountEmitter`'s defaulted no-op event channel); this driver is the `rowan`-gated
