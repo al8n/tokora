@@ -36,6 +36,8 @@ mod dispatch;
 mod end_state_parity;
 mod expect;
 mod expect_with_cache;
+#[cfg(feature = "rowan_0_17")]
+mod expr_recovery;
 #[cfg(feature = "pratt")]
 mod flat_fixture;
 #[cfg(feature = "pratt")]
@@ -57,6 +59,8 @@ mod parse_input;
 mod parser_basic;
 mod parser_delim;
 mod parser_extra;
+#[cfg(feature = "rowan_0_17")]
+mod parser_node;
 mod parser_pratt;
 mod parser_repeated;
 mod parser_repeated_delim;
@@ -65,6 +69,8 @@ mod place;
 mod pratt_adjacent;
 mod pratt_end;
 mod pratt_flat;
+#[cfg(feature = "rowan_0_17")]
+mod pratt_flat_cst;
 mod pratt_flat_depth;
 mod pratt_flat_differential;
 mod pratt_floor;
@@ -72,6 +78,8 @@ mod pratt_limit;
 mod pratt_limit_unit_sink;
 mod pratt_prefix_progress;
 mod pratt_progress_guard;
+#[cfg(feature = "rowan_0_17")]
+mod pratt_recovery;
 mod pratt_table_channels;
 mod pratt_txn_retention;
 mod pratt_unsized_lang;
@@ -96,3 +104,5 @@ mod session_points;
 mod small;
 mod state_machine;
 mod sync;
+#[cfg(feature = "rowan_0_17")]
+mod tree_small;
