@@ -1,0 +1,29 @@
+//! The input layer of the next release, beside the one that it replaces.
+//!
+//! Hidden: nothing here belongs to the crate's public interface yet.
+//!
+//! | module | what it holds |
+//! |---|---|
+//! | [`lexer`] | a lexer as a function of source, offset and state |
+//! | [`fail`] | why a parser gave no output: an error of the grammar, or a stop |
+//! | [`problem`] | what tokora itself can find wrong with a text, one type for each |
+//! | [`emitter`] | where errors go, and whether a parse goes on after one |
+//! | [`context`] | all of that under one name |
+//! | [`memory`] | where lexed items stay while something may ask for them again |
+
+pub mod context;
+pub mod emitter;
+pub mod fail;
+pub mod lexer;
+pub mod memory;
+pub mod problem;
+
+pub use context::{Context, FatalContext, ParserContext};
+pub use emitter::{Emitter, Fatal, Silent};
+pub use fail::{Fail, FailOf, Halt, PResult};
+pub use lexer::{Aside, KindOf, LexErrorOf, Lexer, OffsetOf, Scan, SliceOf, Tokens};
+pub use memory::{DefaultMemory, Memory, Ring, Slot};
+pub use problem::{Problem, ProblemKind};
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub use memory::Heap;

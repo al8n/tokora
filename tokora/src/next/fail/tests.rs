@@ -1,0 +1,78 @@
+use std::string::{String, ToString};
+
+use super::*;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Own(String);
+
+impl From<&str> for Own {
+  fn from(text: &str) -> Self {
+    Self(text.into())
+  }
+}
+
+impl From<Halt> for Own {
+  fn from(halt: Halt) -> Self {
+    Self(halt.to_string())
+  }
+}
+
+impl fmt::Display for Own {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(&self.0)
+  }
+}
+
+impl core::error::Error for Own {}
+
+#[test]
+fn a_grammar_s_error_becomes_one_by_itself() {
+  fn number(text: &str) -> Result<u8, Fail<Own>> {
+    let value: u32 = text.parse().map_err(|_| Own("no number".into()))?;
+    u8::try_from(value).map_err(|_| Fail::new("too large"))
+  }
+  assert_eq!(number("7"), Ok(7));
+  assert_eq!(number("x"), Err(Fail::Error(Own("no number".into()))));
+  assert_eq!(number("300"), Err(Fail::Error(Own("too large".into()))));
+}
+
+#[test]
+fn an_error_and_a_stop_stay_apart() {
+  let stop: Fail<Own> = Fail::Halt(Halt::Depth { at: 3 });
+  let error: Fail<Own> = Own("e".into()).into();
+  assert_eq!(stop.halt(), Some(Halt::Depth { at: 3 }));
+  assert_eq!(error.halt(), None);
+  assert_eq!(stop.clone().error(), None);
+  assert_eq!(error.clone().error(), Some(Own("e".into())));
+  assert_eq!(
+    stop.clone().map(|own| own.0.len()),
+    Fail::Halt(Halt::Depth { at: 3 })
+  );
+  assert_eq!(error.clone().map(|own| own.0.len()), Fail::Error(1));
+  assert_eq!(error.into_error(), Own("e".into()));
+  assert_eq!(
+    stop.into_error(),
+    Own("the text is nested too deeply at 3".into())
+  );
+}
+
+#[test]
+fn each_stop_says_what_and_where() {
+  let all = [
+    Halt::Budget { at: 1 },
+    Halt::Depth { at: 2 },
+    Halt::Incomplete { at: 3 },
+    Halt::Lexer { at: 4 },
+    Halt::Stuck { at: 5 },
+    Halt::Stopped { at: 6 },
+  ];
+  for (i, halt) in all.into_iter().enumerate() {
+    assert_eq!(halt.at(), i + 1);
+    assert_eq!(halt.is_incomplete(), i == 2);
+    assert!(halt.to_string().ends_with(&(i + 1).to_string()));
+    let fail: Fail<Own> = Fail::Halt(halt);
+    assert_eq!(fail.to_string(), halt.to_string());
+    assert!(core::error::Error::source(&fail).is_none());
+  }
+  assert_eq!(Fail::Error(Own("e".into())).to_string(), "e");
+}

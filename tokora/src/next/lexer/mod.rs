@@ -1,0 +1,433 @@
+//! A lexer: a function of source, offset and state.
+
+use core::{fmt, hash::Hash};
+
+use crate::{
+  Source, Span, Token,
+  lexer::{Lexed, ReadFrontier},
+  next::Halt,
+  span::Spanned,
+};
+
+#[cfg(feature = "logos_0_16")]
+#[cfg_attr(docsrs, doc(cfg(feature = "logos_0_16")))]
+pub mod logos;
+
+/// The kinds that lexer `L` tells apart: what a look compares.
+pub type KindOf<'inp, L> = <<L as Lexer<'inp>>::Token as Token<'inp>>::Kind;
+
+/// The errors of lexer `L`.
+pub type LexErrorOf<'inp, L> = <<L as Lexer<'inp>>::Token as Token<'inp>>::Error;
+
+/// A place in the source that lexer `L` reads.
+pub type OffsetOf<'inp, L> = <L as Lexer<'inp>>::Offset;
+
+/// A piece of the source that lexer `L` reads.
+pub type SliceOf<'inp, L> =
+  <<L as Lexer<'inp>>::Source as Source<<L as Lexer<'inp>>::Offset>>::Slice<'inp>;
+
+/// A lexer: one function, [`scan`](Self::scan), that finds the next item of a source.
+///
+/// A type stands for the lexer and has no value. Where a parse is, and in which mode, is the
+/// input's to know: it hands both to each scan.
+///
+/// # Contract
+///
+/// - **[`State`](Self::State) is all of it.** What a scan answers follows from the source, the
+///   offset and the state, and from nothing else. The input scans a place again when it no longer
+///   has what an earlier scan found there, and has to find the same.
+/// - **[`Scratch`](Self::Scratch) is none of it.** A scan may leave there what makes the next one
+///   faster. With a fresh scratch each scan answers the same.
+/// - **A [`Scan::Token`] is decided within its own end.** One look at the byte behind the end is
+///   allowed. A token that needed a look further says so with [`Scan::far`].
+/// - **Borders are borders of the source**, and a scan does not go back: an item ends at or behind
+///   the offset where its scan began. It need not have a width, so a layout may close three blocks
+///   at one place, as long as the state goes on. A lexer that gives empty items without end is
+///   stopped with [`Halt::Stuck`].
+/// - **Cloning a state or an offset does not panic**, and is cheap: each scan costs some.
+///
+/// A lexer that breaks one of these gives a wrong parse. It does not cause undefined behaviour, and
+/// it does not hang the input.
+///
+/// # What an offset is
+///
+/// The place where a scan begins, and where an item ends: whatever the [`Source`] counts in. For a
+/// text it is a `usize`. A source need not be a text: one that was lexed before is a list of tokens,
+/// and an offset into it may be a token's number, or that number with its place in the text, so that
+/// a span still points into the text. The input compares offsets and clones them; it never
+/// computes one.
+///
+/// # Example
+///
+/// ```ignore
+/// impl<'inp> Lexer<'inp> for Sum {
+///   type Source = str;
+///   type Offset = usize;
+///   type Token = Tok;
+///   type State = ();
+///   type Scratch = ();
+///   type Span = SimpleSpan;
+///
+///   fn scan(src: &'inp str, mut at: usize, _: &mut (), out: &mut Aside<Tok, Bad>, _: &mut ()) -> Scan<Kind> {
+///     let bytes = src.as_bytes();
+///     while bytes.get(at) == Some(&b' ') {
+///       at += 1;
+///     }
+///     match bytes.get(at) {
+///       None => Scan::End { at },
+///       Some(b'+') => Scan::Token { kind: Kind::Plus, start: at, end: at + 1 },
+///       Some(b'0'..=b'9') => {
+///         let end = at + bytes[at..].iter().take_while(|b| b.is_ascii_digit()).count();
+///         // A number is more than its kind and its text: the token itself is left aside.
+///         out.token(Tok::Number(src[at..end].parse().unwrap_or(u64::MAX)));
+///         Scan::Token { kind: Kind::Number, start: at, end }
+///       }
+///       Some(&byte) => out.error(Bad(byte), at, at + 1),
+///     }
+///   }
+///
+///   fn token(_: Kind, _: &'inp str) -> Tok {
+///     Tok::Plus // the only kind that leaves nothing aside
+///   }
+/// }
+/// ```
+pub trait Lexer<'inp>: Sized + 'inp {
+  /// A place in the source. Its [`Default`] is where the source begins.
+  type Offset: Default + fmt::Debug + Ord + Clone + Hash;
+  /// What is read.
+  type Source: Source<Self::Offset> + ?Sized + 'inp;
+  /// The token that a parser is handed. Its [`Kind`](Token::Kind) is what a look compares.
+  type Token: Token<'inp>;
+  /// Everything that decides a later answer: a mode, a depth, a count.
+  type State: Clone;
+  /// What may be lost without changing an answer. `()` for most.
+  type Scratch: Default;
+  /// The user's span, which [`span`](Self::span) makes from two offsets.
+  type Span: Span<Offset = Self::Offset> + Clone + fmt::Debug;
+
+  /// Does the lexer give the bytes that no token needs as tokens of their own?
+  const SURFACES_TRIVIA: bool = <Self::Token as Token<'inp>>::SURFACES_TRIVIA;
+
+  /// Finds the next item at or behind `at`.
+  ///
+  /// `state` is the mode at `at`, and becomes the mode behind the item. `out` is empty; it takes
+  /// what is more than a kind and two borders.
+  fn scan(
+    src: &'inp Self::Source,
+    at: Self::Offset,
+    state: &mut Self::State,
+    out: &mut Aside<Self::Token, LexErrorOf<'inp, Self>>,
+    scratch: &mut Self::Scratch,
+  ) -> Scan<KindOf<'inp, Self>, Self::Offset>;
+
+  /// Makes the token of a scan that left none aside: its kind and its text say all of it.
+  fn token(kind: KindOf<'inp, Self>, text: SliceOf<'inp, Self>) -> Self::Token;
+
+  /// Makes the user's span. It sees the source, so a span may hold a base, a file or a line.
+  #[inline(always)]
+  fn span(_: &'inp Self::Source, start: Self::Offset, end: Self::Offset) -> Self::Span {
+    Self::Span::new(start, end)
+  }
+}
+
+/// What one scan found.
+///
+/// It is small, since every token passes through it. What is more than a kind and two borders stands
+/// in the [`Aside`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Scan<K, O = usize> {
+  /// A token, decided within its own end.
+  Token {
+    /// Its kind.
+    kind: K,
+    /// Where it begins.
+    start: O,
+    /// Where it ends.
+    end: O,
+  },
+  /// A token that was decided by a look at what is beyond its end, such as the `1` of `1.`, where a
+  /// digit behind the dot would make a longer one. Made by [`far`](Self::far).
+  Far {
+    /// Its kind.
+    kind: K,
+    /// Where it begins.
+    start: O,
+    /// Where it ends.
+    end: O,
+    /// How far the lexer looked.
+    read: ReadFrontier<O>,
+  },
+  /// A text that is no token. Made by [`Aside::error`], which holds the error.
+  #[non_exhaustive]
+  Error {
+    /// Where the refused text begins.
+    start: O,
+    /// Where it ends.
+    end: O,
+    /// How far the lexer looked.
+    read: ReadFrontier<O>,
+  },
+  /// The end of the source.
+  End {
+    /// Behind whatever ends the source and is no token.
+    at: O,
+  },
+  /// A limit of the lexer's own was met. Made by [`Aside::halt`], which holds the error.
+  #[non_exhaustive]
+  Halt {
+    /// Where the lexer stopped.
+    at: O,
+  },
+}
+
+impl<K, O> Scan<K, O> {
+  /// Says how far the lexer looked to decide the item, if that was beyond its end.
+  ///
+  /// It matters where more text may come: an item that was decided at the end of what is there may
+  /// be another one with a byte more. A lexer that cannot tell says
+  /// [`Unbounded`](ReadFrontier::Unbounded).
+  #[inline(always)]
+  #[must_use]
+  pub fn far(self, read: ReadFrontier<O>) -> Self {
+    match self {
+      Self::Token { kind, start, end }
+      | Self::Far {
+        kind, start, end, ..
+      } => Self::Far {
+        kind,
+        start,
+        end,
+        read,
+      },
+      Self::Error { start, end, .. } => Self::Error { start, end, read },
+      other => other,
+    }
+  }
+}
+
+/// Where a scan leaves what is more than a kind and two borders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Aside<T, E> {
+  /// Nothing: a kind and a text make the token.
+  Empty,
+  /// The token itself.
+  Token(T),
+  /// Why a text was refused, or which limit was met.
+  Error(E),
+}
+
+impl<T, E> Aside<T, E> {
+  /// Leaves the token here, for a kind and a text that do not say all of it.
+  #[inline(always)]
+  pub fn token(&mut self, token: T) {
+    *self = Self::Token(token);
+  }
+
+  /// Refuses `start..end`.
+  #[inline(always)]
+  pub fn error<K, O>(&mut self, error: E, start: O, end: O) -> Scan<K, O> {
+    *self = Self::Error(error);
+    Scan::Error {
+      start,
+      end,
+      read: ReadFrontier::SpanEnd,
+    }
+  }
+
+  /// Stops the parse at `at`, because a limit of the lexer's own is met.
+  ///
+  /// The state may be left as it is: the input keeps the one from before, so the same place stops
+  /// again.
+  #[inline(always)]
+  pub fn halt<K, O>(&mut self, error: E, at: O) -> Scan<K, O> {
+    *self = Self::Error(error);
+    Scan::Halt { at }
+  }
+
+  /// Is nothing left here?
+  #[inline(always)]
+  pub const fn is_empty(&self) -> bool {
+    matches!(self, Self::Empty)
+  }
+}
+
+/// The items of a source, for those who only lex.
+///
+/// ```ignore
+/// for item in Tokens::<MyLexer>::new(source) {
+///   match item.into_data() {
+///     Lexed::Token(token) => ..,
+///     Lexed::Error(error) => ..,
+///   }
+/// }
+/// ```
+///
+/// It ends at the end of the source, or at a stop, which [`halt`](Self::halt) then names.
+pub struct Tokens<'inp, L: Lexer<'inp>> {
+  src: &'inp L::Source,
+  at: L::Offset,
+  state: L::State,
+  scratch: L::Scratch,
+  /// How many items in a row took nothing from the source.
+  empties: usize,
+  halt: Option<Halt<L::Offset>>,
+  done: bool,
+}
+
+impl<'inp, L: Lexer<'inp>> Tokens<'inp, L> {
+  /// Lexes `src` from its beginning, in the first state.
+  #[inline]
+  pub fn new(src: &'inp L::Source) -> Self
+  where
+    L::State: Default,
+  {
+    Self::resume(src, L::Offset::default(), L::State::default())
+  }
+
+  /// Lexes `src` from `at` on, in `state`.
+  ///
+  /// [`offset`](Self::offset) and [`state`](Self::state) of an iterator, taken together after an
+  /// item, are where another one goes on with the item behind it.
+  #[inline]
+  pub fn resume(src: &'inp L::Source, at: L::Offset, state: L::State) -> Self {
+    Self {
+      src,
+      at,
+      state,
+      scratch: L::Scratch::default(),
+      empties: 0,
+      halt: None,
+      done: false,
+    }
+  }
+
+  /// Where the next scan starts.
+  #[inline]
+  pub const fn offset(&self) -> &L::Offset {
+    &self.at
+  }
+
+  /// The state behind the last item.
+  #[inline]
+  pub const fn state(&self) -> &L::State {
+    &self.state
+  }
+
+  /// The source.
+  #[inline]
+  pub const fn source(&self) -> &'inp L::Source {
+    self.src
+  }
+
+  /// Why it ended, if that was not the end of the source.
+  #[inline]
+  pub const fn halt(&self) -> Option<&Halt<L::Offset>> {
+    self.halt.as_ref()
+  }
+
+  fn stop(&mut self, halt: Halt<L::Offset>) {
+    self.halt = Some(halt);
+    self.done = true;
+  }
+}
+
+impl<'inp, L: Lexer<'inp>> fmt::Debug for Tokens<'inp, L> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("Tokens")
+      .field("at", &self.at)
+      .field("halt", &self.halt)
+      .finish_non_exhaustive()
+  }
+}
+
+impl<'inp, L: Lexer<'inp>> Iterator for Tokens<'inp, L> {
+  type Item = Spanned<Lexed<'inp, L::Token>, L::Span>;
+
+  fn next(&mut self) -> Option<Self::Item> {
+    if self.done {
+      return None;
+    }
+    if self.empties > MOST_EMPTIES {
+      self.stop(Halt::Stuck {
+        at: self.at.clone(),
+      });
+      return None;
+    }
+    let mut state = self.state.clone();
+    let mut out = Aside::Empty;
+    let scan = L::scan(
+      self.src,
+      self.at.clone(),
+      &mut state,
+      &mut out,
+      &mut self.scratch,
+    );
+    let (start, end, data) = match scan {
+      Scan::Token { kind, start, end }
+      | Scan::Far {
+        kind, start, end, ..
+      } => {
+        let token = match out {
+          Aside::Token(token) => token,
+          _ => L::token(kind, text(self.src, &start, &end)),
+        };
+        (start, end, Lexed::Token(token))
+      }
+      Scan::Error { start, end, .. } => (start, end, Lexed::Error(refusal(out))),
+      Scan::Halt { at } => {
+        // The state from before stays: the same place stops again.
+        self.stop(Halt::Lexer { at: at.clone() });
+        let span = L::span(self.src, at.clone(), at);
+        return Some(Spanned::new(span, Lexed::Error(refusal(out))));
+      }
+      Scan::End { at } => {
+        self.done = true;
+        self.at = at;
+        self.state = state;
+        return None;
+      }
+    };
+    self.empties = if end == self.at { self.empties + 1 } else { 0 };
+    self.at = end.clone();
+    self.state = state;
+    Some(Spanned::new(L::span(self.src, start, end), data))
+  }
+}
+
+/// How many items in a row may take nothing from the source, before the lexer is said to stand
+/// still.
+///
+/// A lawful lexer gives an empty item for something that it has read before, such as one for each
+/// block that ends here. No text that people write opens so many.
+pub(super) const MOST_EMPTIES: usize = 1 << 16;
+
+/// The error that [`Aside::error`] or [`Aside::halt`] left when it made the scan.
+#[inline]
+pub(super) fn refusal<T, E>(out: Aside<T, E>) -> E {
+  match out {
+    Aside::Error(error) => error,
+    _ => unreachable!("`Scan::Error` and `Scan::Halt` are made together with their error"),
+  }
+}
+
+/// The text between two borders that a lexer gave.
+#[inline(always)]
+pub(super) fn text<'src, S, O>(src: &'src S, start: &O, end: &O) -> S::Slice<'src>
+where
+  S: Source<O> + ?Sized,
+  O: fmt::Debug,
+{
+  match src.slice(start..end) {
+    Some(text) => text,
+    None => no_text(start, end),
+  }
+}
+
+#[cold]
+#[inline(never)]
+fn no_text(start: &dyn fmt::Debug, end: &dyn fmt::Debug) -> ! {
+  panic!("the lexer gave `{start:?}..{end:?}`, which are no borders of its source")
+}
+
+#[cfg(all(test, any(feature = "std", feature = "alloc")))]
+mod tests;

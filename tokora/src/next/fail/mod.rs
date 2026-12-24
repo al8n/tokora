@@ -1,0 +1,195 @@
+//! Why a parser gave no output.
+
+use core::fmt;
+
+use super::{context::Context, lexer::OffsetOf};
+
+/// Why a parser over context `C` gave no output.
+pub type FailOf<'inp, C> =
+  Fail<<C as Context<'inp>>::Error, OffsetOf<'inp, <C as Context<'inp>>::Lexer>>;
+
+/// What a parser over context `C` answers.
+pub type PResult<'inp, T, C> = Result<T, FailOf<'inp, C>>;
+
+/// Why a parser gave no output: the text is wrong, or the parse was stopped.
+///
+/// The two are kept apart by type, so that a grammar that recovers from an error cannot swallow a
+/// stop. Match on [`Error`](Self::Error), and hand on the rest:
+///
+/// ```ignore
+/// match item(inp) {
+///   Ok(item) => items.push(item),
+///   Err(Fail::Error(error)) => { inp.emit(span, error)?; skip(inp)?; }
+///   Err(halt) => return Err(halt),
+/// }
+/// ```
+///
+/// `?` turns a grammar's own error into one of these. An error that converts into the grammar's is
+/// handed over with [`new`](Self::new).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Fail<E, O = usize> {
+  /// The text is not what the grammar wants.
+  Error(E),
+  /// The parse was stopped. The text may be right.
+  Halt(Halt<O>),
+}
+
+impl<E, O> From<E> for Fail<E, O> {
+  #[inline(always)]
+  fn from(error: E) -> Self {
+    Self::Error(error)
+  }
+}
+
+impl<E, O> Fail<E, O> {
+  /// An error of the grammar, made from one that converts into it.
+  #[inline(always)]
+  pub fn new<X>(error: X) -> Self
+  where
+    E: From<X>,
+  {
+    Self::Error(E::from(error))
+  }
+
+  /// The stop, if it is one.
+  #[inline]
+  pub const fn halt(&self) -> Option<&Halt<O>> {
+    match self {
+      Self::Error(_) => None,
+      Self::Halt(halt) => Some(halt),
+    }
+  }
+
+  /// The error, if it is one.
+  #[inline]
+  pub fn error(self) -> Option<E> {
+    match self {
+      Self::Error(error) => Some(error),
+      Self::Halt(_) => None,
+    }
+  }
+
+  /// Changes the error, and leaves a stop as it is.
+  #[inline]
+  pub fn map<F>(self, f: impl FnOnce(E) -> F) -> Fail<F, O> {
+    match self {
+      Self::Error(error) => Fail::Error(f(error)),
+      Self::Halt(halt) => Fail::Halt(halt),
+    }
+  }
+
+  /// One type for both, for a caller that does not tell them apart.
+  #[inline]
+  pub fn into_error(self) -> E
+  where
+    E: From<Halt<O>>,
+  {
+    match self {
+      Self::Error(error) => error,
+      Self::Halt(halt) => E::from(halt),
+    }
+  }
+}
+
+impl<E: fmt::Display, O: fmt::Debug> fmt::Display for Fail<E, O> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Self::Error(error) => error.fmt(f),
+      Self::Halt(halt) => halt.fmt(f),
+    }
+  }
+}
+
+impl<E: core::error::Error, O: fmt::Debug> core::error::Error for Fail<E, O> {
+  fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+    match self {
+      Self::Error(error) => error.source(),
+      Self::Halt(_) => None,
+    }
+  }
+}
+
+/// What stopped a parse. Each names the offset where it stopped.
+///
+/// A stop is no error of the text, and only one of them can be mended with more of it:
+/// [`Incomplete`](Self::Incomplete).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Halt<O = usize> {
+  /// The budget of items is spent.
+  Budget {
+    /// Where the next item would have been read.
+    at: O,
+  },
+  /// The budget of levels is spent.
+  Depth {
+    /// The end of the last token.
+    at: O,
+  },
+  /// The source may go on, and what comes decides about the item at `at`.
+  Incomplete {
+    /// Where that item begins to be read.
+    at: O,
+  },
+  /// A limit of the lexer's own was met. Its error went to the emitter.
+  Lexer {
+    /// Where the lexer stopped.
+    at: O,
+  },
+  /// The lexer gives items without end that take nothing from the source.
+  Stuck {
+    /// Where it stands.
+    at: O,
+  },
+  /// The caller stopped the parse, for a reason of its own.
+  Stopped {
+    /// The end of the last token.
+    at: O,
+  },
+}
+
+impl<O> Halt<O> {
+  /// Where the parse stopped.
+  #[inline]
+  pub const fn at(&self) -> &O {
+    match self {
+      Self::Budget { at }
+      | Self::Depth { at }
+      | Self::Incomplete { at }
+      | Self::Lexer { at }
+      | Self::Stuck { at }
+      | Self::Stopped { at } => at,
+    }
+  }
+
+  /// Would more text let the parse go on?
+  #[inline]
+  pub const fn is_incomplete(&self) -> bool {
+    matches!(self, Self::Incomplete { .. })
+  }
+}
+
+impl<O: fmt::Debug> fmt::Display for Halt<O> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let what = match self {
+      Self::Budget { .. } => "the parse has used up its budget of items",
+      Self::Depth { .. } => "the text is nested too deeply",
+      Self::Incomplete { .. } => "the text is not complete",
+      Self::Lexer { .. } => "the lexer has met a limit of its own",
+      Self::Stuck { .. } => "the lexer does not advance",
+      Self::Stopped { .. } => "the parse was stopped",
+    };
+    write!(f, "{what} at {:?}", self.at())
+  }
+}
+
+impl<O: fmt::Debug> core::error::Error for Halt<O> {}
+
+/// `()` keeps nothing.
+impl<O> From<Halt<O>> for () {
+  #[inline]
+  fn from(_: Halt<O>) {}
+}
+
+#[cfg(all(test, any(feature = "std", feature = "alloc")))]
+mod tests;

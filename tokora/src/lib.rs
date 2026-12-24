@@ -312,6 +312,9 @@ pub mod token;
 
 pub mod input;
 
+#[doc(hidden)]
+pub mod next;
+
 #[cfg(feature = "conformance")]
 #[cfg_attr(docsrs, doc(cfg(feature = "conformance")))]
 pub mod conformance;
