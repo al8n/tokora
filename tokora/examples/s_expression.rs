@@ -23,7 +23,6 @@ use tokora::{
   next::{Context, FatalContext, Input, PResult, lexer::logos::LogosLexer, parse::parse},
 };
 
-
 // ── Lexer ─────────────────────────────────────────────────────────────────────
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -156,7 +155,10 @@ type SExprLexer<'a> = LogosLexer<'a, Token>;
 
 /// What the productions ask of their context: its lexer and its error.
 trait SExprCx<'inp, E>: Context<'inp, Lexer = SExprLexer<'inp>, Error = E, Lang = ()> {}
-impl<'inp, E, C> SExprCx<'inp, E> for C where C: Context<'inp, Lexer = SExprLexer<'inp>, Error = E, Lang = ()> {}
+impl<'inp, E, C> SExprCx<'inp, E> for C where
+  C: Context<'inp, Lexer = SExprLexer<'inp>, Error = E, Lang = ()>
+{
+}
 
 type Cx<'inp> = FatalContext<'inp, SExprLexer<'inp>, SExprError>;
 
