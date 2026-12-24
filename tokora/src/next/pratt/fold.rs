@@ -22,6 +22,8 @@ use crate::{
 };
 
 #[cfg(test)]
+mod segments;
+#[cfg(test)]
 mod tests;
 
 /// Without an allocator, the stack that [`Flat::folding`] brings holds so many operators at most,

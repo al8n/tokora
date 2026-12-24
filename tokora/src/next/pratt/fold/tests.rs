@@ -1,28 +1,50 @@
-//! The loop that lays segments of the call stack over a full one. It is there where the crate
-//! cannot allocate, and in these tests in every build: at segments of one, two and four operators,
-//! every short text comes to what it does over a stack that never refuses.
+//! `folding` against itself, and in the tiers.
+//!
+//! The loop that grows by segments is compiled where the crate cannot allocate, and in the crate's
+//! own tests: here it runs in the `std` build too, at segments of one, two and four frames, over a
+//! first storage of that many, and every result, fold, position and charge is the loop's over a
+//! storage that never refuses. The cells that name `core` alone run in every tier, and those of
+//! the tier with no allocator pin the bounds a growing storage meets there.
+//!
+//! Moved from `pratt/flat/fold/tests.rs`. Not moved: `over_a_prefilled_cache`, since no memory is
+//! handed to an input with items in it, and `a_refused_operator_that_unwinds`, since no count of
+//! trips is kept.
 
-#[cfg(any(feature = "std", feature = "alloc"))]
-use hybrid_arraydeque::typenum::{U1, U2};
-use hybrid_arraydeque::{ArrayDeque, typenum::U16};
+use hybrid_arraydeque::{
+  ArrayDeque,
+  typenum::{U4, U16},
+};
 
-use super::*;
+use core::marker::PhantomData;
+
 use crate::{
   ScanLookahead, SimpleSpan, Token,
-  error::{NonAssociativeChain, PrattStackFull, UnexpectedEoLhs, UnexpectedEoRhs},
-  next::{
-    Fatal, FatalContext,
-    lexer::{Aside, Lexer, Scan},
-    pratt::{PrattTable, flat},
+  container::Container,
+  error::{
+    NonAssociativeChain, PrattStackFull, UnexpectedEoLhs, UnexpectedEoRhs, UnexpectedEot,
+    UnexpectedToken,
   },
+  next::{
+    Aside, Failure, FatalContext, Halt, Input, Lexer, ParseAttempt, ParseInput, ParserContext,
+    Scan, TryParseInput,
+    emitter::Fatal,
+    pratt::{PrattFrame, PrattInfix, PrattLHS, PrattRHS, PrattTable, Precedenced, flat},
+  },
+  span::Spanned,
+  token::PrattToken,
 };
+
+// ── The token, the lexer and the table ────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Tok(u8);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LexErr;
+
 impl Token<'_> for Tok {
   type Kind = u8;
-  type Error = ();
+  type Error = LexErr;
 
   const SCAN_LOOKAHEAD: ScanLookahead = ScanLookahead::Unbounded;
 
@@ -31,14 +53,14 @@ impl Token<'_> for Tok {
   }
 
   fn is_trivia(&self) -> bool {
-    false
+    self.0 == b' '
   }
 }
 
-/// One token for each byte.
-struct Bytes;
+/// One token for each byte. With `SKIP` a space is skipped; without it, a space is a trivia token.
+struct ByteLexer<'inp, const SKIP: bool>(PhantomData<&'inp str>);
 
-impl<'inp> Lexer<'inp> for Bytes {
+impl<'inp, const SKIP: bool> Lexer<'inp> for ByteLexer<'inp, SKIP> {
   type Offset = usize;
   type Source = str;
   type Token = Tok;
@@ -46,10 +68,24 @@ impl<'inp> Lexer<'inp> for Bytes {
   type Scratch = ();
   type Span = SimpleSpan;
 
-  fn scan(src: &'inp str, at: usize, _: &mut (), _: &mut Aside<Tok, ()>, _: &mut ()) -> Scan<u8> {
-    match src.as_bytes().get(at) {
-      Some(&kind) => Scan::Token {
-        kind,
+  const SURFACES_TRIVIA: bool = !SKIP;
+
+  fn scan(
+    src: &'inp str,
+    mut at: usize,
+    _: &mut (),
+    _: &mut Aside<Tok, LexErr>,
+    _: &mut (),
+  ) -> Scan<u8, usize> {
+    let bytes = src.as_bytes();
+    if SKIP {
+      while bytes.get(at) == Some(&b' ') {
+        at += 1;
+      }
+    }
+    match bytes.get(at) {
+      Some(&byte) => Scan::Token {
+        kind: byte,
         start: at,
         end: at + 1,
       },
@@ -62,173 +98,201 @@ impl<'inp> Lexer<'inp> for Bytes {
   }
 }
 
+/// The table's marker.
 struct Expr;
 
 const TABLE: PrattTable<Expr, u8> = PrattTable::new();
 
-/// | sign | in front of an operand | behind one |
+fn infix(associativity: PrattInfix<(), (), ()>, power: u8) -> Option<PrattRHS<(), (), (), (), u8>> {
+  Some(PrattRHS::Infix(Precedenced::new(associativity, power)))
+}
+
+fn postfix(power: u8) -> Option<PrattRHS<(), (), (), (), u8>> {
+  Some(PrattRHS::Postfix(Precedenced::new((), power)))
+}
+
+/// | byte | left-hand side | right-hand side |
 /// |---|---|---|
-/// | `1` | operand | |
-/// | `-` | prefix, 4 | infix, left, 1 |
-/// | `~` | prefix, 1 | |
-/// | `*` | | infix, left, 2 |
-/// | `^` | | infix, right, 3 |
-/// | `<` | | infix that does not associate, 2 |
-/// | `!` | | postfix, 5 |
-/// | `?` | | postfix, 2 |
+/// | `0` to `9` | operand | |
+/// | `-` | prefix, 40 | infix, left, 10 |
+/// | `~` | prefix, 12 | |
+/// | `p` | prefix, 9, whose fold takes a `+` after its operand | |
+/// | `+` | | infix, left, 10 |
+/// | `&` | | infix, right, 10 |
+/// | `*` | | infix, left, 20 |
+/// | `^` | | infix, right, 30 |
+/// | `=` | | infix, right, 5 |
+/// | `<` | | infix, non-associative, 15 |
+/// | `>` | | infix, left, 15 |
+/// | `i` | | infix, right, 8, whose fold reads `e` and an operand after its right one |
+/// | `t` | | infix, left, 45, whose fold takes a `+` that follows |
+/// | `!` | | postfix, 50 |
+/// | `?` | | postfix, 12 |
+/// | `%` | | postfix, 15 |
+/// | `[` | | postfix, 50, whose fold reads a digit and a `]` |
 impl PrattToken<'_, Expr, u8> for Tok {
   fn try_pratt_lhs(&self) -> Option<PrattLHS<(), (), u8>> {
     match self.0 {
-      b'1' => Some(PrattLHS::Operand(())),
-      b'-' => Some(PrattLHS::Prefix(Precedenced::new((), 4))),
-      b'~' => Some(PrattLHS::Prefix(Precedenced::new((), 1))),
+      b'0'..=b'9' => Some(PrattLHS::Operand(())),
+      b'-' => Some(PrattLHS::Prefix(Precedenced::new((), 40))),
+      b'~' => Some(PrattLHS::Prefix(Precedenced::new((), 12))),
+      b'p' => Some(PrattLHS::Prefix(Precedenced::new((), 9))),
       _ => None,
     }
   }
 
   fn try_pratt_rhs(&self) -> Option<PrattRHS<(), (), (), (), u8>> {
-    let (how, power) = match self.0 {
-      b'-' => (PrattInfix::Left(()), 1),
-      b'*' => (PrattInfix::Left(()), 2),
-      b'^' => (PrattInfix::Right(()), 3),
-      b'<' => (PrattInfix::Neither(()), 2),
-      b'!' => return Some(PrattRHS::Postfix(Precedenced::new((), 5))),
-      b'?' => return Some(PrattRHS::Postfix(Precedenced::new((), 2))),
-      _ => return None,
-    };
-    Some(PrattRHS::Infix(Precedenced::new(how, power)))
-  }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Fail {
-  Left(usize),
-  Right(usize),
-  Chain(usize),
-  Full { at: usize, capacity: usize },
-}
-
-impl From<()> for Fail {
-  fn from(_: ()) -> Self {
-    unreachable!("every byte is a token")
-  }
-}
-
-impl From<UnexpectedEoLhs> for Fail {
-  fn from(missing: UnexpectedEoLhs) -> Self {
-    Self::Left(missing.offset())
-  }
-}
-
-impl From<UnexpectedEoRhs> for Fail {
-  fn from(missing: UnexpectedEoRhs) -> Self {
-    Self::Right(missing.offset())
-  }
-}
-
-impl From<NonAssociativeChain> for Fail {
-  fn from(chain: NonAssociativeChain) -> Self {
-    Self::Chain(chain.offset())
-  }
-}
-
-impl From<PrattStackFull> for Fail {
-  fn from(full: PrattStackFull) -> Self {
-    Self::Full {
-      at: full.offset(),
-      capacity: full.capacity(),
+    match self.0 {
+      b'+' | b'-' => infix(PrattInfix::Left(()), 10),
+      b'&' => infix(PrattInfix::Right(()), 10),
+      b'*' => infix(PrattInfix::Left(()), 20),
+      b'^' => infix(PrattInfix::Right(()), 30),
+      b'=' => infix(PrattInfix::Right(()), 5),
+      b'<' => infix(PrattInfix::Neither(()), 15),
+      b'>' => infix(PrattInfix::Left(()), 15),
+      b'i' => infix(PrattInfix::Right(()), 8),
+      b't' => infix(PrattInfix::Left(()), 45),
+      b'!' | b'[' => postfix(50),
+      b'?' => postfix(12),
+      b'%' => postfix(15),
+      _ => None,
     }
   }
 }
 
-type Cx<'a> = FatalContext<'a, Bytes, Fail>;
-type In<'a> = Input<'a, Cx<'a>>;
-type Out<'a, T> = PResult<'a, T, Cx<'a>>;
-type Signed<'a> = Spelled<'a, Cx<'a>>;
-type Frame1<'a> = Frame<'a, Cx<'a>, u64, u8>;
+// ── The error and the input ───────────────────────────────────────────────────────────────────
 
-/// Values that need no allocator: a number that says of each fold what it was, and in which order
-/// they came.
-fn one<'a>(inp: &mut In<'a>) -> Out<'a, ParseAttempt<u64>> {
-  Ok(match inp.try_expect(|token| token.data.0 == b'1')? {
-    Some(token) => ParseAttempt::Accept(token.span.end() as u64),
-    None => ParseAttempt::Decline,
-  })
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fail {
+  Lex,
+  Unexpected,
+  Eot {
+    at: usize,
+  },
+  EoLhs {
+    at: usize,
+  },
+  EoRhs {
+    at: usize,
+  },
+  Chain {
+    at: usize,
+  },
+  Full {
+    at: usize,
+    capacity: usize,
+  },
+  /// A stop of the parse, which is no error of the grammar any more.
+  Halted(Halt),
 }
 
-fn mix(parts: [u64; 3]) -> u64 {
-  let grow = |sum: u64, part: u64| {
-    (sum ^ part)
-      .wrapping_mul(0x9e37_79b9_7f4a_7c15)
-      .rotate_left(23)
-  };
-  parts.into_iter().fold(7, grow)
+impl From<Halt> for Fail {
+  fn from(halt: Halt) -> Self {
+    Fail::Halted(halt)
+  }
 }
 
-fn on_prefix<'a>(
-  _: &mut In<'a>,
-  operand: u64,
-  operator: Precedenced<Signed<'a>, u8>,
-) -> Out<'a, u64> {
-  Ok(mix([operand, operator.token_ref().span.end() as u64, 1]))
+impl From<LexErr> for Fail {
+  fn from(_: LexErr) -> Self {
+    Fail::Lex
+  }
 }
 
-fn on_infix<'a>(
-  _: &mut In<'a>,
-  left: u64,
-  right: u64,
-  operator: Precedenced<PrattInfix<Signed<'a>, Signed<'a>, Signed<'a>>, u8>,
-) -> Out<'a, u64> {
-  let (PrattInfix::Left(token) | PrattInfix::Right(token) | PrattInfix::Neither(token)) =
-    operator.token_ref();
-  Ok(mix([left, right, token.span.end() as u64]))
+impl<'a, T, Kind: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, Kind, S, Lang>> for Fail {
+  fn from(_: UnexpectedToken<'a, T, Kind, S, Lang>) -> Self {
+    Fail::Unexpected
+  }
 }
 
-fn on_postfix<'a>(
-  _: &mut In<'a>,
-  operand: u64,
-  operator: Precedenced<Signed<'a>, u8>,
-) -> Out<'a, u64> {
-  Ok(mix([operand, 2, operator.token_ref().span.end() as u64]))
+impl<Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEot<usize, Lang, Set>> for Fail {
+  fn from(e: UnexpectedEot<usize, Lang, Set>) -> Self {
+    Fail::Eot { at: e.offset() }
+  }
 }
 
-fn error<T>(out: Result<T, Failure<Fail>>) -> Result<T, Fail> {
-  out.map_err(|failure| match failure {
-    Failure::Error(error) => error,
-    Failure::Halt(halt) => panic!("{halt}"),
-  })
+impl<Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEoLhs<usize, Lang, Set>> for Fail {
+  fn from(e: UnexpectedEoLhs<usize, Lang, Set>) -> Self {
+    Fail::EoLhs { at: e.offset() }
+  }
 }
 
-/// What a parser comes to over `text`, and where it ends.
-macro_rules! over {
-  ($text:expr, $inp:ident => $parse:expr) => {{
-    let mut inp = In::new($text, Fatal);
-    let $inp = &mut inp;
-    let out = error($parse);
-    (out, inp.offset())
-  }};
+impl<Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEoRhs<usize, Lang, Set>> for Fail {
+  fn from(e: UnexpectedEoRhs<usize, Lang, Set>) -> Self {
+    Fail::EoRhs { at: e.offset() }
+  }
 }
 
-/// A driver over a stack of `$n` operators, with segments of `$n` above it.
-#[cfg(any(feature = "std", feature = "alloc"))]
-macro_rules! grown {
-  ($text:expr, $n:ty) => {{
-    let mut driver = flat(TABLE, one)
-      .folding(on_prefix, on_infix, on_postfix)
-      .with_stack(ArrayDeque::<Frame1<'_>, $n>::new());
-    driver.grows = true;
-    let came = over!($text, inp => driver.parse_at::<$n>(inp));
-    assert_eq!(
-      crate::container::Container::len(&driver.stack),
-      0,
-      "{:?}: the stack is empty",
-      $text
-    );
-    came
-  }};
+impl<Lang: ?Sized> From<NonAssociativeChain<usize, Lang>> for Fail {
+  fn from(e: NonAssociativeChain<usize, Lang>) -> Self {
+    Fail::Chain { at: e.offset() }
+  }
 }
 
-/// `N - 2` prefix operators, an operand, and a sign that is in no table.
+impl<Lang: ?Sized> From<PrattStackFull<usize, Lang>> for Fail {
+  fn from(e: PrattStackFull<usize, Lang>) -> Self {
+    Fail::Full {
+      at: e.offset(),
+      capacity: e.capacity(),
+    }
+  }
+}
+
+type Ctx<'inp, const SKIP: bool> = FatalContext<'inp, ByteLexer<'inp, SKIP>, Fail>;
+type Ir<'inp, const SKIP: bool> = Input<'inp, Ctx<'inp, SKIP>>;
+
+/// An operator token, as a fold is handed one.
+type Op = Spanned<Tok, SimpleSpan>;
+
+/// Runs `f` over an input of `src`. A failure comes out as the test's own error.
+fn over<'inp, const SKIP: bool, R>(
+  src: &'inp str,
+  f: impl FnOnce(&mut Ir<'inp, SKIP>) -> Result<R, Failure<Fail>>,
+) -> Result<R, Fail> {
+  let mut input = Ir::<'inp, SKIP>::new(src, Fatal);
+  f(&mut input).map_err(Failure::into_error)
+}
+
+// ── Values that need no allocator ─────────────────────────────────────────────────────────────
+
+/// One pending operator of a driver whose value is a count.
+type CountFrame = PrattFrame<u32, Op, Op, Op, Op, u8>;
+
+/// A digit, as its value. It crosses no trivia, and declines anything else.
+fn digit(input: &mut Ir<'static, true>) -> Result<ParseAttempt<u32>, Failure<Fail>> {
+  Ok(
+    match input.try_expect(|tok| tok.data().0.is_ascii_digit())? {
+      Some(tok) => ParseAttempt::Accept(u32::from(tok.into_data().0 - b'0')),
+      None => ParseAttempt::Decline,
+    },
+  )
+}
+
+fn count_prefix(
+  _: &mut Ir<'static, true>,
+  operand: u32,
+  _: Precedenced<Op, u8>,
+) -> Result<u32, Failure<Fail>> {
+  Ok(operand + 1)
+}
+
+fn sum_infix(
+  _: &mut Ir<'static, true>,
+  left: u32,
+  right: u32,
+  _: Precedenced<PrattInfix<Op, Op, Op>, u8>,
+) -> Result<u32, Failure<Fail>> {
+  Ok(left + right)
+}
+
+fn keep_postfix(
+  _: &mut Ir<'static, true>,
+  operand: u32,
+  _: Precedenced<Op, u8>,
+) -> Result<u32, Failure<Fail>> {
+  Ok(operand)
+}
+
+/// `N - 2` prefix operators, then `1;`.
 const fn prefixed<const N: usize>() -> [u8; N] {
   let mut bytes = [b'-'; N];
   bytes[N - 2] = b'1';
@@ -236,129 +300,740 @@ const fn prefixed<const N: usize>() -> [u8; N] {
   bytes
 }
 
-fn text(bytes: &[u8]) -> &str {
-  core::str::from_utf8(bytes).expect("the texts are ASCII")
+fn text(bytes: &'static [u8]) -> &'static str {
+  core::str::from_utf8(bytes).expect("the sources are ASCII")
 }
 
-/// A cap of a hundred holds a hundred pending operators, and refuses the next. Without an allocator
-/// all but four of them lie in segments on the call stack.
+/// Folds `src` with `driver`.
+fn fold<D>(driver: &mut D, src: &'static str) -> Result<u32, Fail>
+where
+  D: ParseInput<'static, Ctx<'static, true>, Output = u32>,
+{
+  over::<true, _>(src, |inp| driver.parse_input(inp))
+}
+
+// ── Every tier ────────────────────────────────────────────────────────────────────────────────
+
+/// Under `max_depth(100)`, `folding` holds a hundred pending operators and refuses the 101st,
+/// reporting the cap. Where the crate cannot allocate, it grows past its own four on the native
+/// stack: 24 segments of four above them.
 #[test]
-fn a_cap_holds_what_it_says_in_every_build() {
-  let (hundred, more) = (prefixed::<102>(), prefixed::<103>());
-  let mut driver = flat(TABLE, one)
+fn folding_under_max_depth_100_holds_a_hundred_and_refuses_the_next() {
+  static HUNDRED: [u8; 102] = prefixed();
+  static PAST: [u8; 103] = prefixed();
+  let mut driver = flat(TABLE, digit)
     .max_depth(100)
-    .folding(on_prefix, on_infix, on_postfix);
-  let came = over!(text(&hundred), inp => driver.parse_input(inp));
-  assert!(came.0.is_ok());
-  let deepest = driver.growth.deepest;
-  let allocates = cfg!(any(feature = "std", feature = "alloc"));
-  assert_eq!(deepest, if allocates { 0 } else { 24 });
-  let mut driver = flat(TABLE, one)
-    .max_depth(100)
-    .folding(on_prefix, on_infix, on_postfix);
-  let came = over!(text(&more), inp => driver.parse_input(inp));
-  let full = Fail::Full {
-    at: 101,
-    capacity: 100,
+    .folding(count_prefix, sum_infix, keep_postfix);
+  assert_eq!(fold(&mut driver, text(&HUNDRED)), Ok(101));
+  assert_eq!(
+    fold(&mut driver, text(&PAST)),
+    Err(Fail::Full {
+      at: 101,
+      capacity: 100
+    })
+  );
+  let deepest = if cfg!(any(feature = "std", feature = "alloc")) {
+    0
+  } else {
+    24
   };
-  assert_eq!(came, (Err(full), 101));
+  assert_eq!(driver.growth.deepest, deepest);
 }
 
-/// A stack that the caller gave is the caller's to size.
+/// A storage given by `with_stack` is not grown, in any tier: under `max_depth(100)`, one of 16
+/// frames refuses the 17th pending operator, and the error reports 16.
 #[test]
-fn a_stack_of_the_caller_is_not_grown() {
-  for (n, came) in [
-    (16, None),
-    (
-      17,
-      Some(Fail::Full {
-        at: 17,
-        capacity: 16,
-      }),
-    ),
-  ] {
-    let bytes = prefixed::<40>();
-    let mut driver = flat(TABLE, one)
-      .max_depth(100)
-      .folding(on_prefix, on_infix, on_postfix)
-      .with_stack(ArrayDeque::<Frame1<'_>, U16>::new());
-    let out = over!(text(&bytes[38 - n..]), inp => driver.parse_input(inp));
-    assert_eq!(out.0.err(), came);
-    assert_eq!(driver.growth.grown, 0);
-  }
+fn a_storage_given_by_with_stack_refuses_when_it_is_full() {
+  static SIXTEEN: [u8; 18] = prefixed();
+  static PAST: [u8; 19] = prefixed();
+  let mut driver = flat(TABLE, digit)
+    .max_depth(100)
+    .folding(count_prefix, sum_infix, keep_postfix)
+    .with_stack(ArrayDeque::<CountFrame, U16>::new());
+  assert_eq!(fold(&mut driver, text(&SIXTEEN)), Ok(17));
+  assert_eq!(
+    fold(&mut driver, text(&PAST)),
+    Err(Fail::Full {
+      at: 17,
+      capacity: 16
+    })
+  );
+  assert_eq!(
+    driver.growth.grown, 0,
+    "a storage the caller gave is not grown"
+  );
 }
 
-/// What the call stack holds is as deep as the text, and not as long: a chain that crosses the
-/// border of a segment again and again lays it and leaves it each time.
+/// A long expression that is not deep does not grow the native stack: a chain that crosses a
+/// segment's boundary again and again holds `ceil(depth / 4)` segments at its deepest, and grows
+/// and returns once for each crossing. Driven through the growth path in every tier, over a first
+/// storage of four frames, as the default is where the crate cannot allocate.
 #[test]
-fn a_long_chain_lays_one_segment_at_a_time() {
-  // Each `1^1^1^1^1^1` waits with five `^` over one `-`.
-  const CHAIN: &str = "1^1^1^1^1^1-1^1^1^1^1^1-1^1^1^1^1^1-1^1^1^1^1^1-1^1^1^1^1^1;";
-  let mut driver = flat(TABLE, one)
-    .folding(on_prefix, on_infix, on_postfix)
-    .with_stack(ArrayDeque::<Frame1<'_>, U4>::new());
+fn a_chain_that_crosses_a_boundary_again_and_again_holds_ceil_depth_over_four_segments() {
+  // After the first, each `1^1^1^1^1^1` keeps five `^` pending over a `+`: six, in two segments.
+  const CHAIN: &str = "1^1^1^1^1^1+1^1^1^1^1^1+1^1^1^1^1^1+1^1^1^1^1^1+1^1^1^1^1^1;";
+  let mut driver = flat(TABLE, digit)
+    .folding(count_prefix, sum_infix, keep_postfix)
+    .with_stack(ArrayDeque::<CountFrame, U4>::new());
   driver.grows = true;
-  let (out, at) = over!(CHAIN, inp => driver.parse_at::<U4>(inp));
-  assert!(out.is_ok());
-  assert_eq!(at, CHAIN.len() - 1);
-  assert_eq!(driver.growth.deepest, 1);
+  assert_eq!(
+    over::<true, _>(CHAIN, |inp| driver.parse_at::<U4>(inp)),
+    Ok(30)
+  );
+  assert_eq!(driver.growth.deepest, 1, "one segment above the first four");
   assert_eq!((driver.growth.grown, driver.growth.returned), (5, 5));
 }
 
-/// Every text of at most five signs, over stacks of one, two and four operators that grow: the same
-/// value, so the same folds in the same order, or the same error at the same place.
+/// A parse that grows and then fails leaves the kept driver's storage empty, and the next parse
+/// has its four frames again: it grows only past them.
 #[test]
-#[cfg(any(feature = "std", feature = "alloc"))]
-fn a_stack_that_grows_comes_to_what_one_with_room_does() {
-  const SIGNS: &[u8] = b"1-~*^<!?;";
-  let mut at = [0usize; 5];
-  let mut grown = 0;
-  for len in 1..=5 {
-    at = [0; 5];
-    'texts: loop {
-      let mut bytes = [0; 5];
-      for (byte, at) in bytes.iter_mut().zip(&at) {
-        *byte = SIGNS[*at];
+fn a_parse_that_grows_and_fails_leaves_the_driver_s_storage_empty() {
+  let mut driver = flat(TABLE, digit)
+    .folding(count_prefix, sum_infix, keep_postfix)
+    .with_stack(ArrayDeque::<CountFrame, U4>::new());
+  driver.grows = true;
+  // Six prefix operators and no operand: the fifth grows a segment.
+  assert_eq!(
+    over::<true, _>("------;", |inp| driver.parse_at::<U4>(inp)),
+    Err(Fail::EoLhs { at: 6 })
+  );
+  assert_eq!(driver.growth.grown, 1);
+  assert_eq!(Container::len(&driver.stack), 0);
+  assert_eq!(
+    over::<true, _>("----1;", |inp| driver.parse_at::<U4>(inp)),
+    Ok(5)
+  );
+  assert_eq!(
+    driver.growth.grown, 1,
+    "four pending operators fit the driver's own"
+  );
+  assert_eq!(
+    over::<true, _>("-----1;", |inp| driver.parse_at::<U4>(inp)),
+    Ok(6)
+  );
+  assert_eq!(driver.growth.grown, 2);
+}
+
+/// In `Checked` mode under `max_depth(8)`, `parse_into` refuses the ninth pending operator, and the
+/// error reports 8.
+#[test]
+fn checked_under_max_depth_8_refuses_the_ninth_and_reports_8() {
+  static EIGHT: [u8; 10] = prefixed();
+  static PAST: [u8; 11] = prefixed();
+  let mut driver = flat(TABLE, digit).max_depth(8);
+  assert_eq!(
+    over::<true, _>(text(&EIGHT), |inp| driver.parse_into(inp, &mut ())),
+    Ok(())
+  );
+  assert_eq!(
+    over::<true, _>(text(&PAST), |inp| driver.parse_into(inp, &mut ())),
+    Err(Fail::Full { at: 9, capacity: 8 })
+  );
+}
+
+/// In `Bare` mode `parse_into` holds no stack, and reads a run of 10,000 prefix operators. Miri reads
+/// the run's last hundred.
+#[test]
+fn bare_reads_a_run_of_ten_thousand_prefix_operators() {
+  static RUN: [u8; 10_002] = prefixed();
+  let run = if cfg!(miri) {
+    &RUN[RUN.len() - 102..]
+  } else {
+    &RUN[..]
+  };
+  let mut driver = flat(TABLE, digit).bare();
+  assert_eq!(
+    over::<true, _>(text(run), |inp| driver.parse_into(inp, &mut ())),
+    Ok(())
+  );
+}
+
+// ── The tier with no allocator ────────────────────────────────────────────────────────────────
+
+/// Where the crate cannot allocate, `folding` holds the fifth to the 32nd pending operator in
+/// segments of four on the native stack, seven above the driver's own, and refuses the 33rd,
+/// reporting 32.
+#[cfg(not(any(feature = "std", feature = "alloc")))]
+#[test]
+fn without_an_allocator_folding_holds_32_and_refuses_the_33rd() {
+  static THIRTY_TWO: [u8; 34] = prefixed();
+  static PAST: [u8; 35] = prefixed();
+  let mut driver = flat(TABLE, digit).folding(count_prefix, sum_infix, keep_postfix);
+  assert_eq!(fold(&mut driver, text(&THIRTY_TWO)), Ok(33));
+  assert_eq!(driver.growth.deepest, 7);
+  assert_eq!(
+    fold(&mut driver, text(&PAST)),
+    Err(Fail::Full {
+      at: 33,
+      capacity: 32
+    })
+  );
+}
+
+/// Where the crate cannot allocate, `parse_into`'s own 32 unit frames refuse the 33rd pending
+/// operator in `Checked` mode, and the error reports 32 with no cap set and under `max_depth(100)`.
+#[cfg(not(any(feature = "std", feature = "alloc")))]
+#[test]
+fn without_an_allocator_checked_refuses_the_33rd_and_reports_32() {
+  static THIRTY_TWO: [u8; 34] = prefixed();
+  static PAST: [u8; 35] = prefixed();
+  let full = Err(Fail::Full {
+    at: 33,
+    capacity: 32,
+  });
+
+  let mut driver = flat(TABLE, digit);
+  assert_eq!(
+    over::<true, _>(text(&THIRTY_TWO), |inp| driver.parse_into(inp, &mut ())),
+    Ok(())
+  );
+  assert_eq!(
+    over::<true, _>(text(&PAST), |inp| driver.parse_into(inp, &mut ())),
+    full
+  );
+
+  let mut driver = flat(TABLE, digit).max_depth(100);
+  assert_eq!(
+    over::<true, _>(text(&PAST), |inp| driver.parse_into(inp, &mut ())),
+    full
+  );
+}
+
+// ── The segmented loop against the heap loop ──────────────────────────────────────────────────
+
+#[cfg(feature = "std")]
+mod against_the_heap_loop {
+  use core::cell::RefCell;
+  use std::{format, string::String, thread_local, vec::Vec};
+
+  use hybrid_arraydeque::{
+    ArraySize,
+    typenum::{U1, U2},
+  };
+
+  use super::{super::Growth, *};
+
+  /// How many sources each leg generates. Miri interprets each parse, so it reads a few.
+  const CASES: usize = if cfg!(miri) { 3 } else { 400 };
+
+  /// One below every power, one between the infix powers, one at the non-associative power, and
+  /// one above every infix power but `^` and `t`.
+  const FLOORS: [u8; 4] = [0, 11, 15, 25];
+
+  /// No cap, one that a short chain meets, and the tier's default with no allocator.
+  const CAPS: [Option<usize>; 3] = [None, Some(3), Some(32)];
+
+  /// One pending operator of a driver whose value is a tree.
+  type TreeFrame = PrattFrame<String, Op, Op, Op, Op, u8>;
+
+  thread_local! {
+    /// Each fold on this thread: its operator's byte and offset, and `span().end()` as it
+    /// returns.
+    static TRACE: RefCell<Vec<(u8, usize, usize)>> = const { RefCell::new(Vec::new()) };
+  }
+
+  fn record(operator: &Op, end: usize) {
+    TRACE.with(|trace| {
+      trace
+        .borrow_mut()
+        .push((operator.data().0, operator.span().start(), end));
+    });
+  }
+
+  fn take_trace() -> Vec<(u8, usize, usize)> {
+    TRACE.with(|trace| core::mem::take(&mut *trace.borrow_mut()))
+  }
+
+  /// Commits the next token when `wanted` takes its byte.
+  fn take<const SKIP: bool>(
+    input: &mut Ir<'_, SKIP>,
+    wanted: impl Fn(u8) -> bool,
+  ) -> Result<Option<char>, Failure<Fail>> {
+    Ok(
+      input
+        .try_expect(|tok| wanted(tok.data().0))?
+        .map(|tok| char::from(tok.into_data().0)),
+    )
+  }
+
+  /// A digit, as its own text. With `crossing` it crosses the trivia before the digit itself.
+  #[derive(Debug, Clone, Copy)]
+  struct Text {
+    crossing: bool,
+  }
+
+  impl<'inp, const SKIP: bool> TryParseInput<'inp, Ctx<'inp, SKIP>> for Text {
+    type Output = String;
+
+    fn try_parse_input(
+      &mut self,
+      input: &mut Ir<'inp, SKIP>,
+    ) -> Result<ParseAttempt<String>, Failure<Fail>> {
+      if self.crossing {
+        input.skip_while(|tok| tok.is_trivia())?;
       }
-      let text = text(&bytes[..len]);
-      let mut driver = flat(TABLE, one).folding(on_prefix, on_infix, on_postfix);
-      let came = over!(text, inp => driver.parse_input(inp));
-      assert_eq!(grown!(text, U1), came, "{text:?} by one");
-      assert_eq!(grown!(text, U2), came, "{text:?} by two");
-      assert_eq!(grown!(text, U4), came, "{text:?} by four");
-      grown += 1;
-      let mut place = 0;
-      loop {
-        at[place] += 1;
-        if at[place] < SIGNS.len() {
-          break;
+      Ok(
+        match input.try_expect(|tok| tok.data().0.is_ascii_digit())? {
+          Some(tok) => ParseAttempt::Accept(String::from(char::from(tok.into_data().0))),
+          None => ParseAttempt::Decline,
+        },
+      )
+    }
+  }
+
+  /// `-1` folds to `(-1)`. `p` takes a `+` after its operand.
+  fn fold_prefix<const SKIP: bool>(
+    input: &mut Ir<'_, SKIP>,
+    operand: String,
+    operator: Precedenced<Op, u8>,
+  ) -> Result<String, Failure<Fail>> {
+    let operator = operator.into_data();
+    let byte = operator.data().0;
+    let tail = match byte {
+      b'p' => take(input, |next| next == b'+')?,
+      _ => None,
+    };
+    record(&operator, input.offset());
+    Ok(format!(
+      "({}{operand}{})",
+      char::from(byte),
+      tail.map(String::from).unwrap_or_default()
+    ))
+  }
+
+  /// `1+2` folds to `(1+2)`. `i` reads `e` and a digit after its right operand, and `t` takes a
+  /// `+` that follows.
+  fn fold_infix<const SKIP: bool>(
+    input: &mut Ir<'_, SKIP>,
+    left: String,
+    right: String,
+    operator: Precedenced<PrattInfix<Op, Op, Op>, u8>,
+  ) -> Result<String, Failure<Fail>> {
+    let (PrattInfix::Left(operator) | PrattInfix::Right(operator) | PrattInfix::Neither(operator)) =
+      operator.into_data();
+    let byte = operator.data().0;
+    let mut tail = String::new();
+    match byte {
+      b'i' => {
+        if let Some(e) = take(input, |next| next == b'e')? {
+          tail.push(e);
+          tail.extend(take(input, |next| next.is_ascii_digit())?);
         }
-        at[place] = 0;
-        place += 1;
-        if place == len {
-          break 'texts;
+      }
+      b't' => tail.extend(take(input, |next| next == b'+')?),
+      _ => {}
+    }
+    record(&operator, input.offset());
+    Ok(format!("({left}{}{right}{tail})", char::from(byte)))
+  }
+
+  /// `1!` folds to `(1!)`. `[` reads a digit and a `]`.
+  fn fold_postfix<const SKIP: bool>(
+    input: &mut Ir<'_, SKIP>,
+    operand: String,
+    operator: Precedenced<Op, u8>,
+  ) -> Result<String, Failure<Fail>> {
+    let operator = operator.into_data();
+    let byte = operator.data().0;
+    let mut tail = String::new();
+    if byte == b'[' {
+      tail.extend(take(input, |next| next.is_ascii_digit())?);
+      tail.extend(take(input, |next| next == b']')?);
+    }
+    record(&operator, input.offset());
+    Ok(format!("({operand}{}{tail})", char::from(byte)))
+  }
+
+  /// A small deterministic generator: xorshift64.
+  struct Rng(u64);
+
+  impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+      self.0 ^= self.0 << 13;
+      self.0 ^= self.0 >> 7;
+      self.0 ^= self.0 << 17;
+      (self.0 % n as u64) as usize
+    }
+
+    fn pick(&mut self, bytes: &[u8]) -> u8 {
+      bytes[self.below(bytes.len())]
+    }
+  }
+
+  const OPERANDS: &[u8] = b"0123456789";
+  const PREFIXES: &[u8] = b"-~p";
+  const INFIXES: &[u8] = b"+-&*^=<>it";
+  const POSTFIXES: &[u8] = b"!?%[";
+  /// What a mutation draws from: every row of the table, the read-on folds' tails, the
+  /// terminator, and a byte no row names.
+  const ANY: &[u8] = b"0123456789-~p+&*^=<>it!?%[]e;#";
+
+  /// A well-formed expression: terms joined by infix operators, each term an operand with prefix
+  /// operators before it and postfix operators after it, and some of them followed by the tail an
+  /// `i` reads.
+  fn well_formed(rng: &mut Rng) -> Vec<u8> {
+    let mut tokens = Vec::new();
+    for term in 0..1 + rng.below(6) {
+      if term > 0 {
+        tokens.push(rng.pick(INFIXES));
+      }
+      for _ in 0..rng.below(3) {
+        tokens.push(rng.pick(PREFIXES));
+      }
+      tokens.push(rng.pick(OPERANDS));
+      for _ in 0..rng.below(3) {
+        let postfix = rng.pick(POSTFIXES);
+        tokens.push(postfix);
+        if postfix == b'[' {
+          tokens.extend([rng.pick(OPERANDS), b']']);
+        }
+      }
+      if rng.below(4) == 0 {
+        tokens.extend([b'e', rng.pick(OPERANDS)]);
+      }
+    }
+    tokens
+  }
+
+  /// A well-formed expression with one to three tokens deleted, inserted or replaced.
+  fn mutated(rng: &mut Rng) -> Vec<u8> {
+    let mut tokens = well_formed(rng);
+    for _ in 0..1 + rng.below(3) {
+      let at = rng.below(tokens.len() + 1);
+      match (rng.below(3), at < tokens.len()) {
+        (0, true) => {
+          tokens.remove(at);
+        }
+        (1, _) | (_, false) => tokens.insert(at, rng.pick(ANY)),
+        (_, true) => tokens[at] = rng.pick(ANY),
+      }
+    }
+    tokens
+  }
+
+  /// The sources of one leg, half well-formed and half mutated, each with a terminator and up to
+  /// `spaces` spaces before each token.
+  fn sources(seed: u64, spaces: usize) -> Vec<String> {
+    let mut rng = Rng(seed);
+    (0..CASES)
+      .map(|case| {
+        let tokens = if case % 2 == 0 {
+          well_formed(&mut rng)
+        } else {
+          mutated(&mut rng)
+        };
+        let mut src = String::new();
+        for &byte in tokens.iter().chain(b";") {
+          for _ in 0..rng.below(spaces + 1) {
+            src.push(' ');
+          }
+          src.push(char::from(byte));
+        }
+        src
+      })
+      .collect()
+  }
+
+  /// What one parse did: its result, its folds, where it left the input, and what it charged.
+  #[derive(Debug, PartialEq, Eq)]
+  struct Parsed {
+    result: Result<String, Fail>,
+    trace: Vec<(u8, usize, usize)>,
+    handback: usize,
+    next: Option<(u8, usize)>,
+    spent: usize,
+  }
+
+  /// One parse of `src` by `folding` at `floor` and `cap`. With `grows`, through the loop that
+  /// grows by segments of `K`, over a first storage of `K` frames; without it, as it ships with an
+  /// allocator, over a storage that never refuses.
+  fn parse<K: ArraySize, const SKIP: bool>(
+    src: &str,
+    crossing: bool,
+    floor: u8,
+    cap: Option<usize>,
+    grows: bool,
+  ) -> (Parsed, Growth) {
+    over::<SKIP, _>(src, |input| {
+      let driver = flat(TABLE, Text { crossing }).min_precedence(floor);
+      let driver = match cap {
+        Some(cap) => driver.max_depth(cap),
+        None => driver,
+      };
+      let mut driver = driver.folding(
+        fold_prefix::<SKIP>,
+        fold_infix::<SKIP>,
+        fold_postfix::<SKIP>,
+      );
+      take_trace();
+      let (result, growth) = if grows {
+        let mut driver = driver.with_stack(ArrayDeque::<TreeFrame, K>::new());
+        driver.grows = true;
+        let result = driver.parse_at::<K>(input);
+        (result, driver.growth)
+      } else {
+        (driver.parse_input(input), driver.growth)
+      };
+      let result = result.map_err(Failure::into_error);
+      let trace = take_trace();
+      let handback = input.offset();
+      let spent = input.spent();
+      let next = input
+        .next()
+        .expect("the next token")
+        .map(|tok| (tok.data().0, tok.span().start()));
+      let parsed = Parsed {
+        result,
+        trace,
+        handback,
+        next,
+        spent,
+      };
+      Ok((parsed, growth))
+    })
+    .expect("the parse's own error is kept in what it did")
+  }
+
+  /// Every source of one leg, under both operand parsers, at each floor and cap, through the loop
+  /// that grows at segments of one, two and four frames, against the heap loop. Returns the
+  /// growth at each size.
+  fn leg<const SKIP: bool>(seed: u64, spaces: usize) -> [Growth; 3] {
+    let mut sizes = [Growth::default(); 3];
+    for (index, src) in sources(seed, spaces).iter().enumerate() {
+      let crossing = index % 2 == 1;
+      for floor in FLOORS {
+        for cap in CAPS {
+          let heap = parse::<U4, SKIP>(src, crossing, floor, cap, false).0;
+          let segmented = [
+            parse::<U1, SKIP>(src, crossing, floor, cap, true),
+            parse::<U2, SKIP>(src, crossing, floor, cap, true),
+            parse::<U4, SKIP>(src, crossing, floor, cap, true),
+          ];
+          for (size, (parsed, growth)) in sizes.iter_mut().zip(segmented) {
+            assert_eq!(
+              parsed, heap,
+              "{src:?} at {floor}, cap {cap:?}, crossing {crossing}: {growth:?}"
+            );
+            size.grown += growth.grown;
+            size.returned += growth.returned;
+            size.deepest = size.deepest.max(growth.deepest);
+          }
         }
       }
     }
+    sizes
   }
-  assert_eq!(at, [0; 5]);
-  assert_eq!(grown, 66_429);
+
+  /// It cannot pass without growing: at each size the generated set grew and returned, and
+  /// smaller segments grew more often and deeper.
+  fn assert_grew(sizes: &[Growth; 3]) {
+    if cfg!(miri) {
+      return;
+    }
+    for size in sizes {
+      assert!(size.grown > 0 && size.returned > 0, "{sizes:?}");
+    }
+    assert!(
+      sizes[0].grown > sizes[1].grown && sizes[1].grown > sizes[2].grown,
+      "{sizes:?}"
+    );
+    assert!(
+      sizes[0].deepest > sizes[1].deepest && sizes[1].deepest > sizes[2].deepest,
+      "{sizes:?}"
+    );
+  }
+
+  /// Over a lexer that skips trivia: the generated set, its folds that read on included.
+  #[test]
+  fn the_segmented_loop_folds_as_the_heap_loop_over_a_skipping_lexer() {
+    assert_grew(&leg::<true>(0x9e37_79b9_7f4a_7c15, 0));
+  }
+
+  /// Over a lexer that surfaces trivia, under an operand parser that crosses it and one that does
+  /// not.
+  #[test]
+  fn the_segmented_loop_folds_as_the_heap_loop_over_a_surfacing_lexer() {
+    assert_grew(&leg::<false>(0xd1b5_4a32_d192_ed03, 2));
+  }
+
+  /// One source at segments of one frame against the heap loop, and the result both give, with
+  /// what the segmented parse grew and returned.
+  fn crossing(src: &str) -> (Result<String, Fail>, Growth) {
+    let heap = parse::<U4, true>(src, false, 0, None, false).0;
+    let (parsed, growth) = parse::<U1, true>(src, false, 0, None, true);
+    assert_eq!(parsed, heap, "{src:?}");
+    (parsed.result, growth)
+  }
+
+  /// The `i`'s frame is below two segments of `^`. Both return, and its fold, in the frame below,
+  /// reads `e5` on and moves the input.
+  #[test]
+  fn a_fold_that_reads_on_runs_in_the_frame_below_after_a_return() {
+    let (result, growth) = crossing("1i2^3^4e5;");
+    assert_eq!(result, Ok(String::from("(1i(2^(3^4))e5)")));
+    assert_eq!((growth.grown, growth.returned), (2, 2));
+  }
+
+  /// The `<` is the upper segment's only frame. Its reduction latches the `+` below through the
+  /// link, and the loop below refuses the second `<` as a chain.
+  #[test]
+  fn a_chain_is_refused_through_a_latch_written_through_the_link() {
+    let (result, growth) = crossing("1+2<3<4;");
+    assert_eq!(result, Err(Fail::Chain { at: 5 }));
+    assert_eq!((growth.grown, growth.returned), (1, 1));
+  }
+
+  /// The `^` returns, the `*` grows a segment again, and its operand is missing.
+  #[test]
+  fn a_missing_operand_is_met_right_after_a_return() {
+    let (result, growth) = crossing("1+2^3*;");
+    assert_eq!(result, Err(Fail::EoRhs { at: 6 }));
+    assert_eq!((growth.grown, growth.returned), (2, 1));
+  }
 }
 
-/// Without an allocator, a driver holds 32 pending operators if nobody says otherwise.
-#[cfg(not(any(feature = "std", feature = "alloc")))]
-#[test]
-fn without_an_allocator_32_operators_wait_and_no_more() {
-  let (all, more) = (prefixed::<34>(), prefixed::<35>());
-  let full = |at| Err::<u64, _>(Fail::Full { at, capacity: 32 });
-  let mut driver = flat(TABLE, one).folding(on_prefix, on_infix, on_postfix);
-  assert!(over!(text(&all), inp => driver.parse_input(inp)).0.is_ok());
-  assert_eq!(driver.growth.deepest, 7);
-  let mut driver = flat(TABLE, one).folding(on_prefix, on_infix, on_postfix);
-  let came = over!(text(&more), inp => driver.parse_input(inp));
-  assert_eq!(came, (full(33), 33));
-  let mut driver = flat(TABLE, one).max_depth(100);
-  let came = over!(text(&more), inp => driver
-    .parse_into(inp, &mut ()));
-  assert_eq!(came.0, full(33).map(drop));
+/// A head parked under the capacity-0 cache, read around folds that peek it, or consume it and
+/// park the token behind it, through a look-ahead. The driver keeps the head's classification by
+/// its park id, so the look-ahead must give the copy it re-parks the id the head wore.
+#[cfg(feature = "std")]
+mod a_parked_head_across_look_aheads {
+  use core::cell::Cell;
+  use std::{format, thread_local};
+
+  use super::*;
+
+  thread_local! {
+    /// The right-hand sides the counting table has classified on this thread.
+    static CLASSIFIED: Cell<usize> = const { Cell::new(0) };
+  }
+
+  /// The suites' table, under a marker whose right-hand classifier counts its calls.
+  struct Counted;
+
+  const COUNTED: PrattTable<Counted, u8> = PrattTable::new();
+
+  impl PrattToken<'_, Counted, u8> for Tok {
+    fn try_pratt_lhs(&self) -> Option<PrattLHS<(), (), u8>> {
+      <Self as PrattToken<'_, Expr, u8>>::try_pratt_lhs(self)
+    }
+
+    fn try_pratt_rhs(&self) -> Option<PrattRHS<(), (), (), (), u8>> {
+      CLASSIFIED.with(|classified| classified.set(classified.get() + 1));
+      <Self as PrattToken<'_, Expr, u8>>::try_pratt_rhs(self)
+    }
+  }
+
+  type Parked<'inp> = ParserContext<'inp, ByteLexer<'inp, true>, Fail, Fatal, (), ()>;
+  type ParkedIr<'inp> = Input<'inp, Parked<'inp>>;
+
+  /// A digit, as its value.
+  fn digit(input: &mut ParkedIr<'_>) -> Result<ParseAttempt<u32>, Failure<Fail>> {
+    Ok(
+      match input.try_expect(|tok| tok.data().0.is_ascii_digit())? {
+        Some(tok) => ParseAttempt::Accept(u32::from(tok.into_data().0 - b'0')),
+        None => ParseAttempt::Decline,
+      },
+    )
+  }
+
+  /// A prefix fold that peeks the head through a look-ahead before it keeps its operand.
+  fn peek_then_keep(
+    input: &mut ParkedIr<'_>,
+    operand: u32,
+    _: Precedenced<Op, u8>,
+  ) -> Result<u32, Failure<Fail>> {
+    let _ = input.look_ahead(|input| input.head().map(|head| head.is_some()));
+    Ok(operand)
+  }
+
+  /// A prefix fold whose look-ahead consumes the head and declines the token behind it, which
+  /// parks that token in the slot the head left, under the next park id.
+  fn consume_then_decline(
+    input: &mut ParkedIr<'_>,
+    operand: u32,
+    _: Precedenced<Op, u8>,
+  ) -> Result<u32, Failure<Fail>> {
+    let _ = input.look_ahead(|input| -> Result<bool, Failure<Fail>> {
+      let _ = input.next()?;
+      Ok(input.try_expect(|_| false)?.is_none())
+    });
+    Ok(operand)
+  }
+
+  fn keep(
+    _: &mut ParkedIr<'_>,
+    operand: u32,
+    _: Precedenced<Op, u8>,
+  ) -> Result<u32, Failure<Fail>> {
+    Ok(operand)
+  }
+
+  fn keep_left(
+    _: &mut ParkedIr<'_>,
+    left: u32,
+    _: u32,
+    _: Precedenced<PrattInfix<Op, Op, Op>, u8>,
+  ) -> Result<u32, Failure<Fail>> {
+    Ok(left)
+  }
+
+  /// `folding` over N prefix operators, `1` and `x` under the capacity-0 cache, with prefix folds
+  /// that each peek the head through a look-ahead: its value, and the right-hand sides it
+  /// classified.
+  fn over_parked(n: usize) -> (Result<u32, Fail>, usize) {
+    let src = format!("{}1x", "-".repeat(n));
+    let mut input = ParkedIr::new(src.as_str(), Fatal);
+    CLASSIFIED.with(|classified| classified.set(0));
+    let result = flat(COUNTED, digit)
+      .folding(peek_then_keep, keep_left, keep)
+      .parse_input(&mut input)
+      .map_err(Failure::into_error);
+    (result, CLASSIFIED.with(Cell::get))
+  }
+
+  /// `folding` over N prefix operators, `1`, `x` and `y` under the capacity-0 cache, with prefix
+  /// folds whose look-aheads each consume the parked `x` and park `y`: its value, and the
+  /// right-hand sides it classified.
+  fn over_parked_behind(n: usize) -> (Result<u32, Fail>, usize) {
+    let src = format!("{}1xy", "-".repeat(n));
+    let mut input = ParkedIr::new(src.as_str(), Fatal);
+    CLASSIFIED.with(|classified| classified.set(0));
+    let result = flat(COUNTED, digit)
+      .folding(consume_then_decline, keep_left, keep)
+      .parse_input(&mut input)
+      .map_err(Failure::into_error);
+    (result, CLASSIFIED.with(Cell::get))
+  }
+
+  /// The head `x` is parked, and it is classified once, however many folds peek it. A look-ahead
+  /// that gave its copy a new park id on every return had the driver classify the unchanged head
+  /// after every fold, N + 1 times.
+  #[test]
+  fn a_parked_head_is_classified_once_across_folds_that_peek_it_through_a_look_ahead() {
+    for n in [16, 64] {
+      let (result, calls) = over_parked(n);
+      assert_eq!(result, Ok(1), "{n}");
+      assert!(
+        calls <= 2,
+        "{n} prefix operators, each fold peeking the parked head: {calls} classifications"
+      );
+    }
+  }
+
+  /// The head `x` is parked, and it is classified once, however many folds consume it and park
+  /// `y` in its place inside a look-ahead. `y` takes a new park id in every fold. A settle that
+  /// read that as the head's identity moving gave the copy of `x` one more, and the driver
+  /// classified the unchanged head after every fold, N + 1 times.
+  #[test]
+  fn a_parked_head_is_classified_once_across_folds_that_park_the_token_behind_it() {
+    for n in [16, 64] {
+      let (result, calls) = over_parked_behind(n);
+      assert_eq!(result, Ok(1), "{n}");
+      assert!(
+        calls <= 2,
+        "{n} prefix operators, each fold parking the token behind the head: {calls} \
+         classifications"
+      );
+    }
+  }
 }

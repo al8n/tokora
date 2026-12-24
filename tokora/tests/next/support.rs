@@ -46,6 +46,20 @@ pub use tokora::{
 
 pub use crate::common::{E, Token, TokenKind};
 
+#[cfg(feature = "pratt")]
+pub use crate::common::Power;
+pub use crate::common::{WallClock, bounded_wait};
+pub use tokora::state::RecursionLimiter;
+#[cfg(feature = "pratt")]
+pub use tokora::{
+  error::{
+    MaybeTerminal, NonAssociativeChain, RecursionLimitReached, UnexpectedEoLhs, UnexpectedEoRhs,
+  },
+  next::pratt::{
+    Pratt, PrattInfix, PrattLHS, PrattPower, PrattRHS, PrattTable, PrattToken, Precedenced, pratt,
+  },
+};
+
 pub type TestLexer<'a> = LogosLexer<'a, Token>;
 
 /// What the tests' productions ask of their context.
@@ -95,6 +109,59 @@ where
       Failure::Error(error) => error,
       Failure::Halt(halt) => panic!("{halt}"),
     })
+}
+
+/// [`run`] under a limit of nested levels. A stop is the error that it converts into.
+pub fn run_limited<'inp, E, P>(levels: usize, mut parser: P, src: &'inp str) -> Result<P::Output, E>
+where
+  E: From<()> + From<Halt> + 'inp,
+  P: ParseInput<'inp, Cx<'inp, E>>,
+{
+  let limits = Limits {
+    levels,
+    ..Limits::DEFAULT
+  };
+  let mut inp = Input::<Cx<'inp, E>>::with(src, Default::default(), Fatal, limits);
+  parser.parse_input(&mut inp).map_err(Failure::into_error)
+}
+
+/// [`run_limited`] with the caller's own emitter.
+pub fn run_into<'inp, E, M, P>(
+  levels: usize,
+  mut parser: P,
+  src: &'inp str,
+  emitter: &'inp mut M,
+) -> Result<P::Output, E>
+where
+  E: From<Halt> + 'inp,
+  M: Emitter<'inp, TestLexer<'inp>, E> + 'inp,
+  P: ParseInput<'inp, ParserContext<'inp, TestLexer<'inp>, E, &'inp mut M>>,
+{
+  let limits = Limits {
+    levels,
+    ..Limits::DEFAULT
+  };
+  let mut inp = Input::<ParserContext<'inp, TestLexer<'inp>, E, &'inp mut M>>::with(
+    src,
+    Default::default(),
+    emitter,
+    limits,
+  );
+  parser.parse_input(&mut inp).map_err(Failure::into_error)
+}
+
+/// The nested levels in use: the limit of the parse less the ones that a descent can still enter.
+/// The input has no door that says it.
+pub fn levels_used<'inp, C: Context<'inp>>(inp: &mut Input<'inp, C>, limit: usize) -> usize {
+  fn left<'inp, C: Context<'inp>>(inp: &mut Input<'inp, C>) -> usize {
+    let mut under = 0;
+    let _ = inp.descend(|inp| {
+      under = 1 + left(inp);
+      Ok(())
+    });
+    under
+  }
+  limit - left(inp)
 }
 
 /// Runs a parser with an emitter that lets it go on.
