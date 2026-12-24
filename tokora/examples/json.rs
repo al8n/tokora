@@ -6,32 +6,12 @@
 //!
 //! Run: `cargo run --example json --features logos`
 
+use crate::support::*;
+
 use std::num::ParseFloatError;
 
 use derive_more::{Display, From, Unwrap};
-use hybrid_arraydeque::typenum::U1;
 
-use tokora::{
-  Accumulator, Emitter, EmitterView, InputRef, Parse, ParseAttempt, ParseChoice, ParseContext,
-  ParseInput, Parser, Token as TokenT, TryParseInput,
-  cache::Peeked,
-  combinator::expect,
-  delimiter::DelimiterKind,
-  emitter::{
-    FromUnclosed, FullContainerEmitter, SeparatedEmitter, UnclosedEmitter,
-    UnexpectedLeadingSeparatorEmitter, UnexpectedTrailingSeparatorEmitter,
-  },
-  error::{
-    FullContainer, MissingSyntaxOf, MissingTokenOf, SeparatedErrorOf, Unclosed, UnexpectedEot,
-    UnexpectedToken, UnexpectedTokenOf,
-  },
-  logos::{self, Logos},
-  parse::{Action, Branch},
-  punct::{Brace, Bracket, CloseBrace, CloseBracket, Colon, Comma, OpenBrace, OpenBracket},
-  span::Spanned,
-  token::PunctuatorToken,
-  utils::Expected,
-};
 
 #[derive(Clone, Debug, From, PartialEq, Eq)]
 enum JsonLexerError {
@@ -430,7 +410,7 @@ impl From<CloseBracket> for TokenKind {
   }
 }
 
-type JsonLexer<'a> = tokora::lexer::LogosLexer<'a, Token<'a>>;
+type JsonLexer<'a> = LogosLexer<'a, Token<'a>>;
 
 // Example of using map combinator to extract token values
 #[derive(Debug, Clone)]
@@ -467,13 +447,9 @@ impl<'inp> JsonValue<'inp> {
   }
 }
 
-fn boolean<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, JsonLexer<'inp>, Ctx>,
-) -> Result<bool, JsonError<'inp>>
-where
-  Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, JsonLexer<'inp>, Error = JsonError<'inp>>,
-{
+fn boolean<'inp, Ctx: JsonCx<'inp, JsonError>>(
+  inp: &mut Input<'inp, Ctx>,
+) -> Result<bool, JsonError<'inp>> {
   expect(|t: &Token<'inp>| {
     if matches!(t, Token::Bool(_)) {
       Ok(())
@@ -485,13 +461,9 @@ where
   .parse_input(inp)
 }
 
-fn null<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, JsonLexer<'inp>, Ctx>,
-) -> Result<(), JsonError<'inp>>
-where
-  Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, JsonLexer<'inp>, Error = JsonError<'inp>>,
-{
+fn null<'inp, Ctx: JsonCx<'inp, JsonError>>(
+  inp: &mut Input<'inp, Ctx>,
+) -> Result<(), JsonError<'inp>> {
   expect(|t: &Token<'inp>| {
     if matches!(t, Token::Null) {
       Ok(())
@@ -503,13 +475,9 @@ where
   .parse_input(inp)
 }
 
-fn number<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, JsonLexer<'inp>, Ctx>,
-) -> Result<f64, JsonError<'inp>>
-where
-  Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, JsonLexer<'inp>, Error = JsonError<'inp>>,
-{
+fn number<'inp, Ctx: JsonCx<'inp, JsonError>>(
+  inp: &mut Input<'inp, Ctx>,
+) -> Result<f64, JsonError<'inp>> {
   expect(|t: &Token<'inp>| {
     if matches!(t, Token::Number(_)) {
       Ok(())
@@ -521,13 +489,9 @@ where
   .parse_input(inp)
 }
 
-fn string<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, JsonLexer<'inp>, Ctx>,
-) -> Result<&'inp str, JsonError<'inp>>
-where
-  Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, JsonLexer<'inp>, Error = JsonError<'inp>>,
-{
+fn string<'inp, Ctx: JsonCx<'inp, JsonError>>(
+  inp: &mut Input<'inp, Ctx>,
+) -> Result<&'inp str, JsonError<'inp>> {
   expect(|t: &Token<'inp>| {
     if matches!(t, Token::String(_) | Token::EscapedString(_)) {
       Ok(())
@@ -542,17 +506,9 @@ where
   .parse_input(inp)
 }
 
-fn list<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, JsonLexer<'inp>, Ctx>,
-) -> Result<Vec<JsonValue<'inp>>, JsonError<'inp>>
-where
-  Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-  Ctx::Emitter: SeparatedEmitter<'inp, JsonLexer<'inp>, Error = JsonError<'inp>>
-    + FullContainerEmitter<'inp, JsonLexer<'inp>>
-    + UnclosedEmitter<'inp, JsonLexer<'inp>>
-    + UnexpectedLeadingSeparatorEmitter<'inp, JsonLexer<'inp>>
-    + UnexpectedTrailingSeparatorEmitter<'inp, JsonLexer<'inp>>,
-{
+fn list<'inp, Ctx: JsonCx<'inp, JsonError>>(
+  inp: &mut Input<'inp, Ctx>,
+) -> Result<Vec<JsonValue<'inp>>, JsonError<'inp>> {
   try_json_value
     .separated_by_comma()
     .delimited::<Bracket>()
@@ -560,52 +516,28 @@ where
     .parse_input(inp)
 }
 
-fn field<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, JsonLexer<'inp>, Ctx>,
-) -> Result<(&'inp str, JsonValue<'inp>), JsonError<'inp>>
-where
-  Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-  Ctx::Emitter: SeparatedEmitter<'inp, JsonLexer<'inp>, Error = JsonError<'inp>>
-    + FullContainerEmitter<'inp, JsonLexer<'inp>>
-    + UnclosedEmitter<'inp, JsonLexer<'inp>>
-    + UnexpectedLeadingSeparatorEmitter<'inp, JsonLexer<'inp>>
-    + UnexpectedTrailingSeparatorEmitter<'inp, JsonLexer<'inp>>,
-{
+fn field<'inp, Ctx: JsonCx<'inp, JsonError>>(
+  inp: &mut Input<'inp, Ctx>,
+) -> Result<(&'inp str, JsonValue<'inp>), JsonError<'inp>> {
   string
     .then_ignore(Colon::parse)
     .then(json_value::<Ctx>)
     .parse_input(inp)
 }
 
-fn object<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, JsonLexer<'inp>, Ctx>,
-) -> Result<Vec<(&'inp str, JsonValue<'inp>)>, JsonError<'inp>>
-where
-  Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-  Ctx::Emitter: SeparatedEmitter<'inp, JsonLexer<'inp>, Error = JsonError<'inp>>
-    + FullContainerEmitter<'inp, JsonLexer<'inp>>
-    + UnclosedEmitter<'inp, JsonLexer<'inp>>
-    + UnexpectedLeadingSeparatorEmitter<'inp, JsonLexer<'inp>>
-    + UnexpectedTrailingSeparatorEmitter<'inp, JsonLexer<'inp>>,
-{
+fn object<'inp, Ctx: JsonCx<'inp, JsonError>>(
+  inp: &mut Input<'inp, Ctx>,
+) -> Result<Vec<(&'inp str, JsonValue<'inp>)>, JsonError<'inp>> {
   field
-    .separated_by_comma_while::<_, U1>(JsonValue::decide::<Ctx>)
+    .separated_by_comma_while(JsonValue::decide::<Ctx>)
     .delimited::<Brace>()
     .collect()
     .parse_input(inp)
 }
 
-fn try_json_value<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, JsonLexer<'inp>, Ctx>,
-) -> Result<ParseAttempt<JsonValue<'inp>>, JsonError<'inp>>
-where
-  Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-  Ctx::Emitter: SeparatedEmitter<'inp, JsonLexer<'inp>, Error = JsonError<'inp>>
-    + FullContainerEmitter<'inp, JsonLexer<'inp>>
-    + UnclosedEmitter<'inp, JsonLexer<'inp>>
-    + UnexpectedLeadingSeparatorEmitter<'inp, JsonLexer<'inp>>
-    + UnexpectedTrailingSeparatorEmitter<'inp, JsonLexer<'inp>>,
-{
+fn try_json_value<'inp, Ctx: JsonCx<'inp, JsonError>>(
+  inp: &mut Input<'inp, Ctx>,
+) -> Result<ParseAttempt<JsonValue<'inp>>, JsonError<'inp>> {
   let end = inp.source().len();
   (
     boolean.map(JsonValue::Bool),
@@ -640,17 +572,9 @@ where
     .try_parse_input(inp)
 }
 
-fn json_value<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, JsonLexer<'inp>, Ctx>,
-) -> Result<JsonValue<'inp>, JsonError<'inp>>
-where
-  Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-  Ctx::Emitter: SeparatedEmitter<'inp, JsonLexer<'inp>, Error = JsonError<'inp>>
-    + FullContainerEmitter<'inp, JsonLexer<'inp>>
-    + UnclosedEmitter<'inp, JsonLexer<'inp>>
-    + UnexpectedLeadingSeparatorEmitter<'inp, JsonLexer<'inp>>
-    + UnexpectedTrailingSeparatorEmitter<'inp, JsonLexer<'inp>>,
-{
+fn json_value<'inp, Ctx: JsonCx<'inp, JsonError>>(
+  inp: &mut Input<'inp, Ctx>,
+) -> Result<JsonValue<'inp>, JsonError<'inp>> {
   let end = inp.source().len();
   (
     boolean.map(JsonValue::Bool),
@@ -701,7 +625,7 @@ where
 const SRC: &str = include_str!("sample.json");
 
 fn main() {
-  let output = Parser::new().apply(json_value).parse_str(SRC).unwrap();
+  let output = run(json_value, SRC).unwrap();
   println!("{:#?}", output);
 }
 
