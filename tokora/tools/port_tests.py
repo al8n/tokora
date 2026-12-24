@@ -106,6 +106,16 @@ def one_context(text):
     )
 
 
+def looks(text):
+    """`fn decide<'inp>(peeked: Peeked<..>, _: EmitterView<..>) -> Result<Action, E>`: over any context."""
+    return re.sub(
+        r"fn (\w+)<'inp>\(\s*(?:mut\s+)?(\w+):\s*Peeked<[^;{]*?>,\s*\w+:\s*EmitterView<[^;{]*?>,?\s*\)\s*->\s*Result<Action,\s*\w+>\s*\{",
+        r"fn \1<'inp, Ctx: AnyCx<'inp>>(\2: &mut Ahead<'_, 'inp, Ctx>) -> PResult<'inp, Action, Ctx> {",
+        text,
+        flags=re.S,
+    )
+
+
 def test_emitter(text):
     """A file whose context has an emitter of its own, which ends the parse with each error."""
     error = re.search(r"type Error = (\w+);", text)
@@ -251,7 +261,7 @@ NAMES = [
     (r"\bIdent::try_parse\(inp\)", "ident().try_parse_input(inp)"),
     (r"\b(Comma|Semicolon|OpenParen|CloseParen)::parse\(inp\)", r"punct::<\1, _>().parse_input(inp)"),
     (r"\b(Comma|Semicolon|OpenParen|CloseParen)::try_parse\(inp\)", r"punct::<\1, _>().try_parse_input(inp)"),
-    (r"(?m)^(?![^\n]*\b(?:assert|matches))([^\n]*)\bErr\((\(\)|[A-Z]\w*Error|E\w*)\)", r"\1Err(\2.into())"),
+    (r"(?m)^(?![^\n]*\b(?:assert|matches))([^\n]*)\bErr\((\(\)|[A-Z]\w*Error|E\w*|[A-Z]\w*::\w+)\)(?!\s*=>)", r"\1Err(\2.into())"),
     (r"\.(\w+_while)::<_, (?:tokora::utils::typenum::)?U\d+>\(", r".\1("),
     (r"\.separated_while::<([^;(]*?), _, U\d+>\(", r".separated_while::<\1, _>("),
     (r"\.emitter_ref\(\)", ".emitter()"),
@@ -268,7 +278,7 @@ NAMES = [
 # The deciding functions over a window of one, which each file has a copy of.
 WHILE_ONE = re.compile(
     r"\)\s*->\s*(?:PResult<'inp, Action, Ctx>|Result<Action,[^{]*?>)\s*(?:where[^{]*)?\{\s*"
-    r"Ok\(match (?P<w>\w+)\.pop_front\(\) \{.*?matches!\(\*\*tok\.data\(\), Token::(?P<kind>\w+)(?:\(_\))?\).*?\n  \}\)\n\}",
+    r"Ok\(match (?P<w>\w+)\.pop_front\(\) \{(?:(?!\n\}).)*?matches!\(\*\*tok\.data\(\), Token::(?P<kind>\w+)(?:\(_\))?\).*?\n  \}\)\n\}",
     re.S,
 )
 
@@ -365,6 +375,7 @@ def arguments(text, start):
 
 def inputs(text):
     """An input that is still spelled out: its lexer stands in its context."""
+    names = dict(re.findall(r"type (\w+)<'\w+> =\s*ParserContext<'\w+, \w+<'\w+>, (\w+)", text))
     at = 0
     while (at := text.find("InputRef<", at)) >= 0:
         parts, end = arguments(text, at + len("InputRef"))
@@ -373,10 +384,11 @@ def inputs(text):
             continue
         # What it gives fails with a stop, too.
         error = re.match(r"ParserContext<.*Lexer<'\w+>, (\w+)", parts[3], re.S)
+        error = error[1] if error else names.get(parts[3].split("<")[0])
         tail = text[end:]
         if error:
             tail = re.sub(
-                rf"^(,?\s*[)|]\s*->\s*)Result<([^{{]*?),\s*{error[1]}>(\s*\{{)", rf"\1Result<\2, Failure<{error[1]}>>\3", tail, flags=re.S
+                rf"^(,?\s*[)|]\s*->\s*)Result<([^{{]*?),\s*{error}>(\s*\{{)", rf"\1Result<\2, Failure<{error}>>\3", tail, count=1, flags=re.S
             )
         text = f"{text[:at]}Input<{parts[0]}, {parts[3]}>{tail}"
     return text
@@ -432,14 +444,14 @@ def without_later(text):
                 return ""
         return m[0]
 
-    head = r"\n(?:///[^\n]*\n)*(?:#\[[^\n]*\]\n)*#\[test\]\n(?:#\[[^\n]*\]\n)*"
+    head = r"\n(?:///[^\n]*\n)*+(?:#\[[^\n]*\]\n)*#\[test\]\n(?:#\[[^\n]*\]\n)*"
     text = re.sub(head + r"fn (?P<name>\w+)\(\)[^\n]*\{\n.*?\n\}\n", one, text, flags=re.S)
     # Helpers of those tests, and impls of the conversions and emitters that are gone.
     gone = re.compile(r"(?m)" + LATER.pattern + r"|FromUnclosed|^struct \w*Emitter;|\w+Context::new\(|Pratt|UnexpectedEo[LR]hs|RecursionLimitReached|NonAssociativeChain|PREC_|with_context|(?:verbose|full|fatal|recovering|silent)_ctx|emit_lexer_error|emit_full_container|FullEmitter|TestEm")
     # An emitter of the file's own, and a name for several bounds on one.
-    emitter = re.compile(r"(?:(?:///|//|#\[)[^\n]*\n)*(?:impl|trait)\b[^{]*(?:Emitter<'inp, |\bfor \w*Emitter\b)")
+    emitter = re.compile(r"(?:(?:///|//|#\[)[^\n]*\n)*+(?:impl|trait)\b[^{]*(?:Emitter<'inp, |\bfor \w*Emitter\b)")
     item = re.compile(
-        r"(?<=\n)(?:(?:///|//|#\[)[^\n]*\n)*"
+        r"(?<=\n)(?:(?:///|//|#\[)[^\n]*\n)*+"
         r"(?:(?:struct|enum) [^\n{]*;\n|(?:type|const) [^;]*;\n"
         r"|(?:(?:fn|impl|enum|struct|trait)\b|macro_rules!)[^\n]*\n(?:(?!\}\n)[^\n]*\n)*?\}\n)"
     )
@@ -451,8 +463,8 @@ def without_later(text):
 def main():
     old, new = sys.argv[1:3]
     text = open(old, encoding="utf-8").read()
-    text, left, gone = without_later(spans(own_contexts(text, test_emitter(text))))
-    text = uses(accepted(names(closed_looks(errors(inputs(contexts(decisions(drivers(one_context(closures(signatures(text))))))))))))
+    text, left, gone = without_later(drivers(spans(own_contexts(text, test_emitter(text)))))
+    text = uses(accepted(names(closed_looks(errors(inputs(contexts(decisions(one_context(closures(looks(signatures(text))))))))))))
     open(new, "w", encoding="utf-8").write(text)
     seen = {}
     for word in ("InputRef", "ParseContext", "EmitterView", "Peeked", "Parser::", "Cursor<", "Ctx::Emitter"):
