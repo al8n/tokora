@@ -423,11 +423,18 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   }
 
   /// Tells what a combinator found wrong with `span`, unless the emitter ends the parse with it.
+  ///
+  /// Once the parse was stopped nothing is known to be wrong, and the [stop](Halt) is given instead.
   #[inline]
   pub fn problem<P: Problem>(&mut self, span: Sp<'inp, C>, problem: P) -> PResult<'inp, (), C>
   where
     C::Error: From<P>,
   {
+    if self.head == Head::Broken
+      && let Some(halt) = self.stopped()
+    {
+      return Err(Failure::Halt(halt));
+    }
     self.emitter.problem(span, problem).map_err(Failure::Error)
   }
 

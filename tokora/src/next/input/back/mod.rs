@@ -95,8 +95,9 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     }
   }
 
+  /// The stop that was met, if there was one.
   #[cold]
-  fn stopped(&self) -> Option<Halt<Offset<'inp, C>>> {
+  pub(super) fn stopped(&self) -> Option<Halt<Offset<'inp, C>>> {
     let told = self.cold.failure.as_ref().and_then(Failure::halt);
     told.or(self.cold.stop.as_ref()).cloned()
   }
