@@ -61,6 +61,7 @@ mod pratt_end;
 mod pratt_floor;
 mod pratt_prefix_progress;
 mod pratt_progress_guard;
+mod pratt_unsized_lang;
 mod punct;
 mod recover;
 mod repeated_delim_extra;
