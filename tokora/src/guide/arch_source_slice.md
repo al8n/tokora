@@ -62,6 +62,7 @@ representation, character type, and iterator behavior of their underlying `T`.
 
 ### `Source`: addressing the medium
 
+<!-- api-digest: Source; complete -->
 ```rust,ignore
 pub trait Source<Cursor>: core::fmt::Debug {
     type Slice<'source>: Slice<'source> where Self: 'source;
@@ -74,6 +75,8 @@ pub trait Source<Cursor>: core::fmt::Debug {
 
     fn find_boundary(&self, index: Cursor) -> Cursor { index } // default
     fn is_boundary(&self, index: Cursor) -> bool;
+
+    const REFERENT_IS_BYTES: bool = false; // default; true where a reference is the data
 }
 ```
 
@@ -125,6 +128,7 @@ source.
 
 ### `Slice`: reading a span
 
+<!-- api-digest: Slice; complete -->
 ```rust,ignore
 pub trait Slice<'source>: PartialEq + Eq + core::fmt::Debug + 'source {
     type Char: Copy + core::fmt::Debug + PartialEq + Eq + core::hash::Hash;

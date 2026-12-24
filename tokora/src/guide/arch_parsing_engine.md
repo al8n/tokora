@@ -124,6 +124,7 @@ reaches the head; if the emitter goes on, the stream goes on behind it.
 
 There is one trait that every combinator implements, and it has one method to speak of:
 
+<!-- api-digest: ParseInput @ next/parse/mod.rs -->
 ```rust,ignore
 pub trait ParseInput<'inp, C: Context<'inp>> {
     type Output;

@@ -9,7 +9,18 @@ fn tree() -> (Vec<(String, String)>, BTreeMap<String, Vec<String>>) {
 
 /// Runs the census over `files` and returns the refusal it must raise.
 fn red(files: &[(String, String)], traits: &BTreeMap<String, Vec<String>>) -> String {
-  let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| census(files, traits)));
+  red_against(files, traits, PENDING)
+}
+
+/// [`red`], with a list of the digests the census does not check.
+fn red_against(
+  files: &[(String, String)],
+  traits: &BTreeMap<String, Vec<String>>,
+  pending: &[(&str, &str)],
+) -> String {
+  let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    census_against(files, traits, pending)
+  }));
   let payload = caught.expect_err("the census must red on this tree");
   payload
     .downcast_ref::<String>()
@@ -49,17 +60,18 @@ fn the_guide_digests_agree_with_the_items_they_quote() {
   let (files, traits) = tree();
   let (checked, discovered) = census(&files, &traits);
   assert_eq!(
-    checked, 5,
-    "the census checks five annotated digests: `Lexer` in two chapters, `Emitter` in two, and \
-     `Syntax`. Update the count in the same commit as the annotation that moved it."
+    checked, 17,
+    "the census checks seventeen annotated digests: `Lexer` and `Emitter` in two chapters each, and \
+     `Context`, `ParseInput`, `PrattHandler`, `PrattPower`, `PrattToken`, `Syntax`, `AstNode`, \
+     `Span`, `ErrorNode`, `Language`, `Delimiter`, `Source` and `Slice`. Update the count in the same commit as the annotation \
+     that moved it."
   );
   assert_eq!(
-    discovered, 20,
-    "structural discovery finds 20 fences that re-declare a `pub trait` and are compiled by \
-     nothing. Four of the five annotated digests are among them — `arch_parsing_engine.md`'s \
-     quotes three members of `Lexer` without its header, which no structural rule can attribute \
-     — and the remaining sixteen are in `PENDING`. A change to this number is a digest arriving \
-     or leaving."
+    discovered, 15,
+    "structural discovery finds 15 fences that re-declare a `pub trait` and are compiled by \
+     nothing, and each is annotated. The other two annotated digests quote members without their \
+     header (`Lexer` in `arch_parsing_engine.md`, `PrattHandler` in `ref_pratt.md`), which no \
+     structural rule can attribute. A change to this number is a digest arriving or leaving."
   );
 }
 
@@ -78,18 +90,18 @@ fn the_census_reds_on_the_drift_it_claims() {
   let (files, traits) = tree();
   census(&files, &traits);
 
-  // ── Plant 1 (6351204, half one): the return type hardcoded the `str`/`[u8]` offset. ────────
+  // ── A return type that hardcodes the offset of a text. ────────────────────────────────────
   let planted = patch(
     &files,
     "guide/arch_parsing_engine.md",
-    "fn read_frontier(&self) -> ReadFrontier<Self::Offset>;",
-    "fn read_frontier(&self) -> ReadFrontier<usize>;",
+    ") -> Scan<KindOf<'inp, Self>, Self::Offset>;",
+    ") -> Scan<KindOf<'inp, Self>, usize>;",
   );
   let message = red(&planted, &traits);
   assert!(
     message.contains("guide/arch_parsing_engine.md:")
-      && message.contains("`Lexer::read_frontier` returns `ReadFrontier<Self::Offset>`")
-      && message.contains("the digest writes `ReadFrontier<usize>`"),
+      && message.contains("`Lexer::scan` returns `Scan<KindOf<'inp, Self>, Self::Offset>`")
+      && message.contains("the digest writes `Scan<KindOf<'inp, Self>, usize>`"),
     "the return-type arm must name the chapter, the member and both spellings:\n{message}"
   );
 
@@ -97,47 +109,46 @@ fn the_census_reds_on_the_drift_it_claims() {
   let planted = patch(
     &files,
     "guide/recipe_custom_lexer.md",
-    "fn read_frontier(&self) -> ReadFrontier<Self::Offset>;",
-    "fn read_frontier(&self) -> ReadFrontier<usize>;",
+    ") -> Scan<KindOf<'inp, Self>, Self::Offset>;",
+    ") -> Scan<KindOf<'inp, Self>, usize>;",
   );
   let message = red(&planted, &traits);
   assert!(
-    message.contains("guide/recipe_custom_lexer.md:")
-      && message.contains("`Lexer::read_frontier` returns"),
+    message.contains("guide/recipe_custom_lexer.md:") && message.contains("`Lexer::scan` returns"),
     "the return-type arm must fire in the recipe chapter too:\n{message}"
   );
 
-  // ── Plant 2 (6351204, half two): a body in a list of trait signatures asserts a default. ───
+  // ── A body in a list of trait signatures asserts a default. ──────────────────────────────
   let planted = patch(
     &files,
     "guide/arch_parsing_engine.md",
-    "fn read_frontier(&self) -> ReadFrontier<Self::Offset>;",
-    "fn read_frontier(&self) -> ReadFrontier<Self::Offset> { ReadFrontier::SpanEnd }",
+    "fn token(kind: KindOf<'inp, Self>, text: SliceOf<'inp, Self>) -> Self::Token;",
+    "fn token(kind: KindOf<'inp, Self>, text: SliceOf<'inp, Self>) -> Self::Token { … }",
   );
   let message = red(&planted, &traits);
   assert!(
     message.contains("guide/arch_parsing_engine.md:")
-      && message.contains("`Lexer::read_frontier` with a body, which asserts it is defaulted")
+      && message.contains("`Lexer::token` with a body, which asserts it is defaulted")
       && message.contains("declares it **required**"),
     "the defaultedness arm must say which half is wrong, on its own:\n{message}"
   );
 
-  // And the line exactly as it shipped: both halves at once, both reported.
+  // And both halves at once, both reported.
   let planted = patch(
     &files,
     "guide/recipe_custom_lexer.md",
-    "fn read_frontier(&self) -> ReadFrontier<Self::Offset>;",
-    "fn read_frontier(&self) -> tokora::ReadFrontier<usize> { tokora::ReadFrontier::SpanEnd }",
+    "fn token(kind: KindOf<'inp, Self>, text: SliceOf<'inp, Self>) -> Self::Token;",
+    "fn token(kind: KindOf<'inp, Self>, text: SliceOf<'inp, Self>) -> Token { … }",
   );
   let message = red(&planted, &traits);
   assert!(
     message.contains("2 finding(s)")
       && message.contains("asserts it is defaulted")
-      && message.contains("the digest writes `ReadFrontier<usize>`"),
-    "the line as it shipped carries two errors and must be reported as two:\n{message}"
+      && message.contains("the digest writes `Token`"),
+    "a line with two errors must be reported as two:\n{message}"
   );
 
-  // ── Plants 3 and 4 (6351204): `Syntax`'s associated-type bounds, dropped. ──────────────────
+  // ── `Syntax`'s associated-type bounds, dropped. ───────────────────────────────────────────
   for member in ["COMPONENTS", "REQUIRED"] {
     let real = if member == "COMPONENTS" {
       (
@@ -162,22 +173,52 @@ fn the_census_reds_on_the_drift_it_claims() {
     );
   }
 
-  // ── The completeness half, on the pair that genuinely disagrees. ───────────────────────────
+  // ── The completeness half. ────────────────────────────────────────────────────────────────
   //
-  // `arch_atomic_emitter.md` names all fourteen members of `Emitter`; drop one and the census
-  // must say which, because a digest that reads as the whole surface is the one a reader trusts
-  // to be whole.
+  // `arch_atomic_emitter.md` names all the members of `Emitter`; drop one and the census must say
+  // which, because a digest that reads as the whole surface is the one a reader trusts to be
+  // whole.
   let planted = patch(
     &files,
     "guide/arch_atomic_emitter.md",
-    "    fn bound_source(&self) -> Option<SourceIdentity> { None }\n",
+    "    fn bind(&mut self, src: &'inp L::Source) { … }\n",
     "",
   );
   let message = red(&planted, &traits);
   assert!(
     message.contains("guide/arch_atomic_emitter.md:")
-      && message.contains("says it is complete and does not name [\"bound_source\"]"),
+      && message.contains("says it is complete and does not name [\"bind\"]"),
     "the completeness arm must name the member the digest dropped:\n{message}"
+  );
+
+  // ── A digest of `next` says so. ───────────────────────────────────────────────────────────
+  //
+  // Without its hint a digest is read against the trait of the same name outside `next/`.
+  let planted = patch(
+    &files,
+    "guide/recipe_custom_lexer.md",
+    "<!-- api-digest: Lexer @ next/lexer/mod.rs; complete -->",
+    "<!-- api-digest: Lexer; complete -->",
+  );
+  let message = red(&planted, &traits);
+  assert!(
+    message.contains("guide/recipe_custom_lexer.md:")
+      && message.contains("names `scan`, which `trait Lexer`")
+      && message.contains("does not declare"),
+    "a digest of `next` without its hint must be read against the other trait:\n{message}"
+  );
+
+  // And a hint that points nowhere pins nothing.
+  let planted = patch(
+    &files,
+    "guide/recipe_custom_lexer.md",
+    "<!-- api-digest: Lexer @ next/lexer/mod.rs; complete -->",
+    "<!-- api-digest: Lexer @ next/lexer/gone.rs; complete -->",
+  );
+  let message = red(&planted, &traits);
+  assert!(
+    message.contains("no `trait Lexer` in `src/` under `next/lexer/gone.rs`"),
+    "a hint that points nowhere must refuse:\n{message}"
   );
 
   // ── And the refusals, which are what make it a gate rather than a survey. ──────────────────
@@ -186,8 +227,8 @@ fn the_census_reds_on_the_drift_it_claims() {
   let planted = patch(
     &files,
     "guide/recipe_custom_lexer.md",
-    "fn bump(&mut self, n: &Self::Offset);",
-    "fn bump(&mut self, n)",
+    "fn token(kind: KindOf<'inp, Self>, text: SliceOf<'inp, Self>) -> Self::Token;",
+    "fn token(kind: KindOf<'inp, Self>, text)",
   );
   let message = red(&planted, &traits);
   assert!(
@@ -199,8 +240,8 @@ fn the_census_reds_on_the_drift_it_claims() {
   let planted = patch(
     &files,
     "guide/recipe_custom_lexer.md",
-    "fn into_state(self) -> Self::State;",
-    "fn into_state(self) -> Self::State;\n    fn rewind_to(&mut self, n: usize);",
+    "    // The user's span.\n",
+    "    fn rewind_to(&mut self, n: usize);\n    // The user's span.\n",
   );
   let message = red(&planted, &traits);
   assert!(
@@ -213,8 +254,8 @@ fn the_census_reds_on_the_drift_it_claims() {
   let planted = patch(
     &files,
     "guide/recipe_custom_lexer.md",
-    "alias TokenError = ",
-    "alias NotWritten = ",
+    "<!-- api-digest: Lexer @ next/lexer/mod.rs; complete -->",
+    "<!-- api-digest: Lexer @ next/lexer/mod.rs; complete; alias NotWritten = usize -->",
   );
   let message = red(&planted, &traits);
   assert!(
@@ -235,32 +276,67 @@ fn the_census_reds_on_the_drift_it_claims() {
     "an unknown clause must refuse:\n{message}"
   );
 
-  // A digest that arrives with no annotation and no `PENDING` entry.
+  // A digest that arrives with no annotation and no `PENDING` entry: of a trait that only
+  // `next/` declares.
   let planted = patch(
     &files,
     "guide/ref_types_syntax.md",
     "```text\ntrait Language: Sized",
-    "```text\ntrait ParseContext {\n}\ntrait Language: Sized",
+    "```text\ntrait Memory {\n}\ntrait Language: Sized",
   );
   let message = red(&planted, &traits);
   assert!(
     message.contains("re-declare a public trait in a fence nothing compiles")
-      && message.contains("ParseContext"),
+      && message.contains("Memory"),
     "an unannotated digest must red rather than be quietly uncovered:\n{message}"
   );
 
   // A `PENDING` entry matching nothing hides the next digest that would have matched it.
+  let message = red_against(&files, &traits, &[("guide/ref_pratt.md", "__Gone")]);
+  assert!(
+    message.contains("are listed in `PENDING` and no such digest was found")
+      && message.contains("__Gone"),
+    "a stale pending entry must red:\n{message}"
+  );
+
+  // A trait with members a macro writes: the census compares the members a digest names, and
+  // refuses a digest that claims to name all of them.
   let planted = patch(
     &files,
-    "guide/ref_pratt.md",
-    "trait PrattPower",
-    "trait __GonePrattPower",
+    "guide/arch_parsing_engine.md",
+    "fn parse_input(&mut self,",
+    "fn parse_input(&self,",
   );
   let message = red(&planted, &traits);
   assert!(
-    message.contains("are listed in `PENDING` and no such digest was found")
-      && message.contains("PrattPower"),
-    "a stale pending entry must red:\n{message}"
+    message.contains("guide/arch_parsing_engine.md:")
+      && message.contains("`ParseInput::parse_input` takes `&mut self`"),
+    "a digest of a trait with macro-written members is still read:\n{message}"
+  );
+  let planted = patch(
+    &files,
+    "guide/arch_parsing_engine.md",
+    "<!-- api-digest: ParseInput @ next/parse/mod.rs -->",
+    "<!-- api-digest: ParseInput @ next/parse/mod.rs; complete -->",
+  );
+  let message = red(&planted, &traits);
+  assert!(
+    message.contains("a macro invocation"),
+    "a complete digest of such a trait cannot be checked, and is refused:\n{message}"
+  );
+
+  // The handler's excerpt has no header: its annotation alone attributes it.
+  let planted = patch(
+    &files,
+    "guide/ref_pratt.md",
+    "fn on_operand(",
+    "fn on_atom(",
+  );
+  let message = red(&planted, &traits);
+  assert!(
+    message.contains("names `on_atom`, which `trait PrattHandler`")
+      && message.contains("does not name [\"on_operand\"]"),
+    "a renamed member must red both ways:\n{message}"
   );
 
   // An annotated fence the compiler builds: the doctest would gate a shadow copy, and the
@@ -296,8 +372,8 @@ fn the_census_is_green_on_a_digest_rewritten_without_changing_its_meaning() {
   let rewrapped = patch(
     &files,
     "guide/recipe_custom_lexer.md",
-    "    fn span(&self)  -> Self::Span;                 // the current token's span",
-    "    fn span(&self) -> Self::Span;   // the current token's span",
+    "    type Scratch: Default;                        // what may be lost without changing an answer",
+    "    type Scratch: Default; // what may be lost without changing an answer",
   );
   census(&rewrapped, &traits);
 
@@ -305,25 +381,25 @@ fn the_census_is_green_on_a_digest_rewritten_without_changing_its_meaning() {
   let recommented = patch(
     &files,
     "guide/recipe_custom_lexer.md",
-    "    fn into_state(self) -> Self::State;",
-    "    fn into_state(self) -> Self::State;   // consumes the lexer, keeps the mode",
+    "-> Self::Span { … }",
+    "-> Self::Span { … } // the one with a body",
   );
   census(&recommented, &traits);
   let uncommented = patch(
     &files,
     "guide/recipe_custom_lexer.md",
-    "    fn bump(&mut self, n: &Self::Offset);",
-    "    fn bump(&mut self, n: &Self::Offset);\n",
+    "    // The token of a scan that left none aside.\n",
+    "\n",
   );
   census(&uncommented, &traits);
 
   // Reordered: the census does not read declaration order, because prose order should serve the
-  // reader. `state`/`state_mut`/`into_state` swapped for `into_state`/`state`/`state_mut`.
+  // reader.
   let reordered = patch(
     &files,
-    "guide/recipe_custom_lexer.md",
-    "    fn state(&self) -> &Self::State;\n    fn state_mut(&mut self) -> &mut Self::State;\n    fn into_state(self) -> Self::State;",
-    "    fn into_state(self) -> Self::State;\n    fn state(&self) -> &Self::State;\n    fn state_mut(&mut self) -> &mut Self::State;",
+    "guide/arch_atomic_emitter.md",
+    "    fn mark(&mut self) -> Self::Mark;\n    fn rewind(&mut self, to: &L::Offset, mark: Self::Mark);\n",
+    "    fn rewind(&mut self, to: &L::Offset, mark: Self::Mark);\n    fn mark(&mut self) -> Self::Mark;\n",
   );
   census(&reordered, &traits);
 
@@ -332,8 +408,8 @@ fn the_census_is_green_on_a_digest_rewritten_without_changing_its_meaning() {
   let renamed = patch(
     &files,
     "guide/recipe_custom_lexer.md",
-    "fn with_state(src: &'inp Self::Source, state: Self::State) -> Self;",
-    "fn with_state(source: &'inp Self::Source, resume_from: Self::State) -> Self;",
+    "fn span(src: &'inp Self::Source, start: Self::Offset, end: Self::Offset) -> Self::Span",
+    "fn span(source: &'inp Self::Source, from: Self::Offset, to: Self::Offset) -> Self::Span",
   );
   census(&renamed, &traits);
 
@@ -351,7 +427,7 @@ fn the_census_is_green_on_a_digest_rewritten_without_changing_its_meaning() {
     &files,
     "guide/recipe_custom_lexer.md",
     "type Offset: …;",
-    "type Offset: Default + Debug + Ord + Clone + Hash;",
+    "type Offset: Default + core::fmt::Debug + Ord + Clone + core::hash::Hash;",
   );
   census(&spelled_out, &traits);
 }

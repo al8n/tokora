@@ -223,14 +223,17 @@ the open/close punctuators:
 | [`Bracket`](crate::punct::Bracket) | `OpenBracket` / `CloseBracket` | `[ ]` |
 | [`Angle`](crate::punct::Angle) | `OpenAngle` / `CloseAngle` | `< >` |
 
+<!-- api-digest: Delimiter; complete; names-only -->
 ```text
 trait Delimiter<'inp, L, Lang: ?Sized = ()> {
     type Open:  Punctuator<'inp, L, Lang>;
     type Close: Punctuator<'inp, L, Lang>;
     const KIND: DelimiterKind;        // machine identity — REQUIRED, no default
     fn name() -> CowStr;              // display string — NOT an identity
-    fn is_open(&Kind) -> bool;    fn is_close(&Kind) -> bool;
-    fn unexpected_open_token(tok) -> UnexpectedToken;   fn unexpected_close_token(tok) -> …;
+    fn is_open(&Kind) -> bool;
+    fn is_close(&Kind) -> bool;
+    fn unexpected_open_token(tok) -> UnexpectedToken;
+    fn unexpected_close_token(tok) -> …;
 }
 ```
 

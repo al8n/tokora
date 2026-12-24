@@ -42,6 +42,7 @@ two powers, so anything `Default + Clone + Ord` can be a ladder. tokora implemen
 standard integer type, so a plain `i64` — the default — works with no newtype. Implement it
 yourself when you want *named* levels and a type-checked ladder.
 
+<!-- api-digest: PrattPower; complete -->
 ```text
 trait PrattPower: Default + Clone + Ord {}
 ```
@@ -232,12 +233,15 @@ The token-level driver does not serve this report: it has no token to hand the f
 The token type classifies *itself*. The `Expr` marker tells grammars over one token type apart, and
 is what the [`PrattTable`](crate::next::pratt::PrattTable) value names.
 
+<!-- api-digest: PrattToken; complete -->
 ```text
 trait PrattToken<'a, Expr: ?Sized, Power = i64>: Token<'a> {
     fn try_pratt_lhs(&self) -> Option<PrattLHS<(), (), Power>>;
     fn try_pratt_rhs(&self) -> Option<PrattRHS<(), (), (), (), Power>>;
 }
+```
 
+```text
 Input::pratt(table, fold_prefix, fold_infix, fold_postfix) -> PResult<Option<Spanned<Token, Span>>>
 Input::pratt_with_min_precedence(table, fold_prefix, fold_infix, fold_postfix, min_precedence)
 ```
@@ -609,6 +613,7 @@ FlatFold::with_stack(self, stack)            // lend the machine a storage of yo
 AST driver's three, each handed the operator's token with its span. The handler is told each item
 once, after its token is taken:
 
+<!-- api-digest: PrattHandler @ next/pratt/flat.rs; complete; names-only -->
 ```text
 fn on_prefix (&mut self, input, operator: Precedenced<Spanned<Token, Span>, Power>) -> PResult<()>
 fn on_operand(&mut self, input, operand: O)                                        -> PResult<()>

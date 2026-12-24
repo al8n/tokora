@@ -510,7 +510,7 @@ scan.
 ```text
 trait Lexer<'inp> {
     type Offset: …;                               // usize for str / [u8]; Default is the beginning
-    type Source: Source<Self::Offset> + ?Sized;   // str, [u8], a list of tokens lexed before
+    type Source: Source<Self::Offset> + ?Sized + 'inp;   // str, [u8], a list of tokens lexed before
     type Token:  Token<'inp>;
     type State:  Clone;                           // everything that decides a later answer
     type Scratch: Default;                        // what may be lost without changing an answer

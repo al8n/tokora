@@ -207,7 +207,8 @@ trait Emitter<'inp, L, E> {
     fn problem(..)           // what a combinator found; makes an E of it unless you say otherwise
     fn warning(..)           // never ends a parse unless you say otherwise
     fn skipped(..)           // one note for each region a recovery passed over
-    fn enter_label(..)  fn exit_label(..)        // "while parsing X"
+    fn enter_label(..)                           // "while parsing X", until
+    fn exit_label(..)                            // the name ends
     fn bind(..)              // the source of the parse
     fn token(..)             // each token that is taken
 }

@@ -36,11 +36,13 @@ Every type in this chapter carries a *span* — but tokora does not hardcode wha
 and by `core::ops::Range<usize>`, so generic code can be written once against `S: Span` and used
 with either (or a span type you write yourself).
 
+<!-- api-digest: Span; complete; names-only -->
 ```text
 trait Span {
     type Offset: Ord + Clone + Hash;
     fn new(start: Self::Offset, end: Self::Offset) -> Self;
-    fn start(&self) -> Self::Offset;        fn end(&self) -> Self::Offset;
+    fn start(&self) -> Self::Offset;
+    fn end(&self) -> Self::Offset;
     fn start_ref/end_ref(&self) -> &Self::Offset;
     fn start_mut/end_mut(&mut self) -> &mut Self::Offset;
     fn into_start/into_end(self) -> Self::Offset;
@@ -301,6 +303,7 @@ assert_eq!(bad.data_ref(), &"<error>");
 Every type above implements [`ErrorNode<S = SimpleSpan>`](crate::error::ErrorNode) once its
 payload does — the trait behind every `::error(span)`/`::missing(span)` call used so far:
 
+<!-- api-digest: ErrorNode; complete -->
 ```text
 trait ErrorNode<S = SimpleSpan> {
     fn error(span: S) -> Self;     // malformed: content was there, but wrong
@@ -350,6 +353,7 @@ accumulates the result.
 
 [`Language`](crate::syntax::Language) comes first — `Syntax` is generic over it:
 
+<!-- api-digest: Language; complete -->
 ```text
 trait Language: Sized + Copy + Debug + Eq + Ord + Hash {
     type SyntaxKind: Sized + Copy + Debug + Eq + Ord + Hash;
@@ -372,6 +376,10 @@ trait Syntax {
     fn possible_components() -> &'static ArrayDeque<Self::Component, Self::COMPONENTS>;
     fn required_components() -> &'static ArrayDeque<Self::Component, Self::REQUIRED>;
 }
+```
+
+<!-- api-digest: AstNode; complete -->
+```text
 trait AstNode<Lang> { type Syntax: Syntax<Lang = Lang>; }  // bridge: AST node type -> its Syntax
 ```
 
