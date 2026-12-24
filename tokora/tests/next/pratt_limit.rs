@@ -2054,17 +2054,19 @@ fn the_default_budget_refuses_a_deeper_chain_and_unlimited_restores_it() {
   );
 
   // Deliberately far below the measured native threshold: this cell proves `unlimited` removes
-  // the *configured* bound, not that the machine has an infinite stack.
-  let unlimited = on_a_deep_stack(|| {
-    let src = prefix_chain(1_000);
+  // the *configured* bound, not that the machine has an infinite stack. Under Miri, whose cost
+  // grows faster than the depth, it is the very chain that the default refused.
+  let depth = if cfg!(miri) { past_it } else { 1_000 };
+  let unlimited = on_a_deep_stack(move || {
+    let src = prefix_chain(depth);
     run_limited(usize::MAX, typed_probe, &src).unwrap()
   });
   let (tree, front) = unlimited.expect("`unlimited()` lets the deep parse through");
   assert_eq!(front, None, "the whole chain was consumed");
   assert_eq!(
     tree.matches('-').count(),
-    1_000,
-    "all 1000 prefix operators folded"
+    depth,
+    "all {depth} prefix operators folded"
   );
 
   // And the same on the token engine, so "default on" is not a typed-only claim.

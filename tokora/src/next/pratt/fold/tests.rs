@@ -22,8 +22,7 @@ use crate::{
   container::Container,
   error::{NonAssociativeChain, UnexpectedEoLhs, UnexpectedEoRhs, UnexpectedEot, UnexpectedToken},
   next::{
-    Aside, Failure, FatalContext, Halt, Input, Lexer, ParseAttempt, ParseInput, ParserContext,
-    Scan, TryParseInput,
+    Aside, Failure, FatalContext, Halt, Input, Lexer, ParseAttempt, ParseInput, Scan,
     emitter::Fatal,
     pratt::{PrattFrame, PrattInfix, PrattLHS, PrattRHS, PrattTable, Precedenced, flat},
   },
@@ -872,6 +871,8 @@ mod a_parked_head_across_look_aheads {
   use std::{format, thread_local};
 
   use super::*;
+  use crate::next::ParserContext;
+  use crate::next::TryParseInput;
 
   thread_local! {
     /// The right-hand sides the counting table has classified on this thread.
