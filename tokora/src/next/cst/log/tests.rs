@@ -53,3 +53,5 @@ fn a_wrap_stops_at_the_newest_checkpoint() {
     Some(Event::FinishNode { kind: 9 })
   ));
 }
+
+mod moved;
