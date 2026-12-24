@@ -80,15 +80,17 @@ assert_eq!(<Token as PunctuatorToken>::open_bracket(), Some(Kind::BracketOpen));
 ```
 
 The public surface includes [`token::PunctuatorToken`](crate::token::PunctuatorToken),
-[`combinator::expect`](crate::combinator::expect), [`ParseInput::map`](crate::ParseInput::map),
-[`ParseInput::ignored`](crate::ParseInput::ignored), [`ParseInput::then`](crate::ParseInput::then),
-[`ParseInput::then_ignore`](crate::ParseInput::then_ignore),
-[`ParseInput::separated_by_comma_while`](crate::ParseInput::separated_by_comma_while),
-[`TryParseInput::separated_by_comma`](crate::TryParseInput::separated_by_comma),
-[`Accumulator::collect`](crate::Accumulator::collect), [`punct::Colon`](crate::punct::Colon),
-[`punct::Bracket`](crate::punct::Bracket), [`punct::Brace`](crate::punct::Brace),
-[`ParseChoice::peek_then_choice`](crate::ParseChoice::peek_then_choice), and
-[`ParseChoice::peek_then_try_choice`](crate::ParseChoice::peek_then_try_choice).
+[`combinator::expect`](crate::next::combinator::expect),
+[`ParseInput::map`](crate::next::ParseInput::map),
+[`ParseInput::ignored`](crate::next::ParseInput::ignored),
+[`ParseInput::then`](crate::next::ParseInput::then),
+[`ParseInput::then_ignore`](crate::next::ParseInput::then_ignore),
+[`TryParseInput::separated_by_comma`](crate::next::TryParseInput::separated_by_comma),
+[`ParseInput::separated_while`](crate::next::ParseInput::separated_while), `collect`,
+[`punct::Colon`](crate::punct::Colon), [`punct::Bracket`](crate::punct::Bracket),
+[`punct::Brace`](crate::punct::Brace),
+[`ParseChoice::dispatch_on_kind`](crate::next::parse::ParseChoice::dispatch_on_kind) and
+[`ParseChoice::peek_then_try_choice`](crate::next::parse::ParseChoice::peek_then_try_choice).
 
 ## Build `boolean`, `null`, `number`, and `string`
 
@@ -115,30 +117,25 @@ diagnostic.
 #   fn kind(&self) -> Kind { match self { Self::Bool(_) => Kind::Bool, Self::Null => Kind::Null } }
 #   fn is_trivia(&self) -> bool { false }
 # }
-# type JsonLexer<'a> = tokora::lexer::LogosLexer<'a, Token>;
+# type JsonLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Token>;
 # #[derive(Debug, PartialEq)]
 # enum JsonError { Lex, Unexpected, End }
 # impl From<LexError> for JsonError { fn from(_: LexError) -> Self { Self::Lex } }
-# impl<'inp> From<tokora::error::UnexpectedTokenOf<'inp, JsonLexer<'inp>>> for JsonError {
-#   fn from(_: tokora::error::UnexpectedTokenOf<'inp, JsonLexer<'inp>>) -> Self { Self::Unexpected }
+# impl<'a, T, K: Clone, S, G: ?Sized> From<tokora::error::UnexpectedToken<'a, T, K, S, G>> for JsonError {
+#   fn from(_: tokora::error::UnexpectedToken<'a, T, K, S, G>) -> Self { Self::Unexpected }
 # }
 # impl<H, O, Lang: ?Sized, Set: Clone + 'static> From<tokora::error::UnexpectedEnd<H, O, Lang, Set>> for JsonError {
 #   fn from(_: tokora::error::UnexpectedEnd<H, O, Lang, Set>) -> Self { Self::End }
 # }
-# impl<'inp, L: tokora::Lexer<'inp>, Lang: ?Sized> tokora::emitter::FromUnclosed<'inp, L, Lang> for JsonError {
-#   fn from_unclosed<D>(_: tokora::error::Unclosed<D, L::Span, Lang>) -> Self { Self::End }
-# }
 use tokora::{
-  Emitter, InputRef, Parse, ParseContext, ParseInput, Parser, combinator::expect, utils::Expected,
+  next::{Context, FatalContext, Input, PResult, ParseInput, combinator::expect, parse::parse},
+  utils::Expected,
 };
 
-fn boolean<'inp, Ctx>(
-  input: &mut InputRef<'inp, '_, JsonLexer<'inp>, Ctx>,
-) -> Result<bool, JsonError>
-where
-  Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, JsonLexer<'inp>, Error = JsonError>,
-{
+trait Json<'inp>: Context<'inp, Lexer = JsonLexer<'inp>, Error = JsonError> {}
+impl<'inp, C> Json<'inp> for C where C: Context<'inp, Lexer = JsonLexer<'inp>, Error = JsonError> {}
+
+fn boolean<'inp, C: Json<'inp>>(input: &mut Input<'inp, C>) -> PResult<'inp, bool, C> {
   expect(|token: &Token| if matches!(token, Token::Bool(_)) {
     Ok(())
   } else {
@@ -148,13 +145,7 @@ where
   .parse_input(input)
 }
 
-fn null<'inp, Ctx>(
-  input: &mut InputRef<'inp, '_, JsonLexer<'inp>, Ctx>,
-) -> Result<(), JsonError>
-where
-  Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, JsonLexer<'inp>, Error = JsonError>,
-{
+fn null<'inp, C: Json<'inp>>(input: &mut Input<'inp, C>) -> PResult<'inp, (), C> {
   expect(|token: &Token| if matches!(token, Token::Null) {
     Ok(())
   } else {
@@ -164,17 +155,12 @@ where
   .parse_input(input)
 }
 
-fn true_then_null<'inp, Ctx>(
-  input: &mut InputRef<'inp, '_, JsonLexer<'inp>, Ctx>,
-) -> Result<bool, JsonError>
-where
-  Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, JsonLexer<'inp>, Error = JsonError>,
-{
+fn true_then_null<'inp, C: Json<'inp>>(input: &mut Input<'inp, C>) -> PResult<'inp, bool, C> {
   boolean.then_ignore(null).parse_input(input)
 }
 
-assert_eq!(Parser::new().apply(true_then_null).parse_str("true null"), Ok(true));
+type Cx<'inp> = FatalContext<'inp, JsonLexer<'inp>, JsonError>;
+assert_eq!(parse::<Cx<'_>, _>(true_then_null, "true null"), Ok(true));
 ```
 
 ## Build arrays with tentative values, comma separation, delimiters, and collection
@@ -184,23 +170,23 @@ and sequences the bracket parsers around that comma-separated core. A tentative 
 decline without consuming when the closer is next; malformed separators remain errors. This
 focused parser follows the same comma-separated array path and makes those failures executable.
 For the ready-made single-region alternative to this bracket hand-roll, see the
-[`brackets`](crate::combinator::brackets) free shape (and its
-[`parens`](crate::combinator::parens)/[`braces`](crate::combinator::braces)/[`angles`](crate::combinator::angles)/[`delimited`](crate::combinator::delimited)
+[`brackets`](crate::next::combinator::brackets) free shape (and its
+[`parens`](crate::next::combinator::parens)/[`braces`](crate::next::combinator::braces)/[`angles`](crate::next::combinator::angles)/[`delimited`](crate::next::combinator::delimited)
 siblings):
 
 ```rust
 # use tokora::{
-#   Accumulator, Emitter, InputRef, Parse, ParseAttempt, ParseContext, ParseInput, Parser,
-#   Token as TokenT, TryParseInput,
-#   emitter::{
-#     FullContainerEmitter, SeparatedEmitter, UnexpectedLeadingSeparatorEmitter,
-#     UnexpectedTrailingSeparatorEmitter,
+#   Token as TokenT,
+#   error::{MissingSyntax, UnexpectedEot, UnexpectedToken},
+#   logos::{self, Logos},
+#   next::{
+#     Context, FatalContext, Input, PResult, ParseAttempt, ParseInput, TryParseInput,
+#     combinator::punct,
+#     parse::parse,
+#     problem::{MissingSeparator, UnexpectedSeparator},
 #   },
-#   error::{
-#     FullContainer, MissingSyntaxOf, MissingTokenOf, SeparatedErrorOf, UnexpectedEot,
-#     UnexpectedTokenOf,
-#   },
-#   logos::{self, Logos}, punct::{CloseBracket, Comma, OpenBracket}, token::PunctuatorToken,
+#   punct::{CloseBracket, Comma, OpenBracket},
+#   token::PunctuatorToken,
 # };
 # #[derive(Clone, Debug, Logos)]
 # #[logos(crate = logos, skip r"[ \t\r\n]+")]
@@ -237,86 +223,69 @@ siblings):
 # impl From<Comma> for JsonKind { fn from(_: Comma) -> Self { Self::Comma } }
 # impl From<OpenBracket> for JsonKind { fn from(_: OpenBracket) -> Self { Self::OpenBracket } }
 # impl From<CloseBracket> for JsonKind { fn from(_: CloseBracket) -> Self { Self::CloseBracket } }
-# type JsonLexer<'a> = tokora::lexer::LogosLexer<'a, JsonToken>;
+# type JsonLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, JsonToken>;
 # #[derive(Debug, PartialEq)]
-# enum JsonError { Lex, Unexpected, End, Missing, Separator, Full }
+# enum JsonError { Lex, Unexpected, End, Missing, Separator }
 # impl From<()> for JsonError { fn from(_: ()) -> Self { Self::Lex } }
-# impl<'inp> From<UnexpectedTokenOf<'inp, JsonLexer<'inp>>> for JsonError {
-#   fn from(_: UnexpectedTokenOf<'inp, JsonLexer<'inp>>) -> Self { Self::Unexpected }
+# impl<'a, T, K: Clone, S, G: ?Sized> From<UnexpectedToken<'a, T, K, S, G>> for JsonError {
+#   fn from(_: UnexpectedToken<'a, T, K, S, G>) -> Self { Self::Unexpected }
 # }
 # impl<O, Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEot<O, Lang, Set>> for JsonError {
 #   fn from(_: UnexpectedEot<O, Lang, Set>) -> Self { Self::End }
 # }
-# impl<'inp, L: tokora::Lexer<'inp>, Lang: ?Sized> tokora::emitter::FromUnclosed<'inp, L, Lang> for JsonError {
-#   fn from_unclosed<D>(_: tokora::error::Unclosed<D, L::Span, Lang>) -> Self { Self::End }
+# impl<'a, K: Clone, O, At, G: ?Sized> From<MissingSeparator<'a, K, O, At, G>> for JsonError {
+#   fn from(_: MissingSeparator<'a, K, O, At, G>) -> Self { Self::Missing }
 # }
-# impl<'inp> From<MissingTokenOf<'inp, JsonLexer<'inp>>> for JsonError {
-#   fn from(_: MissingTokenOf<'inp, JsonLexer<'inp>>) -> Self { Self::Missing }
+# impl<O, G: ?Sized> From<MissingSyntax<O, G>> for JsonError {
+#   fn from(_: MissingSyntax<O, G>) -> Self { Self::Missing }
 # }
-# impl<'inp> From<MissingSyntaxOf<'inp, JsonLexer<'inp>>> for JsonError {
-#   fn from(_: MissingSyntaxOf<'inp, JsonLexer<'inp>>) -> Self { Self::Missing }
+# impl<'a, T, K: Clone, S, At, G: ?Sized> From<UnexpectedSeparator<'a, T, K, S, At, G>> for JsonError {
+#   fn from(_: UnexpectedSeparator<'a, T, K, S, At, G>) -> Self { Self::Separator }
 # }
-# impl<'inp> From<SeparatedErrorOf<'inp, JsonLexer<'inp>>> for JsonError {
-#   fn from(_: SeparatedErrorOf<'inp, JsonLexer<'inp>>) -> Self { Self::Separator }
-# }
-# impl<S, Lang: ?Sized> From<FullContainer<S, Lang>> for JsonError {
-#   fn from(_: FullContainer<S, Lang>) -> Self { Self::Full }
-# }
-# fn try_number<'inp, Ctx>(
-#   input: &mut InputRef<'inp, '_, JsonLexer<'inp>, Ctx>,
-# ) -> Result<ParseAttempt<u64>, JsonError>
-# where
-#   Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, JsonLexer<'inp>, Error = JsonError>,
-# {
-#   Ok(match input.try_expect(|token| matches!(token.data(), JsonToken::Number(_)))? {
-#     Some(token) => match token.into_data() { JsonToken::Number(value) => ParseAttempt::Accept(value), _ => unreachable!() },
+# trait Json<'inp>: Context<'inp, Lexer = JsonLexer<'inp>, Error = JsonError> {}
+# impl<'inp, C> Json<'inp> for C where C: Context<'inp, Lexer = JsonLexer<'inp>, Error = JsonError> {}
+# fn try_number<'inp, C: Json<'inp>>(input: &mut Input<'inp, C>) -> PResult<'inp, ParseAttempt<u64>, C> {
+#   Ok(match input.try_expect(|token| matches!(token.data, JsonToken::Number(_)))? {
+#     Some(token) => match token.data { JsonToken::Number(value) => ParseAttempt::Accept(value), _ => unreachable!() },
 #     None => ParseAttempt::Decline,
 #   })
 # }
-# fn array<'inp, Ctx>(
-#   input: &mut InputRef<'inp, '_, JsonLexer<'inp>, Ctx>,
-# ) -> Result<Vec<u64>, JsonError>
-# where
-#   Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, JsonLexer<'inp>, Error = JsonError>
-#     + SeparatedEmitter<'inp, JsonLexer<'inp>>
-#     + FullContainerEmitter<'inp, JsonLexer<'inp>>
-#     + UnexpectedLeadingSeparatorEmitter<'inp, JsonLexer<'inp>>
-#     + UnexpectedTrailingSeparatorEmitter<'inp, JsonLexer<'inp>>,
-# {
-#   OpenBracket::parse
+# fn array<'inp, C: Json<'inp>>(input: &mut Input<'inp, C>) -> PResult<'inp, Vec<u64>, C> {
+#   punct::<OpenBracket, _>()
 #     .ignore_then(try_number.separated_by_comma().collect())
-#     .then_ignore(CloseBracket::parse)
+#     .then_ignore(punct::<CloseBracket, _>())
 #     .parse_input(input)
 # }
-assert_eq!(Parser::new().apply(array).parse_str("[1,2]"), Ok(vec![1, 2]));
-assert!(Parser::new().apply(array).parse_str("[1,,2]").is_err());
-assert!(Parser::new().apply(array).parse_str("[1,]").is_err());
+# type Cx<'inp> = FatalContext<'inp, JsonLexer<'inp>, JsonError>;
+let run = |src| parse::<Cx<'_>, _>(array, src);
+assert_eq!(run("[1,2]"), Ok(vec![1, 2]));
+assert!(run("[1,,2]").is_err());
+assert!(run("[1,]").is_err());
 ```
 
 ## Build fields and objects with `separated_by_comma_while`
 
-A field is `string.then_ignore(Colon::parse).then(json_value)`. `object` uses
-`separated_by_comma_while` with `JsonValue::decide`, an external continuation decision over a
-one-token [`cache::Peeked`](crate::cache::Peeked) window. The decision returns
-[`parse::Action`](crate::parse::Action) to stop before a closing brace or continue for another
+A field is `string.then_ignore(punct::<Colon, _>()).then(json_value)`. `object` uses
+`separated_by_comma_while` with `JsonValue::decide`, a decision of its own that
+[looks ahead](crate::next::Ahead) at the kind of the next token. It answers with an
+[`Action`](crate::next::combinator::Action): stop before a closing brace, or go on for another
 field.
 
 ## Implement tentative `try_json_value`
 
-The six value branches are selected with [`ParseChoice::peek_then_try_choice`](crate::ParseChoice::peek_then_try_choice).
-The chooser returns `Ok(None)` for a token that cannot begin a JSON value, which becomes a
-[`ParseAttempt`](crate::ParseAttempt) decline. That is the
-right behavior for an array element when the next token is a delimiter.
+The six value branches are selected with
+[`peek_then_try_choice`](crate::next::parse::ParseChoice::peek_then_try_choice). The chooser looks
+at the next token's kind and answers `Ok(None)` for one that cannot begin a JSON value, which
+becomes a [`ParseAttempt`](crate::next::ParseAttempt) decline. That is the right behavior for an
+array element when the next token is a delimiter.
 
 ## Implement committed `json_value` with an expected-kind diagnostic
 
-`json_value` uses [`ParseChoice::peek_then_choice`](crate::ParseChoice::peek_then_choice)
-instead. Its chooser maps a valid start to a [`Branch`](crate::parse::Branch) and constructs an
-unexpected-token error with [`utils::Expected`](crate::utils::Expected) for every other token.
-The difference is semantic: tentative choice says `not an element here`; committed choice says
-`a JSON value is required here`.
+`json_value` uses [`dispatch_on_kind`](crate::next::parse::ParseChoice::dispatch_on_kind) over the
+table of the six first kinds. Any other token is an
+[`UnexpectedToken`](crate::error::UnexpectedToken) that holds the token and the whole table as
+what was expected. The difference is one of meaning: the tentative choice says `not an element
+here`; the committed one says `a JSON value is required here`.
 
 ## Parse `sample.json` and test separators
 
