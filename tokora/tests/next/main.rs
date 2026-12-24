@@ -22,6 +22,8 @@ mod combinators_old;
 mod dispatch;
 mod expect;
 mod fold;
+mod input_ref;
+mod keyword;
 mod misc;
 mod misc_parsers;
 mod nonparser;

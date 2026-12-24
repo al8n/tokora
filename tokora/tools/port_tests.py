@@ -259,14 +259,19 @@ def uses(text):
 LATER = re.compile(r"with_parser::<|parse::Parser<|repeated|separated|\bpratt|\.collect\(\)|\blist\(|\.node\(|Cst|cst_|\bwith_cache\(|DefaultCache")
 
 
+# What ends with its cause: nobody takes tokens out of a cache.
+GONE = re.compile(r"consume_(?:cached|all_cached)")
+
+
 def without_later(text):
-    """Leaves out the tests of what the new layer does not have yet, and says which."""
-    left = []
+    """Leaves out the tests of what the new layer does not have (yet), and says which."""
+    left, gone_tests = [], []
 
     def one(m):
-        if LATER.search(m[0]):
-            left.append(m["name"])
-            return ""
+        for pattern, names in ((LATER, left), (GONE, gone_tests)):
+            if pattern.search(m[0]):
+                names.append(m["name"])
+                return ""
         return m[0]
 
     text = re.sub(r"\n#\[test\]\n(?:#\[[^\n]*\]\n)*fn (?P<name>\w+)\(\)[^\n]*\{\n.*?\n\}\n", one, text, flags=re.S)
@@ -278,12 +283,12 @@ def without_later(text):
         r"|(?:(?:fn|impl|enum|struct)\b|macro_rules!)[^\n]*\n(?:(?!\}\n)[^\n]*\n)*?\}\n)"
     )
     text = item.sub(lambda m: "" if gone.search(m[0]) and "#[test]" not in m[0] else m[0], text)
-    return text, left
+    return text, left, gone_tests
 
 
 def main():
     old, new = sys.argv[1:3]
-    text, left = without_later(test_emitter(open(old, encoding="utf-8").read()))
+    text, left, gone = without_later(test_emitter(open(old, encoding="utf-8").read()))
     text = uses(names(decisions(drivers(one_context(closures(signatures(text)))))))
     open(new, "w", encoding="utf-8").write(text)
     seen = {}
@@ -294,6 +299,8 @@ def main():
     print(f"{new}: {text.count('#[test]')} tests, left of the old layer: {seen or 'nothing'}")
     if left:
         print(f"  for a later step: {', '.join(left)}")
+    if gone:
+        print(f"  gone with their cause: {', '.join(gone)}")
 
 
 if __name__ == "__main__":
