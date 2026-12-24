@@ -746,12 +746,13 @@ assert_eq!(
 );
 ```
 
-Three rules keep sessions honest. A point is settled where it was begun: something that was begun
-after it and is still open — a guard, a checkpoint, another point — is settled first, or the call
-panics and the point stays open. A guard that goes back takes the points with it that were begun
-inside it, and a guard that stays leaves them open. And dropping the input with open points does
-**nothing** for them: a session ends *explicitly*. Going back on drop would paper over a driver that
-lost track of its own points.
+Three rules keep sessions honest. Points settle newest first: a call that names another point
+than the newest open one panics, and the point stays open. Going back to a point
+([`rollback_point`](crate::next::Input::rollback_point)) also panics while a guard that was begun
+after it is not over; keeping it is allowed whatever becomes of that guard. A guard that goes back
+takes the points with it that were begun inside it, and a guard that stays leaves them open. And
+dropping the input with open points does **nothing** for them: a session ends *explicitly*. Going
+back on drop would paper over a driver that lost track of its own points.
 
 Backtracking rewinds *diagnostics* too — which raises the question of what a diagnostic even
 is here, and how a parser reports more than one. That is the next chapter.
