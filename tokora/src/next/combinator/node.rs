@@ -27,7 +27,7 @@ pub const fn node_opt<P>(kind: u16, parser: P) -> NodeOpt<P> {
   }
 }
 
-/// See [`node`].
+/// See [`node()`].
 #[derive(Debug, Clone, Copy)]
 pub struct Node<P> {
   kind: u16,

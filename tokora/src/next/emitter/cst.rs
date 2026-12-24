@@ -7,7 +7,7 @@ use crate::{cst::EventMark, utils::Ignored};
 ///
 /// It is the bound of a grammar that says so. An emitter that builds no tree does nothing in each
 /// method, and hands out marks that name nothing; the crate's own do that, so one grammar serves
-/// with and without a tree. [`Sink`](crate::next::cst::Sink) builds one.
+/// with and without a tree. `Sink`, of [`cst`](crate::next::cst), builds one.
 ///
 /// A wrapper forwards each of them. [`cst_demote`](Self::cst_demote) has no body for that reason: a
 /// wrapper that forwards the others and leaves this one out would keep nodes in the tree that were

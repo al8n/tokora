@@ -5,11 +5,11 @@
 //!
 //! | | |
 //! |---|---|
-//! | [`node`](super::combinator::node), [`node_at`](super::combinator::node_at), [`node_opt`](super::combinator::node_opt) | a parser whose tokens become one node |
+//! | [`node`](super::combinator::node()), [`node_at`](super::combinator::node_at), [`node_opt`](super::combinator::node_opt) | a parser whose tokens become one node |
 //! | [`Marker`] | a node by hand, whose kind or whose beginning is known only later |
 //! | [`CstEmitter`](super::emitter::CstEmitter) | the bound of a grammar that says where nodes are |
-//! | [`parse_lossless`] | runs such a grammar, and gives a [`Cst`] |
-//! | [`Cst::finish`] | makes the tree: its text is the source, byte for byte |
+//! | `parse_lossless` | runs such a grammar, and gives a `Cst` (with the feature `rowan`) |
+//! | `Cst::finish` | makes the tree: its text is the source, byte for byte |
 //!
 //! Over an emitter that builds no tree the same grammar runs, and its nodes cost nothing.
 
@@ -104,7 +104,7 @@ impl CompletedMarker {
 
 /// # Nodes of a tree
 ///
-/// By hand: [`node`](super::combinator::node) and [`Marker`] settle them on every way out.
+/// By hand: [`node`](super::combinator::node()) and [`Marker`] settle them on every way out.
 impl<'inp, C> Input<'inp, C>
 where
   C: Context<'inp>,
