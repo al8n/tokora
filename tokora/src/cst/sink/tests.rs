@@ -5702,7 +5702,7 @@ fn close_open_nodes(sink: &mut VerboseSink<'_>, depth: usize) {
 /// that a valid close is refused.
 #[test]
 fn stacked_savepoints_leave_the_floor_of_what_stands() {
-  type Script = for<'inp, 'closure> fn(&mut FloorInput<'inp, 'closure>);
+  type Script = fn(&mut FloorInput<'_, '_>);
   // (what ends the transaction, whether its captures stand, the script)
   let cases: &[(&str, bool, Script)] = &[
     ("rollback_to, then commit", true, |inp| {

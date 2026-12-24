@@ -1747,7 +1747,7 @@ where
 
   /// Captures the event-buffer length and the facts about that prefix which a rewind restores by
   /// a copy, with the inner emitter's own mark. It also raises the hole-wrap floor to the present
-  /// length: see [`Sink::floor`].
+  /// length: the error node of a later skipped region does not reach back below it.
   ///
   /// The inner emitter is asked first, so a panic there leaves the sink as it was.
   #[inline]
