@@ -379,21 +379,6 @@ fn an_adjacent_row_is_declined_chained_or_refused() {
 
 // ── A scanner stop ────────────────────────────────────────────────────────────────────────────
 
-// `a_scanner_stop_is_the_terminal_error` is not moved: a scanner trip is no terminal error any more, and no
-// count of trips is kept.
-
-// `a_decline_over_a_scanner_stop_is_the_terminal_error` is not moved: a scanner trip is no terminal error any more, and no
-// count of trips is kept.
-
-// `a_stop_a_handler_met_ends_the_expression_in_the_stop` is not moved: a scanner trip is no terminal error any more, and no
-// count of trips is kept.
-
-// `a_stop_a_rollback_erased_is_still_the_terminal_error` is not moved: a scanner trip is no terminal error any more, and no
-// count of trips is kept.
-
-// `a_trip_after_a_re_key_is_still_the_terminal_error` is not moved: a scanner trip is no terminal error any more, and no
-// count of trips is kept.
-
 /// Recovering from a stop is the caller's, once the expression has ended. Under a lexer-side limit
 /// of one token, an expression over `12` trips inside its operand parser's attempt and ends in the
 /// terminal stop. The caller then installs a wider limit, and the same expression parses.
@@ -418,9 +403,6 @@ fn the_caller_recovers_from_a_stop_by_re_keying() {
   .expect("the parse's own error is caught");
   assert_eq!(got, (Err(Fail::Halted(Halt::Lexer { at: 1 })), Ok(())));
 }
-
-// `a_decline_over_a_refused_descent_is_the_terminal_error` is not moved: a scanner trip is no terminal error any more, and no
-// count of trips is kept.
 
 // ── The handler's contract ────────────────────────────────────────────────────────────────────
 
@@ -788,15 +770,6 @@ fn folding_ends_and_refuses_where_parse_into_does() {
   }
 }
 
-// `a_scanner_stop_is_folding_s_terminal_error` is not moved: a scanner trip is no terminal error any more, and no
-// count of trips is kept.
-
-// `a_stop_user_code_met_is_folding_s_terminal_error` is not moved: a scanner trip is no terminal error any more, and no
-// count of trips is kept.
-
-// `a_trip_user_code_rolled_back_or_caught_is_folding_s_terminal_error` is not moved: a scanner trip is no terminal error any more, and no
-// count of trips is kept.
-
 /// `1+2` folds to `(1+2)`, and the fold of `^` panics.
 fn panics_at_caret<'inp, const SKIP: bool, Ctx>(
   input: &mut Input<'inp, Ctx>,
@@ -893,9 +866,6 @@ fn one_folding_driver_serves_three_parses() {
   });
   assert_eq!(parsed, Ok(String::from("(1^(2^3))")));
 }
-
-// `a_stop_a_fold_met_is_terminal_before_the_next_fold_runs` is not moved: a scanner trip is no terminal error any more, and no
-// count of trips is kept.
 
 /// A caught unwind out of a fold leaves nothing in a storage the caller lent. Over `1^2!;` the `!`
 /// binds tighter than the pending `^`, and its fold panics while the `^`'s frame owns the left

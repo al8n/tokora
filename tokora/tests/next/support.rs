@@ -111,6 +111,18 @@ where
     })
 }
 
+/// [`run`] with the failure as it is, for a parser that comes to a stop.
+pub fn run_failing<'inp, E, P>(
+  mut parser: P,
+  src: &'inp str,
+) -> Result<P::Output, Failure<E, usize>>
+where
+  E: From<()> + 'inp,
+  P: ParseInput<'inp, Cx<'inp, E>>,
+{
+  parser.parse_input(&mut Input::<Cx<'inp, E>>::new(src, Fatal))
+}
+
 /// [`run`] under a limit of nested levels. A stop is the error that it converts into.
 pub fn run_limited<'inp, E, P>(levels: usize, mut parser: P, src: &'inp str) -> Result<P::Output, E>
 where

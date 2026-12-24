@@ -518,9 +518,9 @@ fn a_continuation_nothing_paid_for_is_refused_before_it_folds() {
   if let Some(out) = refused.outcome {
     assert_eq!(
       out,
-      Err(AdjError::EoRhs.into()),
-      "release: a zero-token continuation over a zero-width operand is the terminal end-of-RHS \
-       report, not an `Ok` carrying a phantom fold"
+      Err(AdjError::Halted(Halt::Stuck { at: 1 })),
+      "release: a zero-token continuation over a zero-width operand stops the parse, and is \
+       not an `Ok` carrying a phantom fold"
     );
   }
 }
@@ -543,7 +543,7 @@ fn the_charge_is_paid_once_per_continuation() {
     );
   }
   if let Some(out) = refused.outcome {
-    assert_eq!(out, Err(AdjError::EoRhs));
+    assert_eq!(out, Err(AdjError::Halted(Halt::Stuck { at: 3 })));
   }
 }
 
@@ -749,9 +749,8 @@ fn an_escalating_classifier_cannot_buy_frames_the_input_did_not() {
   if let Some(out) = refused.outcome {
     assert_eq!(
       out,
-      Err(AdjError::EoRhs.into()),
-      "release: the terminal end-of-RHS report, the same posture every other unpaid continuation \
-       takes"
+      Err(AdjError::Halted(Halt::Stuck { at: 0 })),
+      "release: a stop, as for every other unpaid continuation"
     );
   }
 }
@@ -969,8 +968,8 @@ fn the_classifiers_own_trivia_does_not_pay_for_the_operand() {
   if let Some(out) = refused.outcome {
     assert_eq!(
       out,
-      Err(AdjError::EoRhs.into()),
-      "release: the terminal end-of-RHS report, not an `Ok` carrying a fold the classifier's own \
+      Err(AdjError::Halted(Halt::Stuck { at: 3 })),
+      "release: a stop, not an `Ok` carrying a fold the classifier's own \
        trivia paid for"
     );
   }
@@ -1057,7 +1056,11 @@ fn the_descent_carries_the_position_the_classifier_left() {
     );
   }
   if let Some(out) = refused.outcome {
-    assert_eq!(out, Err(AdjError::EoRhs), "release: the terminal report");
+    assert_eq!(
+      out,
+      Err(AdjError::Halted(Halt::Stuck { at: 3 })),
+      "release: a stop"
+    );
   }
 }
 

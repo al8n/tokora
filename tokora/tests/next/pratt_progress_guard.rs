@@ -143,9 +143,9 @@ fn u8_expr<'inp, Ctx: TestCx<'inp, GuardError>>(
   should_panic(expected = "`rhs` named a postfix operator and took nothing")
 )]
 fn unsigned_sentinel_at_the_entry_floor_terminates() {
-  let outcome: Result<i64, GuardError> = run(u8_expr, "1 + 2");
+  let outcome: Result<i64, Failure<GuardError, usize>> = run_failing(u8_expr, "1 + 2");
   assert!(
-    outcome.is_err(),
+    matches!(outcome, Err(Failure::Halt(Halt::Stuck { .. }))),
     "release: the stalled report is refused, not folded — got {outcome:?}"
   );
 }
@@ -157,9 +157,9 @@ fn unsigned_sentinel_at_the_entry_floor_terminates() {
   should_panic(expected = "`rhs` named a postfix operator and took nothing")
 )]
 fn unsigned_sentinel_at_the_entry_floor_terminates_under_trailing_trivia() {
-  let outcome: Result<i64, GuardError> = run(u8_expr, "1 + 2 ");
+  let outcome: Result<i64, Failure<GuardError, usize>> = run_failing(u8_expr, "1 + 2 ");
   assert!(
-    outcome.is_err(),
+    matches!(outcome, Err(Failure::Halt(Halt::Stuck { .. }))),
     "release: the stalled report is refused, not folded — got {outcome:?}"
   );
 }
@@ -240,9 +240,9 @@ fn signed_expr<'inp, Ctx: TestCx<'inp, GuardError>>(
   should_panic(expected = "`rhs` named a postfix operator and took nothing")
 )]
 fn signed_sentinel_under_a_lowered_min_precedence_terminates() {
-  let outcome: Result<i64, GuardError> = run(signed_expr, "1 + 2");
+  let outcome: Result<i64, Failure<GuardError, usize>> = run_failing(signed_expr, "1 + 2");
   assert!(
-    outcome.is_err(),
+    matches!(outcome, Err(Failure::Halt(Halt::Stuck { .. }))),
     "release: the stalled report is refused, not folded — got {outcome:?}"
   );
 }
@@ -255,9 +255,9 @@ fn signed_sentinel_under_a_lowered_min_precedence_terminates() {
   should_panic(expected = "`rhs` named a postfix operator and took nothing")
 )]
 fn signed_sentinel_under_a_lowered_min_precedence_terminates_under_trailing_trivia() {
-  let outcome: Result<i64, GuardError> = run(signed_expr, "1 + 2 ");
+  let outcome: Result<i64, Failure<GuardError, usize>> = run_failing(signed_expr, "1 + 2 ");
   assert!(
-    outcome.is_err(),
+    matches!(outcome, Err(Failure::Halt(Halt::Stuck { .. }))),
     "release: the stalled report is refused, not folded — got {outcome:?}"
   );
 }
@@ -341,9 +341,9 @@ fn peeking_infix_expr<'inp, Ctx: TestCx<'inp, GuardError>>(
 )]
 fn an_admitted_infix_report_that_consumed_nothing_is_refused_before_the_recursion() {
   INFIX_FOLDS.store(0, Ordering::Relaxed);
-  let outcome: Result<i64, GuardError> = run(peeking_infix_expr, "1 2 3");
+  let outcome: Result<i64, Failure<GuardError, usize>> = run_failing(peeking_infix_expr, "1 2 3");
   assert!(
-    outcome.is_err(),
+    matches!(outcome, Err(Failure::Halt(Halt::Stuck { .. }))),
     "release: the stalled report is refused, not folded — got {outcome:?} after {} fold(s)",
     INFIX_FOLDS.load(Ordering::Relaxed)
   );
@@ -411,9 +411,9 @@ fn peeking_postfix_expr<'inp, Ctx: TestCx<'inp, GuardError>>(
 )]
 fn an_admitted_postfix_report_that_consumed_nothing_is_refused_before_the_fold() {
   POSTFIX_FOLDS.store(0, Ordering::Relaxed);
-  let outcome: Result<i64, GuardError> = run(peeking_postfix_expr, "1 2 3");
+  let outcome: Result<i64, Failure<GuardError, usize>> = run_failing(peeking_postfix_expr, "1 2 3");
   assert!(
-    outcome.is_err(),
+    matches!(outcome, Err(Failure::Halt(Halt::Stuck { .. }))),
     "release: the stalled report is refused, not folded — got {outcome:?} after {} fold(s)",
     POSTFIX_FOLDS.load(Ordering::Relaxed)
   );
@@ -497,9 +497,9 @@ fn a_recursion_repeating_a_zero_width_report_is_stopped_at_the_first_one() {
   // One token per level the fold can consume on the way back up, so nothing but the report
   // guard can end this parse.
   let src = "1 ".repeat(DESCENT_CAP);
-  let outcome: Result<i64, GuardError> = run(repeating_right_expr, &src);
+  let outcome: Result<i64, Failure<GuardError, usize>> = run_failing(repeating_right_expr, &src);
   assert!(
-    outcome.is_err(),
+    matches!(outcome, Err(Failure::Halt(Halt::Stuck { .. }))),
     "release: the stalled report is refused, not folded — got {outcome:?} after {} descent(s)",
     DESCENTS.load(Ordering::Relaxed)
   );
