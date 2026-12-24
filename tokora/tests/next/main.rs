@@ -56,6 +56,8 @@ mod parse_input;
 mod parser_basic;
 mod parser_delim;
 mod parser_extra;
+#[cfg(feature = "rowan_0_17")]
+mod parser_node;
 mod parser_pratt;
 mod parser_repeated;
 mod parser_repeated_delim;
