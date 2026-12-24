@@ -39,8 +39,8 @@ impl<S, Lang: ?Sized> From<TooMany<S, Lang>> for ManyReqError {
   }
 }
 
-impl From<UnexpectedEot> for ManyReqError {
-  fn from(_: UnexpectedEot) -> Self {
+impl From<UnexpectedEot<usize, (), TokenKind>> for ManyReqError {
+  fn from(_: UnexpectedEot<usize, (), TokenKind>) -> Self {
     ManyReqError
   }
 }
@@ -1327,19 +1327,19 @@ fn test_sep_while_allow_trailing_bounded_too_many() {
 fn test_sep_parse_require_trailing_empty() {
   let r: Result<Vec<i64>, _> = run(parse_require_trailing, "");
   // empty input returns empty vec (no items to require separator for)
-  assert_eq!(r.unwrap(), vec![]);
+  assert_eq!(r.unwrap(), Vec::<i64>::new());
 }
 
 #[test]
 fn test_sep_parse_require_leading_empty() {
   let r: Result<Vec<i64>, _> = run(parse_require_leading, "");
-  assert_eq!(r.unwrap(), vec![]);
+  assert_eq!(r.unwrap(), Vec::<i64>::new());
 }
 
 #[test]
 fn test_sep_parse_require_surrounded_empty() {
   let r: Result<Vec<i64>, _> = run(parse_require_surrounded, "");
-  assert_eq!(r.unwrap(), vec![]);
+  assert_eq!(r.unwrap(), Vec::<i64>::new());
 }
 
 // ── Boundary tests (exactly at min/max) ────────────────────────────────────
@@ -1385,19 +1385,19 @@ fn test_sep_parse_require_surrounded_no_trailing() {
 fn test_sep_while_require_trailing_empty() {
   let r: Result<Vec<i64>, _> = run(parse_while_require_trailing, "+");
   // sentinel only, no items → empty vec
-  assert_eq!(r.unwrap(), vec![]);
+  assert_eq!(r.unwrap(), Vec::<i64>::new());
 }
 
 #[test]
 fn test_sep_while_require_leading_empty() {
   let r: Result<Vec<i64>, _> = run(parse_while_require_leading, "+");
-  assert_eq!(r.unwrap(), vec![]);
+  assert_eq!(r.unwrap(), Vec::<i64>::new());
 }
 
 #[test]
 fn test_sep_while_require_surrounded_empty() {
   let r: Result<Vec<i64>, _> = run(parse_while_require_surrounded, "+");
-  assert_eq!(r.unwrap(), vec![]);
+  assert_eq!(r.unwrap(), Vec::<i64>::new());
 }
 
 #[test]

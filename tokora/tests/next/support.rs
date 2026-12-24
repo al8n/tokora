@@ -37,7 +37,10 @@ pub use tokora::{
   span::{Located, SimpleSpan, Spanned},
   token::{IdentifierToken, KeywordToken},
   types::{Ident, Keyword},
-  utils::Expected,
+  utils::{
+    ArrayDeque, CowStr, Expected, Ignored,
+    typenum::{U1, U2, U3},
+  },
 };
 
 pub use crate::common::{E, Token, TokenKind};
