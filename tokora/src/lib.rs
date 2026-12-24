@@ -311,6 +311,9 @@ pub mod cache;
 pub mod token;
 
 pub mod input;
+#[doc(hidden)]
+#[allow(missing_docs)]
+pub mod next;
 
 #[cfg(feature = "conformance")]
 #[cfg_attr(docsrs, doc(cfg(feature = "conformance")))]

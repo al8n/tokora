@@ -320,6 +320,11 @@ use tokora::error::{
 #[allow(dead_code)]
 pub struct E;
 
+impl<'a, L: tokora::next::Lexer<'a>> From<tokora::next::Problem<'a, L>> for E {
+  fn from(_: tokora::next::Problem<'a, L>) -> Self {
+    E
+  }
+}
 impl From<()> for E {
   fn from(_: ()) -> Self {
     E
