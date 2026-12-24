@@ -42,7 +42,8 @@
 //! reasons, and the `SETTLE_CENSUS` / `RELEASE_CENSUS` / `LEXER_ERROR_CENSUS` source censuses in
 //! `input_ref/tests/census.rs` exist to keep it that way:
 //!
-//! - [`Emitter::checkpoint`] and [`Emitter::rewind`] are the emitter half of the input's checkpoint lineage. A caller-driven call desynchronizes the emitter from the input
+//! - [`Emitter::checkpoint`] and [`Emitter::rewind`] are the emitter half of the
+//!   input's checkpoint lineage. A caller-driven call desynchronizes the emitter from the input
 //!   that is supposed to own its marks; the disciplined doors are the transaction guards on the
 //!   handle, every one of which spends the mark it took.
 //! - [`Emitter::commit_token`] is the auto-emission chokepoint, called exactly once per token that

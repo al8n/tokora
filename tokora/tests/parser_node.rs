@@ -903,6 +903,7 @@ struct Orphan<'a, 'inp>(ViewOfSink<'a, 'inp>);
 
 impl<'inp> tokora::Emitter<'inp, ByteLexer<'inp>> for Orphan<'_, 'inp> {
   type Error = TestErr;
+  type Mark = ();
 
   fn emit_lexer_error(
     &mut self,
@@ -925,7 +926,9 @@ impl<'inp> tokora::Emitter<'inp, ByteLexer<'inp>> for Orphan<'_, 'inp> {
     self.0.emit_error(err)
   }
 
-  fn rewind(&mut self, _cursor: &tokora::input::Cursor<'inp, '_, ByteLexer<'inp>>, _ckp: u64) {}
+  fn checkpoint(&mut self) {}
+
+  fn rewind(&mut self, _cursor: &tokora::input::Cursor<'inp, '_, ByteLexer<'inp>>, _ckp: ()) {}
 }
 
 type OrphanCtx<'a, 'inp> = (Orphan<'a, 'inp>, DefaultCache<'inp, ByteLexer<'inp>>);

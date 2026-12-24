@@ -19,6 +19,8 @@ pub use separated::*;
 pub use severity::*;
 pub use view::EmitterView;
 
+#[cfg(all(test, any(feature = "std", feature = "alloc")))]
+pub(crate) mod counted_mark;
 mod cst;
 mod delimited;
 mod policy;

@@ -217,6 +217,7 @@ struct SeparatorFatal;
 
 impl<'inp> Emitter<'inp, TLexer<'inp>> for SeparatorFatal {
   type Error = CErr;
+  type Mark = ();
 
   fn emit_lexer_error(
     &mut self,
@@ -248,7 +249,9 @@ impl<'inp> Emitter<'inp, TLexer<'inp>> for SeparatorFatal {
     Ok(())
   }
 
-  fn rewind(&mut self, _: &Cursor<'inp, '_, TLexer<'inp>>, _: u64)
+  fn checkpoint(&mut self) {}
+
+  fn rewind(&mut self, _: &Cursor<'inp, '_, TLexer<'inp>>, _: ())
   where
     TLexer<'inp>: Lexer<'inp>,
   {

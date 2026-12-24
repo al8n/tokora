@@ -2193,9 +2193,6 @@ impl<'a, T, Kind: Clone, S, Lang: ?Sized> From<SeparatedError<'a, T, Kind, S, La
 /// delegation actually reaches the inner emitter.
 struct TrackingEmitter {
   calls: usize,
-  /// Counted separately from `calls`: `release` fires on every commit/forget path of the
-  /// input layer, so folding it into the shared counter would shift every existing tally.
-  releases: usize,
   /// Counted separately from `calls`: CST events are a channel, not emissions — a
   /// forwarding gap here drops the tree while diagnostics flow, so the tally must not be
   /// maskable by diagnostic traffic.
@@ -2206,7 +2203,6 @@ impl TrackingEmitter {
   fn new() -> Self {
     Self {
       calls: 0,
-      releases: 0,
       cst_events: 0,
     }
   }
@@ -2214,6 +2210,7 @@ impl TrackingEmitter {
 
 impl<'inp> Emitter<'inp, TestLexer<'inp>> for TrackingEmitter {
   type Error = Err;
+  type Mark = usize;
 
   fn emit_lexer_error(
     &mut self,
@@ -2251,15 +2248,15 @@ impl<'inp> Emitter<'inp, TestLexer<'inp>> for TrackingEmitter {
     Ok(())
   }
 
-  fn rewind(&mut self, _: &Cursor<'inp, '_, TestLexer<'inp>>, _: u64)
+  fn checkpoint(&mut self) -> usize {
+    self.calls
+  }
+
+  fn rewind(&mut self, _: &Cursor<'inp, '_, TestLexer<'inp>>, _: usize)
   where
     TestLexer<'inp>: Lexer<'inp>,
   {
     self.calls += 1;
-  }
-
-  fn release(&mut self, _: u64) {
-    self.releases += 1;
   }
 
   /// The token channel. It lives on the CORE trait rather than on `CstEmitter` — a settle is
@@ -2489,19 +2486,14 @@ fn emitter_mut_ref_emit_error() {
 }
 
 #[test]
-fn emitter_mut_ref_release() {
-  // The W3 forwarding-gap class: a defaulted trait method the `&mut U` blanket impl fails to
-  // forward resolves to the *default no-op* on `&mut E`, silently dropping the capability while
-  // everything else flows. Drive `release` through the blanket impl and assert it reaches the
-  // inner emitter's override.
+fn emitter_mut_ref_forwards_the_mark() {
+  // `&mut E` has no mark of its own: a blanket impl that made one up would later hand `rewind` a
+  // value that the inner emitter never gave out.
   let mut emitter = TrackingEmitter::new();
+  emitter.calls = 3;
   let mut r: &mut TrackingEmitter = &mut emitter;
-  <&mut TrackingEmitter as Emitter<'_, TestLexer<'_>>>::release(&mut r, 0);
-  assert_eq!(emitter.releases, 1);
-  assert_eq!(
-    emitter.calls, 0,
-    "release must not masquerade as an emission"
-  );
+  let mark = <&mut TrackingEmitter as Emitter<'_, TestLexer<'_>>>::checkpoint(&mut r);
+  assert_eq!(mark, 3, "the mark is the inner emitter's");
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

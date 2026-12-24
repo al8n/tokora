@@ -356,6 +356,7 @@ struct NeverFatal;
 
 impl<'inp> crate::emitter::Emitter<'inp, TestLexer<'inp>> for CountingEmitter {
   type Error = NeverFatal;
+  type Mark = ();
 
   fn emit_lexer_error(
     &mut self,
@@ -382,7 +383,9 @@ impl<'inp> crate::emitter::Emitter<'inp, TestLexer<'inp>> for CountingEmitter {
     Ok(())
   }
 
-  fn rewind(&mut self, _: &crate::input::Cursor<'inp, '_, TestLexer<'inp>>, _: u64) {}
+  fn checkpoint(&mut self) {}
+
+  fn rewind(&mut self, _: &crate::input::Cursor<'inp, '_, TestLexer<'inp>>, _: ()) {}
 }
 
 type CountingCtx<'inp> = (
@@ -617,6 +620,7 @@ struct Boom;
 
 impl<'inp> crate::emitter::Emitter<'inp, DropLexer<'inp>> for FatalOnLexError {
   type Error = Boom;
+  type Mark = ();
 
   fn emit_lexer_error(
     &mut self,
@@ -642,7 +646,9 @@ impl<'inp> crate::emitter::Emitter<'inp, DropLexer<'inp>> for FatalOnLexError {
     Ok(())
   }
 
-  fn rewind(&mut self, _: &crate::input::Cursor<'inp, '_, DropLexer<'inp>>, _: u64) {}
+  fn checkpoint(&mut self) {}
+
+  fn rewind(&mut self, _: &crate::input::Cursor<'inp, '_, DropLexer<'inp>>, _: ()) {}
 }
 
 type DropCtx<'inp> = (

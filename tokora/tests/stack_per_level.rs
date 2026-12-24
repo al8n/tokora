@@ -216,6 +216,7 @@ struct NestEmitter;
 
 impl<'inp> Emitter<'inp, TestLexer<'inp>> for NestEmitter {
   type Error = NestError;
+  type Mark = ();
 
   fn emit_lexer_error(
     &mut self,
@@ -241,7 +242,9 @@ impl<'inp> Emitter<'inp, TestLexer<'inp>> for NestEmitter {
     Err(err.into_data())
   }
 
-  fn rewind(&mut self, _: &Cursor<'inp, '_, TestLexer<'inp>>, _: u64) {}
+  fn checkpoint(&mut self) {}
+
+  fn rewind(&mut self, _: &Cursor<'inp, '_, TestLexer<'inp>>, _: ()) {}
 }
 
 impl<'inp> FullContainerEmitter<'inp, TestLexer<'inp>> for NestEmitter {

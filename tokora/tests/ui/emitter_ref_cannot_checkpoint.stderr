@@ -11,5 +11,5 @@ error[E0308]: mismatched types
 note: method defined here
   --> src/emitter/mod.rs
    |
-   |   fn checkpoint(&mut self) -> u64 {
+   |   fn checkpoint(&mut self) -> Self::Mark;
    |      ^^^^^^^^^^

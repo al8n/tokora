@@ -58,6 +58,7 @@ struct Strict;
 
 impl<'inp> Emitter<'inp, TestLexer<'inp>> for Strict {
   type Error = Fail;
+  type Mark = ();
 
   fn emit_lexer_error(
     &mut self,
@@ -83,7 +84,9 @@ impl<'inp> Emitter<'inp, TestLexer<'inp>> for Strict {
     Err(err.data)
   }
 
-  fn rewind(&mut self, _: &Cursor<'inp, '_, TestLexer<'inp>>, _: u64) {}
+  fn checkpoint(&mut self) {}
+
+  fn rewind(&mut self, _: &Cursor<'inp, '_, TestLexer<'inp>>, _: ()) {}
 }
 
 /// Records each lexer error's span and carries on; rejects everything else.
@@ -91,6 +94,7 @@ struct Lenient(Rc<RefCell<Vec<SimpleSpan>>>);
 
 impl<'inp> Emitter<'inp, TestLexer<'inp>> for Lenient {
   type Error = Fail;
+  type Mark = ();
 
   fn emit_lexer_error(
     &mut self,
@@ -117,7 +121,9 @@ impl<'inp> Emitter<'inp, TestLexer<'inp>> for Lenient {
     Err(err.data)
   }
 
-  fn rewind(&mut self, _: &Cursor<'inp, '_, TestLexer<'inp>>, _: u64) {}
+  fn checkpoint(&mut self) {}
+
+  fn rewind(&mut self, _: &Cursor<'inp, '_, TestLexer<'inp>>, _: ()) {}
 }
 
 // ── contexts and drivers ────────────────────────────────────────────────────

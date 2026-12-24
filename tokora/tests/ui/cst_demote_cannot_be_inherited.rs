@@ -42,6 +42,7 @@ where
   E: Emitter<'inp, L>,
 {
   type Error = E::Error;
+  type Mark = E::Mark;
 
   fn emit_lexer_error(
     &mut self,
@@ -61,8 +62,12 @@ where
     self.0.emit_error(err)
   }
 
-  fn rewind(&mut self, cursor: &Cursor<'inp, '_, L>, checkpoint: u64) {
-    self.0.rewind(cursor, checkpoint);
+  fn checkpoint(&mut self) -> E::Mark {
+    self.0.checkpoint()
+  }
+
+  fn rewind(&mut self, cursor: &Cursor<'inp, '_, L>, mark: E::Mark) {
+    self.0.rewind(cursor, mark);
   }
 }
 

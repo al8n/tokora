@@ -3284,7 +3284,8 @@ fn property_random_lifo_scripts_stay_faithful_and_bounded() {
     {
       let mut inp = input.as_ref();
       // Live checkpoints as a stack of (checkpoint, saved cursor offset).
-      let mut live: Vec<(crate::input::Checkpoint<'_, '_, ProbeLexer<'_>>, usize)> = Vec::new();
+      let mut live: Vec<(crate::input::Checkpoint<'_, '_, ProbeLexer<'_>, u64>, usize)> =
+        Vec::new();
 
       for _ in 0..num_ops {
         match roll(&mut rng) % 6 {
@@ -5187,6 +5188,7 @@ where
   <L::Token as Token<'inp>>::Error: Into<ByValErr>,
 {
   type Error = ByValErr;
+  type Mark = u64;
 
   fn emit_lexer_error(
     &mut self,
@@ -7014,15 +7016,14 @@ impl Token<'_> for ScanTok {
 
 type ScanLexer<'a> = LogosLexer<'a, ScanTok>;
 
-/// A **mark-keyed** emitter with a rewindable emission log: one live row per outstanding
-/// capture, and each row remembers the log length at capture. `Verbose` cannot serve here — its
-/// mark is a count of what it holds, so a stranded mark is invisible; and a pure row ledger cannot
-/// show that a rewind restored the emissions. The unwind edge has to be judged on both at once.
+/// An emitter with a rewindable emission log whose marks count themselves. `Verbose` cannot serve
+/// here — its mark is a count of what it holds, so a stranded mark is invisible; and a count of
+/// marks alone cannot show that a rewind restored the emissions. The unwind edge has to be judged
+/// on both at once.
 #[derive(Debug, Default)]
 struct ScanLedger {
   log: std::vec::Vec<crate::span::SimpleSpan>,
-  next: Cell<u64>,
-  live: core::cell::RefCell<std::vec::Vec<(u64, usize)>>,
+  marks: crate::emitter::counted_mark::MarkCount,
 }
 
 impl ScanLedger {
@@ -7031,7 +7032,7 @@ impl ScanLedger {
   }
 
   fn live_rows(&self) -> usize {
-    self.live.borrow().len()
+    self.marks.live()
   }
 }
 
@@ -7041,6 +7042,7 @@ where
   <L::Token as Token<'inp>>::Error: Into<ScanErr>,
 {
   type Error = ScanErr;
+  type Mark = crate::emitter::counted_mark::CountedMark<usize>;
 
   fn emit_lexer_error(
     &mut self,
@@ -7068,33 +7070,12 @@ where
     Ok(())
   }
 
-  fn checkpoint(&mut self) -> u64 {
-    let id = self.next.get() + 1;
-    self.next.set(id);
-    self.live.borrow_mut().push((id, self.log.len()));
-    id
+  fn checkpoint(&mut self) -> Self::Mark {
+    self.marks.mark(self.log.len())
   }
 
-  fn rewind(&mut self, _cursor: &crate::input::Cursor<'inp, '_, L>, checkpoint: u64) {
-    let at = {
-      let mut live = self.live.borrow_mut();
-      let at = live
-        .iter()
-        .find(|(id, _)| *id == checkpoint)
-        .map(|(_, len)| *len);
-      live.retain(|(id, _)| *id < checkpoint);
-      at
-    };
-    if let Some(len) = at {
-      self.log.truncate(len);
-    }
-  }
-
-  fn release(&mut self, checkpoint: u64) {
-    let mut live = self.live.borrow_mut();
-    if let Some(pos) = live.iter().rposition(|(id, _)| *id == checkpoint) {
-      live.remove(pos);
-    }
+  fn rewind(&mut self, _cursor: &crate::input::Cursor<'inp, '_, L>, mark: Self::Mark) {
+    self.log.truncate(mark.spend());
   }
 }
 
@@ -8121,18 +8102,14 @@ struct BombEmitter {
   /// emitter's half-taken mark is the emitter's problem, but no lineage entry, pin or position of
   /// ours may survive the unwind.
   panic_on_checkpoint: bool,
-  next: Cell<u64>,
-  live: core::cell::RefCell<std::vec::Vec<u64>>,
-  /// Settle CALLS, not surviving rows. A double release removes nothing the second time, so a
-  /// row count cannot see it; these can.
-  releases: usize,
+  /// How many marks are alive, and how many died with a kept branch.
+  marks: crate::emitter::counted_mark::MarkCount,
   rewinds: usize,
-  /// Every token the input layer settled, and — recorded against each mark — how many had been
-  /// settled when that mark was taken, so a rewind can truncate them with the emissions. This is
+  /// Every token the input layer settled. A mark holds how many had been
+  /// settled when it was taken, so a rewind can truncate them with the emissions. This is
   /// the observable for a mode that reports nothing per token: `SyncBalanced` emits one hole
   /// diagnostic, so `commit_token` is where its per-token settles show.
   commits: std::vec::Vec<(usize, usize)>,
-  marks: core::cell::RefCell<std::vec::Vec<(u64, usize, usize)>>,
 }
 
 #[allow(dead_code)]
@@ -8145,7 +8122,7 @@ impl BombEmitter {
   }
 
   fn live_rows(&self) -> usize {
-    self.live.borrow().len()
+    self.marks.live()
   }
 }
 
@@ -8155,6 +8132,7 @@ where
   <L::Token as Token<'inp>>::Error: Into<BombErr>,
 {
   type Error = BombErr;
+  type Mark = crate::emitter::counted_mark::CountedMark<(usize, usize)>;
 
   fn emit_lexer_error(
     &mut self,
@@ -8194,7 +8172,7 @@ where
     self.commits.push((n, n));
   }
 
-  fn checkpoint(&mut self) -> u64 {
+  fn checkpoint(&mut self) -> Self::Mark {
     if self.panic_on_checkpoint {
       record_bomb_fired();
     }
@@ -8202,40 +8180,14 @@ where
       !self.panic_on_checkpoint,
       "the foreign emitter's `checkpoint` panics"
     );
-    let id = self.next.get() + 1;
-    self.next.set(id);
-    self.live.borrow_mut().push(id);
-    self
-      .marks
-      .borrow_mut()
-      .push((id, self.emissions, self.commits.len()));
-    id
+    self.marks.mark((self.emissions, self.commits.len()))
   }
 
-  fn rewind(&mut self, _cursor: &crate::input::Cursor<'inp, '_, L>, checkpoint: u64) {
+  fn rewind(&mut self, _cursor: &crate::input::Cursor<'inp, '_, L>, mark: Self::Mark) {
     self.rewinds += 1;
-    let at = {
-      let mut marks = self.marks.borrow_mut();
-      let at = marks
-        .iter()
-        .find(|(id, _, _)| *id == checkpoint)
-        .map(|(_, e, c)| (*e, *c));
-      marks.retain(|(id, _, _)| *id < checkpoint);
-      at
-    };
-    if let Some((e, c)) = at {
-      self.emissions = e;
-      self.commits.truncate(c);
-    }
-    self.live.borrow_mut().retain(|m| *m < checkpoint);
-  }
-
-  fn release(&mut self, checkpoint: u64) {
-    self.releases += 1;
-    let mut live = self.live.borrow_mut();
-    if let Some(pos) = live.iter().rposition(|m| *m == checkpoint) {
-      live.remove(pos);
-    }
+    let (emissions, commits) = mark.spend();
+    self.emissions = emissions;
+    self.commits.truncate(commits);
   }
 }
 
@@ -8705,7 +8657,7 @@ fn r9_stop_exit_panic_still_commits_the_diagnosed_prefix() {
   );
 }
 
-/// Drives one rewinding mode to a stop and returns `(releases, rewinds, live_rows)`.
+/// Drives one rewinding mode to a stop and returns `(kept, rewinds, live_rows)`.
 ///
 /// Both members, not one: naming a cell for the CLASS and instantiating a single member is how
 /// the mode-versus-exit defect survived undetected. `SyncThrough` and `SyncBalanced` are the class,
@@ -8735,7 +8687,7 @@ fn rewinding_stop_settles(balanced: bool) -> (usize, usize, usize) {
     assert!(found.is_some(), "the scan found its target");
   }
   (
-    inp.emitter().releases,
+    inp.emitter().marks.kept(),
     inp.emitter().rewinds,
     inp.emitter().live_rows(),
   )
@@ -8764,7 +8716,7 @@ fn rewinding_no_match_settles(balanced: bool) -> (usize, usize, usize) {
     assert!(found.is_none(), "nothing matched");
   }
   (
-    inp.emitter().releases,
+    inp.emitter().marks.kept(),
     inp.emitter().rewinds,
     inp.emitter().live_rows(),
   )
@@ -8773,16 +8725,14 @@ fn rewinding_no_match_settles(balanced: bool) -> (usize, usize, usize) {
 #[test]
 fn r9_rewinding_stop_settles_its_entry_mark_exactly_once() {
   // On the stop path, is a rewinding mode's entry mark settled EXACTLY once? A live-row count
-  // cannot answer it — a second release removes nothing and reads clean — so the emitter counts
-  // settle CALLS instead. Run over BOTH rewinding modes.
+  // cannot answer it, so the emitter counts how each mark died. Run over BOTH rewinding modes.
   //
-  // One capture, one settle, and the settle is a release (the stop kept its progress), with the
-  // scope's stranded-mark fallback contributing nothing because the exit finished.
+  // One capture, one settle, and the settle is a drop (the stop kept its progress).
   for balanced in [false, true] {
     assert_eq!(
       rewinding_stop_settles(balanced),
       (1, 0, 0),
-      "a rewinding stop settles its entry mark exactly once, by release — not twice, and not by \
+      "a rewinding stop settles its entry mark exactly once, by a drop, and not by \
        rewind (the stop kept its progress). balanced = {balanced}"
     );
   }

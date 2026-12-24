@@ -789,20 +789,17 @@ fn stacked_rollback_to_savepoint_with_live_base_is_legal() {
 // `StackedTransaction::drop` carries the same policy branch and the same unwind-blind
 // commit arm as its sibling. This is the sibling's own witness, not a copy of it: it
 // additionally checks that the savepoint's emitter mark was settled, which needs an
-// emitter whose marks are TABLE-keyed (a live row per capture) rather than value-keyed.
+// emitter whose marks count themselves.
 
-/// A mark-keyed emitter: one live row per outstanding capture, settled by `rewind`
-/// (the capture and every younger one) or `release` (that capture alone). `Verbose`
-/// cannot show this — its mark is a count of what it holds, so a stranded mark is invisible.
+/// An emitter that knows how many of its marks are alive.
 #[derive(Debug, Default)]
 struct MarkLedger {
-  next: core::cell::Cell<u64>,
-  live: core::cell::RefCell<std::vec::Vec<u64>>,
+  marks: crate::emitter::counted_mark::MarkCount,
 }
 
 impl MarkLedger {
   fn live_rows(&self) -> usize {
-    self.live.borrow().len()
+    self.marks.live()
   }
 }
 
@@ -812,6 +809,7 @@ where
   <L::Token as Token<'inp>>::Error: Into<NumErr>,
 {
   type Error = NumErr;
+  type Mark = crate::emitter::counted_mark::CountedMark<()>;
 
   fn emit_lexer_error(
     &mut self,
@@ -834,22 +832,12 @@ where
     Ok(())
   }
 
-  fn checkpoint(&mut self) -> u64 {
-    let id = self.next.get() + 1;
-    self.next.set(id);
-    self.live.borrow_mut().push(id);
-    id
+  fn checkpoint(&mut self) -> Self::Mark {
+    self.marks.mark(())
   }
 
-  fn rewind(&mut self, _cursor: &crate::input::Cursor<'inp, '_, L>, checkpoint: u64) {
-    self.live.borrow_mut().retain(|m| *m < checkpoint);
-  }
-
-  fn release(&mut self, checkpoint: u64) {
-    let mut live = self.live.borrow_mut();
-    if let Some(pos) = live.iter().rposition(|m| *m == checkpoint) {
-      live.remove(pos);
-    }
+  fn rewind(&mut self, _cursor: &crate::input::Cursor<'inp, '_, L>, mark: Self::Mark) {
+    mark.spend();
   }
 }
 

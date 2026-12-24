@@ -2485,19 +2485,18 @@ fn probe_close_cache_front_is_cursor_neutral_and_recovery_safe() {
 
 /// Records the three observables an aborted attempt must not move: the diagnostics it emitted,
 /// the tokens it settled through `commit_token`, and the emitter marks it left outstanding. The
-/// mark is table-keyed (a live row per capture, remembering both log lengths), so a rewind
+/// mark holds both log lengths and counts itself, so a rewind
 /// restores the logs and a leaked mark is visible — neither of which `Verbose` can show.
 #[derive(Debug, Default)]
 struct PartialJournal {
   emitted: std::vec::Vec<crate::span::SimpleSpan>,
   committed: std::vec::Vec<crate::span::SimpleSpan>,
-  next: Cell<u64>,
-  live: core::cell::RefCell<std::vec::Vec<(u64, usize, usize)>>,
+  marks: crate::emitter::counted_mark::MarkCount,
 }
 
 impl PartialJournal {
   fn live_rows(&self) -> usize {
-    self.live.borrow().len()
+    self.marks.live()
   }
 }
 
@@ -2507,6 +2506,7 @@ where
   <L::Token as Token<'inp>>::Error: Into<PErr>,
 {
   type Error = PErr;
+  type Mark = crate::emitter::counted_mark::CountedMark<(usize, usize)>;
 
   fn emit_lexer_error(
     &mut self,
@@ -2538,37 +2538,14 @@ where
     self.committed.push(*span);
   }
 
-  fn checkpoint(&mut self) -> u64 {
-    let id = self.next.get() + 1;
-    self.next.set(id);
-    self
-      .live
-      .borrow_mut()
-      .push((id, self.emitted.len(), self.committed.len()));
-    id
+  fn checkpoint(&mut self) -> Self::Mark {
+    self.marks.mark((self.emitted.len(), self.committed.len()))
   }
 
-  fn rewind(&mut self, _cursor: &crate::input::Cursor<'inp, '_, L>, checkpoint: u64) {
-    let at = {
-      let mut live = self.live.borrow_mut();
-      let at = live
-        .iter()
-        .find(|(id, _, _)| *id == checkpoint)
-        .map(|(_, e, c)| (*e, *c));
-      live.retain(|(id, _, _)| *id < checkpoint);
-      at
-    };
-    if let Some((e, c)) = at {
-      self.emitted.truncate(e);
-      self.committed.truncate(c);
-    }
-  }
-
-  fn release(&mut self, checkpoint: u64) {
-    let mut live = self.live.borrow_mut();
-    if let Some(pos) = live.iter().rposition(|(id, _, _)| *id == checkpoint) {
-      live.remove(pos);
-    }
+  fn rewind(&mut self, _cursor: &crate::input::Cursor<'inp, '_, L>, mark: Self::Mark) {
+    let (emitted, committed) = mark.spend();
+    self.emitted.truncate(emitted);
+    self.committed.truncate(committed);
   }
 }
 

@@ -1471,6 +1471,7 @@ type LexSpan<'inp> = <CountLexer<'inp> as Lexer<'inp>>::Span;
 
 impl<'inp> Emitter<'inp, CountLexer<'inp>> for CollectingEm {
   type Error = RetErr;
+  type Mark = u64;
 
   fn emit_lexer_error(&mut self, err: Spanned<LexErr<'inp>, LexSpan<'inp>>) -> Result<(), RetErr> {
     LOG.with(|d| d.borrow_mut().push(Rec::Diag(err.span().start())));

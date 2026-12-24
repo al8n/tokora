@@ -106,8 +106,8 @@ const SOURCES: &[(&str, &str)] = &[
   // read added here would move a count instead of arriving unseen.
   ("descent.rs", include_str!("../descent/mod.rs")),
   // The handle's `emit_*` / `cst_*` surface. Every count it contributes is **zero**, and that is
-  // exactly what registering it pins — the four members the input layer owns (`checkpoint`,
-  // `rewind`, `release`, `commit_token`) are deliberately not forwarded, so a forwarder added for
+  // exactly what registering it pins — the three members the input layer owns (`checkpoint`,
+  // `rewind`, `commit_token`) are deliberately not forwarded, so a forwarder added for
   // one of them would move a count here instead of arriving unseen.
   ("emit.rs", include_str!("../emit.rs")),
   ("session.rs", include_str!("../session/mod.rs")),
@@ -600,7 +600,7 @@ fn settle_census_nothing_fallible_once_a_restore_has_begun() {
         !body.contains(hazard),
         "SETTLE_CENSUS drift: `{file}::{method}` runs `{hazard}`. This body settles an emitter \
          mark that has been outstanding since scan entry, so EVERY fallible step in it — not \
-         just the ones after its first mutation — can skip the rewind and turn a release into \
+         just the ones after its first mutation — can skip the rewind and leave \
          permanent diagnostics from an abandoned branch. Move the operation to the capture, as \
          `ThroughEntry::rewind_to` did (grep SETTLE_CENSUS)."
       );
@@ -1109,41 +1109,33 @@ fn settle_census_adopt_is_the_single_skip_settle() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────────────
-// RELEASE_CENSUS — every emitter checkpoint ends in exactly one of `rewind` (the branch
-// was abandoned) or `release` (the branch was kept), on every exit path.
+// RELEASE_CENSUS — every checkpoint ends in a restore (the branch was abandoned) or in the kept
+// funnel, on every exit path.
 //
-// `Emitter::checkpoint()` has exactly four captures: `save_checkpoint` (every guard,
-// attempt, session point, and raw save) and the three sync-entry `ThroughEntry`
-// snapshots. The spends are two `rewind` sites (`restore_unchecked`; the sync family's
-// no-match EOF arm). Everything else that lets go of a mark *keeps* the branch, and must
-// say so through `release` — otherwise a mark-keyed emitter (a checkpoint stack, an
-// event sink) strands one row per committed guard, forever. The keep paths funnel:
+// The emitter's mark is a value inside the checkpoint, so a kept branch owes the emitter nothing.
+// It still owes the INPUT its lineage entry and, for a guard or a session point, its pin: those
+// are ids in tables that outlive the handle. The keep paths funnel:
 //
 // - every kept `Checkpoint` goes through `InputRef::forget_kept_checkpoint` — the raw
 //   commit, both transaction guards' commit and commit-on-drop arms, every stacked-guard
 //   path that ends the savepoint stack's life, and the session-point suffix a rewind
-//   invalidates — which pairs the lineage forget with the emitter release in one body;
-// - every kept `ThroughEntry` goes through `ScanMode::on_commit` — called on each of the
-//   five committing exits of `skip_until` (boundary drain, fatal lex propagation, trip,
-//   stop, fatal report propagation); the sixth exit is `on_eof`, which spends the mark
-//   by rewinding to it.
+//   invalidates;
+// - every kept `ThroughEntry` is dropped by `ScanScope::keep`, called on each of the five
+//   committing exits of `skip_until` (boundary drain, fatal lex propagation, trip, stop, fatal
+//   report propagation); the sixth exit is `on_eof`, which rewinds to it.
 //
 // The third keep path is a session point abandoned by dropping the handle: `Session`'s
-// `Drop` settles it exactly as `commit_point` would — unpin, forget the lineage id, and
-// release the emitter mark — through the assert-free primitives rather than the
-// `forget_kept_checkpoint` funnel (a drop may run mid-unwind, where the funnel's debug
-// asserts must not fire). The cell holds the emitter borrow precisely so its drop can
-// reach it; the census locks the abandon path to its one `lineage.forget` and its one
-// `emitter.release`, so neither a second direct-forget nor an unpaired forget can appear
-// silently.
+// `Drop` settles it exactly as `commit_point` would, through the assert-free primitives rather
+// than the `forget_kept_checkpoint` funnel (a drop may run mid-unwind, where the funnel's debug
+// asserts must not fire).
 // ─────────────────────────────────────────────────────────────────────────────────────
 
-/// The emitter trait source, censused for the `release` surface itself.
+/// The emitter trait source, censused for its forwards.
 const EMITTER_MOD: &str = include_str!("../../../emitter/mod.rs");
 
-/// RELEASE_CENSUS — the checkpoint captures and both settle verbs are locked, file by
-/// file. A new `Emitter::checkpoint()` caller must pair every exit path with a `rewind`
-/// or a `release` and register itself here in the same commit.
+/// RELEASE_CENSUS — the emitter captures and rewinds are locked, file by
+/// file. A new `Emitter::checkpoint()` caller must rewind on every exit path that abandons, and
+/// register itself here in the same commit.
 #[test]
 #[cfg_attr(
   miri,
@@ -1161,7 +1153,7 @@ fn release_census_every_checkpoint_capture_is_paired() {
     // The scanner's own entry capture for the COMMITTING modes, taken only under
     // `Cmpl::PARTIAL && !M::HOLDS_ENTRY` — their `Snapshot` is `()`, so the four facts their
     // `Incomplete` exit restores have nowhere else to live. It never monomorphizes on the
-    // complete path, and it is settled by `on_incomplete` (abandon) or `keep_entry` (keep) on
+    // complete path, and it is settled by `on_incomplete` (abandon) or `keep` on
     // every exit including the unwind edge.
     ("scan.rs", 1),
   ];
@@ -1171,7 +1163,7 @@ fn release_census_every_checkpoint_capture_is_paired() {
     assert!(
       got == *want,
       "RELEASE_CENSUS drift: `{name}` captures {got} emitter checkpoint(s), expected \
-       {want}. Every capture must end in `rewind` or `release` on every exit path — \
+       {want}. Every exit path that abandons must rewind to its capture — \
        wire the new capture and update this census in the same commit \
        (grep RELEASE_CENSUS)."
     );
@@ -1200,44 +1192,10 @@ fn release_census_every_checkpoint_capture_is_paired() {
      `restore_unchecked` (a `Checkpoint`) and `restore_entry` (a scan's entry snapshot). A third \
      rewind site is a new abandon path; census it (grep RELEASE_CENSUS)."
   );
-
-  // The three release homes: the kept-checkpoint funnel, the scanner's kept-snapshot
-  // hook, and the session cell's abandoning drop (assert-free by necessity — it may run
-  // mid-unwind). `release` is never called raw anywhere else in the input layer.
-  // `scan.rs` holds three keep bodies. Two are per kind of scan capture: `ScanMode::on_commit`
-  // for a rewinding mode's entry snapshot, and `ScanScope::keep_entry` for the committing modes'
-  // Partial-only entry — used by the five keeping return exits and by the committing unwind edge,
-  // which keeps its diagnosed prefix and therefore its emissions. The third is the scope's
-  // last-resort settle: an exit takes the snapshot and then runs caller code to spend it, and if
-  // THAT unwinds nothing else knows a mark is outstanding, so the scope releases the copy it kept
-  // beside the snapshot. Release rather than rewind, because a half-run restore no longer
-  // describes a cursor to rewind to.
-  assert!(
-    count(source("mod.rs"), "emitter().release(") == 1
-      && count(source("scan.rs"), "emitter().release(") == 3
-      && count(source("session.rs"), ".emitter.release(") == 1,
-    "RELEASE_CENSUS drift: `Emitter::release` must have exactly five input-layer homes — \
-     `forget_kept_checkpoint` (mod.rs), `ScanMode::on_commit`, `ScanScope::keep_entry` and the \
-     scope's stranded-mark settle (scan.rs), and the session-abandon settle in \
-     `Session::release_abandoned_points` (session.rs). Route a new keep path through one of them \
-     (grep RELEASE_CENSUS)."
-  );
-  for (name, src) in SOURCES {
-    if *name == "mod.rs" || *name == "scan.rs" || *name == "session.rs" {
-      continue;
-    }
-    assert!(
-      count(src, "emitter().release(") == 0 && count(src, ".emitter.release(") == 0,
-      "RELEASE_CENSUS drift: `{name}` releases an emitter mark directly; kept \
-       checkpoints go through `forget_kept_checkpoint`, kept scan snapshots through \
-       `ScanMode::on_commit`, abandoned session points through `Session`'s drop \
-       (grep RELEASE_CENSUS)."
-    );
-  }
 }
 
 /// RELEASE_CENSUS — every kept `Checkpoint` funnels through `forget_kept_checkpoint`,
-/// so its lineage forget and its emitter release cannot come apart. `forget_checkpoint`
+/// so its lineage entry goes with it. `forget_checkpoint`
 /// (lineage only) keeps exactly one caller: the funnel's own body.
 #[test]
 #[cfg_attr(
@@ -1271,7 +1229,7 @@ fn release_census_kept_checkpoints_funnel_through_one_body() {
     assert!(
       got == *want,
       "RELEASE_CENSUS drift: `{name}` has {got} `forget_kept_checkpoint` mentions, \
-       expected {want} ({who}). A kept checkpoint must release its emitter mark through \
+       expected {want} ({who}). A kept checkpoint must drop its lineage entry through \
        the one funnel (grep RELEASE_CENSUS)."
     );
   }
@@ -1288,13 +1246,11 @@ fn release_census_kept_checkpoints_funnel_through_one_body() {
 
   // The lineage-only forget keeps exactly one caller — the funnel body — plus its
   // definition; the session cell's abandon path uses the `Lineage` primitives directly
-  // (documented above: the funnel's asserts must not run mid-unwind) and pairs them with
-  // its own emitter release, which the home census above counts.
+  // (documented above: the funnel's asserts must not run mid-unwind).
   assert!(
     count(source("mod.rs"), "forget_checkpoint(") == 2,
     "RELEASE_CENSUS drift: `forget_checkpoint` (lineage-only) must be its definition \
-     plus exactly one caller — `forget_kept_checkpoint`'s body. Keeping a checkpoint \
-     without releasing its emitter mark strands mark-keyed emitter state \
+     plus exactly one caller — `forget_kept_checkpoint`'s body \
      (grep RELEASE_CENSUS)."
   );
   for (name, src) in SOURCES {
@@ -1303,15 +1259,15 @@ fn release_census_kept_checkpoints_funnel_through_one_body() {
     }
     assert!(
       count(src, "forget_checkpoint(") == 0,
-      "RELEASE_CENSUS drift: `{name}` forgets a checkpoint's lineage entry without \
-       releasing its emitter mark — route through `forget_kept_checkpoint` \
+      "RELEASE_CENSUS drift: `{name}` forgets a checkpoint's lineage entry \
+       itself — route through `forget_kept_checkpoint` \
        (grep RELEASE_CENSUS)."
     );
   }
   assert!(
     count(source("session.rs"), "lineage.forget(") == 1,
     "RELEASE_CENSUS drift: the session cell's abandon path is the one documented \
-     lineage-direct forget, paired in the same loop body with its emitter release; a \
+     lineage-direct forget; a \
      second direct forget must not appear (grep RELEASE_CENSUS)."
   );
 }
@@ -1320,10 +1276,7 @@ fn release_census_kept_checkpoints_funnel_through_one_body() {
 /// through the kept-checkpoint funnel.
 ///
 /// The savepoint stack is the one place a [`Checkpoint`](super::Checkpoint) is held outside a
-/// guard's own base field, and a savepoint's emitter mark can *read the same value* as the
-/// base's — a capture taken with no intervening events reads the same emission length. A
-/// rewind spends what sits strictly above the mark plus the newest capture at it, so one
-/// restore can never settle the older aliases: each of the five life-ending paths has to walk
+/// guard's own base field, so each of the five life-ending paths has to walk
 /// the stack itself. Counted per method body, because the law is per exit path rather than per
 /// file.
 #[test]
@@ -1357,7 +1310,7 @@ fn release_census_every_savepoint_life_end_settles_through_the_funnel() {
       "RELEASE_CENSUS drift: `StackedTransaction::{method}` routes {got} entries through \
        `forget_kept_checkpoint`, expected {want} ({who}). Every path that ends the savepoint \
        stack's life must settle each entry through the funnel; a savepoint checkpoint dropped \
-       raw strands mark-keyed emitter bookkeeping in every build (grep RELEASE_CENSUS)."
+       raw strands its lineage entry (grep RELEASE_CENSUS)."
     );
   }
 
@@ -1372,12 +1325,11 @@ fn release_census_every_savepoint_life_end_settles_through_the_funnel() {
   }
 }
 
-/// RELEASE_CENSUS — the scanner's kept snapshots. `skip_until` has seven return exits: five
-/// keep the scan's progress and settle the snapshot through `ScanMode::on_commit`, one
-/// (`on_eof`) spends the mark by rewinding, and one (`on_incomplete`) abandons. The
-/// **unwind edge** is the eighth, and its keeping arm settles through `on_commit` too — one
-/// per disposition, not one per mode, which is the distinction that made `SyncBalanced`'s
-/// interrupted stop take the wrong arm. A new exit must pick a disposition, in the same commit.
+/// RELEASE_CENSUS — the scanner's snapshots. `skip_until` has seven return exits: five
+/// keep the scan's progress and drop the snapshot through `ScanScope::keep`, one
+/// (`on_eof`) rewinds to it, and one (`on_incomplete`) abandons. A new exit must pick a
+/// disposition, in the same commit: an abandoning one that only dropped the snapshot would keep
+/// the diagnostics of a scan that the parse went back on.
 #[test]
 #[cfg_attr(
   miri,
@@ -1386,11 +1338,10 @@ fn release_census_every_savepoint_life_end_settles_through_the_funnel() {
 fn release_census_scanner_snapshot_settles_on_every_exit() {
   let scan = source("scan.rs");
   assert!(
-    count(scan, "M::on_commit(") == 6,
-    "RELEASE_CENSUS drift: `skip_until` must settle the pre-call snapshot on each of \
+    count(scan, "scope.keep();") == 5,
+    "RELEASE_CENSUS drift: `skip_until` must drop the pre-call snapshot on each of \
      its five keeping return exits (boundary drain, fatal lex propagation, trip, stop, \
-     fatal report propagation) plus the unwind edge's keeping arm; a further keeping exit \
-     needs its own `M::on_commit` call, and an abandoning one belongs to `on_eof` / \
+     fatal report propagation); an abandoning exit belongs to `on_eof` / \
      `on_incomplete` (grep RELEASE_CENSUS)."
   );
   assert!(
@@ -1398,30 +1349,9 @@ fn release_census_scanner_snapshot_settles_on_every_exit() {
     "RELEASE_CENSUS drift: `skip_until` must have exactly one rewinding exit \
      (grep RELEASE_CENSUS)."
   );
-  // The trait method and its four mode impls (the balanced mode delegates to
-  // `SyncThrough`'s, which is the one body that releases).
   assert!(
-    count(scan, "fn on_commit(") == 5,
-    "RELEASE_CENSUS drift: every `ScanMode` must define `on_commit` — a rewinding \
-     mode releases its snapshot's mark, a committing mode holds none \
-     (grep RELEASE_CENSUS)."
-  );
-}
-
-/// RELEASE_CENSUS — the trait surface: `release` is declared once (defaulted no-op) and
-/// forwarded once (the `&mut U` blanket impl — the W3 forwarding-gap class; the
-/// conformance test in `tests/handler_coverage.rs` drives it).
-#[test]
-#[cfg_attr(
-  miri,
-  ignore = "reads crate source and string-matches: no UB surface, and miri interprets every byte"
-)]
-fn release_census_trait_declares_and_blanket_forwards() {
-  assert!(
-    count(EMITTER_MOD, "fn release(") == 2,
-    "RELEASE_CENSUS drift: `Emitter::release` must appear exactly twice in \
-     `emitter/mod.rs` — the defaulted declaration and the `&mut U` blanket forward. \
-     A defaulted-not-forwarded method silently no-ops through `&mut` emitters \
+    count(scan, "M::on_incomplete(") == 2,
+    "RELEASE_CENSUS drift: the `Incomplete` exit and the unwind edge's abandoning arm \
      (grep RELEASE_CENSUS)."
   );
 }
@@ -1432,7 +1362,7 @@ fn release_census_trait_declares_and_blanket_forwards() {
 // pushed session point or savepoint, or the finished `Checkpoint`/`ThroughEntry` itself — nothing
 // may allocate or otherwise unwind. `Checkpoint` has no `Drop` (it cannot reach the input or the
 // borrowed emitter to settle itself), so an unwind inside that window drops the capture raw: no
-// rollback, no commit, no `forget_kept_checkpoint`, no release — a stranded lineage entry, a
+// rollback, no commit, no `forget_kept_checkpoint` — a stranded lineage entry, a
 // stranded pin, and a stranded emitter mark, with nothing left that knows any of the three exist.
 //
 // The fix is a preflight taken before the capture: reserve the destination container's slot, or —

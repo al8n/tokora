@@ -45,7 +45,7 @@
 //!   header, for the three missing-separator siblings specifically. Its `CstEmitter` impl is
 //!   the defaulted no-op set, so the four `cst_*` forwards record nothing at all.
 //! - `TrackingEmitter` in `tests/handler_coverage.rs` holds three `usize` counters
-//!   (`calls`, `releases`, `cst_events`). It proves a call arrived; it cannot say which.
+//!   (`calls`, `cst_events`). It proves a call arrived; it cannot say which.
 //! - `CountEmitter` in `src/fuzz/fixtures.rs` holds one counter, for the same reason.
 //! - `src/conformance/emitter.rs` is the `bound_source` kit, one member wide.
 //!
@@ -241,10 +241,9 @@ enum Call {
   EnterLabel(&'static str),
   ExitLabel,
   BoundSource,
-  // The five withheld members, recorded so a forward that lands on one is not silent.
+  // The four withheld members, recorded so a forward that lands on one is not silent.
   Checkpoint,
   Rewind(u64),
-  Release(u64),
   CommitToken(SimpleSpan),
   CommitLexerError(SimpleSpan),
   // `CstEmitter`
@@ -347,6 +346,7 @@ impl Ledger {
 
 impl<'inp> Emitter<'inp, TestLexer<'inp>> for Ledger {
   type Error = Note;
+  type Mark = u64;
 
   fn emit_lexer_error(
     &mut self,
@@ -400,10 +400,6 @@ impl<'inp> Emitter<'inp, TestLexer<'inp>> for Ledger {
   fn rewind(&mut self, _: &Cursor<'inp, '_, TestLexer<'inp>>, checkpoint: u64) {
     self.note(Call::Rewind(checkpoint));
     self.emissions.set(checkpoint);
-  }
-
-  fn release(&mut self, checkpoint: u64) {
-    self.note(Call::Release(checkpoint));
   }
 
   fn commit_token(

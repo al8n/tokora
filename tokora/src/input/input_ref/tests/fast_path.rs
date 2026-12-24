@@ -1178,7 +1178,7 @@ enum Effect {
   /// `Emitter::checkpoint` — a mark taken.
   Checkpoint,
   /// `Emitter::release` — a mark settled as kept.
-  Release,
+  MarkKept,
   /// `Emitter::rewind` — a mark settled as unwound.
   Rewind,
   /// `Emitter::commit_token` — the committed-token side channel.
@@ -1845,8 +1845,7 @@ struct Diagnostic {
 
 #[derive(Debug, Default)]
 struct LedgerEmitter {
-  next: Cell<u64>,
-  live: RefCell<std::vec::Vec<u64>>,
+  marks: crate::emitter::counted_mark::MarkCount,
   emissions: usize,
   /// Every lexer diagnostic offered, in order — the observation a dedup watermark governs.
   offered: std::vec::Vec<Diagnostic>,
@@ -1868,7 +1867,7 @@ impl LedgerEmitter {
   }
 
   fn live_rows(&self) -> usize {
-    self.live.borrow().len()
+    self.marks.live()
   }
 
   fn offered(&self) -> &[Diagnostic] {
@@ -1886,6 +1885,7 @@ where
   <L::Token as Token<'inp>>::Error: Into<LedgerErr>,
 {
   type Error = LedgerErr;
+  type Mark = crate::emitter::counted_mark::CountedMark<()>;
 
   fn emit_lexer_error(
     &mut self,
@@ -1924,29 +1924,18 @@ where
     note(Effect::CommitToken);
   }
 
-  fn checkpoint(&mut self) -> u64 {
+  fn checkpoint(&mut self) -> Self::Mark {
     note(Effect::Checkpoint);
     assert!(
       !fire(&CHECKPOINT_BOMB),
       "the armed `Emitter::checkpoint` panics — a mark was taken"
     );
-    let id = self.next.get() + 1;
-    self.next.set(id);
-    self.live.borrow_mut().push(id);
-    id
+    self.marks.mark_with((), || note(Effect::MarkKept))
   }
 
-  fn rewind(&mut self, _cursor: &crate::input::Cursor<'inp, '_, L>, checkpoint: u64) {
+  fn rewind(&mut self, _cursor: &crate::input::Cursor<'inp, '_, L>, mark: Self::Mark) {
     note(Effect::Rewind);
-    self.live.borrow_mut().retain(|m| *m < checkpoint);
-  }
-
-  fn release(&mut self, checkpoint: u64) {
-    note(Effect::Release);
-    let mut live = self.live.borrow_mut();
-    if let Some(pos) = live.iter().rposition(|m| *m == checkpoint) {
-      live.remove(pos);
-    }
+    mark.spend();
   }
 }
 
@@ -2267,8 +2256,8 @@ fn a_no_op_skip_runs_no_caller_clone_where_the_scan_runs_two() {
 /// The same pair under [`Partial`], where the scanner captures an entry and the capture takes an
 /// [`Emitter::checkpoint`](crate::Emitter::checkpoint).
 ///
-/// This is the sharpest form of the difference: a mark-keyed emitter sees a complete, empty
-/// checkpoint/release cycle on one route and nothing at all on the other. Both leave zero rows
+/// This is the sharpest form of the difference: an emitter that counts its marks sees one
+/// taken and dropped on one route and nothing at all on the other. Both leave zero rows
 /// outstanding, which is the part of the emitter contract that is observable *as state* — so the
 /// divergence is in the call sequence, not in the emitter's condition afterwards.
 #[test]
@@ -2295,7 +2284,7 @@ fn a_no_op_skip_takes_no_emitter_mark_where_the_scan_takes_and_settles_one() {
       Effect::CachePopFront,
       Effect::Caller,
       Effect::CachePushFront,
-      Effect::Release,
+      Effect::MarkKept,
     ],
     "the scan captures an entry first — two `L::Offset::clone`s, an `L::Span::clone`, an \
      `L::State::clone` and a MARK — then clones the frontier pair, and settles the mark on the \
@@ -2304,7 +2293,7 @@ fn a_no_op_skip_takes_no_emitter_mark_where_the_scan_takes_and_settles_one() {
   assert_eq!(
     general_live, 0,
     "the cycle is complete on this route: what the two routes disagree about is whether \
-     `checkpoint` and `release` were CALLED, not what the emitter holds afterwards"
+     a mark was TAKEN, not what the emitter holds afterwards"
   );
 }
 
@@ -2421,7 +2410,7 @@ fn the_general_head_read_route_clones_the_end_offset_the_fast_path_never_reads()
     "the general route clones the committed span's end offset before the fill. Got {cold:?}"
   );
   assert!(
-    !contains(&cold, Effect::Checkpoint) && !contains(&cold, Effect::Release),
+    !contains(&cold, Effect::Checkpoint) && !contains(&cold, Effect::MarkKept),
     "but a head read takes no emitter mark on EITHER route. Got {cold:?}"
   );
   assert!(

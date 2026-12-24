@@ -84,6 +84,7 @@ struct RDEmitter;
 
 impl<'inp> Emitter<'inp, TestLexer<'inp>> for RDEmitter {
   type Error = RDError;
+  type Mark = ();
 
   fn emit_lexer_error(
     &mut self,
@@ -118,7 +119,9 @@ impl<'inp> Emitter<'inp, TestLexer<'inp>> for RDEmitter {
     Err(err.into_data())
   }
 
-  fn rewind(&mut self, _: &Cursor<'inp, '_, TestLexer<'inp>>, _: u64)
+  fn checkpoint(&mut self) {}
+
+  fn rewind(&mut self, _: &Cursor<'inp, '_, TestLexer<'inp>>, _: ())
   where
     TestLexer<'inp>: Lexer<'inp>,
   {
