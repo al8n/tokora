@@ -2034,7 +2034,10 @@ impl<'inp> crate::emitter::Emitter<'inp, LimitedLexer<'inp>> for Log {
 
   fn emit_lexer_error(
     &mut self,
-    _: crate::span::Spanned<TripErr, crate::span::SimpleSpan>,
+    _: crate::span::Spanned<
+      <<LimitedLexer<'inp> as crate::Lexer<'inp>>::Token as crate::Token<'inp>>::Error,
+      <LimitedLexer<'inp> as crate::Lexer<'inp>>::Span,
+    >,
   ) -> Result<(), TripErr> {
     self.0.push("lexer");
     Ok(())
@@ -2050,7 +2053,7 @@ impl<'inp> crate::emitter::Emitter<'inp, LimitedLexer<'inp>> for Log {
 
   fn emit_error(
     &mut self,
-    _: crate::span::Spanned<TripErr, crate::span::SimpleSpan>,
+    _: crate::span::Spanned<TripErr, <LimitedLexer<'inp> as crate::Lexer<'inp>>::Span>,
   ) -> Result<(), TripErr> {
     self.0.push("error");
     Ok(())
