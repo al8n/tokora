@@ -233,14 +233,11 @@ where
       let token = UnexpectedToken::expected_one_of(found.span, table).with_found(found.data);
       Failure::new::<UnexpectedTokenOf<'inp, C>>(token)
     }
-    Ok(None) => match inp.here() {
-      Ok(at) => {
-        let expected = Some(Expected::one_of(table));
-        let end = UnexpectedEot::maybe_expected_of(at, None, TokenHint, expected);
-        Failure::new::<UnexpectedEndOf<'inp, C>>(end)
-      }
-      Err(failure) => failure,
-    },
+    Ok(None) => {
+      let (at, expected) = (inp.end_of_source(), Expected::one_of(table));
+      let end = UnexpectedEot::maybe_expected_of(at, None, TokenHint, Some(expected));
+      Failure::new::<UnexpectedEndOf<'inp, C>>(end)
+    }
     Err(failure) => failure,
   }
 }

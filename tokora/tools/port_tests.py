@@ -188,7 +188,7 @@ NAMES = [
     (r"\bIdent::try_parse\(inp\)", "ident().try_parse_input(inp)"),
     (r"\b(Comma|Semicolon|OpenParen|CloseParen)::parse\(inp\)", r"punct::<\1, _>().parse_input(inp)"),
     (r"\b(Comma|Semicolon|OpenParen|CloseParen)::try_parse\(inp\)", r"punct::<\1, _>().try_parse_input(inp)"),
-    (r"(?m)^(?!.*\b(?:assert|matches))(.*)\bErr\((\(\)|TestError|E\w*)\)", r"\1Err(\2.into())"),
+    (r"(?m)^(?![^\n]*\b(?:assert|matches))([^\n]*)\bErr\((\(\)|TestError|E\w*)\)", r"\1Err(\2.into())"),
     (r"\binp\.is_eoi\(\)", "matches!(inp.is_end(), Ok(true))"),
     (r"\binp\.emitter_ref\(\)", "inp.emitter()"),
     (r"\*cursor\.as_inner\(\)", "start"),

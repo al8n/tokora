@@ -222,7 +222,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     let kind = match self.peek() {
       Ok(Some(kind)) => kind,
       Ok(None) => {
-        let (at, wanted) = (self.start.clone(), Expected::one(wanted));
+        let (at, wanted) = (self.end_of_source(), Expected::one(wanted));
         let end = UnexpectedEot::maybe_expected_of(at, None, TokenHint, Some(wanted));
         return Failure::new::<UnexpectedEndOf<'inp, C>>(end);
       }
@@ -351,11 +351,20 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     self.taken.clone()
   }
 
-  /// The start of the next token, or the end of the source.
+  /// The start of the next token. At the end of the source it is the end of the last one taken, so
+  /// that no blank text behind it belongs to a place.
   #[inline(always)]
   pub fn here(&mut self) -> PResult<'inp, Offset<'inp, C>, C> {
-    self.peek()?;
-    Ok(self.start.clone())
+    Ok(match self.peek()? {
+      Some(_) => self.start.clone(),
+      None => self.taken.clone(),
+    })
+  }
+
+  /// Where the source ends, if [`peek`](Self::peek) has just said that it does.
+  #[inline(always)]
+  pub(in crate::next) fn end_of_source(&self) -> Offset<'inp, C> {
+    self.start.clone()
   }
 
   /// The span of the head, or of what was last read.

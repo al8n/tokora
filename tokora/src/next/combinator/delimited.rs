@@ -15,7 +15,7 @@ use crate::{
   utils::{Delimited, Expected},
 };
 
-/// See [`delimited`].
+/// See [`delimited()`].
 #[derive(Debug)]
 pub struct Between<D, P> {
   inner: P,
@@ -38,7 +38,7 @@ pub const fn delimited<D, P>(inner: P) -> Between<D, P> {
   }
 }
 
-/// [`delimited`] if its opening mark is there: `Some` of it, or `None`. Behind the opening mark it
+/// [`delimited()`] if its opening mark is there: `Some` of it, or `None`. Behind the opening mark it
 /// does not decline any more.
 #[inline]
 pub const fn try_delimited<D, P>(inner: P) -> Opt<Between<D, P>> {
@@ -47,13 +47,13 @@ pub const fn try_delimited<D, P>(inner: P) -> Opt<Between<D, P>> {
 
 macro_rules! named {
   ($($open:literal $close:literal: $name:ident $try_name:ident $pair:ident;)+) => {$(
-    #[doc = concat!("`inner` between `", $open, "` and `", $close, "`: see [`delimited`].")]
+    #[doc = concat!("`inner` between `", $open, "` and `", $close, "`: see [`delimited()`].")]
     #[inline]
     pub const fn $name<P>(inner: P) -> Between<$pair, P> {
       delimited(inner)
     }
 
-    #[doc = concat!("`inner` between `", $open, "` and `", $close, "`, if the first is there: see [`try_delimited`].")]
+    #[doc = concat!("`inner` between `", $open, "` and `", $close, "`, if the first is there: see [`try_delimited()`].")]
     #[inline]
     pub const fn $try_name<P>(inner: P) -> Opt<Between<$pair, P>> {
       try_delimited(inner)

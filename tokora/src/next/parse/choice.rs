@@ -13,7 +13,8 @@ pub use crate::parse::Branch;
 
 /// Several parsers with one output, of which a look picks one.
 ///
-/// A tuple of up to 32 parsers is one, and its [`Id`](Self::Id) is a [`Branch`].
+/// A tuple of up to 32 parsers is one, and its [`Id`](Self::Id) is a [`Branch`]. An array of parsers
+/// of one type is one, and a slice of them, whose [`Id`](Self::Id) is an index.
 pub trait ParseChoice<'inp, C: Context<'inp>> {
   /// What names one of them.
   type Id;
@@ -111,6 +112,85 @@ pub trait ParseTokenChoice<'inp, C: Context<'inp>> {
       choices: self,
       table,
     }
+  }
+}
+
+/// The number of a parser counts from one, so each number that there is names one: `1..=N`.
+impl<'inp, C, P, const N: usize> ParseChoice<'inp, C> for [P; N]
+where
+  C: Context<'inp>,
+  P: ParseInput<'inp, C>,
+{
+  type Id = deranged::RangedUsize<1, N>;
+  type Output = P::Output;
+
+  #[inline(always)]
+  fn parse_choice(
+    &mut self,
+    inp: &mut Input<'inp, C>,
+    id: &Self::Id,
+  ) -> PResult<'inp, P::Output, C> {
+    self[id.get() - 1].parse_input(inp)
+  }
+}
+
+/// # Panics
+///
+/// If `id` is no index into the slice.
+impl<'inp, C, P> ParseChoice<'inp, C> for [P]
+where
+  C: Context<'inp>,
+  P: ParseInput<'inp, C>,
+{
+  type Id = usize;
+  type Output = P::Output;
+
+  #[inline(always)]
+  fn parse_choice(
+    &mut self,
+    inp: &mut Input<'inp, C>,
+    id: &Self::Id,
+  ) -> PResult<'inp, P::Output, C> {
+    let len = self.len();
+    assert!(*id < len, "choice id {id} out of bounds for {len} branches");
+    self[*id].parse_input(inp)
+  }
+}
+
+impl<'inp, C, T> ParseChoice<'inp, C> for &mut T
+where
+  C: Context<'inp>,
+  T: ParseChoice<'inp, C> + ?Sized,
+{
+  type Id = T::Id;
+  type Output = T::Output;
+
+  #[inline(always)]
+  fn parse_choice(
+    &mut self,
+    inp: &mut Input<'inp, C>,
+    id: &Self::Id,
+  ) -> PResult<'inp, T::Output, C> {
+    (**self).parse_choice(inp, id)
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<'inp, C, T> ParseChoice<'inp, C> for std::boxed::Box<T>
+where
+  C: Context<'inp>,
+  T: ParseChoice<'inp, C> + ?Sized,
+{
+  type Id = T::Id;
+  type Output = T::Output;
+
+  #[inline(always)]
+  fn parse_choice(
+    &mut self,
+    inp: &mut Input<'inp, C>,
+    id: &Self::Id,
+  ) -> PResult<'inp, T::Output, C> {
+    (**self).parse_choice(inp, id)
   }
 }
 

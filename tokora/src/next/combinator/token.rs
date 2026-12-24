@@ -29,7 +29,7 @@ where
   match inp.next()? {
     Some(token) => Ok(token),
     None => {
-      let at = inp.here()?;
+      let at = inp.end_of_source();
       Err(Failure::new::<UnexpectedEndOf<'inp, C>>(
         UnexpectedEot::maybe_expected_of(at, None, TokenHint, None),
       ))
@@ -410,7 +410,7 @@ where
       Err(unexpected::<C>(found, Some(Expected::one_of(table))))
     }
     None => {
-      let (at, expected) = (inp.here()?, Expected::one_of(table));
+      let (at, expected) = (inp.end_of_source(), Expected::one_of(table));
       let end = UnexpectedEot::maybe_expected_of(at, None, TokenHint, Some(expected));
       Err(Failure::new::<UnexpectedEndOf<'inp, C>>(end))
     }

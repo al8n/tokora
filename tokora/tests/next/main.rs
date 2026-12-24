@@ -1,5 +1,11 @@
 #![cfg(all(feature = "std", feature = "combinators", feature = "logos_0_16"))]
-#![allow(clippy::type_complexity, clippy::result_unit_err)]
+#![allow(dead_code, single_use_lifetimes)]
+#![allow(
+  clippy::type_complexity,
+  clippy::result_unit_err,
+  clippy::unit_arg,
+  clippy::useless_conversion
+)]
 
 //! Today's tests of parsers and combinators, over `tokora::next`.
 //!
@@ -12,10 +18,20 @@ mod support;
 
 mod atoms;
 mod combinators;
+mod combinators_old;
 mod dispatch;
 mod expect;
 mod fold;
+mod misc;
 mod misc_parsers;
+mod nonparser;
 mod padded;
+mod parse_input;
+mod parser_basic;
+mod parser_extra;
+mod place;
+mod punct;
 mod recover;
+mod session_points;
 mod small;
+mod sync;

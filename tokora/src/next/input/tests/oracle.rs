@@ -557,7 +557,8 @@ impl<S: Subject> Model<S> {
       }
       27 => {
         let start = match self.head() {
-          Seen::Token(_, start, _) | Seen::End(start) => Ok(start),
+          Seen::Token(_, start, _) => Ok(start),
+          Seen::End(_) => Ok(self.oracle.taken.clone()),
           Seen::Fail(_) => self.look().map(|_| unreachable!()),
         };
         let mine = real(|| inp.here());
@@ -1033,7 +1034,7 @@ impl<S: Subject> Model<S> {
           let (start, end) = (token.span.start(), token.span.end());
           Seen::Token(token.data, start, end)
         }
-        Ok(None) => Seen::End(inp.here().expect("the end")),
+        Ok(None) => Seen::End(inp.end_of_source()),
         Err(failure) => Seen::Fail(failure),
       };
       let done = seen.is_last();
