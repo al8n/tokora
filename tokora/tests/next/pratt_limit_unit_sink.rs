@@ -1185,9 +1185,6 @@ fn a_caught_trip_does_not_disable_a_later_recovery() {
   );
 }
 
-// `a_caught_trip_inside_one_attempt_re_raises_that_attempts_ordinary_failure` is not moved: the count of trips that recovery
-// read is gone, so a caught one marks no attempt.
-
 /// The same, for the non-backtracking sibling: [`inplace_recover`](tokora::ParseInput::inplace_recover)
 /// reads the same cell on the same terms and must narrow the same way.
 #[test]

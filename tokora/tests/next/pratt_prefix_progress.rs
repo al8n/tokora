@@ -184,9 +184,9 @@ fn peeking_prefix_expr<'inp, Ctx: TestCx<'inp, PrefixError>>(
 fn a_zero_width_prefix_report_is_refused_before_the_recursion() {
   DESCENTS.store(0, Ordering::Relaxed);
   DESCENT_FOLDS.store(0, Ordering::Relaxed);
-  let outcome: Result<i64, PrefixError> = run(peeking_prefix_expr, "1");
+  let outcome: Result<i64, Failure<PrefixError, usize>> = run_failing(peeking_prefix_expr, "1");
   assert!(
-    outcome.is_err(),
+    matches!(outcome, Err(Failure::Halt(Halt::Stuck { .. }))),
     "release: the stalled prefix report is refused, not folded — got {outcome:?} after {} \
      descent(s)",
     DESCENTS.load(Ordering::Relaxed)
@@ -253,9 +253,9 @@ fn once_prefix_expr<'inp, Ctx: TestCx<'inp, PrefixError>>(
 fn a_zero_width_prefix_report_is_refused_before_the_fold() {
   CALLS.store(0, Ordering::Relaxed);
   ONCE_FOLDS.store(0, Ordering::Relaxed);
-  let outcome: Result<i64, PrefixError> = run(once_prefix_expr, "1");
+  let outcome: Result<i64, Failure<PrefixError, usize>> = run_failing(once_prefix_expr, "1");
   assert!(
-    outcome.is_err(),
+    matches!(outcome, Err(Failure::Halt(Halt::Stuck { .. }))),
     "release: the stalled prefix report is refused, not folded — got {outcome:?}"
   );
   assert_eq!(

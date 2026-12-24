@@ -1093,8 +1093,7 @@ fn the_token_engine_ends_the_expression_at_the_first_trivia_token() {
 /// Both profiles discriminate, and on different observables — the same shape
 /// `pratt_txn_retention.rs`'s stall cells use. **Debug**: the wrapper's "consumed nothing"
 /// assertion must fire, which the previous ordering never reached. **Release**: there is no
-/// assertion, so the returned error must be the terminal end-of-RHS at the position the report
-/// failed to advance past. Before the reorder this returned a non-terminal `NonAssoc` in both,
+/// assertion, so the parse must be stopped at the position the report failed to advance past. Before the reorder this returned a non-terminal `NonAssoc` in both,
 /// describing the grammar's bug as the user's bad input.
 #[test]
 #[cfg_attr(
@@ -1106,13 +1105,9 @@ fn a_zero_width_same_power_report_after_a_neither_fold_is_the_stall_not_the_chai
   let got: Outcome = run_limited(Limits::DEFAULT.levels, zero_width_probe, "1 ; 2").unwrap();
   assert_eq!(
     got,
-    Err(LimErr::EoRhs {
-      at: 5,
-      terminal: true
-    }),
-    "release: the zero-width repeat is the RHS channel's contract violation — terminal, at the \
-     committed frontier the report did not advance past — not a `NonAssociativeChain` a recoverer \
-     may spend"
+    Err(LimErr::Halted(Halt::Stuck { at: 5 })),
+    "release: the zero-width repeat is the RHS channel's contract violation — a stop, at the \
+     place the report did not advance past — not a `NonAssociativeChain` a recoverer may spend"
   );
 }
 
@@ -1826,9 +1821,6 @@ fn a_right_associative_chain_trips_the_configured_limit_in_both_engines() {
     "the ninth frame is the one refused; got {t:?}"
   );
 }
-
-// `the_trip_value_is_terminal` is not moved: a refused level is a `Halt`, and no error has a
-// terminal mark any more.
 
 /// A prefilled lookahead window does not move the trip: the offset is committed consumption, not
 /// the cache front.
