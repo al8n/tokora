@@ -45,6 +45,18 @@ pub use tokora::{
 
 pub use crate::common::{E, Token, TokenKind};
 
+#[cfg(feature = "pratt")]
+pub use crate::common::Power;
+#[cfg(feature = "pratt")]
+pub use tokora::{
+  error::{
+    MaybeTerminal, NonAssociativeChain, RecursionLimitReached, UnexpectedEoLhs, UnexpectedEoRhs,
+  },
+  next::pratt::{
+    Pratt, PrattInfix, PrattLHS, PrattPower, PrattRHS, PrattTable, PrattToken, Precedenced, pratt,
+  },
+};
+
 pub type TestLexer<'a> = LogosLexer<'a, Token>;
 
 /// What the tests' productions ask of their context.
