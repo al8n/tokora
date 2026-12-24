@@ -39,10 +39,11 @@ pub const TOMBSTONE: u16 = u16::MAX;
 /// the vocabulary — [`TOMBSTONE`], [`EventMark`], the [`Marker`] typestate, and the
 /// [`CstEmitter`] transport — is unconditional.
 ///
-/// The `S` parameter is the lexer's span type; only `Token` carries one.
+/// The `S` parameter is the lexer's span type; only `Token` carries one. `K` is what a token's kind
+/// is held as: the dialect's own number, or the lexer's kind until the tree is made.
 #[cfg(feature = "rowan_0_17")]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Event<S> {
+pub(crate) enum Event<S, K = u16> {
   /// Opens a node of `kind`, closed by the matching [`FinishNode`](Event::FinishNode) —
   /// unless `kind` is [`TOMBSTONE`], in which case the slot is an inert mark (see
   /// [`cst_mark`](crate::emitter::CstEmitter::cst_mark)) that pairs with no finish.
@@ -76,7 +77,7 @@ pub(crate) enum Event<S> {
   /// nothing.
   Token {
     /// The dialect-mapped token kind (the sink-side mapper's output).
-    kind: u16,
+    kind: K,
     /// The token's source span; materialization slices text from the source by it.
     span: S,
   },
@@ -179,7 +180,7 @@ pub(crate) enum Event<S> {
 }
 
 #[cfg(feature = "rowan_0_17")]
-impl<S> Event<S> {
+impl<S, K> Event<S, K> {
   /// This event's contribution to the derived open-node depth (the module-level depth
   /// model): `+1` for a real [`StartNode`](Self::StartNode) or a [`StartAt`](Self::StartAt),
   /// `-1` for a [`FinishNode`](Self::FinishNode) or a [`Demote`](Self::Demote), `0` for

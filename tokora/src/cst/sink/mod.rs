@@ -185,7 +185,7 @@ use super::{
 
 pub use finish::FinishError;
 
-mod finish;
+pub(crate) mod finish;
 
 /// How the sink places trivia tokens at materialization.
 ///
@@ -356,7 +356,7 @@ const EVENT_CAPACITY_CAP: usize = 1 << 16;
 ///
 /// Zero stays zero: an empty source allocates no log, exactly as `Vec::new` did.
 #[inline]
-const fn event_capacity_for(len: usize) -> usize {
+pub(crate) const fn event_capacity_for(len: usize) -> usize {
   if len == 0 {
     return 0;
   }
@@ -377,7 +377,7 @@ const fn event_capacity_for(len: usize) -> usize {
 /// address can be reused, but a counter id is never reissued for the process's life —
 /// **never** reissued: exhaustion aborts (see [`bump_witness`]), it does not wrap.
 /// (`rowan` implies `std`, and the atomic is as available as the `Arc`s rowan itself uses.)
-fn next_sink_witness() -> usize {
+pub(crate) fn next_sink_witness() -> usize {
   use core::sync::atomic::AtomicUsize;
   static NEXT: AtomicUsize = AtomicUsize::new(1);
   bump_witness(&NEXT)

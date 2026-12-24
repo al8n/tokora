@@ -181,7 +181,7 @@ pub mod kinds;
 mod profile;
 
 #[cfg(feature = "rowan_0_17")]
-mod sink;
+pub(crate) mod sink;
 
 #[cfg(feature = "rowan_0_17")]
 mod driver;

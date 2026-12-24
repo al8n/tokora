@@ -552,6 +552,7 @@ where
     let result = match self.source.cst_text() {
       Ok(source) => replay(
         &events,
+        |kind, _| Ok(*kind),
         root_kind,
         profile.gap_kind(),
         profile.validator(),
@@ -606,7 +607,7 @@ where
 /// [`W`](w) instrument: `W`'s obligation is over [`replay`] and its helpers, and folding an
 /// out-of-walk pass into that counter would move its bounds for a reason unrelated to the
 /// walk's own shape. It is linear by construction and stated here instead.
-fn canonicalize_demotes<S>(events: &mut [Event<S>]) -> Result<(), FinishError> {
+pub(crate) fn canonicalize_demotes<S, K>(events: &mut [Event<S, K>]) -> Result<(), FinishError> {
   for index in 0..events.len() {
     // `target` is a `Copy` scalar, so this read releases its borrow before the write below.
     let Event::Demote { target } = events[index] else {
@@ -745,8 +746,8 @@ fn ceil_log2(k: u64) -> u64 {
 /// deleting the gather pass won.
 #[inline]
 #[allow(clippy::too_many_arguments)]
-fn tile_pending_run<S>(
-  events: &[Event<S>],
+fn tile_pending_run<S, K>(
+  events: &[Event<S, K>],
   source: &str,
   source_len: u32,
   gap_kind: u16,
@@ -835,8 +836,9 @@ where
 /// open in. That replaces a `BTreeMap<target, Vec<…>>` rebuilt on every `finish`. A flat
 /// reachability bitset keeps the integrity the unconditional rebuild used to give for free: a
 /// `StartAt` no chain reaches is refused, never silently dropped.
-fn replay<S>(
-  events: &[Event<S>],
+pub(crate) fn replay<S, K>(
+  events: &[Event<S, K>],
+  kind_of: impl Fn(&K, &str) -> Result<u16, u16>,
   root_kind: u16,
   gap_kind: u16,
   validator: KindValidator,
@@ -1017,12 +1019,6 @@ where
         open_frame(&mut builder, &mut stack, *kind, Frame::Start(*kind))?;
       }
       Event::Token { kind, span } => {
-        if *kind == TOMBSTONE {
-          return Err(FinishError::ReservedKind { index });
-        }
-        if cfg!(debug_assertions) && !validator.admits(*kind) {
-          return Err(FinishError::InvalidDialectKind { index, kind: *kind });
-        }
         saw_token = true;
         let start = offset_to_u32(span.start(), index)?;
         let end = offset_to_u32(span.end(), index)?;
@@ -1047,7 +1043,15 @@ where
         let text = source
           .get(start as usize..end as usize)
           .ok_or(FinishError::SpanOutOfBounds { index })?;
-        builder.token(SyntaxKind(*kind), text);
+        let kind =
+          kind_of(kind, text).map_err(|kind| FinishError::InvalidDialectKind { index, kind })?;
+        if kind == TOMBSTONE {
+          return Err(FinishError::ReservedKind { index });
+        }
+        if cfg!(debug_assertions) && !validator.admits(kind) {
+          return Err(FinishError::InvalidDialectKind { index, kind });
+        }
+        builder.token(SyntaxKind(kind), text);
         covered = end;
         // This token may have OPENED a run — the bytes between it and whatever comes next that
         // no token will ever claim. Its far end is not knowable here, so the tile is armed and
