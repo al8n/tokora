@@ -260,24 +260,32 @@ where
   _lang: PhantomData<Lang>,
 }
 
-impl<Hint, O, Lang> core::fmt::Display for UnexpectedEnd<Hint, O, Lang>
+/// What was expected is the [set](UnexpectedEnd::expected), if there is one, and else the hint.
+impl<Hint, O, Lang: ?Sized, Set> core::fmt::Display for UnexpectedEnd<Hint, O, Lang, Set>
 where
   Hint: core::fmt::Display,
+  Set: core::fmt::Display + Clone + 'static,
 {
   #[inline]
   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    match self.name() {
-      Some(name) => write!(f, "unexpected end of {name}, expected {}", self.hint),
-      None => write!(f, "unexpected end, expected {}", self.hint),
+    f.write_str("unexpected end")?;
+    if let Some(name) = &self.name {
+      write!(f, " of {name}")?;
+    }
+    match &self.expected {
+      // The set opens with the word itself: `expected one of: ..`.
+      Some(expected) => write!(f, ", {expected}"),
+      None => write!(f, ", expected {}", self.hint),
     }
   }
 }
 
-impl<Hint, O, Lang> core::error::Error for UnexpectedEnd<Hint, O, Lang>
+impl<Hint, O, Lang, Set> core::error::Error for UnexpectedEnd<Hint, O, Lang, Set>
 where
   Hint: core::fmt::Debug + core::fmt::Display,
   O: core::fmt::Debug,
-  Lang: core::fmt::Debug,
+  Lang: core::fmt::Debug + ?Sized,
+  Set: core::fmt::Debug + core::fmt::Display + Clone + 'static,
 {
 }
 

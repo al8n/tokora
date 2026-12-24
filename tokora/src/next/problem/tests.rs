@@ -1,4 +1,10 @@
-use std::{format, vec, vec::Vec};
+use core::hash::Hash;
+use std::{
+  format,
+  string::{String, ToString},
+  vec,
+  vec::Vec,
+};
 
 use super::*;
 use crate::{
@@ -309,33 +315,101 @@ fn a_separator_s_problem_keeps_its_parts() {
   assert_eq!(value.name().map(|name| name.as_ref()), Some("comma"));
 }
 
-/// Each kind has its type, and no two types share one.
+/// Each kind has its type, and no two types share one. A grammar's error can keep any of them, compare
+/// it and show it.
 #[test]
-fn each_problem_of_this_crate_has_a_kind_of_its_own() {
-  type C = Cx<'static, Fatal>;
+fn each_problem_can_be_kept_compared_and_shown() {
+  type C = ParserContext<'static, Words<str>, Wrong<'static>>;
+
+  fn kind<P: Problem + Clone + fmt::Debug + fmt::Display + Eq + Hash>() -> ProblemKind {
+    P::KIND.expect("one of this crate's own has a kind")
+  }
+
+  /// A new kind goes into this test too.
+  fn is_in_here(kind: ProblemKind) {
+    match kind {
+      ProblemKind::UnexpectedToken
+      | ProblemKind::UnexpectedEnd
+      | ProblemKind::Unclosed
+      | ProblemKind::TooFew
+      | ProblemKind::TooMany
+      | ProblemKind::FullContainer
+      | ProblemKind::MissingElement
+      | ProblemKind::MissingSeparator
+      | ProblemKind::MissingLeadingSeparator
+      | ProblemKind::MissingTrailingSeparator
+      | ProblemKind::UnexpectedLeadingSeparator
+      | ProblemKind::UnexpectedTrailingSeparator
+      | ProblemKind::UnexpectedEndOfLhs
+      | ProblemKind::UnexpectedEndOfRhs
+      | ProblemKind::NonAssociativeChain => {}
+    }
+  }
+
   #[allow(unused_mut)]
   let mut kinds = vec![
-    UnexpectedTokenOf::<'static, C>::KIND,
-    UnexpectedEndOf::<'static, C>::KIND,
-    UnclosedOf::<'static, C>::KIND,
-    TooFewOf::<'static, C>::KIND,
-    TooManyOf::<'static, C>::KIND,
-    FullContainerOf::<'static, C>::KIND,
-    MissingElementOf::<'static, C>::KIND,
-    MissingSeparatorOf::<'static, C>::KIND,
-    MissingSeparatorOf::<'static, C, Leading>::KIND,
-    MissingSeparatorOf::<'static, C, Trailing>::KIND,
-    UnexpectedSeparatorOf::<'static, C, Leading>::KIND,
-    UnexpectedSeparatorOf::<'static, C, Trailing>::KIND,
+    kind::<UnexpectedTokenOf<'_, C>>(),
+    kind::<UnexpectedEndOf<'_, C>>(),
+    kind::<UnclosedOf<'_, C>>(),
+    kind::<TooFewOf<'_, C>>(),
+    kind::<TooManyOf<'_, C>>(),
+    kind::<FullContainerOf<'_, C>>(),
+    kind::<MissingElementOf<'_, C>>(),
+    kind::<MissingSeparatorOf<'_, C>>(),
+    kind::<MissingSeparatorOf<'_, C, Leading>>(),
+    kind::<MissingSeparatorOf<'_, C, Trailing>>(),
+    kind::<UnexpectedSeparatorOf<'_, C, Leading>>(),
+    kind::<UnexpectedSeparatorOf<'_, C, Trailing>>(),
   ];
   #[cfg(feature = "pratt")]
   kinds.extend([
-    UnexpectedEndOfLhsOf::<'static, C>::KIND,
-    UnexpectedEndOfRhsOf::<'static, C>::KIND,
-    NonAssociativeChainOf::<'static, C>::KIND,
+    kind::<UnexpectedEndOfLhsOf<'_, C>>(),
+    kind::<UnexpectedEndOfRhsOf<'_, C>>(),
+    kind::<NonAssociativeChainOf<'_, C>>(),
   ]);
-  assert!(kinds.iter().all(Option::is_some));
   for (i, kind) in kinds.iter().enumerate() {
+    is_in_here(*kind);
     assert!(!kinds[..i].contains(kind), "{kind:?}");
   }
+}
+
+/// What a separator's problem says, and what the end of a text says if a set is expected there.
+#[test]
+fn a_problem_says_what_is_wrong() {
+  fn missing<At: Position>() -> String {
+    let token = MissingToken::<'_, Kind>::expected_one(7, Kind::Word);
+    MissingSeparator::<'_, _, _, At>::new(CowStr::from_static("COMMA"), token).to_string()
+  }
+  fn unexpected<At: Edge>() -> String {
+    let token = UnexpectedToken::<'_, Word<&str>, Kind>::of(AT).with_found(Word("x"));
+    UnexpectedSeparator::<'_, _, _, _, At>::new(CowStr::from_static("COMMA"), token).to_string()
+  }
+  assert_eq!(missing::<Between>(), "missing separator 'COMMA' at 7");
+  assert_eq!(
+    missing::<Leading>(),
+    "missing leading separator 'COMMA' at 7"
+  );
+  assert_eq!(
+    missing::<Trailing>(),
+    "missing trailing separator 'COMMA' at 7"
+  );
+  assert_eq!(
+    unexpected::<Leading>(),
+    "unexpected leading separator 'COMMA'"
+  );
+  assert_eq!(
+    unexpected::<Trailing>(),
+    "unexpected trailing separator 'COMMA'"
+  );
+
+  let end = UnexpectedEnd::<TokenHint, usize, (), Kind>::eot_expected_one_of(7, &[Kind::Word]);
+  assert_eq!(
+    end.to_string(),
+    "unexpected end of token stream, expected 'word'"
+  );
+  let end = UnexpectedEnd::<TokenHint, usize, (), Kind>::eot_of(7);
+  assert_eq!(
+    end.to_string(),
+    "unexpected end of token stream, expected token"
+  );
 }

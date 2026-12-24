@@ -177,6 +177,7 @@ positions! {
 ///
 /// `At` says where, as a type. An error that does not care takes them all:
 /// `impl<'a, At> From<MissingSeparatorOf<'a, Cx<'a>, At>> for MyError`.
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct MissingSeparator<'a, K: Clone, O = usize, At = Between, Lang: ?Sized = ()> {
   name: CowStr,
   token: MissingToken<'a, K, O, Lang>,
@@ -241,11 +242,26 @@ impl<K: Clone, O: fmt::Debug, At: Position, Lang: ?Sized> fmt::Debug
   }
 }
 
+impl<K: Clone, O: fmt::Display, At: Position, Lang: ?Sized> fmt::Display
+  for MissingSeparator<'_, K, O, At, Lang>
+{
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let position = match At::POSITION {
+      SeparatorPosition::Element => "",
+      SeparatorPosition::Leading => "leading ",
+      SeparatorPosition::Trailing => "trailing ",
+    };
+    let (name, offset) = (&self.name, self.token.offset_ref());
+    write!(f, "missing {position}separator '{name}' at {offset}")
+  }
+}
+
 /// A separator before the first item of a list or behind the last, where none may stand. Between two
 /// items no separator is one too many: there an item is missing.
 ///
 /// `At` says where, as a type. An error that does not care takes both:
 /// `impl<'a, At> From<UnexpectedSeparatorOf<'a, Cx<'a>, At>> for MyError`.
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct UnexpectedSeparator<'a, T, K: Clone, S, At, Lang: ?Sized = ()> {
   name: CowStr,
   token: UnexpectedToken<'a, T, K, S, Lang>,
@@ -303,6 +319,15 @@ impl<T, K: Clone, S: fmt::Debug, At: Edge, Lang: ?Sized> fmt::Debug
       .field("name", &self.name)
       .field("span", self.token.span_ref())
       .finish()
+  }
+}
+
+impl<T, K: Clone, S, At: Edge, Lang: ?Sized> fmt::Display
+  for UnexpectedSeparator<'_, T, K, S, At, Lang>
+{
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let (position, name) = (At::POSITION, &self.name);
+    write!(f, "unexpected {position} separator '{name}'")
   }
 }
 
