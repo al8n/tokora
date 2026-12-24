@@ -4,11 +4,10 @@ use core::marker::PhantomData;
 
 use super::{
   fold::{FlatFold, Frame},
-  table::{PrattTable, associated},
+  table::PrattTable,
   *,
 };
 use crate::{
-  Token as _,
   error::{NonAssociativeChain, PrattStackFull, UnexpectedEoLhs, UnexpectedEoRhs},
   next::problem::{
     NonAssociativeChainOf, PrattStackFullOf, UnexpectedEndOfLhsOf, UnexpectedEndOfRhsOf,
@@ -242,6 +241,7 @@ impl<Expr: ?Sized, Power, Operand, Mode> Flat<Expr, Power, Operand, Mode> {
       + From<NonAssociativeChainOf<'inp, C>>
       + From<PrattStackFullOf<'inp, C>>,
     Tok<'inp, C>: PrattToken<'inp, Expr, Power>,
+    Power: PrattPower,
     Operand: TryParseInput<'inp, C>,
     H: PrattHandler<'inp, Power, Operand::Output, C> + ?Sized,
     Mode: FlatMode<Power>,
@@ -266,6 +266,7 @@ impl<Expr: ?Sized, Power, Operand, Mode> Flat<Expr, Power, Operand, Mode> {
       + From<NonAssociativeChainOf<'inp, C>>
       + From<PrattStackFullOf<'inp, C>>,
     Tok<'inp, C>: PrattToken<'inp, Expr, Power>,
+    Power: PrattPower,
     Operand: TryParseInput<'inp, C>,
     H: PrattHandler<'inp, Power, Operand::Output, C> + ?Sized,
     R: RunSteps<Power>,
@@ -297,19 +298,27 @@ impl<Expr: ?Sized, Power, Operand, Mode> Flat<Expr, Power, Operand, Mode> {
       + From<UnexpectedEndOfRhsOf<'inp, C>>
       + From<PrattStackFullOf<'inp, C>>,
     Tok<'inp, C>: PrattToken<'inp, Expr, Power>,
+    Power: PrattPower,
     Operand: TryParseInput<'inp, C>,
     H: PrattHandler<'inp, Power, Operand::Output, C> + ?Sized,
     R: RunSteps<Power>,
   {
-    match prefix_or_trivia(inp)? {
-      Some((None, _)) => Ok(()),
-      Some((Some(power), operator)) => {
+    let Some(kind) = inp.peek()? else {
+      return Err(missing_operand(inp, run.missing()));
+    };
+    match inp.show(kind, |token| term_or_trivia::<_, Expr, Power>(token.data))? {
+      (Term::Trivia, _) => {
+        inp.take();
+        Ok(())
+      }
+      (Term::Prefix, power) => {
+        let operator = inp.take_token(kind)?;
         if let Err(bound) = run.prefix(&power) {
           return Err(stack_full(inp, bound));
         }
         handler.on_prefix(inp, Precedenced::new(operator, power))
       }
-      None => Err(missing_operand(inp, run.missing())),
+      (Term::Operand | Term::Other, _) => Err(missing_operand(inp, run.missing())),
     }
   }
 
@@ -327,103 +336,54 @@ impl<Expr: ?Sized, Power, Operand, Mode> Flat<Expr, Power, Operand, Mode> {
       + From<NonAssociativeChainOf<'inp, C>>
       + From<PrattStackFullOf<'inp, C>>,
     Tok<'inp, C>: PrattToken<'inp, Expr, Power>,
+    Power: PrattPower,
     Operand: TryParseInput<'inp, C>,
     H: PrattHandler<'inp, Power, Operand::Output, C> + ?Sized,
     R: RunSteps<Power>,
   {
     loop {
-      let mut ending = Ending::Here;
-      let head = inp.try_expect_map(|token| {
-        if token.data.is_trivia() {
-          return Some(Behind::Trivia);
+      let Some(kind) = inp.peek()? else {
+        return Ok(true);
+      };
+      let (sign, power) = inp.show(kind, |token| sign_or_trivia::<_, Expr, Power>(token.data))?;
+      match sign {
+        Sign::End => return Ok(true),
+        Sign::Trivia => {
+          inp.take();
+          continue;
         }
-        let rhs = token.data.try_pratt_rhs()?;
-        if matches!(rhs, PrattRHS::End) {
-          return None;
-        }
-        match (run.admit(&rhs), rhs) {
-          (PrattOffer::Take, PrattRHS::Infix(infix)) => {
-            let (how, power) = infix.into_components();
-            Some(Behind::Infix(how, power))
-          }
-          (PrattOffer::Take, PrattRHS::Postfix(postfix)) => {
-            Some(Behind::Postfix(postfix.into_precedence()))
-          }
-          // No operator is written here, so none can be one too many.
-          (PrattOffer::Take | PrattOffer::Chain, PrattRHS::Adjacent(_)) => {
-            ending = Ending::Adjacent;
-            None
-          }
-          (PrattOffer::Chain, _) => {
-            ending = Ending::Chain;
-            None
-          }
-          (PrattOffer::Decline, _) | (_, PrattRHS::End) => None,
-          (PrattOffer::Reduce, _) => unreachable!("a mode reduces before it admits an operator"),
-        }
-      })?;
-      match head {
-        Some((Behind::Trivia, _)) => {}
-        Some((Behind::Infix(how, power), operator)) => {
+        _ => {}
+      }
+      let rhs = sign.rhs(power);
+      match run.admit(&rhs) {
+        PrattOffer::Take => {}
+        PrattOffer::Decline => return Ok(true),
+        // No operator is written here, so none can be one too many.
+        PrattOffer::Chain if sign == Sign::Adjacent => return Err(missing_operator(inp)),
+        PrattOffer::Chain => return Err(chain(inp)),
+        PrattOffer::Reduce => unreachable!("a mode reduces before it admits an operator"),
+      }
+      match rhs {
+        PrattRHS::Infix(infix) => {
+          let (how, power) = infix.into_components();
+          let operator = inp.take_token(kind)?;
           if let Err(bound) = run.infix(&how, &power) {
             return Err(stack_full(inp, bound));
           }
-          let operator = Precedenced::new(associated(how, operator), power);
-          handler.on_infix(inp, operator)?;
+          handler.on_infix(inp, Precedenced::new(sign.infix(operator), power))?;
           return Ok(false);
         }
-        Some((Behind::Postfix(power), operator)) => {
+        PrattRHS::Postfix(postfix) => {
+          let power = postfix.into_precedence();
+          let operator = inp.take_token(kind)?;
           run.postfix(&power);
           handler.on_postfix(inp, Precedenced::new(operator, power))?;
         }
-        None => {
-          return match ending {
-            Ending::Here => Ok(true),
-            Ending::Chain => Err(chain(inp)),
-            Ending::Adjacent => Err(missing_operator(inp)),
-          };
-        }
+        PrattRHS::Adjacent(_) => return Err(missing_operator(inp)),
+        PrattRHS::End => return Ok(true),
       }
     }
   }
-}
-
-/// What stands behind an operand and belongs to the expression.
-pub(super) enum Behind<Power> {
-  Trivia,
-  Infix(PrattInfix<(), (), ()>, Power),
-  Postfix(Power),
-}
-
-/// What ends the operators behind an operand.
-enum Ending {
-  Here,
-  Chain,
-  Adjacent,
-}
-
-/// Trivia is `Some(None)`, a prefix operator of the table comes with its precedence.
-type Prefixed<'inp, C, Power> = Option<(Option<Power>, Spelled<'inp, C>)>;
-
-/// Takes the next token, if it is trivia or a prefix operator.
-#[inline(always)]
-pub(super) fn prefix_or_trivia<'inp, C, Expr, Power>(
-  inp: &mut Input<'inp, C>,
-) -> PResult<'inp, Prefixed<'inp, C, Power>, C>
-where
-  C: Context<'inp>,
-  Expr: ?Sized,
-  Tok<'inp, C>: PrattToken<'inp, Expr, Power>,
-{
-  inp.try_expect_map(|token| {
-    if token.data.is_trivia() {
-      return Some(None);
-    }
-    match token.data.try_pratt_lhs() {
-      Some(PrattLHS::Prefix(prefix)) => Some(Some(prefix.into_precedence())),
-      _ => None,
-    }
-  })
 }
 
 /// There is no operand where one has to stand: on the right of an infix operator, or in front.

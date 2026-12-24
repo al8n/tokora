@@ -52,9 +52,10 @@ mod fixture;
 mod input_rows;
 #[cfg_attr(feature = "cst", allow(dead_code))]
 mod list_rows;
-#[cfg_attr(feature = "cst", allow(dead_code))]
+#[cfg_attr(any(feature = "cst", next_pratt), allow(dead_code))]
 mod pratt_fixture;
 #[cfg_attr(feature = "cst", allow(dead_code))]
+#[cfg_attr(next_pratt, path = "pratt_next.rs")]
 mod pratt_rows;
 #[cfg_attr(feature = "cst", allow(dead_code))]
 mod workloads;

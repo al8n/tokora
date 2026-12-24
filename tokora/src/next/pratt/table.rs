@@ -8,10 +8,7 @@ use super::{
 };
 #[cfg(doc)]
 use crate::error::{UnexpectedEoLhs, UnexpectedEoRhs};
-use crate::{
-  Token as _,
-  next::problem::{UnexpectedEndOfLhsOf, UnexpectedEndOfRhsOf},
-};
+use crate::next::problem::{UnexpectedEndOfLhsOf, UnexpectedEndOfRhsOf};
 
 /// Names a table of operators: what the tokens say of themselves by [`PrattToken`] for the marker
 /// `Expr`, with precedences of type `Power`.
@@ -118,35 +115,29 @@ where
   C: Context<'inp>,
   C::Error: From<UnexpectedEndOfLhsOf<'inp, C>> + From<UnexpectedEndOfRhsOf<'inp, C>>,
   Expr: ?Sized,
+  Power: PrattPower,
   Tok<'inp, C>: PrattToken<'inp, Expr, Power>,
   Operand: TryParseInput<'inp, C>,
 {
   type Output = PrattLHS<Operand::Output, Spelled<'inp, C>, Power>;
 
+  #[inline(always)]
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, Self::Output, C> {
     let right = inp.is_right();
     loop {
       if let ParseAttempt::Accept(operand) = self.operand.try_parse_input(inp)? {
         return Ok(PrattLHS::Operand(operand));
       }
-      // `None` is trivia.
-      let head = inp.try_expect_map(|token| {
-        if token.data.is_trivia() {
-          return Some(None);
-        }
-        match token.data.try_pratt_lhs() {
-          Some(PrattLHS::Prefix(prefix)) => Some(Some(prefix.into_precedence())),
-          _ => None,
-        }
-      })?;
-      match head {
-        Some((None, _)) => {}
-        Some((Some(power), operator)) => {
+      let Some(kind) = inp.peek()? else {
+        return Err(missing_operand(inp, right));
+      };
+      match inp.show(kind, |token| term_or_trivia::<_, Expr, Power>(token.data))? {
+        (Term::Trivia, _) => drop(inp.take()),
+        (Term::Prefix, power) => {
+          let operator = inp.take_token(kind)?;
           return Ok(PrattLHS::Prefix(Precedenced::new(operator, power)));
         }
-        None => {
-          return Err(missing_operand(inp, right));
-        }
+        (Term::Operand | Term::Other, _) => return Err(missing_operand(inp, right)),
       }
     }
   }
@@ -157,56 +148,32 @@ where
   C: Context<'inp>,
   C::Error: From<UnexpectedEndOfRhsOf<'inp, C>>,
   Expr: ?Sized,
+  Power: PrattPower,
   Tok<'inp, C>: PrattToken<'inp, Expr, Power>,
 {
   type Output =
     PrattRHS<Spelled<'inp, C>, Spelled<'inp, C>, Spelled<'inp, C>, Spelled<'inp, C>, Power>;
 
+  #[inline(always)]
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, Self::Output, C> {
     loop {
-      let mut adjacent = false;
-      // `None` is trivia.
-      let head = inp.try_expect_map(|token| {
-        if token.data.is_trivia() {
-          return Some(None);
-        }
-        match token.data.try_pratt_rhs()? {
-          PrattRHS::End => None,
-          PrattRHS::Adjacent(_) => {
-            adjacent = true;
-            None
-          }
-          operator => Some(Some(operator)),
-        }
-      })?;
-      let (what, token) = match head {
-        Some((None, _)) => continue,
-        Some((Some(what), token)) => (what, token),
-        None if adjacent => {
-          return Err(missing_operator(inp));
-        }
-        None => return Ok(PrattRHS::End),
+      let Some(kind) = inp.peek()? else {
+        return Ok(PrattRHS::End);
       };
-      return Ok(match what {
-        PrattRHS::Infix(infix) => {
-          let (associativity, power) = infix.into_components();
-          PrattRHS::Infix(Precedenced::new(associated(associativity, token), power))
+      let (sign, power) = inp.show(kind, |token| sign_or_trivia::<_, Expr, Power>(token.data))?;
+      match sign {
+        Sign::End => return Ok(PrattRHS::End),
+        Sign::Trivia => drop(inp.take()),
+        Sign::Adjacent => return Err(missing_operator(inp)),
+        Sign::Postfix => {
+          let operator = inp.take_token(kind)?;
+          return Ok(PrattRHS::Postfix(Precedenced::new(operator, power)));
         }
-        PrattRHS::Postfix(postfix) => {
-          PrattRHS::Postfix(Precedenced::new(token, postfix.into_precedence()))
+        Sign::Left | Sign::Right | Sign::Neither => {
+          let operator = sign.infix(inp.take_token(kind)?);
+          return Ok(PrattRHS::Infix(Precedenced::new(operator, power)));
         }
-        PrattRHS::Adjacent(_) | PrattRHS::End => unreachable!("these take no token"),
-      });
+      }
     }
-  }
-}
-
-/// The operator with how it associates.
-#[inline(always)]
-pub(super) fn associated<T>(how: PrattInfix<(), (), ()>, operator: T) -> PrattInfix<T, T, T> {
-  match how {
-    PrattInfix::Left(()) => PrattInfix::Left(operator),
-    PrattInfix::Right(()) => PrattInfix::Right(operator),
-    PrattInfix::Neither(()) => PrattInfix::Neither(operator),
   }
 }

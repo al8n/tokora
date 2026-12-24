@@ -137,6 +137,121 @@ where
   }
 }
 
+/// What a token is where an operand has to stand.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Term {
+  Operand,
+  Prefix,
+  Trivia,
+  Other,
+}
+
+/// What a token is behind an operand.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sign {
+  /// No operator, or no token at all.
+  End,
+  Trivia,
+  Left,
+  Right,
+  Neither,
+  Postfix,
+  Adjacent,
+}
+
+// A sign and its precedence stay apart: in one enum there is a gap between them, and a loop that
+// carries it copies the gap in pieces that the next copy has to wait for.
+
+/// What the table says of a token where an operand has to stand.
+#[inline(always)]
+fn term<'inp, T, Expr, Power>(token: &T) -> (Term, Power)
+where
+  T: PrattToken<'inp, Expr, Power>,
+  Expr: ?Sized,
+  Power: PrattPower,
+{
+  match token.try_pratt_lhs() {
+    Some(PrattLHS::Operand(())) => (Term::Operand, Power::default()),
+    Some(PrattLHS::Prefix(prefix)) => (Term::Prefix, prefix.into_precedence()),
+    None => (Term::Other, Power::default()),
+  }
+}
+
+/// [`term`], and trivia by itself.
+#[inline(always)]
+fn term_or_trivia<'inp, T, Expr, Power>(token: &T) -> (Term, Power)
+where
+  T: PrattToken<'inp, Expr, Power>,
+  Expr: ?Sized,
+  Power: PrattPower,
+{
+  if token.is_trivia() {
+    return (Term::Trivia, Power::default());
+  }
+  term(token)
+}
+
+/// What the table says of a token behind an operand.
+#[inline(always)]
+fn sign<'inp, T, Expr, Power>(token: &T) -> (Sign, Power)
+where
+  T: PrattToken<'inp, Expr, Power>,
+  Expr: ?Sized,
+  Power: PrattPower,
+{
+  match token.try_pratt_rhs() {
+    None | Some(PrattRHS::End) => (Sign::End, Power::default()),
+    Some(PrattRHS::Adjacent(adjacent)) => (Sign::Adjacent, adjacent.into_precedence()),
+    Some(PrattRHS::Postfix(postfix)) => (Sign::Postfix, postfix.into_precedence()),
+    Some(PrattRHS::Infix(infix)) => {
+      let (how, power) = infix.into_components();
+      let sign = match how {
+        PrattInfix::Left(()) => Sign::Left,
+        PrattInfix::Right(()) => Sign::Right,
+        PrattInfix::Neither(()) => Sign::Neither,
+      };
+      (sign, power)
+    }
+  }
+}
+
+/// [`sign`], and trivia by itself.
+#[inline(always)]
+fn sign_or_trivia<'inp, T, Expr, Power>(token: &T) -> (Sign, Power)
+where
+  T: PrattToken<'inp, Expr, Power>,
+  Expr: ?Sized,
+  Power: PrattPower,
+{
+  if token.is_trivia() {
+    return (Sign::Trivia, Power::default());
+  }
+  sign(token)
+}
+
+impl Sign {
+  /// The operator that this is, with no token.
+  #[inline(always)]
+  fn rhs<Power>(self, power: Power) -> PrattRHS<(), (), (), (), Power> {
+    match self {
+      Self::End | Self::Trivia => PrattRHS::End,
+      Self::Adjacent => PrattRHS::Adjacent(Precedenced::new((), power)),
+      Self::Postfix => PrattRHS::Postfix(Precedenced::new((), power)),
+      sign => PrattRHS::Infix(Precedenced::new(sign.infix(()), power)),
+    }
+  }
+
+  /// The infix operator that this is.
+  #[inline(always)]
+  fn infix<T>(self, token: T) -> PrattInfix<T, T, T> {
+    match self {
+      Self::Right => PrattInfix::Right(token),
+      Self::Neither => PrattInfix::Neither(token),
+      _ => PrattInfix::Left(token),
+    }
+  }
+}
+
 /// A parser named an operator and took no token for it. That is a mistake in the grammar, and it
 /// would be made again for ever.
 #[cold]

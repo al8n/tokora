@@ -5,14 +5,12 @@ use core::marker::PhantomData;
 use hybrid_arraydeque::{ArraySize, typenum::U4};
 
 use super::{
-  flat::{Behind, chain, missing_operand, missing_operator, prefix_or_trivia, stack_full},
-  table::associated,
+  flat::{chain, missing_operand, missing_operator, stack_full},
   *,
 };
 #[cfg(any(test, not(any(feature = "std", feature = "alloc"))))]
 use crate::pratt::segment::Segment;
 use crate::{
-  Token as _,
   container::Stack,
   next::{
     input::HeadMark,
@@ -200,15 +198,27 @@ impl<S: Stack<T>, T> Drop for Rest<'_, S, T> {
 enum Exit<V, State, Offset, Power> {
   Done(V),
   /// The stack is empty, and there is another one below it.
-  Drained(State, Option<Seen<Offset, Power>>),
+  Drained(State, Seen<Offset, Power>),
 }
 
 /// The head, as the last look at it found it: no operator that is taken now. Until it changes,
 /// nobody has to ask it again what it is.
 struct Seen<Offset, Power> {
-  head: HeadMark<Offset>,
-  /// The operator that it is, if it is one.
-  rhs: Option<PrattRHS<(), (), (), (), Power>>,
+  head: Option<HeadMark<Offset>>,
+  sign: Sign,
+  power: Power,
+}
+
+impl<Offset, Power: PrattPower> Seen<Offset, Power> {
+  /// Nothing was looked at yet.
+  #[inline(always)]
+  fn nothing() -> Self {
+    Self {
+      head: None,
+      sign: Sign::End,
+      power: Power::default(),
+    }
+  }
 }
 
 /// The operator that found no room.
@@ -238,14 +248,6 @@ struct Growth {
   returned: usize,
   above: usize,
   deepest: usize,
-}
-
-/// What ends the operators behind an operand.
-enum Ending {
-  /// The head is no operator, or one that is not taken now.
-  Close,
-  Chain,
-  Adjacent,
 }
 
 impl<Expr, Power, Operand, Prefix, Infix, Postfix, S, C>
@@ -343,7 +345,11 @@ where
     Postfix: PrattFoldPostfix<'inp, Power, Spelled<'inp, C>, Operand::Output, C>,
     St: Stack<Frame<'inp, C, Operand::Output, Power>>,
   {
-    let mut seen: Option<Seen<Offset<'inp, C>, Power>> = None;
+    let Seen {
+      mut head,
+      sign: mut seen,
+      mut power,
+    } = Seen::<Offset<'inp, C>, Power>::nothing();
     loop {
       // An operand, with the prefix operators in front of it.
       loop {
@@ -351,10 +357,16 @@ where
           machine.put_operand(value);
           break;
         }
-        match prefix_or_trivia(inp)? {
-          Some((None, _)) => {}
-          Some((Some(power), operator)) => {
-            if let Err(operator) = machine.push_prefix(Precedenced::new(operator, power)) {
+        let kind = inp.peek()?;
+        let (term, prefix) = match kind {
+          Some(kind) => inp.show(kind, |token| term_or_trivia::<_, Expr, Power>(token.data))?,
+          None => (Term::Other, Power::default()),
+        };
+        match (term, kind) {
+          (Term::Trivia, _) => drop(inp.take()),
+          (Term::Prefix, Some(kind)) => {
+            let operator = Precedenced::new(inp.take_token(kind)?, prefix);
+            if let Err(operator) = machine.push_prefix(operator) {
               Self::past_cap(machine.depth(), steps.cap, inp)?;
               #[cfg(any(test, not(any(feature = "std", feature = "alloc"))))]
               {
@@ -363,7 +375,7 @@ where
                   let refused = Refused::Prefix(operator);
                   let (state, back) = Self::grow(state, &mut storage, refused, steps, inp)?;
                   machine = PrattResolver::from_parts(state, storage);
-                  seen = back;
+                  (head, seen, power) = (back.head, back.sign, back.power);
                   break;
                 }
               }
@@ -372,7 +384,7 @@ where
               return Err(full);
             }
           }
-          None => {
+          _ => {
             let infix_waits = matches!(machine.retract(), Some(PrattPending::Infix(_)));
             return Err(missing_operand(inp, infix_waits));
           }
@@ -386,93 +398,78 @@ where
             steps.growth.returned += 1;
             steps.growth.above -= 1;
           }
+          let seen = Seen {
+            head,
+            sign: seen,
+            power,
+          };
           return Ok(Exit::Drained(machine.into_parts().0, seen));
         }
-        let known = seen.take().filter(|seen| inp.is_same_head(&seen.head));
-        // An end stays an end, whatever is folded in front of it.
-        let ended = matches!(known, Some(Seen { rhs: None, .. }));
-        if ended {
-          seen = known;
-        } else {
-          let mut reuse = known.map(|seen| seen.rhs);
-          let mut ending = Ending::Close;
-          let mut found = None;
-          let head = inp.try_expect_map(|token| {
-            let rhs = match reuse.take() {
-              Some(rhs) => rhs,
-              None if token.data.is_trivia() => return Some(Behind::Trivia),
-              None => token.data.try_pratt_rhs(),
-            };
-            let rhs = match rhs {
-              Some(PrattRHS::End) | None => return None,
-              Some(rhs) => rhs,
-            };
-            match (machine.offer(&rhs), rhs) {
-              (PrattOffer::Take, PrattRHS::Infix(infix)) => {
-                let (how, power) = infix.into_components();
-                Some(Behind::Infix(how, power))
-              }
-              (PrattOffer::Take, PrattRHS::Postfix(postfix)) => {
-                Some(Behind::Postfix(postfix.into_precedence()))
-              }
-              // No operator is written here, so none can be one too many.
-              (PrattOffer::Take | PrattOffer::Chain, PrattRHS::Adjacent(_)) => {
-                ending = Ending::Adjacent;
-                None
-              }
-              (PrattOffer::Take, PrattRHS::End) => None,
-              (PrattOffer::Reduce | PrattOffer::Decline, rhs) => {
-                found = Some(rhs);
-                None
-              }
-              (PrattOffer::Chain, _) => {
-                ending = Ending::Chain;
-                None
-              }
-            }
-          })?;
-          match head {
-            Some((Behind::Trivia, _)) => continue,
-            Some((Behind::Infix(how, power), token)) => {
-              let operator = Precedenced::new(associated(how, token), power);
-              if let Err(operator) = machine.push_infix(operator) {
-                Self::past_cap(machine.depth(), steps.cap, inp)?;
-                #[cfg(any(test, not(any(feature = "std", feature = "alloc"))))]
-                {
-                  if steps.grows {
-                    let (state, mut storage) = machine.into_parts();
-                    let refused = Refused::Infix(operator);
-                    let (state, back) = Self::grow(state, &mut storage, refused, steps, inp)?;
-                    machine = PrattResolver::from_parts(state, storage);
-                    seen = back;
-                    continue;
-                  }
-                }
-                let full = stack_full(inp, machine.capacity());
-                drop(operator);
-                return Err(full);
-              }
-              break;
-            }
-            Some((Behind::Postfix(power), token)) => {
-              let (operand, operator) = machine
-                .take_postfix(Precedenced::new(token, power))
-                .into_components();
-              let value = steps.folds.2.fold_postfix(inp, operand, operator)?;
-              machine.put_reduced(value);
-              continue;
-            }
-            None => match ending {
-              Ending::Close => {
-                seen = Some(Seen {
-                  head: inp.mark_head()?,
-                  rhs: found,
-                });
-              }
-              Ending::Chain => return Err(chain(inp)),
-              Ending::Adjacent => return Err(missing_operator(inp)),
-            },
+        let same = matches!(&head, Some(head) if inp.is_same_head(head));
+        if !same {
+          (seen, power) = match inp.peek()? {
+            Some(kind) => inp.show(kind, |token| sign_or_trivia::<_, Expr, Power>(token.data))?,
+            None => (Sign::End, Power::default()),
+          };
+        }
+        match seen {
+          Sign::End => {}
+          Sign::Trivia => {
+            inp.take();
+            continue;
           }
+          sign => {
+            let rhs = sign.rhs(power);
+            let offer = machine.offer(&rhs);
+            power = match rhs {
+              PrattRHS::Infix(infix) => infix.into_precedence(),
+              PrattRHS::Postfix(postfix) => postfix.into_precedence(),
+              PrattRHS::Adjacent(adjacent) => adjacent.into_precedence(),
+              PrattRHS::End => Power::default(),
+            };
+            match (offer, inp.peek()?) {
+              // No operator is written here, so none can be one too many.
+              (PrattOffer::Take | PrattOffer::Chain, _) if sign == Sign::Adjacent => {
+                return Err(missing_operator(inp));
+              }
+              (PrattOffer::Chain, _) => return Err(chain(inp)),
+              (PrattOffer::Take, Some(kind)) => {
+                let token = inp.take_token(kind)?;
+                let power = core::mem::take(&mut power);
+                if sign == Sign::Postfix {
+                  let (operand, operator) = machine
+                    .take_postfix(Precedenced::new(token, power))
+                    .into_components();
+                  let value = steps.folds.2.fold_postfix(inp, operand, operator)?;
+                  machine.put_reduced(value);
+                  continue;
+                }
+                let operator = Precedenced::new(sign.infix(token), power);
+                if let Err(operator) = machine.push_infix(operator) {
+                  Self::past_cap(machine.depth(), steps.cap, inp)?;
+                  #[cfg(any(test, not(any(feature = "std", feature = "alloc"))))]
+                  {
+                    if steps.grows {
+                      let (state, mut storage) = machine.into_parts();
+                      let refused = Refused::Infix(operator);
+                      let (state, back) = Self::grow(state, &mut storage, refused, steps, inp)?;
+                      machine = PrattResolver::from_parts(state, storage);
+                      (head, seen, power) = (back.head, back.sign, back.power);
+                      continue;
+                    }
+                  }
+                  let full = stack_full(inp, machine.capacity());
+                  drop(operator);
+                  return Err(full);
+                }
+                break;
+              }
+              _ => {}
+            }
+          }
+        }
+        if !same {
+          head = Some(inp.mark_head()?);
         }
         let value = match machine.close_and_reduce() {
           Closed::Prefix(reduction) => {
@@ -516,7 +513,7 @@ where
     'inp,
     (
       State<'inp, C, Operand::Output, Power>,
-      Option<Seen<Offset<'inp, C>, Power>>,
+      Seen<Offset<'inp, C>, Power>,
     ),
     C,
   >

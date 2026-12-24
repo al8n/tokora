@@ -1,6 +1,6 @@
 //! Expressions whose tokens say what they are, folded into one token.
 
-use super::{flat::chain, table::associated, *};
+use super::{flat::chain, *};
 use crate::{
   error::{UnexpectedEoLhs, UnexpectedEoRhs},
   next::{
@@ -10,19 +10,6 @@ use crate::{
   },
   pratt::PrattFloor,
 };
-
-/// What stands behind an operand and binds tightly enough.
-enum Behind<Power> {
-  Postfix,
-  Infix(PrattInfix<(), (), ()>, Power),
-}
-
-/// What ends the operators behind an operand.
-enum Ending {
-  Here,
-  Chain,
-  Adjacent,
-}
 
 /// # Expressions
 #[cfg_attr(docsrs, doc(cfg(feature = "pratt")))]
@@ -122,81 +109,61 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   {
     self.descend(|inp| {
       crate::native_stack::maybe_grow(|| {
-        let Some((what, token)) = inp.try_expect_map(|token| token.data.try_pratt_lhs())? else {
+        let Some(kind) = inp.peek()? else {
           return Ok(None);
         };
-        let mut expression = match what {
-          PrattLHS::Operand(()) => token,
-          PrattLHS::Prefix(power) => {
-            let below = PrattFloor::Inclusive(power.into_precedence());
+        let (term, power) = inp.show(kind, |token| term::<_, Expr, Power>(token.data))?;
+        let mut expression = match term {
+          Term::Operand => inp.take_token(kind)?,
+          Term::Prefix => {
+            let operator = inp.take_token(kind)?;
+            let below = PrattFloor::Inclusive(power);
             match inp.pratt_in(&below, prefix, infix, postfix)? {
-              Some(operand) => prefix(token, operand, inp)?,
+              Some(operand) => prefix(operator, operand, inp)?,
               None => {
                 let at = inp.offset();
                 let problem = UnexpectedEoLhs::eolhs_of(at.clone());
                 inp.problem::<UnexpectedEndOfLhsOf<'inp, C>>(empty(inp, at), problem)?;
-                return Ok(Some(token));
+                return Ok(Some(operator));
               }
             }
           }
+          Term::Trivia | Term::Other => return Ok(None),
         };
         // The precedence of the last operator, if it does not associate.
         let mut neither: Option<Power> = None;
         loop {
-          let mut ending = Ending::Here;
-          let behind = inp.try_expect_map(|token| {
-            let (associativity, power) = match token.data.try_pratt_rhs()? {
-              PrattRHS::End => return None,
-              PrattRHS::Postfix(postfix) => {
-                let binds = floor.admits(postfix.precedence());
-                return binds.then_some(Behind::Postfix);
-              }
-              PrattRHS::Infix(infix) => {
-                let (associativity, power) = infix.into_components();
-                (Some(associativity), power)
-              }
-              PrattRHS::Adjacent(adjacent) => (None, adjacent.into_precedence()),
-            };
-            if !floor.admits(&power) {
-              return None;
-            }
-            let Some(associativity) = associativity else {
-              ending = Ending::Adjacent;
-              return None;
-            };
-            if neither.as_ref() == Some(&power) {
-              ending = Ending::Chain;
-              return None;
-            }
-            Some(Behind::Infix(associativity, power))
-          })?;
-          let Some((what, token)) = behind else {
-            match ending {
-              Ending::Here => {}
-              Ending::Chain => return Err(chain(inp)),
-              Ending::Adjacent => no_right(inp)?,
-            }
+          let Some(kind) = inp.peek()? else {
             return Ok(Some(expression));
           };
-          match what {
-            Behind::Postfix => expression = postfix(expression, token, inp)?,
-            Behind::Infix(associativity, power) => {
-              let below = match associativity {
-                PrattInfix::Right(()) => PrattFloor::Inclusive(power.clone()),
-                PrattInfix::Left(()) | PrattInfix::Neither(()) => {
-                  PrattFloor::Exclusive(power.clone())
-                }
-              };
-              let Some(right) = inp.pratt_in(&below, prefix, infix, postfix)? else {
-                no_right(inp)?;
-                return Ok(Some(expression));
-              };
-              let (span, token) = token.into_components();
-              let operator = Spanned::new(span, associated(associativity, token));
-              expression = infix(expression, right, operator, inp)?;
-              neither = matches!(associativity, PrattInfix::Neither(())).then_some(power);
+          let (sign, power) = inp.show(kind, |token| sign::<_, Expr, Power>(token.data))?;
+          let below = match sign {
+            Sign::End | Sign::Trivia => return Ok(Some(expression)),
+            _ if !floor.admits(&power) => return Ok(Some(expression)),
+            Sign::Adjacent => {
+              no_right(inp)?;
+              return Ok(Some(expression));
             }
-          }
+            Sign::Postfix => {
+              let operator = inp.take_token(kind)?;
+              expression = postfix(expression, operator, inp)?;
+              continue;
+            }
+            _ if neither.as_ref() == Some(&power) => return Err(chain(inp)),
+            Sign::Right => PrattFloor::Inclusive(power),
+            Sign::Left | Sign::Neither => PrattFloor::Exclusive(power),
+          };
+          let operator = inp.take_token(kind)?;
+          let Some(right) = inp.pratt_in(&below, prefix, infix, postfix)? else {
+            no_right(inp)?;
+            return Ok(Some(expression));
+          };
+          let operator = Spanned::new(operator.span, sign.infix(operator.data));
+          expression = infix(expression, right, operator, inp)?;
+          neither = match below {
+            PrattFloor::Exclusive(power) if sign == Sign::Neither => Some(power),
+            _ => None,
+          };
         }
       })
     })
