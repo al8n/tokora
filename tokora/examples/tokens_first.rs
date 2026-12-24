@@ -16,7 +16,7 @@ use core::{fmt, ops::RangeBounds};
 use tokora::{
   ReadFrontier, ScanLookahead, SimpleSpan, Source,
   next::{
-    Aside, Failure, Fatal, FatalContext, Halt, Input, Lexer, Limits, PResult, Scan,
+    Aside, Failure, Fatal, FatalContext, Input, Lexer, PResult, Scan,
     problem::{UnexpectedEndOf, UnexpectedTokenOf},
   },
   parse::ParseAttempt,
@@ -284,8 +284,9 @@ fn main() {
   };
   let mut inp = In::new(&source, Fatal);
   while inp.is_end() == Ok(false) {
+    let tokens = width(&mut inp).unwrap_or(0);
     match statement(&mut inp) {
-      Ok((name, sum)) => println!("{} = {sum}", name.unwrap_or("_")),
+      Ok((name, sum)) => println!("{} = {sum} ({tokens} tokens)", name.unwrap_or("_")),
       Err(Failure::Error(Wrong { byte, what })) => {
         let line = text[..byte].matches('\n').count() + 1;
         let column = byte - text[..byte].rfind('\n').map_or(0, |at| at + 1) + 1;
@@ -299,6 +300,8 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+  use tokora::next::{Halt, Limits};
+
   use super::*;
 
   fn all(text: &str) -> Vec<Result<Statement<'_>, Wrong>> {
