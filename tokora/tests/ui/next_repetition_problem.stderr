@@ -1,0 +1,19 @@
+error[E0599]: the method `parse_input` exists for struct `tokora::next::combinator::repetition::collect::Collect<tokora::next::combinator::repetition::Repetition<for<'a, 'inp> fn(&'a mut tokora::next::Input<'inp, tokora::next::ParserContext<'inp, Words, MyError>>) -> Result<ParseAttempt<()>, tokora::next::Failure<<tokora::next::ParserContext<'inp, Words, MyError> as tokora::next::Context<'inp>>::Error, <<tokora::next::ParserContext<'inp, Words, MyError> as tokora::next::Context<'inp>>::Lexer as tokora::next::Lexer<'inp>>::Offset>> {word}, tokora::next::combinator::repetition::policy::Adjacent, tokora::next::combinator::repetition::policy::AtMost>, _>`, but its trait bounds were not satisfied
+  --> tests/ui/next_repetition_problem.rs:78:40
+   |
+59 | struct MyError;
+   | -------------- doesn't satisfy `MyError: From<TooMany>`
+...
+78 |   word.repeated().at_most(2).collect().parse_input(inp)
+   |                                        ^^^^^^^^^^^ method cannot be called due to unsatisfied trait bounds
+   |
+  ::: src/next/combinator/repetition/collect.rs
+   |
+   | pub struct Collect<R, K> {
+   | ------------------------ doesn't satisfy `_: ParseInput<'_, ParserContext<'_, Words, MyError>>`
+   |
+   = note: the following trait bounds were not satisfied:
+           `MyError: From<TooMany>`
+           which is required by `tokora::next::combinator::repetition::collect::Collect<tokora::next::combinator::repetition::Repetition<for<'a, 'inp> fn(&'a mut tokora::next::Input<'inp, tokora::next::ParserContext<'inp, Words, MyError>>) -> Result<ParseAttempt<()>, tokora::next::Failure<<tokora::next::ParserContext<'inp, Words, MyError> as tokora::next::Context<'inp>>::Error, <<tokora::next::ParserContext<'inp, Words, MyError> as tokora::next::Context<'inp>>::Lexer as tokora::next::Lexer<'inp>>::Offset>> {word}, tokora::next::combinator::repetition::policy::Adjacent, tokora::next::combinator::repetition::policy::AtMost>, _>: tokora::next::ParseInput<'_, tokora::next::ParserContext<'_, Words, MyError>>`
+note: the trait `From` must be implemented
+  --> $RUST/core/src/convert/mod.rs

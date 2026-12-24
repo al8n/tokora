@@ -223,6 +223,9 @@ fn every_ui_case_file_is_registered() {
 /// a listed problem without a conversion. `not_listed` is the dialect's half, a production that uses
 /// a combinator beyond the list. Both messages have to name the problem, which is why the types are
 /// spelled out in the committed `.stderr`.
+///
+/// The two `next_repetition_*` cases pin the same for the rules of a list: a maximum asks for its own
+/// problem and a list without one does not, and a rule is said once.
 const BOUND_CASES: &[&str] = &[
   "tests/ui/session_sink.rs",
   "tests/ui/bundle1_policy.rs",
@@ -237,6 +240,8 @@ const BOUND_CASES: &[&str] = &[
   "tests/ui/tracker_combined_check_cannot_be_narrowed.rs",
   "tests/ui/next_problem_without_from.rs",
   "tests/ui/next_problem_not_listed.rs",
+  "tests/ui/next_repetition_problem.rs",
+  "tests/ui/next_repetition_twice.rs",
 ];
 
 /// Per case: the ui file, the curated headline its trait's attribute must produce, and
