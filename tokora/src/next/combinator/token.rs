@@ -211,7 +211,10 @@ where
 
   #[inline(always)]
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, Self::Output, C> {
-    inp.expect(P::kind()).map(P::at)
+    match inp.eat_if(P::eval)? {
+      Some(span) => Ok(P::at(span)),
+      None => Err(inp.unexpected_by(P::kind(), P::unexpected_token)),
+    }
   }
 }
 
@@ -227,7 +230,7 @@ where
     &mut self,
     inp: &mut Input<'inp, C>,
   ) -> PResult<'inp, ParseAttempt<Self::Output>, C> {
-    Ok(inp.eat(P::kind())?.map(P::at).into())
+    Ok(inp.eat_if(P::eval)?.map(P::at).into())
   }
 }
 

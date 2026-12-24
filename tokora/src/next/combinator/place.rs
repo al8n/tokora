@@ -3,7 +3,10 @@
 use super::*;
 use crate::{
   Token as _,
-  next::input::{Sp, Text},
+  next::{
+    input::{Offset, Sp, Text},
+    lexer::Lexer,
+  },
   slice::Sliced,
   span::{Located, Spanned},
 };
@@ -11,6 +14,10 @@ use crate::{
 /// See [`ParseInput::spanned`].
 #[derive(Debug, Clone, Copy)]
 pub struct InSpan<P>(pub(in crate::next) P);
+
+/// See [`ParseInput::spanned_padded`].
+#[derive(Debug, Clone, Copy)]
+pub struct InPadding<P>(pub(in crate::next) P);
 
 /// See [`ParseInput::sliced`].
 #[derive(Debug, Clone, Copy)]
@@ -65,6 +72,48 @@ places! {
   InSpan: Spanned<Sp>, |inp, start| (inp.since(start));
   InText: Sliced<Text>, |inp, start| (inp.text_since(&start));
   InPlace: Located<Sp, Text>, |inp, start| (inp.text_since(&start), inp.since(start));
+}
+
+/// The span from `start`, where the last token before the parser ended, to where the next token
+/// starts, or the source ends.
+#[inline]
+fn with_blanks<'inp, C: Context<'inp>, O>(
+  inp: &mut Input<'inp, C>,
+  start: Offset<'inp, C>,
+  out: O,
+) -> PResult<'inp, Spanned<O, Sp<'inp, C>>, C> {
+  // A look at the next token: it starts at the head's start, and so does the end of the source.
+  inp.peek()?;
+  let end = inp.end_of_source();
+  let span = <C::Lexer as Lexer<'inp>>::span(inp.source(), start, end);
+  Ok(Spanned::new(span, out))
+}
+
+impl<'inp, C: Context<'inp>, P: ParseInput<'inp, C>> ParseInput<'inp, C> for InPadding<P> {
+  type Output = Spanned<P::Output, Sp<'inp, C>>;
+
+  #[inline]
+  fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, Self::Output, C> {
+    let start = inp.offset();
+    let out = self.0.parse_input(inp)?;
+    with_blanks(inp, start, out)
+  }
+}
+
+impl<'inp, C: Context<'inp>, P: TryParseInput<'inp, C>> TryParseInput<'inp, C> for InPadding<P> {
+  type Output = Spanned<P::Output, Sp<'inp, C>>;
+
+  #[inline]
+  fn try_parse_input(
+    &mut self,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, ParseAttempt<Self::Output>, C> {
+    let start = inp.offset();
+    Ok(match self.0.try_parse_input(inp)? {
+      ParseAttempt::Accept(out) => ParseAttempt::Accept(with_blanks(inp, start, out)?),
+      ParseAttempt::Decline => ParseAttempt::Decline,
+    })
+  }
 }
 
 #[inline]

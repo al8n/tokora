@@ -4,7 +4,7 @@ use core::marker::PhantomData;
 
 use super::*;
 use crate::{
-  error::{Unclosed, UnexpectedToken},
+  error::Unclosed,
   next::{
     input::{Offset, Sp, Tok},
     problem::{UnclosedOf, UnexpectedEndOf, UnexpectedTokenOf},
@@ -12,7 +12,7 @@ use crate::{
   },
   punct::{Angle, Brace, Bracket, Paren},
   span::Spanned,
-  utils::{Delimited, Expected},
+  utils::Delimited,
 };
 
 /// See [`delimited()`].
@@ -93,7 +93,7 @@ impl<D, P> Between<D, P> {
     P: ParseInput<'inp, C>,
   {
     let out = self.inner.parse_input(inp)?;
-    let close = match inp.eat(D::Close::kind())? {
+    let close = match inp.eat_if(D::is_close)? {
       Some(close) => close,
       None => unclosed::<C, D>(inp, &open)?,
     };
@@ -119,9 +119,8 @@ where
       let found = inp.show(kind, |token| {
         Spanned::new(token.span.clone(), token.data.clone())
       })?;
-      let expected = Expected::one(D::Close::kind());
-      let problem = UnexpectedToken::with_expected_of(found.span.clone(), expected);
-      inp.problem::<UnexpectedTokenOf<'inp, C>>(found.span, problem.with_found(found.data))?;
+      let span = found.span.clone();
+      inp.problem::<UnexpectedTokenOf<'inp, C>>(span, D::unexpected_close_token(found))?;
     }
     None => {
       let problem = Unclosed::of(open.clone(), D::KIND, D::name());
@@ -144,7 +143,10 @@ where
   #[inline]
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, Self::Output, C> {
     let start = inp.here()?;
-    let open = inp.expect(D::Open::kind())?;
+    let open = match inp.eat_if(D::is_open)? {
+      Some(open) => open,
+      None => return Err(inp.unexpected_by(D::Open::kind(), D::unexpected_open_token)),
+    };
     self.finish(inp, start, open)
   }
 }
@@ -164,7 +166,7 @@ where
     inp: &mut Input<'inp, C>,
   ) -> PResult<'inp, ParseAttempt<Self::Output>, C> {
     let start = inp.here()?;
-    match inp.eat(D::Open::kind())? {
+    match inp.eat_if(D::is_open)? {
       Some(open) => self.finish(inp, start, open).map(ParseAttempt::Accept),
       None => Ok(ParseAttempt::Decline),
     }

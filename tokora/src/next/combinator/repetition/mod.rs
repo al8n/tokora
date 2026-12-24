@@ -41,7 +41,7 @@ use crate::{
   },
   punct::{Angle, Brace, Bracket, Paren},
   span::{Span, Spanned},
-  utils::{CowStr, Expected},
+  utils::CowStr,
 };
 
 mod collect;
@@ -53,7 +53,7 @@ pub use list::{IdentLists, try_ident_list};
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use list::{List, Separated1, list, separated1};
 pub use policy::{
-  Adjacent, Allow, AtEdge, AtLeast, AtMost, Bare, Bounded, By, Capacity, Count, Declines,
+  Adjacent, Allow, AtEdge, AtLeast, AtMost, Bare, Bounded, Bounds, By, Capacity, Count, Declines,
   DelimiterHandler, Elements, Enclosure, Endless, Limited, Refuse, Require, Room, Row, Separation,
   SeparatorHandler, Unbounded, While, Within,
 };
@@ -125,6 +125,45 @@ impl<P, S, U> Repetition<P, S, Unbounded, Refuse, Refuse, U> {
       elements,
       _rules: PhantomData,
     }
+  }
+}
+
+/// # What it was built from
+impl<P, S, N, L, T, U, D> Repetition<P, S, N, L, T, U, D> {
+  /// The parser of an element.
+  #[inline]
+  pub const fn parser(&self) -> &P {
+    &self.parser
+  }
+
+  /// The parser of an element.
+  #[inline]
+  pub const fn parser_mut(&mut self) -> &mut P {
+    &mut self.parser
+  }
+
+  /// The parser of an element, out of the repetition.
+  #[inline]
+  pub fn into_parser(self) -> P {
+    self.parser
+  }
+
+  /// How many elements there have to be.
+  #[inline]
+  pub fn minimum(&self) -> usize
+  where
+    N: Bounds,
+  {
+    self.count.minimum()
+  }
+
+  /// How many elements there may be; `None` is any number.
+  #[inline]
+  pub fn maximum(&self) -> Option<usize>
+  where
+    N: Bounds,
+  {
+    self.count.maximum()
   }
 }
 

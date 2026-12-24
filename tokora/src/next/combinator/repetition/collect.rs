@@ -23,6 +23,18 @@ impl<R, K> Collect<R, K> {
     }
   }
 
+  /// The repetition: its [`parser`](Repetition::parser) and its bounds are asked there.
+  #[inline]
+  pub const fn repetition(&self) -> &R {
+    &self.repetition
+  }
+
+  /// The repetition.
+  #[inline]
+  pub const fn repetition_mut(&mut self) -> &mut R {
+    &mut self.repetition
+  }
+
   /// The same over `&mut` of both.
   #[inline(always)]
   pub const fn as_mut(&mut self) -> Collect<&mut R, &mut K> {

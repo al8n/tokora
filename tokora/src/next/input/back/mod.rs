@@ -56,6 +56,24 @@ pub struct Checkpoint<'inp, C: Context<'inp>> {
   mark: Mark<'inp, C>,
 }
 
+impl<'inp, C: Context<'inp>> Checkpoint<'inp, C> {
+  /// The input's [`offset`](Input::offset) when the checkpoint was made: the end of the last token
+  /// taken.
+  #[inline]
+  pub const fn offset(&self) -> &Offset<'inp, C> {
+    &self.taken
+  }
+
+  /// The input's [`state`](Input::state) when the checkpoint was made.
+  #[inline]
+  pub const fn state(&self) -> &State<'inp, C> {
+    match self.head {
+      Head::Token(_) | Head::End => &self.before.1,
+      Head::Unread | Head::Broken => &self.state,
+    }
+  }
+}
+
 impl<'inp, C: Context<'inp>> fmt::Debug for Checkpoint<'inp, C> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.debug_struct("Checkpoint")
@@ -441,7 +459,11 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   where
     F: FnOnce(&mut Self) -> R,
   {
-    f(&mut self.begin())
+    let kept = self.spent().saturating_sub(self.look_ahead_spent());
+    let looking = Looking { input: self, kept };
+    let out = f(&mut looking.input.begin());
+    drop(looking);
+    out
   }
 
   /// Begins a branch that is settled later. Dropped, it goes back.
@@ -459,6 +481,23 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       to: Some(to),
       policy: PhantomData,
     }
+  }
+}
+
+/// A look-ahead that runs. Its end, also by a panic, counts what it spent as looked: see
+/// [`Input::look_ahead_spent`].
+struct Looking<'a, 'inp, C: Context<'inp>> {
+  input: &'a mut Input<'inp, C>,
+  /// What was spent outside every look-ahead when this one began.
+  kept: usize,
+}
+
+impl<'inp, C: Context<'inp>> Drop for Looking<'_, 'inp, C> {
+  #[inline]
+  fn drop(&mut self) {
+    // An assignment, so that a look-ahead inside this one is not counted twice.
+    let looked = self.input.spent().saturating_sub(self.kept);
+    self.input.cold.looked = self.input.cold.looked.max(looked);
   }
 }
 
