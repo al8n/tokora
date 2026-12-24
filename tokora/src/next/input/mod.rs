@@ -568,17 +568,35 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// Gives the next item from the window, if it is there. It was paid for when it was scanned.
   fn replay(&mut self) -> bool {
     let c = &mut self.cold;
-    if c.window.is_empty() {
-      return false;
-    }
-    let place = c.next.checked_sub(c.first);
-    let Some(slot) = place.and_then(|i| c.window.get_mut(i as usize)) else {
+    let slot = if c.open == 0 && c.first == c.next {
+      // Nobody comes back for it.
+      let slot = c.window.pop_front();
+      c.first += u64::from(slot.is_some());
+      slot
+    } else {
+      let place = c.next.checked_sub(c.first);
+      let slot = place.and_then(|i| c.window.get_mut(i as usize));
+      slot.map(|slot| Slot {
+        what: slot.what,
+        start: slot.start.clone(),
+        end: slot.end.clone(),
+        state: slot.state.clone(),
+        had_aside: slot.had_aside,
+        aside: slot.aside.take(),
+      })
+    };
+    let Some(Slot {
+      what,
+      start,
+      end,
+      state,
+      had_aside,
+      aside,
+    }) = slot
+    else {
       return false;
     };
-    let what = slot.what;
-    let (start, end, state) = (slot.start.clone(), slot.end.clone(), slot.state.clone());
-    let aside = slot.aside.take();
-    c.lost = slot.had_aside && aside.is_empty();
+    c.lost = had_aside && aside.is_empty();
     c.next += 1;
     c.empties = match what {
       What::End => Empties::NONE,
