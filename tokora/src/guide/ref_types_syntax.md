@@ -201,15 +201,15 @@ assert!(Ident::<&str, SimpleSpan, MyLang>::from_components(parts).is_error());
 Both also have real combinator entry points, not just bare constructors. Once the token type opts
 in by implementing [`IdentifierToken`](crate::token::IdentifierToken) /
 [`KeywordToken`](crate::token::KeywordToken) — the [custom-lexer recipe](super::recipe_custom_lexer)
-implements both — `Ident::<(), ()>` and `Keyword::<(), ()>` host parsers that read the next token
-and wrap it:
+implements both — [`ident`](crate::next::combinator::ident) and
+[`keyword`](crate::next::combinator::keyword) are parsers that read the next token and wrap it:
 
 ```text
-Ident::<(), ()>::parse(inp)       -> Result<Ident<Slice, L::Span, Lang>, Error>        // errors on mismatch/EOI
-Ident::<(), ()>::try_parse(inp)   -> Result<ParseAttempt<Ident<Slice, L::Span, Lang>>, Error>  // declines instead
-Keyword::<(), ()>::parse(inp)     -> Result<Keyword<L::Token, L::Span, Lang>, Error>   // captures the WHOLE token
-Keyword::<(), ()>::try_parse(inp) -> Result<ParseAttempt<Keyword<L::Token, L::Span, Lang>>, Error>
-// one spelling each: `Lang` is read off `inp`, so `()` and a brand look identical at the call
+ident()                 // Ident<Slice, Span, Lang>: a token that says it is an identifier
+ident_except(&["true"]) // the same, but for the words named
+keyword()               // Keyword<Token, Span, Lang>: captures the WHOLE token
+keyword_exact("let")    // the keyword that is this word
+// as `ParseInput` they fail on a mismatch or at the end; as `TryParseInput` they may decline
 ```
 
 [`IdentList<S, Span = SimpleSpan, Container = Vec<Ident<S, Span>>, Lang: ?Sized = ()>`](crate::types::IdentList)
@@ -229,7 +229,7 @@ assert!(!list.is_valid()); // false as soon as one element is
 assert!(list.is_error());
 ```
 
-Built by [`try_ident_list`](crate::combinator::try_ident_list) in the
+Built by [`try_ident_list`](crate::next::combinator::repetition::try_ident_list) in the
 [combinator reference](super::ref_combinators) when every token is an `IdentifierToken`.
 
 ## Literals
