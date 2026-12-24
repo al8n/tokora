@@ -1006,7 +1006,7 @@ fn parse_lossless_mints_the_sink_from_the_source_it_parses() {
 #[test]
 fn parse_lossless_partial_completes_when_final() {
   // One driver with its limits now: the whole source is `Limits::is_final`.
-  assert!(Limits::DEFAULT.is_final);
+  const { assert!(Limits::DEFAULT.is_final) };
   let (cst, parsed) = driven("ab");
   assert_eq!(parsed, Ok(2));
   let (green, _emitter) = cst.finish(K_ROOT);
