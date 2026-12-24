@@ -14,9 +14,11 @@
 //! | [`parse`] | what a parser is, and how to run one |
 //! | [`punct`] | punctuation marks and pairs of them, as types |
 //! | [`combinator`] | parsers made of others |
+//! | [`cst`] | a tree that holds the source byte for byte |
 
 pub mod combinator;
 pub mod context;
+pub mod cst;
 pub mod emitter;
 pub mod failure;
 pub mod input;
@@ -30,7 +32,7 @@ pub mod problem;
 pub mod punct;
 
 pub use context::{Context, FatalContext, ParserContext};
-pub use emitter::{Emitter, Fatal, Silent};
+pub use emitter::{CstEmitter, Emitter, Fatal, Silent};
 pub use failure::{Failure, FailureOf, Halt, PResult};
 pub use input::{Ahead, Checkpoint, Input, Limits, Transaction};
 pub use lexer::{Aside, KindOf, LexErrorOf, Lexer, OffsetOf, Scan, SliceOf, Tokens};

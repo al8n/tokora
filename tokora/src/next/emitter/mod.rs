@@ -6,6 +6,10 @@ use super::{
 };
 use crate::{emitter::ReplaySafeEmitter, utils::Ignored};
 
+mod cst;
+
+pub use cst::CstEmitter;
+
 /// Where the errors of a parse go, and whether it goes on after one.
 ///
 /// `E` is the grammar's error. An emitter that answers `Ok` has taken the error and lets the parse
@@ -97,17 +101,14 @@ pub trait Emitter<'inp, L: Lexer<'inp>, E> {
   #[inline(always)]
   fn exit_label(&mut self) {}
 
-  /// The source of the parse. Told once, before the first item.
+  /// The source of the parse. Told before the first item, and once more if the parse goes on in
+  /// another input.
   #[inline(always)]
   fn bind(&mut self, _: &'inp L::Source) {}
 
   /// The token from `start` to `end` was taken.
   #[inline(always)]
   fn token(&mut self, _kind: KindOf<'inp, L>, _start: &L::Offset, _end: &L::Offset) {}
-
-  /// The text from `start` to `end`, which the lexer refused, was passed after its error was told.
-  #[inline(always)]
-  fn refused(&mut self, _start: &L::Offset, _end: &L::Offset) {}
 }
 
 // What they are told is no part of a tree, so a text that is read again does no harm.
@@ -177,11 +178,6 @@ where
   #[inline(always)]
   fn token(&mut self, kind: KindOf<'inp, L>, start: &L::Offset, end: &L::Offset) {
     (**self).token(kind, start, end);
-  }
-
-  #[inline(always)]
-  fn refused(&mut self, start: &L::Offset, end: &L::Offset) {
-    (**self).refused(start, end);
   }
 }
 

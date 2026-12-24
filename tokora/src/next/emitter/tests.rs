@@ -224,10 +224,6 @@ impl<'inp, L: Lexer<'inp>, E> Emitter<'inp, L, E> for Hears {
   fn token(&mut self, _: KindOf<'inp, L>, _: &L::Offset, _: &L::Offset) {
     self.0.push("token");
   }
-
-  fn refused(&mut self, _: &L::Offset, _: &L::Offset) {
-    self.0.push("refused");
-  }
 }
 
 fn each_once<M: Emitter<'static, Lex, Wrong>>(mut emitter: M) {
@@ -241,7 +237,6 @@ fn each_once<M: Emitter<'static, Lex, Wrong>>(mut emitter: M) {
   emitter.enter_label("");
   emitter.exit_label();
   emitter.token(Kind, &0, &1);
-  emitter.refused(&0, &1);
   emitter.rewind(&0, mark);
 }
 

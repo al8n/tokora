@@ -468,7 +468,6 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         {
           return self.fail_with(Failure::Error(error));
         }
-        self.emitter.refused(&self.start, &self.end);
       }
     }
   }

@@ -1,0 +1,337 @@
+//! What a parse says of its tree, in the order in which it is said.
+
+use core::num::NonZeroU32;
+use std::vec::Vec;
+
+use rowan::GreenNode;
+
+use super::{EventMark, FinishError, KindValidator, TOMBSTONE};
+use crate::{
+  cst::{
+    event::{Event, TruncationLedger},
+    sink::{
+      event_capacity_for,
+      finish::{canonicalize_demotes, replay},
+      next_sink_witness,
+    },
+  },
+  span::Span,
+};
+
+/// The events of a parse. `S` is a span, and `K` the lexer's kind of a token.
+///
+/// Going back cuts the log. All that is written into an older event is undone then, from `undo`.
+pub(super) struct Log<S, K> {
+  events: Vec<Event<S, K>>,
+  /// Was a node ever taken back? If not, the pass that looks for them is left out. It is never set
+  /// back: too much of it costs one pass.
+  demotes: bool,
+  /// The links that were written into older events, newest last.
+  undo: Vec<Undo>,
+  /// Nodes that are open.
+  depth: i64,
+  /// How long the log is without the diagnostics at its end.
+  diag_tail: u64,
+  /// Where the newest checkpoint was taken: no wrap reaches behind it.
+  floor: u64,
+  /// Which places were cut away, to know a dead mark.
+  ledger: TruncationLedger,
+  /// A rewind that could not be done while a panic was on its way: there is no right tree any more.
+  refused: Option<(u64, u64)>,
+  /// Which log this is: a mark of another one is refused.
+  witness: usize,
+}
+
+struct Undo {
+  /// How long the log was once the link stood.
+  at_len: u64,
+  index: u64,
+  before: Option<NonZeroU32>,
+}
+
+/// A moment of a [`Log`].
+#[derive(Debug)]
+pub(super) struct LogMark {
+  len: u64,
+  era: u64,
+  floor: u64,
+  depth: i64,
+  diag_tail: u64,
+}
+
+impl<S: Span, K> Log<S, K> {
+  /// An empty log for a source of `len` bytes.
+  pub(super) fn new(len: usize) -> Self {
+    Self {
+      events: Vec::with_capacity(event_capacity_for(len)),
+      demotes: false,
+      undo: Vec::new(),
+      depth: 0,
+      diag_tail: 0,
+      floor: 0,
+      ledger: TruncationLedger::new(),
+      refused: None,
+      witness: next_sink_witness(),
+    }
+  }
+
+  pub(super) fn len(&self) -> usize {
+    self.events.len()
+  }
+
+  #[inline]
+  fn push(&mut self, event: Event<S, K>) {
+    self.depth += event.depth_delta();
+    let is_diag = matches!(event, Event::Diag { .. });
+    self.events.push(event);
+    if !is_diag {
+      self.diag_tail = self.events.len() as u64;
+    }
+  }
+
+  #[inline]
+  fn place(&self, index: u64) -> EventMark {
+    EventMark::new(index, self.ledger.era(), self.witness)
+  }
+
+  // ── what is told ──
+
+  /// A token was taken.
+  #[inline]
+  pub(super) fn token(&mut self, kind: K, span: S) {
+    self.push(Event::Token { kind, span });
+  }
+
+  /// Something was told. `refused` is the text that the lexer refused: no token has to cover it.
+  #[inline]
+  pub(super) fn diag(&mut self, refused: Option<S>) {
+    self.push(Event::Diag {
+      error_span: refused,
+    });
+  }
+
+  pub(super) fn start(&mut self, kind: u16) -> EventMark {
+    let index = self.events.len() as u64;
+    self.push(Event::StartNode {
+      kind,
+      forward_parent: None,
+    });
+    self.place(index)
+  }
+
+  pub(super) fn finish(&mut self, kind: u16) {
+    debug_assert!(
+      self.depth > 0,
+      "cst_finish with no open node: its start was rolled back, or there was none"
+    );
+    self.push(Event::FinishNode { kind });
+  }
+
+  pub(super) fn mark(&mut self) -> EventMark {
+    self.start(TOMBSTONE)
+  }
+
+  /// The node that began at `mark` was none.
+  pub(super) fn demote(&mut self, mark: EventMark, kind: u16) {
+    self.check_owner(&mark);
+    assert!(
+      kind != TOMBSTONE,
+      "cst_demote with the reserved TOMBSTONE kind: no node has it. What cst_mark gives is spent by \
+       cst_start_at"
+    );
+    let index = mark.index();
+    let slot = if self.ledger.is_stale(mark.era(), index) {
+      None
+    } else {
+      self.events.get(index as usize)
+    };
+    assert!(
+      matches!(slot, Some(Event::StartNode { kind: found, .. }) if *found == kind),
+      "cst_demote on a mark that does not name a live open node of kind {kind}: its start was \
+       rolled back, or it came from cst_mark"
+    );
+    #[cfg(debug_assertions)]
+    self.check_open(index);
+    self.demotes = true;
+    self.push(Event::Demote { target: index });
+  }
+
+  /// A node of `kind` began at `mark`. The newest one around a mark is its outermost: the events
+  /// link them from there inwards.
+  pub(super) fn start_at(&mut self, mark: EventMark, kind: u16) {
+    self.check_mark(&mark);
+    let target = mark.index();
+    let at = self.events.len() as u64;
+    let relative = u32::try_from(at - target).ok().and_then(NonZeroU32::new);
+    let before = match self.events.get(target as usize) {
+      Some(Event::StartNode { forward_parent, .. }) if relative.is_some() => *forward_parent,
+      _ => None,
+    };
+    self.push(Event::StartAt {
+      kind,
+      target,
+      prev: before,
+    });
+    if relative.is_some()
+      && let Some(Event::StartNode { forward_parent, .. }) = self.events.get_mut(target as usize)
+    {
+      *forward_parent = relative;
+      self.undo.push(Undo {
+        at_len: at + 1,
+        index: target,
+        before,
+      });
+    }
+  }
+
+  /// Puts a node of `kind` around the tokens at the end that lie in `span`: a recovery passed over
+  /// them. It does not reach behind the newest checkpoint, or into a node.
+  pub(super) fn wrap(&mut self, span: &S, kind: u16) {
+    let end = self.diag_tail as usize;
+    let mut first = None;
+    for at in (self.floor as usize..end).rev() {
+      match &self.events[at] {
+        Event::Diag { .. } => {}
+        Event::Token { span: token, .. }
+          if token.start_ref() >= span.start_ref() && token.end_ref() <= span.end_ref() =>
+        {
+          first = Some(at);
+        }
+        _ => break,
+      }
+    }
+    let Some(at) = first else {
+      return;
+    };
+    // All behind it moves by one. There are only tokens and diagnostics, so no link names one of
+    // them; a mark that does is dead.
+    self.ledger.record_truncation(at as u64);
+    let start = Event::StartNode {
+      kind,
+      forward_parent: None,
+    };
+    self.depth += start.depth_delta();
+    self.diag_tail += 1;
+    self.events.insert(at, start);
+    self.push(Event::FinishNode { kind });
+  }
+
+  // ── going back ──
+
+  #[inline]
+  pub(super) fn checkpoint(&mut self) -> LogMark {
+    let len = self.events.len() as u64;
+    let mark = LogMark {
+      len,
+      era: self.ledger.era(),
+      floor: self.floor,
+      depth: self.depth,
+      diag_tail: self.diag_tail,
+    };
+    self.floor = len;
+    mark
+  }
+
+  /// Goes back to `mark`. `false`: an older rewind has cut it away, and a panic is on its way.
+  ///
+  /// # Panics
+  ///
+  /// If the mark is dead. Only a raw [`restore`](crate::next::Input::restore) of a younger
+  /// checkpoint after an older one can do that.
+  pub(super) fn rewind(&mut self, mark: LogMark) -> bool {
+    let len = self.events.len() as u64;
+    if mark.len > 0 && self.ledger.is_stale(mark.era, mark.len - 1) {
+      self.refuse(mark.len, len);
+      return false;
+    }
+    self.floor = self.floor.min(mark.floor);
+    if mark.len < len {
+      self.ledger.assert_headroom();
+      self.events.truncate(mark.len as usize);
+      (self.depth, self.diag_tail) = (mark.depth, mark.diag_tail);
+      while self.undo.last().is_some_and(|undo| undo.at_len > mark.len) {
+        let Some(undo) = self.undo.pop() else { break };
+        if let Some(Event::StartNode { forward_parent, .. }) =
+          self.events.get_mut(undo.index as usize)
+        {
+          *forward_parent = undo.before;
+        }
+      }
+      self.ledger.record_truncation(mark.len);
+    }
+    true
+  }
+
+  #[cold]
+  #[inline(never)]
+  fn refuse(&mut self, mark: u64, len: u64) {
+    assert!(
+      std::thread::panicking(),
+      "Sink rewind to a dead mark: an older rewind already cut the event log below length {mark}, \
+       and the {len}-event log no longer holds the prefix this mark was taken over"
+    );
+    self.refused.get_or_insert((mark, len));
+  }
+
+  // ── marks ──
+
+  fn check_owner(&self, mark: &EventMark) {
+    assert!(
+      mark.sink() == self.witness,
+      "EventMark was minted by a different sink, or by an emitter that builds no tree: a mark is \
+       spent where it was made"
+    );
+  }
+
+  fn check_mark(&self, mark: &EventMark) {
+    self.check_owner(mark);
+    let index = mark.index();
+    let slot = self.events.get(index as usize);
+    let is_current = !self.ledger.is_stale(mark.era(), index);
+    assert!(
+      is_current && slot.is_some_and(Event::is_tombstone),
+      "stale EventMark: this mark no longer names a live tombstone. A rewind truncated it away with \
+       the branch that made it, or it came from cst_start, whose node is ended by cst_finish or \
+       taken back by cst_demote"
+    );
+  }
+
+  /// Is the node that began at `index` still open? It is a mistake of the grammar if not, which the
+  /// tree would refuse too.
+  #[cfg(debug_assertions)]
+  fn check_open(&self, index: u64) {
+    let mut depth = 0;
+    for event in &self.events[index as usize + 1..] {
+      depth += event.depth_delta();
+      assert!(
+        depth >= 0,
+        "cst_demote below a closing event this mark's node did not open: the node was finished or \
+         demoted already, or one around it was demoted first"
+      );
+    }
+  }
+
+  // ── the tree ──
+
+  /// The tree over `source`, under a root of the kind `root`.
+  pub(super) fn tree(
+    mut self,
+    source: &str,
+    root: u16,
+    gap: u16,
+    validator: KindValidator,
+    kind_of: impl Fn(&K, &str) -> Result<u16, u16>,
+    close: bool,
+  ) -> Result<GreenNode, FinishError>
+  where
+    S::Offset: TryInto<u32>,
+  {
+    if let Some((mark, len)) = self.refused {
+      return Err(FinishError::UnpairedSettle { mark, len });
+    }
+    if self.demotes {
+      canonicalize_demotes(&mut self.events)?;
+    }
+    replay(&self.events, kind_of, root, gap, validator, source, close)
+  }
+}
