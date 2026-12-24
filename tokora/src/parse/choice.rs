@@ -436,7 +436,6 @@ impl<const N: usize> Branch<N> {
   /// Crate-internal: the caller must guarantee `index <= N` (the in-bounds contract every
   /// `ParseChoice` dispatch relies on). Used by [`DispatchOnKind`](crate::combinator::DispatchOnKind)
   /// after a table lookup, where the matched table position is a valid branch index.
-  #[cfg(feature = "peek")]
   #[inline(always)]
   pub(crate) const fn from_index(index: usize) -> Self {
     debug_assert!(index <= N, "Branch index out of range");
