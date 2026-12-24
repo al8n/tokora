@@ -48,17 +48,31 @@ def closures(text):
     return re.sub(INPUT, "&mut Input<'inp, Ctx>", text)
 
 
+def predicates(where):
+    """The parts of a `where` clause: split at the commas that are in no brackets."""
+    depth, start, parts = 0, 0, []
+    for i, c in enumerate(where):
+        if c in "<([":
+            depth += 1
+        elif c in ")]" or c == ">" and where[i - 1] != "-":
+            depth -= 1
+        elif c == "," and depth == 0:
+            parts.append(where[start:i])
+            start = i + 1
+    parts.append(where[start:])
+    return [part.strip() for part in parts if part.strip()]
+
+
+# What one bound on the context says now.
+CONTEXT = re.compile(r"(?:Ctx|Ctx::Emitter|Ctx::Cache)\s*:|<Ctx::Emitter\s+as\b")
+
+
 def signatures(text):
     """`fn f<'inp, Ctx>(inp: &mut InputRef<..>) -> Result<T, ()> where ..` over one bound."""
 
     def one(m):
         name, extra, args, out, where = m["name"], m["extra"] or "", m["args"], m["out"], m["where"]
-        rest = re.sub(r"\s*Ctx:\s*ParseContext<'inp,\s*" + LEXER + r">,?", "", where)
-        rest = re.sub(
-            r"\s*Ctx::Emitter:\s*(?:tokora::)?Emitter<'inp,\s*" + LEXER + r",\s*Error\s*=\s*[^>]*?>[^,{]*,?", "", rest
-        )
-        rest = re.sub(r"\s*Ctx::Cache:\s*Clone,?", "", rest)
-        rest = rest.strip()
+        rest = ",\n  ".join(part for part in predicates(where) if not CONTEXT.match(part))
         where = f"\nwhere\n  {rest}\n" if rest else " "
         args = re.sub(INPUT, "&mut Input<'inp, Ctx>", args)
         args = LOOK.sub(r"\1: &mut Ahead<'_, 'inp, Ctx>", args)
@@ -69,6 +83,8 @@ def signatures(text):
         cx = cx_of(m["args"] + m["where"])
         error = re.search(r"Error\s*=\s*(\(\)|\w+)", m["where"])
         of = "" if not error or error[1] == "()" else f", {error[1]}"
+        if not error and cx == "TestCx" and "Ctx::Emitter as" in m["out"]:
+            cx = "AnyCx"
         return f"fn {name}<'inp, Ctx: {cx}<'inp{of}>{extra}>({args}) -> {out}{where}{{"
 
     pattern = re.compile(
@@ -116,12 +132,22 @@ def drivers(text):
     text = re.sub(
         r"(?P<m>\w+)!\(\)\s*\.apply\((?P<f>\w+)\)\s*\.parse_str\((?P<s>" + TEXT + r")\)", r"\g<m>!(\g<f>, \g<s>)", text, flags=re.S
     )
-    text = re.sub(
-        r"Parser::with_context\(verbose_ctx\(\)\)\s*\.apply\((?P<f>\w+)\)\s*\.parse_str\((?P<s>" + TEXT + r")\)",
-        r"run_verbose(\g<f>, \g<s>)",
-        text,
-        flags=re.S,
-    )
+    # A context that is made on the spot.
+    for emitter, run in (("Fatal", "run"), ("Verbose", "run_verbose"), ("Silent", "run_silent")):
+        text = re.sub(
+            r"let (\w+)(?::[^=;]*)? =\s*ParserContext::new\(" + emitter + r"(?:::<\w+>)?::new\(\)\);\s*(?P<let>(?:let [^=;]*=\s*)?)"
+            r"Parser::with_context\(\1\)\s*\.apply\((?P<f>\w+)\)\s*\.parse_str\((?P<s>" + TEXT + r")\)",
+            r"\g<let>" + run + r"(\g<f>, \g<s>)",
+            text,
+            flags=re.S,
+        )
+    for context, run in (("full_ctx|fatal_ctx", "run"), ("verbose_ctx", "run_verbose"), ("recovering_ctx|silent_ctx", "run_silent")):
+        text = re.sub(
+            r"Parser::with_context\((?:" + context + r")\(\)\)\s*\.apply\((?P<f>\w+(?:::<[^()]*>)?)\)\s*\.parse_str\((?P<s>" + TEXT + r")\)",
+            run + r"(\g<f>, \g<s>)",
+            text,
+            flags=re.S,
+        )
     text = re.sub(
         r"Parser::new\(\)\s*\.apply\((?P<f>[^()]*(?:\([^()]*\)[^()]*)*)\)\s*\.parse_str\((?P<s>" + TEXT + r")\)",
         r"run(\g<f>, \g<s>)",
@@ -188,7 +214,11 @@ NAMES = [
     (r"\bIdent::try_parse\(inp\)", "ident().try_parse_input(inp)"),
     (r"\b(Comma|Semicolon|OpenParen|CloseParen)::parse\(inp\)", r"punct::<\1, _>().parse_input(inp)"),
     (r"\b(Comma|Semicolon|OpenParen|CloseParen)::try_parse\(inp\)", r"punct::<\1, _>().try_parse_input(inp)"),
-    (r"(?m)^(?![^\n]*\b(?:assert|matches))([^\n]*)\bErr\((\(\)|TestError|E\w*)\)", r"\1Err(\2.into())"),
+    (r"(?m)^(?![^\n]*\b(?:assert|matches))([^\n]*)\bErr\((\(\)|[A-Z]\w*Error|E\w*)\)", r"\1Err(\2.into())"),
+    (r"\.(\w+_while)::<_, (?:tokora::utils::typenum::)?U\d+>\(", r".\1("),
+    (r"\.separated_while::<([^;(]*?), _, U\d+>\(", r".separated_while::<\1, _>("),
+    (r"\.emitter_ref\(\)", ".emitter()"),
+    (r"assert_eq!\((\w+), vec!\[\]\)", r"assert_eq!(\1, Vec::<i64>::new())"),
     (r"\binp\.is_eoi\(\)", "matches!(inp.is_end(), Ok(true))"),
     (r"\binp\.emitter_ref\(\)", "inp.emitter()"),
     (r"\*cursor\.as_inner\(\)", "start"),
@@ -237,6 +267,59 @@ KINDS = {
 }
 
 
+def errors(text):
+    """The conversions of a file's own error: which separator it is stands in the type now."""
+    text = re.sub(
+        r"impl<'a, T, (\w+): Clone, S, Lang: \?Sized> From<SeparatedError<'a, T, \1, S, Lang>>",
+        r"impl<'a, T, \1: Clone, S, At: Edge, Lang: ?Sized> From<UnexpectedSeparator<'a, T, \1, S, At, Lang>>",
+        text,
+    )
+    text = re.sub(r"(\w+): SeparatedError<'a, T, (\w+), S, Lang>", r"\1: UnexpectedSeparator<'a, T, \2, S, At, Lang>", text)
+    text = re.sub(
+        r"impl<'a, (\w+): Clone, (\w), Lang: \?Sized> From<MissingToken<'a, \1, \2, Lang>>",
+        r"impl<'a, \1: Clone, \2, At: Position, Lang: ?Sized> From<MissingSeparator<'a, \1, \2, At, Lang>>",
+        text,
+    )
+    return re.sub(r"(\w+): MissingToken<'a, (\w+), (\w), Lang>", r"\1: MissingSeparator<'a, \2, \3, At, Lang>", text)
+
+
+def arguments(text, start):
+    """The arguments of the brackets that open at `start`, and where they close."""
+    depth, i = 1, start + 1
+    while depth:
+        depth += {"<": 1, ">": -1}.get(text[i], 0) if text[i - 1] != "-" else 0
+        i += 1
+    return predicates(text[start + 1 : i - 1]), i
+
+
+def inputs(text):
+    """An input that is still spelled out: its lexer stands in its context."""
+    at = 0
+    while (at := text.find("InputRef<", at)) >= 0:
+        parts, end = arguments(text, at + len("InputRef"))
+        if len(parts) != 4:
+            at = end
+            continue
+        # What it gives fails with a stop, too.
+        error = re.match(r"ParserContext<.*Lexer<'\w+>, (\w+)", parts[3], re.S)
+        tail = text[end:]
+        if error:
+            tail = re.sub(
+                rf"^(,?\s*[)|]\s*->\s*)Result<([^{{]*?),\s*{error[1]}>(\s*\{{)", rf"\1Result<\2, Failure<{error[1]}>>\3", tail, flags=re.S
+            )
+        text = f"{text[:at]}Input<{parts[0]}, {parts[3]}>{tail}"
+    return text
+
+
+def contexts(text):
+    """Names for a context: its error stands beside its emitter."""
+    text = re.sub(r"ParserContext<('\w+), (\w+)<\1>, Fatal<(\w+)>>", r"ParserContext<\1, \2<\1>, \3>", text)
+    text = re.sub(r"ParserContext<('\w+), (\w+)<\1>, Fatal<(\w+)>, \(\)>", r"ParserContext<\1, \2<\1>, \3, Fatal, (), ()>", text)
+    text = re.sub(r"ParserContext<('\w+), (\w+)<\1>, Silent<(\w+)>>", r"ParserContext<\1, \2<\1>, \3, Silent>", text)
+    text = re.sub(r"ParserContext<('\w+), (\w+)<\1>, Verbose<(\w+)>, \(\)>", r"ParserContext<\1, \2<\1>, \3, Verbose<\3>, (), ()>", text)
+    return re.sub(r"ParserContext<('\w+), (\w+)<\1>, Verbose<(\w+)>>", r"ParserContext<\1, \2<\1>, \3, Verbose<\3>>", text)
+
+
 def names(text):
     for old, new in NAMES:
         text = re.sub(old, new, text, flags=re.S)
@@ -260,7 +343,7 @@ def uses(text):
 
 
 # What a later step of the stack brings.
-LATER = re.compile(r"with_parser::<|parse::Parser<|repeated|separated|\bpratt|\.collect\(\)|\blist\(|\.node\(|Cst|cst_|\bwith_cache\(|DefaultCache")
+LATER = re.compile(r"with_parser::<|parse::Parser<|\bpratt|\.node\(|Cst|cst_|\bwith_cache\(|DefaultCache")
 
 
 # What ends with its cause: nobody takes tokens out of a cache.
@@ -281,7 +364,7 @@ def without_later(text):
     head = r"\n(?:///[^\n]*\n)*(?:#\[[^\n]*\]\n)*#\[test\]\n(?:#\[[^\n]*\]\n)*"
     text = re.sub(head + r"fn (?P<name>\w+)\(\)[^\n]*\{\n.*?\n\}\n", one, text, flags=re.S)
     # Helpers of those tests, and impls of the conversions and emitters that are gone.
-    gone = re.compile(LATER.pattern + r"|FromUnclosed|Pratt|UnexpectedEo[LR]hs|RecursionLimitReached|NonAssociativeChain|PREC_|with_context|verbose_ctx|emit_lexer_error|emit_full_container|FullEmitter|TestEm|FullContainer")
+    gone = re.compile(LATER.pattern + r"|FromUnclosed|Pratt|UnexpectedEo[LR]hs|RecursionLimitReached|NonAssociativeChain|PREC_|with_context|(?:verbose|full|fatal|recovering|silent)_ctx|emit_lexer_error|emit_full_container|FullEmitter|TestEm")
     item = re.compile(
         r"(?<=\n)(?:(?:///|//|#\[)[^\n]*\n)*"
         r"(?:(?:struct|enum) [^\n{]*;\n|(?:type|const) [^;]*;\n"
@@ -294,7 +377,7 @@ def without_later(text):
 def main():
     old, new = sys.argv[1:3]
     text, left, gone = without_later(test_emitter(open(old, encoding="utf-8").read()))
-    text = uses(names(decisions(drivers(one_context(closures(signatures(text)))))))
+    text = uses(names(errors(inputs(contexts(decisions(drivers(one_context(closures(signatures(text))))))))))
     open(new, "w", encoding="utf-8").write(text)
     seen = {}
     for word in ("InputRef", "ParseContext", "EmitterView", "Peeked", "Parser::", "Cursor<", "Ctx::Emitter"):

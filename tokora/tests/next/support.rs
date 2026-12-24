@@ -4,8 +4,12 @@
 
 pub use tokora::{
   ScanLookahead, Token as TokenT,
+  container::Container,
   emitter::Verbose,
-  error::{Unclosed, UnexpectedEnd, UnexpectedEot, UnexpectedToken},
+  error::{
+    FullContainer, MissingSyntax, TooFew, TooMany, Unclosed, UnexpectedEnd, UnexpectedEot,
+    UnexpectedToken,
+  },
   input::{Balance, DelimClass, Hole},
   logos::{self, Logos},
   next::{
@@ -22,7 +26,10 @@ pub use tokora::{
     lexer::logos::LogosLexer,
     memory::{Heap, Ring, Slot},
     parse::{Branch, ParseChoice, ParseTokenChoice, parse, parse_with},
-    problem::{UnclosedOf, UnexpectedEndOf, UnexpectedTokenOf},
+    problem::{
+      Edge, MissingSeparator, Position, UnclosedOf, UnexpectedEndOf, UnexpectedSeparator,
+      UnexpectedTokenOf,
+    },
     punct::{Pair, Punct},
   },
   punct::*,
@@ -47,6 +54,11 @@ impl<'inp, E, C> TestCx<'inp, E> for C where
   C: Context<'inp, Lexer = TestLexer<'inp>, Error = E, Lang = ()>
 {
 }
+
+/// What a function asks that has nothing to do with the error.
+pub trait AnyCx<'inp>: Context<'inp, Lexer = TestLexer<'inp>, Lang = ()> {}
+
+impl<'inp, C> AnyCx<'inp> for C where C: Context<'inp, Lexer = TestLexer<'inp>, Lang = ()> {}
 
 /// The context that most of them run in.
 pub type Cx<'inp, E = ()> = FatalContext<'inp, TestLexer<'inp>, E>;
@@ -77,6 +89,32 @@ where
   parser
     .parse_input(&mut inp)
     .map_err(|failure| failure.error().expect("no stop"))
+}
+
+/// Runs a parser with an emitter that hears nothing, and so goes on after each error.
+pub fn run_silent<'inp, E, P>(mut parser: P, src: &'inp str) -> Result<P::Output, E>
+where
+  E: From<()> + 'inp,
+  P: ParseInput<'inp, ParserContext<'inp, TestLexer<'inp>, E, Silent>>,
+{
+  let mut inp = Input::<ParserContext<'inp, TestLexer<'inp>, E, Silent>>::new(src, Silent);
+  parser
+    .parse_input(&mut inp)
+    .map_err(|failure| failure.error().expect("no stop"))
+}
+
+impl<'a, K: Clone, O, At: Position, Lang: ?Sized> From<MissingSeparator<'a, K, O, At, Lang>> for E {
+  fn from(_: MissingSeparator<'a, K, O, At, Lang>) -> Self {
+    E
+  }
+}
+
+impl<'a, T, K: Clone, S, At: Edge, Lang: ?Sized> From<UnexpectedSeparator<'a, T, K, S, At, Lang>>
+  for E
+{
+  fn from(_: UnexpectedSeparator<'a, T, K, S, At, Lang>) -> Self {
+    E
+  }
 }
 
 /// Runs a parser with an emitter that hears nothing.
