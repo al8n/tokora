@@ -11920,7 +11920,7 @@ fn the_front_drain_is_the_residue_and_the_budget_accessor_is_its_only_witness() 
 /// `scanner_trips` — the carrier every attempt-relative reader in this crate and the fifty in
 /// `smear` judge a window by — starts climbing with the number of times a caller asked rather than
 /// with the number of stops. The crate states the other behaviour at `lex_within_boundary`: *an
-/// input already stopped at its boundary returns `Stop` as it always has, without a trip being
+/// input already stopped at its boundary returns `Boundary`, without a trip being
 /// counted a second time.*
 ///
 /// Falsifying output with the conjunct removed: the latched column reads `8` instead of `0`.

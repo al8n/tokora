@@ -452,10 +452,13 @@ method by name.
   calibration the end-of-input settle answers; the type's docs now qualify both. No behaviour
   changes.
 
-- **A peek that ends at a recorded scanner stop reports it every time (#407).** After a rollback,
-  the first `InputRef` peek that lexed up to the stop returned a short window as if the input had
-  ended there; only the next one called it terminal. A combinator that decides on a peeked window
-  now raises the terminal end-of-input error the first time too.
+- **A read that reaches a recorded scanner stop answers it as the trip did (#407).** After a
+  rollback, a read that lexed up to the stop could take it for end of input.
+  - The first such `InputRef` peek returned a short window as if the input had ended there; only the
+    next one called it terminal. A combinator that decides on a peeked window now raises the
+    terminal end-of-input error the first time too.
+  - `sync_through` and `sync_balanced` rewound the whole call, the skipped tokens and their
+    diagnostics with it. They now keep both, as they do when the limit trips during the call.
 
 ### Performance
 

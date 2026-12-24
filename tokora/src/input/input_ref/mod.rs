@@ -1460,7 +1460,7 @@ where
   ///
   /// Once the position the next token would be lexed at (`lex_at`, threaded by the
   /// caller and advanced to each token's end) reaches the boundary, returns
-  /// [`LexStep::Stop`] so the caller's end-of-input handling produces the poisoned outcome — the
+  /// [`LexStep::Boundary`], which a caller answers as it answered the trip that recorded it — the
   /// tripping token and everything after it is never re-scanned. With no boundary
   /// (or strictly before it), and with the budget unexhausted, this produces exactly what
   /// [`Lexed::lex_spanned`] would — the same two calls in the same order — with the budget's
@@ -1507,8 +1507,8 @@ where
   /// stop travels the pipeline exactly as it did — and it re-latches on every refused entry, because a
   /// latch that trusted itself would go quiet the moment one of those three doors cleared it.
   ///
-  /// The boundary probe stays **first**. An input already stopped at its boundary returns `Stop`
-  /// as it always has, without a trip being counted a second time; the budget is asked only where
+  /// The boundary probe stays **first**. An input already stopped at its boundary returns
+  /// [`Boundary`](LexStep::Boundary), without a trip being counted a second time; the budget is asked only where
   /// a lex would otherwise happen.
   ///
   /// **This is not the only place the budget is asked, and the other place is above every driver's
@@ -1563,7 +1563,7 @@ where
     Fr: Frontier<'inp, L>,
   {
     if self.reached_boundary(lex_at) {
-      return LexStep::Stop;
+      return LexStep::Boundary;
     }
     // The withheld-head memo: below the boundary probe, above the budget preflight. See the
     // section above.
@@ -1582,7 +1582,7 @@ where
         LexGate::Lex => {}
         LexGate::MetCeiling => {
           return match self.settle_met_ceiling(lexer, lex_at, frontier) {
-            MetCeiling::Stop => LexStep::Stop,
+            MetCeiling::Eof => LexStep::Eof,
             MetCeiling::Exhausted => LexStep::Exhausted,
           };
         }
@@ -1596,7 +1596,7 @@ where
     match lexer.lex() {
       // The lexer is exhausted. Nothing was produced, so nothing is charged — the budget's unit is
       // the item, and this step has none.
-      None => LexStep::Stop,
+      None => LexStep::Eof,
       Some(produced) => {
         // CHARGE, and only now: an item exists, and the preflight above authorized exactly this
         // one.
@@ -1730,7 +1730,7 @@ where
     if self.token_budget.limit_probe_spent() {
       // The witness. A `u64` increment, and nothing consumer-controlled precedes it in this
       // body or in `lex_within_boundary` above it (`reached_boundary` compares only when a
-      // boundary is latched, and a latched boundary returns `Stop` from there without reaching
+      // boundary is latched, and a latched boundary returns `Boundary` from there without reaching
       // this), nor in `lex_gate` between them, which reads only the crate-owned tally.
       //
       // What DOES precede it, outside the site, is the driver's prologue — and no ordering here
@@ -1756,7 +1756,7 @@ where
     // end-of-input `Lexer::lex` poll still runs and updates them identically to an unlimited
     // budget.
     if !Fr::POLL_AT_END && lex_at.ge(&self.input.len()) {
-      return MetCeiling::Stop;
+      return MetCeiling::Eof;
     }
     // STEP 2 — STAGE the stop, before the lexer call that decides whether one is owed.
     //
@@ -1786,7 +1786,7 @@ where
       // The remaining bytes hold no item: the lexer skipped them. An end of input — so the staged
       // stop is DISCARDED rather than published, and the probe is not latched either. See above
       // for why that half is deliberately not one-shot.
-      return MetCeiling::Stop;
+      return MetCeiling::Eof;
     };
     // ── the refusal is DECIDED: an item exists and the ceiling refuses it ──
     //
@@ -4806,29 +4806,15 @@ where
         self.commit_token(tok.data(), tok.span_ref(), resume.into_lexer().into_state());
         Ok(Some(tok))
       }
-      // A fresh trip whose diagnostic a recovering emitter accepted (a fatal emitter's rejection
-      // already propagated out of `scan_with`), marked terminal so recovery re-raises it. Mirrors
+      // A trip, fresh or recorded (a fatal emitter's rejection of a fresh one already propagated
+      // out of `scan_with`), marked terminal so recovery re-raises it. Mirrors
       // `try_expect_or_stop`'s E3.
       Scan::Tripped => Err(
         UnexpectedEot::eot_of(self.span().end())
           .into_terminal()
           .into(),
       ),
-      Scan::Eof => {
-        // An exhaustion produced by refusing to cross a pre-latched boundary is terminal, not genuine
-        // end of input (under `Partial` non-final, `scan_with` already surfaced `Incomplete` for every
-        // non-boundary exhaustion, so `Eof` implies boundary there — this makes it explicit in
-        // `Complete` mode too). One cold compare. Mirrors `try_expect_or_stop`'s E5.
-        if self.reached_boundary(resume.at()) {
-          Err(
-            UnexpectedEot::eot_of(self.span().end())
-              .into_terminal()
-              .into(),
-          )
-        } else {
-          Ok(None) // genuine end of input — the documented plain-EOT case.
-        }
-      }
+      Scan::Eof => Ok(None), // genuine end of input — the documented plain-EOT case.
     }
   }
 
@@ -5060,8 +5046,8 @@ where
   ///
   /// Returns to the caller only on an event it must decide: a valid
   /// [`Scan::Token`] (the caller applies its per-path policy and either commits
-  /// or keeps scanning), a [`Scan::Tripped`] limit trip (already latched, and
-  /// emitted where there was anything to emit), or [`Scan::Eof`]. `frontier` chooses where a trip latches —
+  /// or keeps scanning), a [`Scan::Tripped`] limit trip or the boundary an earlier one recorded
+  /// (already latched, and emitted where there was anything to emit), or [`Scan::Eof`]. `frontier` chooses where a trip latches —
   /// [`AtCursor`] for scans that commit no progress first, [`AtFrontier`] for
   /// scans that consume tokens as they go — and advances over each error the
   /// loop skips on the way to the next event.
@@ -5153,9 +5139,11 @@ where
               break 'scan Err(Cmpl::surface_incomplete(at));
             }
           },
-          // Boundary already reached, or the lexer is exhausted: fall through to the
-          // end-of-input handling below, which decides which of the two it was.
-          LexStep::Stop => break,
+          // The exit the trip that recorded the boundary took, with nothing left to count or
+          // diagnose.
+          LexStep::Boundary => break 'scan Ok(Scan::Tripped),
+          // The lexer is exhausted: fall through to the end-of-input handling below.
+          LexStep::Eof => break,
           // The token budget refused to authorize the step, so the lexer was never called.
           // `lex_within_boundary` has already counted the scanner trip and latched the boundary,
           // so this takes the identical exit a `Trip` whose diagnostic the emitter accepted takes
@@ -5168,12 +5156,10 @@ where
       }
 
       // Non-final EOF (rule 3): the lexer is exhausted, but in partial non-final mode more input
-      // may still arrive, so this is not genuine end of input — surface Incomplete. A
-      // poison-boundary trip is exempt: it is a terminal limit outcome (re-lexing the same prefix
-      // re-trips), so it stands as `Eof` — the same precedence `classify` applies to an item,
-      // applied to exhaustion. Const-gated, so `Complete` never reaches this and yields `Eof` as
-      // before.
-      if Cmpl::PARTIAL && !self.is_final() && !self.reached_boundary(&lex_at) {
+      // may still arrive, so this is not genuine end of input — surface Incomplete. A recorded
+      // boundary does not come this way: more input cannot lift it, and it left the loop as a
+      // trip. Const-gated, so `Complete` never reaches this and yields `Eof`.
+      if Cmpl::PARTIAL && !self.is_final() {
         // Report where the LEXER stopped, not where the last item it handed back ended. A driver
         // reads this offset to decide how much of its buffer was consumed, and the lexer's
         // position is that fact: the lex position only advances on an item, so every byte the
@@ -5326,7 +5312,7 @@ where
 /// What [`InputRef::settle_met_ceiling`] decided, in **one byte**.
 ///
 /// The cold half of the lexing site has only two outcomes — it found no item to refuse
-/// ([`Stop`](Self::Stop)), or it refused one ([`Exhausted`](Self::Exhausted)). It can never produce
+/// ([`Eof`](Self::Eof)), or it refused one ([`Exhausted`](Self::Exhausted)). It can never produce
 /// an item: funding one is exactly what a met ceiling declines to do. So it does not return
 /// [`LexStep`], and the widening back to one happens on the cold arm of
 /// [`lex_within_boundary`](InputRef::lex_within_boundary).
@@ -5351,10 +5337,10 @@ where
 /// load is 0.0 %. The price was never the counter.
 enum MetCeiling {
   /// No item, so nothing was refused: `lex_at` is positionally at the end of the source, or the
-  /// bytes that remain hold only what the lexer skips. Widens to [`LexStep::Stop`] — which is why
+  /// bytes that remain hold only what the lexer skips. Widens to [`LexStep::Eof`] — which is why
   /// a document whose length exactly met its ceiling still parses as complete rather than
   /// terminal.
-  Stop,
+  Eof,
   /// An item existed and the ceiling refused it. Every durable fact is already published by the
   /// time this is returned — see [`settle_met_ceiling`](InputRef::settle_met_ceiling). Widens to
   /// [`LexStep::Exhausted`].
@@ -5373,26 +5359,29 @@ enum LexGate {
 
 /// What one step of the crate's single lexing site ([`InputRef::lex_within_boundary`]) did.
 ///
-/// Three outcomes, and the third is the one that carries the input-layer
-/// [`TokenBudget`](crate::input::TokenBudget)'s enforcement. Keeping it here rather than in
-/// [`Verdict`] is the whole repair: a verdict is a ranking *of an item*, and an item only exists
-/// once the lexer has run — which is precisely the work an exhausted ceiling must not fund.
+/// [`Boundary`](Self::Boundary) and [`Eof`](Self::Eof) both produce no item, and are separate
+/// variants because only the first is terminal. [`Exhausted`](Self::Exhausted) carries the
+/// input-layer [`TokenBudget`](crate::input::TokenBudget)'s enforcement. It is a step's outcome and
+/// not a [`Verdict`] because a verdict ranks *an item*, and an item only exists once the lexer has
+/// run — which is precisely the work an exhausted ceiling must not fund.
 enum LexStep<'inp, L>
 where
   L: Lexer<'inp>,
 {
   /// The budget authorized the step and the lexer produced an item, which has been charged.
   Item(Spanned<Lexed<'inp, L::Token>, L::Span>),
-  /// No item, and no terminal fact of this step's own: either the poison boundary was already
-  /// reached, or the lexer is exhausted. Which one it was is the caller's existing end-of-input
-  /// question — a `reached_boundary` read — and this variant deliberately does not pre-empt it.
+  /// **Terminal: the position has reached a recorded boundary**, so no lexer ran. The trip that
+  /// recorded it has already been counted, and diagnosed if it had a diagnostic, so a caller
+  /// answers this as it answered that trip and records nothing.
+  Boundary,
+  /// No item is left: the lexer is exhausted. Not terminal.
   ///
   /// A **met ceiling reaches it too**, whenever the ceiling was met at a position that has no item
   /// after it: the end of the source, or a tail the lexer skips. That is the point — a budget that
   /// authorized every item a document contains has refused nothing, and reporting it as
   /// [`Exhausted`](Self::Exhausted) would make a complete parse terminal. See
   /// [`settle_met_ceiling`](InputRef::settle_met_ceiling).
-  Stop,
+  Eof,
   /// **Terminal: an item exists and the ceiling refuses it.** The
   /// [`TokenBudget`](crate::input::TokenBudget) is exhausted *and* the step had something to
   /// refuse — settled by [`settle_met_ceiling`](InputRef::settle_met_ceiling), which reaches this
@@ -5448,7 +5437,7 @@ impl EofPollPolicy for RunEofPoll {
 /// token ([`AtFrontier`]).
 trait Frontier<'inp, L: Lexer<'inp>> {
   /// Whether a met token ceiling at or past the source length must still run the end-of-input
-  /// [`Lexer::lex`] poll before [`InputRef::settle_met_ceiling`] returns [`MetCeiling::Stop`].
+  /// [`Lexer::lex`] poll before [`InputRef::settle_met_ceiling`] returns [`MetCeiling::Eof`].
   ///
   /// `false` for drivers that do not publish the exhausted lexer's span and state (`next`,
   /// `try_expect*`, `peek`, `sync_through`, `sync_balanced`), which keep the positional shortcut;
@@ -5656,12 +5645,6 @@ impl<L, Off> Resume<L, Off> {
   #[inline(always)]
   const fn lexer(&self) -> &L {
     &self.lexer
-  }
-
-  /// The position the next token will be lexed at.
-  #[inline(always)]
-  const fn at(&self) -> &Off {
-    &self.at
   }
 
   /// The two halves the single lexing site advances together. RESUME_CENSUS — the one
