@@ -21,6 +21,8 @@ use super::{
 use crate::span::Spanned;
 
 mod expr;
+mod flat;
+mod fold;
 mod table;
 mod token;
 
@@ -33,10 +35,12 @@ pub use crate::{
   token::PrattToken,
 };
 pub use expr::{Pratt, pratt};
+pub use flat::{Bare, Bounded, Checked, Flat, FlatMode, Open, PrattHandler, SpelledInfix, flat};
+pub use fold::{FlatFold, Frame};
 pub use table::{PrattTable, PrattTableLHS, PrattTableRHS};
 
 /// A token with its span.
-type Spelled<'inp, C> = Spanned<Tok<'inp, C>, Sp<'inp, C>>;
+pub type Spelled<'inp, C> = Spanned<Tok<'inp, C>, Sp<'inp, C>>;
 
 /// Makes an expression of a prefix operator and its operand.
 ///

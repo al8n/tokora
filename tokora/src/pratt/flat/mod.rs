@@ -34,7 +34,7 @@ use seam::Seam;
 
 mod fold;
 mod handler;
-mod mode;
+pub(crate) mod mode;
 mod seam;
 
 #[cfg(all(test, feature = "std"))]

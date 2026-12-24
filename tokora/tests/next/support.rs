@@ -15,6 +15,7 @@ pub use tokora::{
   next::{
     Ahead, Context, Emitter, Failure, FatalContext, Halt, Input, Limits, PResult, ParseAttempt,
     ParseInput, ParseState, ParserContext, TryParseInput,
+    combinator::repetition::{Capacity, Endless, Limited, Room},
     combinator::{
       Action, Any, Collect, Decide, angles, any, braces, brackets, delimited, empty, expect, fail,
       fail_with, ident, ident_except, just, keyword, keyword_exact, labelled, list, opt, parens,
