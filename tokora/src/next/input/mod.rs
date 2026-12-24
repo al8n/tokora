@@ -21,6 +21,8 @@
 mod ahead;
 mod back;
 mod look;
+mod session;
+mod skip;
 
 use core::{fmt, mem};
 
@@ -28,6 +30,9 @@ pub use ahead::Ahead;
 pub use back::{Checkpoint, Commit, DropPolicy, Rollback, Transaction};
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use back::{SavepointId, SessionPointId, StackedTransaction};
+pub use look::HeadRef;
+pub use session::{Budget, PartialSession, Resume};
+pub use skip::Missed;
 
 use super::{
   context::Context,

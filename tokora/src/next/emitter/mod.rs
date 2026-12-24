@@ -4,7 +4,7 @@ use super::{
   lexer::{KindOf, LexErrorOf, Lexer},
   problem::Problem,
 };
-use crate::utils::Ignored;
+use crate::{emitter::ReplaySafeEmitter, utils::Ignored};
 
 /// Where the errors of a parse go, and whether it goes on after one.
 ///
@@ -109,6 +109,10 @@ pub trait Emitter<'inp, L: Lexer<'inp>, E> {
   #[inline(always)]
   fn refused(&mut self, _start: &L::Offset, _end: &L::Offset) {}
 }
+
+// What they are told is no part of a tree, so a text that is read again does no harm.
+impl ReplaySafeEmitter for Fatal {}
+impl ReplaySafeEmitter for Silent {}
 
 impl<'inp, L, E, U> Emitter<'inp, L, E> for &mut U
 where
