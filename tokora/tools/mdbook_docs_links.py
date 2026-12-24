@@ -535,6 +535,11 @@ def rewrite(target: str) -> str:
   chapter = CHAPTER.match(target)
   if chapter:
     return f"{chapter.group(1)}.md{chapter.group(2) or ''}"
+  # `next` is the input layer of the coming release. It is hidden, so docs.rs has no page of its
+  # items yet: the link searches for the name. The rename that moves `next` to the root ends this.
+  if target.startswith("crate::next"):
+    name = target.split("#")[0].rsplit("::", 1)[-1]
+    return f"{DOCS_RS}?search={name}"
   page = DOCS_RS_MAP.get(target)
   if page is None:
     errors.add(target)
