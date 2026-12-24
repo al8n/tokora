@@ -17,11 +17,6 @@ Changed by the new layer's author, not by the move: `tombstone_mapper_asserts_at
 now `a_mapper_that_leaks_the_reserved_kind_is_refused_in_every_build`, and
 `pratt_flat_cst::an_error_of_the_loop_leaves_no_node` lifts the stop before it drains.
 
-## Not caught
-
-- No cell reads the offsets that `Sink::token` tells the inner emitter: with the two swapped, all
-  tree cells pass.
-
 ## Not moved
 
 - `parser_node::a_handle_raised_lexer_error_reports_without_licensing_the_gap`,
