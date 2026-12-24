@@ -16,7 +16,10 @@ mod then;
 mod token;
 
 pub use attempt::{Accepted, Empty, Fail, FailWith, Opt, Todo, empty, fail, fail_with, opt, todo};
-pub use delimited::{Between, DelimitedOf, angles, braces, brackets, delimited, parens};
+pub use delimited::{
+  Between, DelimitedOf, angles, braces, brackets, delimited, parens, try_angles, try_braces,
+  try_brackets, try_delimited, try_parens,
+};
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use fold::RFold;
 pub use fold::{AsLong, Fold, TryFold, TryFoldWith};

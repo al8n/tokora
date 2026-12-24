@@ -38,25 +38,34 @@ pub const fn delimited<D, P>(inner: P) -> Between<D, P> {
   }
 }
 
+/// [`delimited`] if its opening mark is there: `Some` of it, or `None`. Behind the opening mark it
+/// does not decline any more.
+#[inline]
+pub const fn try_delimited<D, P>(inner: P) -> Opt<Between<D, P>> {
+  Opt(delimited(inner))
+}
+
 macro_rules! named {
-  ($($(#[$doc:meta])* $name:ident: $pair:ident;)+) => {$(
-    $(#[$doc])*
+  ($($open:literal $close:literal: $name:ident $try_name:ident $pair:ident;)+) => {$(
+    #[doc = concat!("`inner` between `", $open, "` and `", $close, "`: see [`delimited`].")]
     #[inline]
     pub const fn $name<P>(inner: P) -> Between<$pair, P> {
       delimited(inner)
+    }
+
+    #[doc = concat!("`inner` between `", $open, "` and `", $close, "`, if the first is there: see [`try_delimited`].")]
+    #[inline]
+    pub const fn $try_name<P>(inner: P) -> Opt<Between<$pair, P>> {
+      try_delimited(inner)
     }
   )+};
 }
 
 named! {
-  /// `inner` between `(` and `)`: see [`delimited`].
-  parens: Paren;
-  /// `inner` between `[` and `]`: see [`delimited`].
-  brackets: Bracket;
-  /// `inner` between `{` and `}`: see [`delimited`].
-  braces: Brace;
-  /// `inner` between `<` and `>`: see [`delimited`].
-  angles: Angle;
+  "(" ")": parens try_parens Paren;
+  "[" "]": brackets try_brackets Bracket;
+  "{" "}": braces try_braces Brace;
+  "<" ">": angles try_angles Angle;
 }
 
 type Mark<'inp, C, P> =

@@ -14,7 +14,8 @@ pub use tokora::{
     combinator::{
       Action, Decide, angles, any, braces, brackets, delimited, empty, expect, fail, fail_with,
       ident, ident_except, just, keyword, keyword_exact, labelled, opt, parens, peek_kind, punct,
-      todo, try_expect, until, while_head, while_kind,
+      todo, try_angles, try_braces, try_brackets, try_delimited, try_expect, try_parens, until,
+      while_head, while_kind,
     },
     emitter::{Fatal, Silent},
     lexer::logos::LogosLexer,

@@ -30,7 +30,34 @@ use super::{
   failure::PResult,
   input::{Ahead, Input, Kind, Offset, Sp, Tok},
 };
-use crate::{input::DelimClass, span::Spanned};
+use crate::{
+  input::DelimClass,
+  next::combinator::{self, Between},
+  punct::{Angle, Brace, Bracket, Paren},
+  span::Spanned,
+};
+
+macro_rules! pairs {
+  ($($open:literal $close:literal: $name:ident $try_name:ident $pair:ident;)+) => {$(
+    #[doc = concat!("The parser between `", $open, "` and `", $close, "`: see [`delimited`](Self::delimited).")]
+    #[inline(always)]
+    fn $name(self) -> Between<$pair, Self>
+    where
+      Self: Sized,
+    {
+      combinator::delimited(self)
+    }
+
+    #[doc = concat!("The parser between `", $open, "` and `", $close, "`, if the first is there: see [`try_delimited`](Self::try_delimited).")]
+    #[inline(always)]
+    fn $try_name(self) -> Opt<Between<$pair, Self>>
+    where
+      Self: Sized,
+    {
+      combinator::try_delimited(self)
+    }
+  )+};
+}
 
 /// A parser over context `C`.
 ///
@@ -393,6 +420,32 @@ pub trait ParseInput<'inp, C: Context<'inp>> {
     Self: Sized,
   {
     InPlace(self)
+  }
+
+  /// The parser between the marks of pair `D`: `value.delimited::<Paren>()`. See
+  /// [`delimited`](super::combinator::delimited()).
+  #[inline(always)]
+  fn delimited<D>(self) -> Between<D, Self>
+  where
+    Self: Sized,
+  {
+    combinator::delimited(self)
+  }
+
+  /// [`delimited`](Self::delimited) if the opening mark is there: `Some` of it, or `None`.
+  #[inline(always)]
+  fn try_delimited<D>(self) -> Opt<Between<D, Self>>
+  where
+    Self: Sized,
+  {
+    combinator::try_delimited(self)
+  }
+
+  pairs! {
+    "(" ")": delimited_by_parens try_delimited_by_parens Paren;
+    "[" "]": delimited_by_brackets try_delimited_by_brackets Bracket;
+    "{" "}": delimited_by_braces try_delimited_by_braces Brace;
+    "<" ">": delimited_by_angles try_delimited_by_angles Angle;
   }
 
   /// Passes over trivia before and behind.

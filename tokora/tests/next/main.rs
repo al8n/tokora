@@ -10,6 +10,7 @@
 mod common;
 mod support;
 
+mod atoms;
 mod combinators;
 mod dispatch;
 mod expect;
