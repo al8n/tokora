@@ -637,6 +637,7 @@ impl<S: Subject> Model<S> {
         assert_eq!(inp.levels_left(), self.levels);
         self.agree(mine, theirs)
       }
+      #[cfg(feature = "pratt")]
       32 if depth < 4 => {
         // `real` is not around it, so that the steps inside are told apart.
         let outer = self.whole;
@@ -644,10 +645,7 @@ impl<S: Subject> Model<S> {
         self.made += 1;
         let made = self.made;
         self.open.push(made);
-        #[cfg(feature = "pratt")]
         let out = inp.whole(|inp| self.steps(inp, rng, depth));
-        #[cfg(not(feature = "pratt"))]
-        let out = Ok(());
         self.open.retain(|open| *open < made);
         self.whole = outer;
         out
