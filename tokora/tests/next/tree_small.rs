@@ -7,7 +7,7 @@ use crate::support::*;
 use tokora::{
   error::TooFew,
   next::{
-    Aside, CstEmitter, Lexer, Problem, Scan,
+    Aside, CstEmitter, Lexer, Scan,
     cst::{CstProfile, KindValidator, LosslessContext, parse_lossless},
   },
 };
