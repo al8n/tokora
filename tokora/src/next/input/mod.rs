@@ -30,6 +30,7 @@ pub use ahead::Ahead;
 pub use back::{Checkpoint, Commit, DropPolicy, Rollback, Transaction};
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use back::{SavepointId, SessionPointId, StackedTransaction};
+#[cfg(feature = "pratt")]
 pub(in crate::next) use look::Step;
 pub use look::{HeadMark, HeadRef};
 pub use session::{Budget, PartialSession, Resume};
@@ -154,6 +155,9 @@ struct Cold<'inp, C: Context<'inp>> {
   changes: u64,
   /// The head left something aside, and that was given away before a rollback.
   lost: bool,
+  /// The operand that is read next stands on the right of an infix operator.
+  #[cfg(feature = "pratt")]
+  right: bool,
   #[cfg(any(feature = "std", feature = "alloc"))]
   points: back::Points<'inp, C>,
 }
@@ -215,6 +219,8 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         branch: 0,
         branches: 0,
         changes: 0,
+        #[cfg(feature = "pratt")]
+        right: false,
         lost: false,
         #[cfg(any(feature = "std", feature = "alloc"))]
         points: back::Points::default(),

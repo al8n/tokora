@@ -2,10 +2,14 @@
 
 use core::{fmt, marker::PhantomData};
 
-use super::*;
+use super::{
+  flat::{missing_operand, missing_operator},
+  *,
+};
+#[cfg(doc)]
+use crate::error::{UnexpectedEoLhs, UnexpectedEoRhs};
 use crate::{
   Token as _,
-  error::{UnexpectedEoLhs, UnexpectedEoRhs},
   next::problem::{UnexpectedEndOfLhsOf, UnexpectedEndOfRhsOf},
 };
 
@@ -29,7 +33,8 @@ impl<Expr: ?Sized, Power> PrattTable<Expr, Power> {
 
   /// The first parser for [`pratt()`]: `operand`, or a prefix operator of the table.
   ///
-  /// Trivia in front of it is taken. If there is neither, that is the error [`UnexpectedEoLhs`].
+  /// Trivia in front of it is taken. If there is neither, that is the error [`UnexpectedEoRhs`] on
+  /// the right of an infix operator, and [`UnexpectedEoLhs`] elsewhere.
   #[inline]
   pub fn lhs<Operand>(self, operand: Operand) -> PrattTableLHS<Expr, Power, Operand> {
     PrattTableLHS {
@@ -111,7 +116,7 @@ impl<Expr: ?Sized, Power, Operand: fmt::Debug> fmt::Debug for PrattTableLHS<Expr
 impl<'inp, C, Expr, Power, Operand> ParseInput<'inp, C> for PrattTableLHS<Expr, Power, Operand>
 where
   C: Context<'inp>,
-  C::Error: From<UnexpectedEndOfLhsOf<'inp, C>>,
+  C::Error: From<UnexpectedEndOfLhsOf<'inp, C>> + From<UnexpectedEndOfRhsOf<'inp, C>>,
   Expr: ?Sized,
   Tok<'inp, C>: PrattToken<'inp, Expr, Power>,
   Operand: TryParseInput<'inp, C>,
@@ -119,6 +124,7 @@ where
   type Output = PrattLHS<Operand::Output, Spelled<'inp, C>, Power>;
 
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, Self::Output, C> {
+    let right = inp.is_right();
     loop {
       if let ParseAttempt::Accept(operand) = self.operand.try_parse_input(inp)? {
         return Ok(PrattLHS::Operand(operand));
@@ -139,8 +145,7 @@ where
           return Ok(PrattLHS::Prefix(Precedenced::new(operator, power)));
         }
         None => {
-          let problem = UnexpectedEoLhs::eolhs_of(inp.offset());
-          return Err(Failure::new::<UnexpectedEndOfLhsOf<'inp, C>>(problem));
+          return Err(missing_operand(inp, right));
         }
       }
     }
@@ -178,8 +183,7 @@ where
         Some((None, _)) => continue,
         Some((Some(what), token)) => (what, token),
         None if adjacent => {
-          let problem = UnexpectedEoRhs::eorhs_of(inp.offset());
-          return Err(Failure::new::<UnexpectedEndOfRhsOf<'inp, C>>(problem));
+          return Err(missing_operator(inp));
         }
         None => return Ok(PrattRHS::End),
       };
