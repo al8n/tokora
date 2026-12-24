@@ -12,6 +12,7 @@
 //! | [`memory`] | where lexed items stay while something may ask for them again |
 //! | [`input`] | the next token, looks and takes, going back, looking further |
 //! | [`parse`] | what a parser is, and how to run one |
+//! | [`punct`] | punctuation marks and pairs of them, as types |
 //! | [`combinator`] | parsers made of others |
 
 pub mod combinator;
@@ -23,6 +24,7 @@ pub mod lexer;
 pub mod memory;
 pub mod parse;
 pub mod problem;
+pub mod punct;
 
 pub use context::{Context, FatalContext, ParserContext};
 pub use emitter::{Emitter, Fatal, Silent};

@@ -5,20 +5,38 @@
 //! `expect(Comma).spanned()` leaves nothing open.
 
 mod attempt;
+mod delimited;
+mod fold;
 mod label;
 mod map;
+mod peek;
 mod place;
+mod recover;
 mod then;
+mod token;
 
 pub use attempt::{Accepted, Empty, Fail, FailWith, Opt, Todo, empty, fail, fail_with, opt, todo};
+pub use delimited::{Between, DelimitedOf, angles, braces, brackets, delimited, parens};
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub use fold::RFold;
+pub use fold::{AsLong, Fold, TryFold, TryFoldWith};
 pub use label::{Labelled, labelled};
 pub use map::{AndThen, AndThenWith, Ignored, Map, MapWith, Unwrapped, Validate, ValidateWith};
+pub use peek::{
+  Action, Decide, DispatchOnKind, FusedDispatchOnKind, PeekThen, PeekThenChoice, Until, WhileHead,
+  WhileKind, until, while_head, while_kind,
+};
 pub use place::{InPlace, InSpan, InText, Padded, PaddedLeft, PaddedRight};
+pub use recover::{InplaceRecover, Recover, SkipThenRetry};
 pub use then::{ByRef, IgnoreThen, Then, ThenIgnore, ThenValue};
+pub use token::{
+  Any, Expect, Just, Mark, Name, Word, any, dispatch_take, expect, ident, ident_except, just,
+  keyword, keyword_exact, peek_kind, punct, try_dispatch_take, try_expect,
+};
 
 use super::{
   context::Context,
-  failure::{Failure, PResult},
+  failure::{Failure, FailureOf, PResult},
   input::Input,
   parse::{ParseAttempt, ParseInput, ParseState, TryParseInput},
 };

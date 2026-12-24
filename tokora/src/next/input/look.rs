@@ -125,7 +125,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   }
 
   #[inline(always)]
-  pub(super) fn show<O>(
+  pub(in crate::next) fn show<O>(
     &mut self,
     kind: Kind<'inp, C>,
     f: impl FnOnce(Shown<'_, 'inp, C>) -> O,
@@ -248,7 +248,10 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   }
 
   #[inline(always)]
-  pub(super) fn take_token(&mut self, kind: Kind<'inp, C>) -> PResult<'inp, Spelled<'inp, C>, C> {
+  pub(in crate::next) fn take_token(
+    &mut self,
+    kind: Kind<'inp, C>,
+  ) -> PResult<'inp, Spelled<'inp, C>, C> {
     if self.cold.lost {
       self.recall().map_err(Failure::Halt)?;
     }
@@ -536,5 +539,34 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     Failure::Halt(Halt::Stopped {
       at: self.taken.clone(),
     })
+  }
+}
+
+/// Where a loop stood before an element, to see whether the element took a token.
+pub(in crate::next) struct Step<O> {
+  taken: O,
+  empties: Empties,
+}
+
+impl<'inp, C: Context<'inp>> Input<'inp, C> {
+  /// Reads the head, and remembers the place.
+  #[inline]
+  pub(in crate::next) fn step(&mut self) -> PResult<'inp, Step<Offset<'inp, C>>, C> {
+    self.peek()?;
+    Ok(Step {
+      taken: self.taken.clone(),
+      empties: self.cold.empties,
+    })
+  }
+
+  /// Was a token taken since then?
+  ///
+  /// A token without a width does not move the offset. It does count as an empty item: taken, it
+  /// leaves the head unread and the count as it was; read further, the count is another one.
+  #[inline]
+  pub(in crate::next) fn moved(&self, since: &Step<Offset<'inp, C>>) -> bool {
+    let same_count = self.cold.empties == since.empties;
+    self.taken != since.taken
+      || since.empties != Empties::NONE && same_count == (self.head == Head::Unread)
   }
 }

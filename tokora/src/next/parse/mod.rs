@@ -6,24 +6,31 @@
 //! }
 //! ```
 
+mod choice;
 mod run;
 mod state;
 
+pub use choice::{Branch, ParseChoice, ParseTokenChoice};
 pub use run::{parse, parse_with};
 pub use state::ParseState;
 
 pub use crate::parse::ParseAttempt;
 
+#[cfg(any(feature = "std", feature = "alloc"))]
+use super::combinator::RFold;
 use super::{
+  combinator::Decide,
   combinator::{
-    Accepted, AndThen, AndThenWith, ByRef, IgnoreThen, Ignored, InPlace, InSpan, InText, Labelled,
-    Map, MapWith, Opt, Padded, PaddedLeft, PaddedRight, Then, ThenIgnore, ThenValue, Unwrapped,
-    Validate, ValidateWith,
+    Accepted, AndThen, AndThenWith, AsLong, ByRef, Fold, IgnoreThen, Ignored, InPlace, InSpan,
+    InText, InplaceRecover, Labelled, Map, MapWith, Opt, Padded, PaddedLeft, PaddedRight, PeekThen,
+    Recover, SkipThenRetry, Then, ThenIgnore, ThenValue, TryFold, TryFoldWith, Unwrapped, Validate,
+    ValidateWith,
   },
   context::Context,
   failure::PResult,
-  input::Input,
+  input::{Ahead, Input, Kind, Offset, Sp, Tok},
 };
+use crate::{input::DelimClass, span::Spanned};
 
 /// A parser over context `C`.
 ///
@@ -217,6 +224,148 @@ pub trait ParseInput<'inp, C: Context<'inp>> {
     }
   }
 
+  // ── a look before it, and what comes behind an error ──────────────────────────────────────────
+
+  /// Lets `look` see what comes, as far as it likes, before the parser runs. Its failure is the
+  /// parser's.
+  #[inline(always)]
+  fn peek_then<F>(self, look: F) -> PeekThen<Self, F>
+  where
+    Self: Sized,
+    F: FnMut(&mut Ahead<'_, 'inp, C>) -> PResult<'inp, (), C>,
+  {
+    PeekThen { parser: self, look }
+  }
+
+  /// Runs the parser only if `look` says [`Continue`](super::combinator::Action::Continue): a parser
+  /// that may decline. At the end of the text it does.
+  #[inline(always)]
+  fn peek_then_try<D>(self, look: D) -> PeekThen<Self, D>
+  where
+    Self: Sized,
+    D: Decide<'inp, C>,
+  {
+    PeekThen { parser: self, look }
+  }
+
+  /// Goes back to where the parser began when it fails with an error, and lets `recovery` go on from
+  /// there. A stop passes.
+  #[inline(always)]
+  fn recover<R>(self, recovery: R) -> Recover<Self, R>
+  where
+    Self: Sized,
+    R: FnMut(&mut Input<'inp, C>, C::Error) -> PResult<'inp, Self::Output, C>,
+  {
+    Recover {
+      parser: self,
+      recovery,
+    }
+  }
+
+  /// Lets `recovery` go on where the parser failed with an error. It is handed the place where the
+  /// parser began, too. A stop passes.
+  #[inline(always)]
+  fn inplace_recover<R>(self, recovery: R) -> InplaceRecover<Self, R>
+  where
+    Self: Sized,
+    R: FnMut(&mut Input<'inp, C>, Offset<'inp, C>, C::Error) -> PResult<'inp, Self::Output, C>,
+  {
+    InplaceRecover {
+      parser: self,
+      recovery,
+    }
+  }
+
+  /// When the parser fails with an error, passes over tokens until `stop` accepts one outside of all
+  /// pairs, and tries again there, until it succeeds or the text ends: see
+  /// [`Input::sync_balanced`]. The last error is the parser's.
+  #[inline(always)]
+  fn skip_then_retry<D, F>(self, classifier: D, stop: F) -> SkipThenRetry<Self, D, F>
+  where
+    Self: Sized,
+    D: DelimClass<Kind<'inp, C>>,
+    F: FnMut(Spanned<&Tok<'inp, C>, &Sp<'inp, C>>) -> bool,
+  {
+    SkipThenRetry {
+      parser: self,
+      classifier,
+      stop,
+    }
+  }
+
+  // ── several outputs made one ──────────────────────────────────────────────────────────────────
+
+  /// Runs the parser as long as `decide` says so, and folds the outputs from the left.
+  #[inline(always)]
+  fn fold_while<D, A, I, F>(self, decide: D, init: I, f: F) -> Fold<AsLong<Self, D>, I, F>
+  where
+    Self: Sized,
+    D: Decide<'inp, C>,
+    I: FnMut() -> A,
+    F: FnMut(A, Self::Output) -> A,
+  {
+    let parser = AsLong {
+      parser: self,
+      decide,
+    };
+    Fold { parser, init, f }
+  }
+
+  /// [`fold_while`](Self::fold_while) that may fail.
+  #[inline(always)]
+  fn try_fold_while<D, A, I, F>(self, decide: D, init: I, f: F) -> TryFold<AsLong<Self, D>, I, F>
+  where
+    Self: Sized,
+    D: Decide<'inp, C>,
+    I: FnMut() -> A,
+    F: FnMut(A, Self::Output) -> Result<A, C::Error>,
+  {
+    let parser = AsLong {
+      parser: self,
+      decide,
+    };
+    TryFold { parser, init, f }
+  }
+
+  /// [`try_fold_while`](Self::try_fold_while) with a view of the place of each output.
+  #[inline(always)]
+  fn try_fold_while_with<D, A, I, F>(
+    self,
+    decide: D,
+    init: I,
+    f: F,
+  ) -> TryFoldWith<AsLong<Self, D>, I, F>
+  where
+    Self: Sized,
+    D: Decide<'inp, C>,
+    I: FnMut() -> A,
+    F: FnMut(A, Self::Output, ParseState<'_, 'inp, C>) -> Result<A, C::Error>,
+  {
+    let parser = AsLong {
+      parser: self,
+      decide,
+    };
+    TryFoldWith { parser, init, f }
+  }
+
+  /// Runs the parser as long as `decide` says so, and folds the outputs from the right.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+  #[inline(always)]
+  fn rfold_while<D, A, I, F>(self, decide: D, init: I, f: F) -> RFold<AsLong<Self, D>, I, F>
+  where
+    Self: Sized,
+    D: Decide<'inp, C>,
+    I: FnMut() -> A,
+    F: FnMut(A, Self::Output) -> A,
+  {
+    let parser = AsLong {
+      parser: self,
+      decide,
+    };
+    RFold { parser, init, f }
+  }
+
   // ── the place ─────────────────────────────────────────────────────────────────────────────────
 
   /// The output with its span, from the first token that was taken to the last.
@@ -322,6 +471,68 @@ pub trait TryParseInput<'inp, C: Context<'inp>> {
     Self: Sized,
   {
     Opt(self)
+  }
+
+  /// Runs the parser until it declines, and folds the outputs from the left.
+  #[inline(always)]
+  fn fold<A, I, F>(self, init: I, f: F) -> Fold<Self, I, F>
+  where
+    Self: Sized,
+    I: FnMut() -> A,
+    F: FnMut(A, Self::Output) -> A,
+  {
+    Fold {
+      parser: self,
+      init,
+      f,
+    }
+  }
+
+  /// [`fold`](Self::fold) that may fail.
+  #[inline(always)]
+  fn try_fold<A, I, F>(self, init: I, f: F) -> TryFold<Self, I, F>
+  where
+    Self: Sized,
+    I: FnMut() -> A,
+    F: FnMut(A, Self::Output) -> Result<A, C::Error>,
+  {
+    TryFold {
+      parser: self,
+      init,
+      f,
+    }
+  }
+
+  /// [`try_fold`](Self::try_fold) with a view of the place of each output.
+  #[inline(always)]
+  fn try_fold_with<A, I, F>(self, init: I, f: F) -> TryFoldWith<Self, I, F>
+  where
+    Self: Sized,
+    I: FnMut() -> A,
+    F: FnMut(A, Self::Output, ParseState<'_, 'inp, C>) -> Result<A, C::Error>,
+  {
+    TryFoldWith {
+      parser: self,
+      init,
+      f,
+    }
+  }
+
+  /// Runs the parser until it declines, and folds the outputs from the right.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+  #[inline(always)]
+  fn rfold<A, I, F>(self, init: I, f: F) -> RFold<Self, I, F>
+  where
+    Self: Sized,
+    I: FnMut() -> A,
+    F: FnMut(A, Self::Output) -> A,
+  {
+    RFold {
+      parser: self,
+      init,
+      f,
+    }
   }
 
   /// A parser that always gives something: the [`ParseAttempt`] itself.
