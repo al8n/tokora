@@ -48,6 +48,7 @@ mod keyword;
 mod languages;
 mod misc;
 mod misc_parsers;
+mod misc_pratt;
 mod missing_separator;
 mod nonparser;
 mod padded;
