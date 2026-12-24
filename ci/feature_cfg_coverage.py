@@ -361,13 +361,14 @@ EXTRA_LEGS = [
     {
         "features": "std,logos,combinators,tinyvec_1",
         "tests": True,
-        "unique_predicates": False,
+        "unique_predicates": True,
         "unique_suites": True,
         # DECLARED FOR ONE SUITE. `container_contract` gates on
         # `all(std, combinators, tinyvec_1, logos_0_16)`, and `tinyvec_1` is named by no other
-        # crate-level gate and by no multi-feature predicate in `tokora/src/` — so until this leg
-        # existed, `--all-features` was that body's only build anywhere, which is the
-        # configuration this script refuses to count as coverage.
+        # crate-level gate — so until this leg existed, `--all-features` was that body's only build
+        # anywhere, which is the configuration this script refuses to count as coverage. It is the
+        # only leg for one predicate of `tokora/src/` too: a repetition into a `TinyVec`, which
+        # wants an allocator.
         #
         # The suite is what makes `tinyvec_1` worth a leg rather than a footnote: it is the file
         # that drives `SliceVec` through the refusal channel, and `SliceVec` is the adapter that
