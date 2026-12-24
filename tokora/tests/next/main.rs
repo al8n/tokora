@@ -18,6 +18,7 @@
 #[allow(dead_code)]
 mod common;
 mod support;
+mod surface_words;
 
 mod atoms;
 mod atoms_lists;
@@ -103,6 +104,9 @@ mod separated;
 mod session_points;
 mod small;
 mod state_machine;
+mod surface_forms;
+mod surface_marks;
+mod surface_unit_error;
 mod sync;
 #[cfg(feature = "rowan_0_17")]
 mod tree_small;
