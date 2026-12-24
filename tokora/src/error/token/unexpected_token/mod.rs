@@ -698,3 +698,27 @@ where
     }
   }
 }
+
+impl<T, Kind, S, Lang: ?Sized> core::fmt::Debug for UnexpectedToken<'_, T, Kind, S, Lang>
+where
+  T: core::fmt::Debug,
+  Kind: core::fmt::Debug + Clone,
+  S: core::fmt::Debug + Span,
+{
+  #[inline]
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    self.debug_fmt(f)
+  }
+}
+
+impl<T, Kind, S, Lang: ?Sized> core::fmt::Display for UnexpectedToken<'_, T, Kind, S, Lang>
+where
+  T: core::fmt::Display,
+  Kind: core::fmt::Display + Clone,
+  S: Span,
+{
+  #[inline]
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    self.display_fmt(f)
+  }
+}

@@ -172,10 +172,7 @@ pub struct Unclosed<Delimiter, S = SimpleSpan, Lang: ?Sized = ()> {
   _lang: PhantomData<Lang>,
 }
 
-impl<Delimiter, O, Lang: ?Sized> core::fmt::Display for Unclosed<Delimiter, O, Lang>
-where
-  Delimiter: core::fmt::Display,
-{
+impl<Delimiter, O, Lang: ?Sized> core::fmt::Display for Unclosed<Delimiter, O, Lang> {
   #[inline]
   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
     write!(f, "unclosed delimiter '{}'", self.name)
@@ -184,7 +181,7 @@ where
 
 impl<Delimiter, O, Lang: ?Sized> core::error::Error for Unclosed<Delimiter, O, Lang>
 where
-  Delimiter: core::fmt::Display + core::fmt::Debug,
+  Delimiter: core::fmt::Debug,
   O: core::fmt::Debug,
   Lang: core::fmt::Debug,
 {

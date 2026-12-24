@@ -27,8 +27,14 @@ impl fmt::Display for Kind {
   }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Word<S>(S);
+
+impl<S: fmt::Display> fmt::Display for Word<S> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    self.0.fmt(f)
+  }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Refused;
@@ -405,11 +411,8 @@ fn a_problem_says_what_is_wrong() {
   let end = UnexpectedEnd::<TokenHint, usize, (), Kind>::eot_expected_one_of(7, &[Kind::Word]);
   assert_eq!(
     end.to_string(),
-    "unexpected end of token stream, expected 'word'"
+    "unexpected end of token stream, expected one of: 'word'"
   );
-  let end = UnexpectedEnd::<TokenHint, usize, (), Kind>::eot_of(7);
-  assert_eq!(
-    end.to_string(),
-    "unexpected end of token stream, expected token"
-  );
+  let end = UnexpectedEnd::<_, _, (), Kind>::maybe_expected_of(7, None, TokenHint, None);
+  assert_eq!(end.to_string(), "unexpected end, expected token");
 }
