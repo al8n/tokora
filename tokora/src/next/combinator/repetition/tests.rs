@@ -19,7 +19,7 @@ use crate::{
     alloc::{DefaultAlloc, NewIn},
     combinator::{Action, just, until, while_head},
     context::{FatalContext, ParserContext},
-    emitter::{Fatal, Verbose},
+    emitter::{Answer, Emitter, Ending, Fatal, Verbose},
     input::Ahead,
     lexer::{Aside, Scan},
     problem::{Edge, MissingSeparator, Position, UnexpectedSeparator},
@@ -632,6 +632,181 @@ fn a_missing_separator_is_told_before_what_the_element_meets() {
   let mut inp = Input::<Strict<'_>>::new(src, Fatal);
   let mut list = words.separated_by_comma().collect::<Vec<_>>();
   assert_eq!(list.parse_input(&mut inp), Err(Failure::Error(missing)));
+}
+
+/// Has heard enough when it was told so many things: it stops the parse, or ends it with the last of
+/// them, which it does not keep then.
+struct Enough {
+  told: Vec<Told>,
+  most: usize,
+  stops: bool,
+}
+
+impl Emitter<'_, Lex, Told> for Enough {
+  type Mark = usize;
+
+  fn mark(&mut self) -> usize {
+    self.told.len()
+  }
+
+  fn rewind(&mut self, _: &usize, mark: usize) {
+    self.told.truncate(mark);
+  }
+
+  fn error(&mut self, _: SimpleSpan, error: Told) -> Answer<Told> {
+    if self.told.len() + 1 == self.most && !self.stops {
+      return Err(error.into());
+    }
+    self.told.push(error);
+    if self.told.len() < self.most {
+      Ok(())
+    } else {
+      Err(Ending::Stopped(7))
+    }
+  }
+
+  fn lexer_error(&mut self, span: SimpleSpan, error: ()) -> Answer<Told> {
+    Emitter::<Lex, Told>::error(self, span, error.into())
+  }
+}
+
+/// Lists in lists, with separators missing at every level: each mistake is told once, in the order of
+/// the text. A parse that does not go on ends with the first, and one whose emitter ends it does so where
+/// that has heard enough. No element is parsed more than twice.
+#[test]
+fn lists_in_lists_tell_in_the_order_of_the_text() {
+  struct Item<'r>(&'r core::cell::Cell<usize>);
+  impl<'a, C> TryParseInput<'a, C> for Item<'_>
+  where
+    C: Context<'a, Lexer = Lex, Error = Told, Lang = ()>,
+  {
+    type Output = usize;
+
+    /// A word, or a list of them in brackets. What closes that is no business of the list's.
+    fn try_parse_input(&mut self, inp: &mut Input<'a, C>) -> PResult<'a, ParseAttempt<usize>, C> {
+      if inp.at(K::Open)? {
+        self.0.set(self.0.get() + 1);
+        let open = inp.take();
+        let mut list = TryParseInput::<C>::separated_by_comma(Item(self.0));
+        list.collect_into(&mut ()).parse_input(inp)?;
+        if inp.eat(K::Close)?.is_none() {
+          return Err(Failure::Error(Told::Broken((open.start(), inp.offset()))));
+        }
+        return Ok(ParseAttempt::Accept(open.start()));
+      }
+      let word = maybe(inp)?;
+      self.0.set(self.0.get() + usize::from(word.is_accept()));
+      Ok(word)
+    }
+  }
+  fn whole<'a, C>(runs: &core::cell::Cell<usize>, inp: &mut Input<'a, C>) -> PResult<'a, (), C>
+  where
+    C: Context<'a, Lexer = Lex, Error = Told, Lang = ()>,
+  {
+    let list = TryParseInput::<C>::separated_by_comma(Item(runs));
+    list.collect().parse_input(inp)
+  }
+  /// What a list tells that begins at token `i`, and the token that it ends at.
+  fn read(text: &[u8], mut i: usize, told: &mut Vec<Told>) -> usize {
+    use SeparatorPosition::{Element, Leading, Trailing};
+    const COMMA: &str = "COMMA";
+    let place = |i: usize| (2 * i, 2 * i + 1);
+    let separator = |position, i| Told::Separator(position, COMMA.into(), Some(K::Comma), place(i));
+    let (begin, mut comma) = (i, None);
+    loop {
+      match text.get(i) {
+        Some(b',') => {
+          match comma {
+            None if i == begin => told.push(separator(Leading, i)),
+            None => {}
+            Some(_) => told.push(Told::NoElement(place(i).0)),
+          }
+          comma = Some(i);
+          i += 1;
+          continue;
+        }
+        None | Some(b')') => break,
+        Some(_) if i != begin && comma.is_none() => {
+          told.push(Told::NoSeparator(Element, COMMA.into(), place(i).0));
+        }
+        Some(_) => {}
+      }
+      comma = None;
+      let open = i;
+      i += 1;
+      match text[open] {
+        b'l' => told.push(Told::Loud(place(open))),
+        b'b' => told.push(Told::Broken(place(open))),
+        b'(' => {
+          i = read(text, i, told);
+          if text.get(i) == Some(&b')') {
+            i += 1;
+          } else {
+            told.push(Told::Broken((place(open).0, place(i - 1).1)));
+          }
+        }
+        _ => {}
+      }
+    }
+    if let Some(comma) = comma
+      && comma != begin
+    {
+      told.push(separator(Trailing, comma));
+    }
+    i
+  }
+  let runs = core::cell::Cell::new(0);
+  let check = |src: &str| {
+    let items = src.bytes().filter(|byte| b"wlb(".contains(byte)).count();
+    runs.set(0);
+    let mut inp = Input::<Lenient<'_>>::new(src, Verbose::new());
+    let out = whole(&runs, &mut inp);
+    out.expect("the emitter goes on");
+    assert!(
+      runs.get() <= 2 * items,
+      "{src:?}: {} for {items}",
+      runs.get()
+    );
+    let text: Vec<_> = src.bytes().filter(|byte| *byte != b' ').collect();
+    let mut wanted = vec![];
+    read(&text, 0, &mut wanted);
+    assert_eq!(told(&inp), wanted, "{src:?}");
+    let mut inp = Input::<Strict<'_>>::new(src, Fatal);
+    let out = whole(&runs, &mut inp);
+    let first = out.err().and_then(|failure| failure.error());
+    assert_eq!(first.as_ref(), wanted.first(), "{src:?}");
+    for most in 1..=wanted.len() + 1 {
+      for stops in [false, true] {
+        let told = Enough {
+          told: vec![],
+          most,
+          stops,
+        };
+        let mut inp = Input::<ParserContext<'_, Lex, Told, Enough>>::new(src, told);
+        let out = whole(&runs, &mut inp).map_err(|failure| failure.error());
+        // A stop has no error of the grammar's in it.
+        let last = wanted
+          .get(most - 1)
+          .map(|last| (!stops).then(|| last.clone()));
+        assert_eq!(out.err(), last, "{src:?}, {most}");
+        let end = wanted.len().min(most - usize::from(!stops));
+        assert_eq!(inp.emitter().told, wanted[..end], "{src:?}, {most}");
+      }
+    }
+  };
+  let mut state = 7_u64;
+  let mut below = |n: u64| {
+    state = state
+      .wrapping_mul(6_364_136_223_846_793_005)
+      .wrapping_add(1_442_695_040_888_963_407);
+    ((state >> 33) % n) as usize
+  };
+  for _ in 0..4_000 {
+    let kinds = ["w", "w", "l", "b", ",", ",", "(", "(", ")", ")"];
+    let tokens: Vec<_> = (0..below(14)).map(|_| kinds[below(10)]).collect();
+    check(&tokens.join(" "));
+  }
+  check(&format!("{}{}", "w ( ".repeat(30), ") ".repeat(30)));
 }
 
 // ── what a type says ───────────────────────────────────────────────────────────────────────────

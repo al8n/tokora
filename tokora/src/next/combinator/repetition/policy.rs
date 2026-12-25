@@ -392,21 +392,30 @@ pub trait Separation<'inp, C: Context<'inp>, L, T, K>: Rule {
     inp: &mut Input<'inp, C>,
   ) -> PResult<'inp, (), C>;
 
-  /// Would an element here lack a separator in front of it?
+  /// Which separator would an element lack here in front of it?
   #[doc(hidden)]
-  fn lacks(row: &Self::Row) -> bool;
+  fn lacks(row: &Self::Row) -> Option<Lack>;
 
-  /// An element begins at `at`. Tells the separator that it lacks.
+  /// Tells that separator. The element begins at `at`.
   #[doc(hidden)]
-  fn element(
-    row: &mut Self::Row,
-    at: &Offset<'inp, C>,
-    inp: &mut Input<'inp, C>,
-  ) -> PResult<'inp, (), C>;
+  fn tell(lack: Lack, at: &Offset<'inp, C>, inp: &mut Input<'inp, C>) -> PResult<'inp, (), C>;
+
+  /// An element was here.
+  #[doc(hidden)]
+  fn found(row: &mut Self::Row);
 
   /// Nothing comes any more. The last element or separator ends at `at`.
   #[doc(hidden)]
   fn end(row: Self::Row, at: Offset<'inp, C>, inp: &mut Input<'inp, C>) -> PResult<'inp, (), C>;
+}
+
+/// A separator that is not there.
+#[derive(Debug, Clone, Copy)]
+pub enum Lack {
+  /// Before the first element.
+  Leading,
+  /// Between two of them.
+  Between,
 }
 
 /// One element directly behind the other.
@@ -439,14 +448,17 @@ impl<'inp, C: Context<'inp>, L, T, K> Separation<'inp, C, L, T, K> for Adjacent 
   }
 
   #[inline(always)]
-  fn lacks((): &()) -> bool {
-    false
+  fn lacks((): &()) -> Option<Lack> {
+    None
   }
 
   #[inline(always)]
-  fn element((): &mut (), _: &Offset<'inp, C>, _: &mut Input<'inp, C>) -> PResult<'inp, (), C> {
+  fn tell(_: Lack, _: &Offset<'inp, C>, _: &mut Input<'inp, C>) -> PResult<'inp, (), C> {
     Ok(())
   }
+
+  #[inline(always)]
+  fn found((): &mut ()) {}
 
   #[inline(always)]
   fn end((): (), _: Offset<'inp, C>, _: &mut Input<'inp, C>) -> PResult<'inp, (), C> {
@@ -527,25 +539,25 @@ where
   }
 
   #[inline(always)]
-  fn lacks(row: &Self::Row) -> bool {
+  fn lacks(row: &Self::Row) -> Option<Lack> {
     match row {
-      Row::Nothing => L::REQUIRES,
-      Row::Element => true,
-      Row::Leading(_) | Row::Separator(_) => false,
+      Row::Nothing if L::REQUIRES => Some(Lack::Leading),
+      Row::Element => Some(Lack::Between),
+      _ => None,
+    }
+  }
+
+  #[cold]
+  fn tell(lack: Lack, at: &Offset<'inp, C>, inp: &mut Input<'inp, C>) -> PResult<'inp, (), C> {
+    match lack {
+      Lack::Leading => L::is_missing(called::<C, Sep>(), at.clone(), inp),
+      Lack::Between => missing::<C, problem::Between>(called::<C, Sep>(), at.clone(), inp),
     }
   }
 
   #[inline(always)]
-  fn element(
-    row: &mut Self::Row,
-    at: &Offset<'inp, C>,
-    inp: &mut Input<'inp, C>,
-  ) -> PResult<'inp, (), C> {
-    match core::mem::replace(row, Row::Element) {
-      Row::Leading(_) | Row::Separator(_) => Ok(()),
-      Row::Nothing => L::is_missing(called::<C, Sep>(), at.clone(), inp),
-      Row::Element => missing::<C, problem::Between>(called::<C, Sep>(), at.clone(), inp),
-    }
+  fn found(row: &mut Self::Row) {
+    *row = Row::Element;
   }
 
   #[inline(always)]

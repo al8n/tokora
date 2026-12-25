@@ -34,7 +34,6 @@ pub use back::{Commit, DropPolicy, Rollback, Transaction};
 pub use back::Checkpoint;
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use back::{SavepointId, SessionPointId, StackedTransaction};
-#[cfg(feature = "pratt")]
 pub(in crate::next) use look::Step;
 pub use look::{HeadMark, HeadRef, Wanted};
 pub use session::{Budget, PartialSession, Resume};
@@ -310,6 +309,9 @@ struct Cold<'inp, C: Context<'inp>> {
   refused: u64,
   /// How often the emitter was told something, taken back or not.
   told: u64,
+  /// What is parsed now may be parsed once more: a list asks whether an element is there. A panic
+  /// leaves it set, and the lists that come then are only slower.
+  asked: bool,
   /// The number of the window's first item that the parse has not come to: only a look-ahead has read
   /// it. [`NOBODY`] if there is none.
   unmet: u64,
@@ -426,6 +428,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         looked: 0,
         refused: refused_items,
         told: 0,
+        asked: false,
         looking: 0,
         unmet: NOBODY,
         home: 0,
@@ -1076,6 +1079,17 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   #[inline(always)]
   pub(in crate::next) const fn told(&self) -> u64 {
     self.cold.told
+  }
+
+  /// Is this parsed to know whether it is there?
+  #[inline(always)]
+  pub(in crate::next) const fn is_asked(&self) -> bool {
+    self.cold.asked
+  }
+
+  #[inline(always)]
+  pub(in crate::next) const fn set_asked(&mut self, asked: bool) {
+    self.cold.asked = asked;
   }
 
   // ── the window ──────────────────────────────────────────────────────────────────────────────

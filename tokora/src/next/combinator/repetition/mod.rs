@@ -25,7 +25,8 @@
 //! has none.
 //!
 //! Whether a separator is missing is known only once an element was found. Where the element's own parser
-//! says so, it runs in a branch there, and once more if it had told something: that comes second.
+//! is the one who says so, it runs in a branch there. If it tells something, it runs once more, since the
+//! separator comes first.
 //!
 //! # Where it ends
 //!
@@ -41,7 +42,7 @@ use crate::{
   error::Unclosed,
   next::{
     alloc::NewIn,
-    input::{HeadMark, Kind, LexerOf, Offset, Sp, Tok},
+    input::{HeadMark, Kind, LexerOf, Offset, Sp, Step, Tok},
     lexer::Lexer,
     problem::{UnclosedOf, UnexpectedEndOf, UnexpectedTokenOf},
     punct::{Pair, Punct},
@@ -54,6 +55,7 @@ use crate::{
 mod collect;
 mod list;
 mod policy;
+use policy::Lack;
 
 pub use collect::{Accumulate, Collect, CollectInto, FromAlloc, FromContext, MadeBy, Make};
 pub use list::{IdentLists, try_ident_list};
@@ -371,9 +373,7 @@ impl<P, S, N, L, T, U, D> Repetition<P, S, N, L, T, U, D> {
     let start = inp.here()?;
     let open = D::open(into, inp)?;
     let mut row = S::begin();
-    // What is broken was an element, whether it took a token or not. It is told as broken, and leads to
-    // no other report: no separator lacks an element for it, and no list has too few of them.
-    let (mut n, mut broken, mut refused) = (0, 0, false);
+    let mut tally = Tally::default();
     loop {
       match inp.peek()? {
         Some(kind) if S::is(kind) => {
@@ -388,87 +388,213 @@ impl<P, S, N, L, T, U, D> Repetition<P, S, N, L, T, U, D> {
         break;
       }
       let (at, before) = (inp.here()?, inp.step()?);
-      // What is wrong in front of the element is still to be told, if there is one.
-      let mut in_front = !U::DECIDES;
-      let out = if U::DECIDES {
-        S::element(&mut row, &at, inp)?;
-        self.elements.element(&mut self.parser, inp)
-      } else if S::lacks(&row) {
-        let (out, is_told) = self.behind_none::<C, K>(&mut row, &at, inp)?;
-        in_front = !is_told;
-        out
-      } else {
-        self.elements.element(&mut self.parser, inp)
-      };
-      match out {
-        Ok(ParseAttempt::Accept(element)) => {
-          let moved = inp.moved(&before);
-          if in_front {
-            S::element(&mut row, &at, inp)?;
-          }
-          self.count.element(n, &start, inp)?;
-          n += 1;
-          if into.push(element).is_err() && !refused {
-            refused = true;
-            K::Room::is_full(n, into.max_capacity(), &start, inp)?;
-          }
-          if !moved {
+      if let Some(lack) = S::lacks(&row) {
+        if U::DECIDES {
+          S::tell(lack, &at, inp)?;
+        } else {
+          let Some(found) = self.behind_none::<C, K>(lack, &at, inp)? else {
             break;
+          };
+          S::found(&mut row);
+          let goes_on;
+          (tally, goes_on) = self.keep_aside(found, tally, at, before, &start, into, inp)?;
+          if goes_on {
+            continue;
           }
+          break;
         }
+      }
+      let found = match self.elements.element(&mut self.parser, inp) {
+        Ok(ParseAttempt::Accept(element)) => Ok(element),
         Ok(ParseAttempt::Decline) => break,
-        Err(Failure::Error(error)) if !U::DECIDES => {
-          let moved = inp.moved(&before);
-          if in_front {
-            S::element(&mut row, &at, inp)?;
-          }
-          broken += 1;
-          inp.emit(inp.since(at), error)?;
-          if !moved {
-            break;
-          }
-        }
+        Err(Failure::Error(error)) if !U::DECIDES => Err(error),
         Err(failure) => return Err(failure),
+      };
+      S::found(&mut row);
+      if !self.keep(found, &mut tally, at, &before, &start, into, inp)? {
+        break;
       }
     }
     S::end(row, inp.offset(), inp)?;
     D::close(open, into, inp)?;
-    self.count.end(n + broken, &start, inp)?;
+    self.count.end(tally.parsed + tally.broken, &start, inp)?;
     Ok(inp.since(start))
   }
 
-  /// The next element, where a separator is missing in front of it if there is one. That is told before
-  /// all that the element tells: if it tells something, it is parsed once more behind that. Says, too,
-  /// whether it was told.
+  /// Counts an element that was found and puts it into the container, or tells that it is broken. Says
+  /// whether another one may come: not behind one that took no token.
   ///
-  /// A list that no mark closes comes here once at its end, and finds no element.
+  /// What is broken was an element, whether it took a token or not. It is told as broken, and leads to
+  /// no other report: no separator lacks an element for it, and no list has too few of them.
+  #[inline(always)]
+  #[allow(clippy::too_many_arguments)]
+  fn keep<'inp, C, K>(
+    &self,
+    found: Result<U::Output, C::Error>,
+    tally: &mut Tally,
+    at: Offset<'inp, C>,
+    before: &Step<Offset<'inp, C>>,
+    start: &Offset<'inp, C>,
+    into: &mut K,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, bool, C>
+  where
+    C: Context<'inp>,
+    N: Count<'inp, C>,
+    U: Elements<'inp, C, P>,
+    K: Container<U::Output> + Capacity<Room: Room<'inp, C>>,
+  {
+    let moved = inp.moved(before);
+    match found {
+      Ok(element) => {
+        self.count.element(tally.parsed, start, inp)?;
+        tally.parsed += 1;
+        if into.push(element).is_err() && !tally.is_full {
+          tally.is_full = true;
+          K::Room::is_full(tally.parsed, into.max_capacity(), start, inp)?;
+        }
+      }
+      Err(error) => {
+        tally.broken += 1;
+        inp.emit(inp.since(at), error)?;
+      }
+    }
+    Ok(moved)
+  }
+
+  /// [`keep`](Self::keep) off the path of the loop, whose numbers stay in their registers.
+  #[inline(never)]
+  #[allow(clippy::too_many_arguments)]
+  fn keep_aside<'inp, C, K>(
+    &self,
+    found: Result<U::Output, C::Error>,
+    mut tally: Tally,
+    at: Offset<'inp, C>,
+    before: Step<Offset<'inp, C>>,
+    start: &Offset<'inp, C>,
+    into: &mut K,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, (Tally, bool), C>
+  where
+    C: Context<'inp>,
+    N: Count<'inp, C>,
+    U: Elements<'inp, C, P>,
+    K: Container<U::Output> + Capacity<Room: Room<'inp, C>>,
+  {
+    let goes_on = self.keep(found, &mut tally, at, &before, start, into, inp)?;
+    Ok((tally, goes_on))
+  }
+
+  /// The next element, where a separator is missing in front of it if there is one: `None`, or what the
+  /// element is, or its error. The separator is told, and before all that the element tells.
+  ///
+  /// Only the element's own parser knows whether there is one. Mostly there is none: a list that no mark
+  /// closes ends here. So the parser is asked first, in a branch, and nothing is told. If it finds an
+  /// element that tells something, that comes too early, and the parser runs once more behind the
+  /// separator.
+  ///
+  /// A list within that element does not ask, but tells first, and takes that back if there is no
+  /// element. If each list ran its element again, lists in lists would cost two to the power of their
+  /// depth: every level runs twice what lies in it.
   #[inline(never)]
   fn behind_none<'inp, C, K>(
     &mut self,
-    row: &mut S::Row,
+    lack: Lack,
     at: &Offset<'inp, C>,
     inp: &mut Input<'inp, C>,
-  ) -> PResult<'inp, (PResult<'inp, ParseAttempt<U::Output>, C>, bool), C>
+  ) -> PResult<'inp, Option<Result<U::Output, C::Error>>, C>
   where
     C: Context<'inp>,
     S: Separation<'inp, C, L, T, K>,
     U: Elements<'inp, C, P>,
   {
-    let mut is_told = false;
-    loop {
-      let told = inp.told();
-      let mut branch = inp.begin();
-      let out = self.elements.element(&mut self.parser, &mut branch);
-      let is_there = matches!(out, Ok(ParseAttempt::Accept(_)) | Err(Failure::Error(_)));
-      if is_told || !is_there || branch.told() == told {
-        branch.commit();
-        return Ok((out, is_told));
+    if inp.is_asked() {
+      return self.behind_none_in_order::<C, K>(lack, at, inp);
+    }
+    let told = inp.told();
+    let mut branch = inp.begin();
+    branch.set_asked(true);
+    let found = self.found(&mut branch);
+    branch.set_asked(false);
+    if matches!(found, Ok(None)) || branch.told() == told {
+      branch.commit();
+      if let Ok(Some(_)) = found {
+        S::tell(lack, at, inp)?;
       }
+      return found;
+    }
+    // If something stops the parse in there, it does so again.
+    branch.lift_stop();
+    branch.rollback();
+    S::tell(lack, at, inp)?;
+    inp.set_asked(true);
+    let found = self.found(inp);
+    inp.set_asked(false);
+    found
+  }
+
+  /// See [`behind_none`](Self::behind_none): the separator is told, and taken back if no element comes.
+  fn behind_none_in_order<'inp, C, K>(
+    &mut self,
+    lack: Lack,
+    at: &Offset<'inp, C>,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, Option<Result<U::Output, C::Error>>, C>
+  where
+    C: Context<'inp>,
+    S: Separation<'inp, C, L, T, K>,
+    U: Elements<'inp, C, P>,
+  {
+    let mut branch = inp.begin();
+    // The emitter may end the parse with it, but only if there is an element.
+    let told = S::tell(lack, at, &mut branch);
+    if let Err(Failure::Halt(_)) = &told {
+      // It has stopped the parse, and nothing more is read. That goes back with the branch.
       branch.rollback();
-      S::element(row, at, inp)?;
-      is_told = true;
+      branch = inp.begin();
+      let found = self.found(&mut branch);
+      let is_there = !matches!(found, Ok(None));
+      branch.rollback();
+      if is_there {
+        S::tell(lack, at, inp)?;
+      }
+      return Ok(None);
+    }
+    let found = self.found(&mut branch);
+    if let Ok(None) = found {
+      branch.rollback();
+      return found;
+    }
+    branch.commit();
+    told.and(found)
+  }
+
+  /// The next element or its error, if there is one.
+  #[inline(always)]
+  fn found<'inp, C>(
+    &mut self,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, Option<Result<U::Output, C::Error>>, C>
+  where
+    C: Context<'inp>,
+    U: Elements<'inp, C, P>,
+  {
+    match self.elements.element(&mut self.parser, inp) {
+      Ok(ParseAttempt::Accept(element)) => Ok(Some(Ok(element))),
+      Ok(ParseAttempt::Decline) => Ok(None),
+      Err(Failure::Error(error)) => Ok(Some(Err(error))),
+      Err(halt) => Err(halt),
     }
   }
+}
+
+/// How many elements there were so far.
+#[derive(Debug, Clone, Copy, Default)]
+struct Tally {
+  parsed: usize,
+  broken: usize,
+  /// The container has refused one, and that was told.
+  is_full: bool,
 }
 
 #[cfg(all(test, any(feature = "std", feature = "alloc")))]

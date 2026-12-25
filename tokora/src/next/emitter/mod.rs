@@ -32,7 +32,11 @@ pub type Answer<E> = Result<(), Ending<E>>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Ending<E> {
-  /// With this error of the grammar. A parser that knows how to go on after an error may do so.
+  /// With this error of the grammar, as if a parser had failed with it.
+  ///
+  /// A parser that knows how to go on after an error may do so, and a list whose element failed with it
+  /// tells it once more, as the error of that element. So an emitter that keeps what it is told does not
+  /// keep this one, or it ends the parse in one of the other ways.
   Error(E),
   /// The emitter has enough, as after a hundred errors: [`Halt::Stopped`](super::Halt::Stopped), with
   /// this number as the reason.
