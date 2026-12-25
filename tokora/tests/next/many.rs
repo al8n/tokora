@@ -87,10 +87,8 @@ fn a_decision_that_hides_a_stop_does_not_end_a_list_cleanly() {
   where
     P: ParseInput<'inp, Counted<'inp>>,
   {
-    let limits = Limits {
-      items,
-      ..Limits::DEFAULT
-    };
+    let mut limits = Limits::DEFAULT;
+    limits.items = items;
     let mut inp = Input::<Counted<'inp>>::with(src, Default::default(), Verbose::new(), limits);
     matches!(
       list.parse_input(&mut inp),
@@ -198,10 +196,8 @@ fn number_then_look<'inp>(
 /// closed with the mark that the memory held.)
 #[test]
 fn a_look_that_meets_the_budget_behind_the_closing_mark_stops_the_list() {
-  let limits = Limits {
-    items: 4,
-    ..Limits::DEFAULT
-  };
+  let mut limits = Limits::DEFAULT;
+  limits.items = 4;
   let mut inp = Input::<Counted<'_>>::with("(1 2) 9", Default::default(), Verbose::new(), limits);
   let out = number_then_look
     .repeated()
@@ -215,10 +211,8 @@ fn a_look_that_meets_the_budget_behind_the_closing_mark_stops_the_list() {
 /// stop back. (The rule of 2026-12-25: `rollback` keeps a stop.)
 #[test]
 fn a_stop_met_in_a_branch_that_is_rolled_back_is_kept() {
-  let limits = Limits {
-    items: 1,
-    ..Limits::DEFAULT
-  };
+  let mut limits = Limits::DEFAULT;
+  limits.items = 1;
   let mut inp = Input::<Counted<'_>>::with("1 2", Default::default(), Verbose::new(), limits);
   let mut branch = inp.begin();
   assert!(branch.next().is_ok());

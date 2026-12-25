@@ -91,11 +91,9 @@ type Out<'a, T> = Result<T, Failure<SelErr>>;
 
 /// An input that may take two items, over a text that is whole or may go on.
 fn within(src: &str, items: usize, is_final: bool) -> Input<'_, Cx<'_>> {
-  let limits = Limits {
-    items,
-    is_final,
-    ..Limits::DEFAULT
-  };
+  let mut limits = Limits::DEFAULT;
+  limits.items = items;
+  limits.is_final = is_final;
   Input::with(src, Default::default(), Fatal, limits)
 }
 

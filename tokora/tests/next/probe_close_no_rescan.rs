@@ -249,10 +249,8 @@ fn a_delimited_while_list_clones_no_token_for_an_element() {
 #[test]
 fn a_close_miss_under_no_cache_spends_no_item_twice() {
   type Kept<'a> = ParserContext<'a, Lex<'a>, (), Verbose<()>, (), DefaultAlloc, ()>;
-  let limits = Limits {
-    items: 4,
-    ..Limits::DEFAULT
-  };
+  let mut limits = Limits::DEFAULT;
+  limits.items = 4;
   let mut inp = Input::<Kept<'_>>::with("(a a ,", CloserScans::default(), Verbose::new(), limits);
   assert_eq!(
     repeated_while(&mut inp),

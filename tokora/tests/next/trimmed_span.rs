@@ -109,10 +109,8 @@ fn run_partial<'inp, O>(
     &mut Input<'inp, StrictCx<'inp, Retaining<'inp>>>,
   ) -> PResult<'inp, O, StrictCx<'inp, Retaining<'inp>>>,
 ) -> Result<O, Fail> {
-  let limits = Limits {
-    is_final,
-    ..Limits::DEFAULT
-  };
+  let mut limits = Limits::DEFAULT;
+  limits.is_final = is_final;
   let mut inp =
     Input::<StrictCx<'inp, Retaining<'inp>>>::with(src, Default::default(), Strict, limits);
   f(&mut inp).map_err(failed)
