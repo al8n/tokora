@@ -28,15 +28,12 @@ use std::hint::black_box;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 
 use tokora::{
-  SimpleSpan, Token,
+  FatalContext, Input, PResult, ParseInput, Parser, SimpleSpan, Token,
+  combinator::any,
   error::{UnexpectedEnd, UnexpectedToken},
+  lexer::LogosLexer,
   logos::{self, Logos},
-  next::{
-    FatalContext, Input, PResult, ParseInput, Parser,
-    combinator::any,
-    lexer::logos::LogosLexer,
-    parse::{ParseChoice, ParseTokenChoice},
-  },
+  parse::{ParseChoice, ParseTokenChoice},
   span::Spanned,
   state::State,
 };

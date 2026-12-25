@@ -47,10 +47,10 @@ use std::hint::black_box;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 
 use tokora::{
-  Token,
+  FatalContext, Input, PResult, Parser, Token, Verbose,
   error::{Unclosed, UnexpectedEnd, UnexpectedToken},
+  lexer::LogosLexer,
   logos::{self, Logos},
-  next::{FatalContext, Input, PResult, Parser, Verbose, lexer::logos::LogosLexer},
 };
 
 // ── Fixture: the same ident/int/punct/whitespace-trivia enum as `input_scan` ──
@@ -155,7 +155,7 @@ impl<D, S, Lang: ?Sized> From<Unclosed<D, S, Lang>> for BenchError {
 }
 
 type Cx<'a> = FatalContext<'a, BenchLexer<'a>, BenchError>;
-type Told<'a> = tokora::next::ParserContext<'a, BenchLexer<'a>, BenchError, Verbose<BenchError>>;
+type Told<'a> = tokora::ParserContext<'a, BenchLexer<'a>, BenchError, Verbose<BenchError>>;
 type Out<'a> = PResult<'a, usize, Cx<'a>>;
 
 // ── Tuning constants ──────────────────────────────────────────────────────────

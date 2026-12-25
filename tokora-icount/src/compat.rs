@@ -7,10 +7,8 @@
 //! from the sibling tree, with a second arm for the base side's path; the workloads then stay
 //! the constant of the comparison.
 
-pub(crate) use tokora::{
-  ParseAttempt,
-  error::{
-    FullContainer, MissingSyntax, MissingToken, SeparatedError, TooFew, TooMany, UnexpectedToken,
-  },
-  parse::Action,
+pub(crate) use tokora::error::{
+  FullContainer, MissingSyntax, MissingToken, SeparatedError, TooFew, TooMany, UnexpectedToken,
 };
+#[cfg(not(since_0_14))]
+pub(crate) use tokora::{ParseAttempt, parse::Action};

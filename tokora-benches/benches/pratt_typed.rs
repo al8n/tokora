@@ -250,19 +250,17 @@ use std::hint::black_box;
 use criterion::{Criterion, Throughput, criterion_group};
 
 use tokora::{
-  SimpleSpan, Token,
-  error::{NonAssociativeChain, RecursionLimitReached, UnexpectedEnd, UnexpectedToken},
+  FatalContext, Input, Limits, PResult, ParseAttempt, ParseInput, Parser, SimpleSpan, Token,
+  error::{NonAssociativeChain, UnexpectedEnd, UnexpectedToken},
+  lexer::LogosLexer,
   logos::{self, Logos},
-  next::{
-    FatalContext, Input, Limits, PResult, ParseAttempt, ParseInput, Parser,
-    lexer::logos::LogosLexer,
-    pratt::{
-      Frame, PrattHandler, PrattInfix, PrattLHS, PrattRHS, PrattTable, PrattToken, Precedenced,
-      SpelledInfix, flat, pratt,
-    },
+  pratt::{
+    Frame, PrattHandler, PrattInfix, PrattLHS, PrattRHS, PrattTable, Precedenced, SpelledInfix,
+    flat, pratt,
   },
   span::Spanned,
   state::State,
+  token::PrattToken,
 };
 
 // ── The lexer state ───────────────────────────────────────────────────────────
@@ -519,15 +517,8 @@ type ExprLexer<'a> = LogosLexer<'a, ExprTok>;
 // ── The error absorber ────────────────────────────────────────────────────────
 //
 // Every fixture is well-formed, so none of these is constructed at runtime; they exist to
-// satisfy the bounds the typed driver and `Parser::new` require. The typed `Pratt`'s
-// `ParseInput` impl in particular demands `From<UnexpectedEoLhs<_, _>> +
-// From<UnexpectedEoRhs<_, _>> + From<RecursionLimitReached<_, _>> +
-// From<NonAssociativeChain<_, _>>` (`src/pratt/expr.rs`). The first two are aliases of
-// `UnexpectedEnd` and are covered by the one generic impl below; the other two get their own
-// impls just below that, converting to the same unit `BenchError`. `Halt::Depth` in
-// particular is not merely unreached here the way `NonAssociativeChain` is — see
-// `BENCH_RECURSION_LIMIT`'s comment for why the bound exists but every fixture is kept clear of
-// tripping it.
+// satisfy the bounds that the typed driver has: `From` for a missing operand on either side, which is
+// one type, and for a chain that does not associate.
 
 #[derive(Debug, Default, Clone, PartialEq)]
 struct BenchError;
@@ -548,12 +539,6 @@ impl<'a, T, K: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, K, S, Lang>> 
 /// impl — all three are aliases of `UnexpectedEnd` with different hints.
 impl<H, O, Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEnd<H, O, Lang, Set>> for BenchError {
   fn from(_: UnexpectedEnd<H, O, Lang, Set>) -> Self {
-    BenchError
-  }
-}
-
-impl From<RecursionLimitReached> for BenchError {
-  fn from(_: RecursionLimitReached) -> Self {
     BenchError
   }
 }

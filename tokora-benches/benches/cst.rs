@@ -43,12 +43,9 @@ mod support;
 
 use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
 use tokora::{
-  SimpleSpan, Token,
-  next::{
-    Aside, Input, Lexer, Limits, PResult, Scan,
-    cst::{Cst, CstProfile, KindValidator, LosslessContext, parse_lossless},
-    emitter::Verbose,
-  },
+  Aside, Input, Lexer, Limits, PResult, Scan, SimpleSpan, Token,
+  cst::{Cst, CstProfile, KindValidator, LosslessContext, parse_lossless},
+  emitter::Verbose,
 };
 
 // ── A byte-per-token lossless lexer, the minimum a Sink will accept ────────────

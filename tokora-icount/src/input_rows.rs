@@ -39,11 +39,11 @@ pub(crate) fn run(name: &str, iters: u64) -> Option<usize> {
   Some(acc)
 }
 
-#[cfg(next_input)]
+#[cfg(since_0_14)]
 mod loops {
-  use tokora::next::{
+  use tokora::{
     Fatal, FatalContext, Input, PResult,
-    lexer::{Lexed, Tokens, logos::LogosLexer},
+    lexer::{Lexed, LogosLexer, Tokens},
   };
 
   use crate::fixture::{Err0, Kind, Tok};
@@ -142,7 +142,7 @@ mod loops {
   }
 }
 
-#[cfg(not(next_input))]
+#[cfg(not(since_0_14))]
 mod loops {
   use tokora::{
     InputRef, Lexer, Parse, ParseContext, Parser, Token, cache::PeekedTokenExt, emitter::Emitter,

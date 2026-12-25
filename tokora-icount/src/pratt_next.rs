@@ -4,12 +4,9 @@
 use std::hint::black_box;
 
 use tokora::{
-  SimpleSpan,
-  next::{
-    Fatal, FatalContext, Input, Limits, PResult, ParseAttempt, ParseInput,
-    lexer::logos::LogosLexer,
-    pratt::{PrattHandler, PrattTable, SpelledInfix, flat, pratt},
-  },
+  Fatal, FatalContext, Input, Limits, PResult, ParseAttempt, ParseInput, SimpleSpan,
+  lexer::LogosLexer,
+  pratt::{PrattHandler, PrattTable, SpelledInfix, flat, pratt},
   pratt::{PrattInfix, PrattLHS, PrattRHS, Precedenced},
   span::Spanned,
   token::PrattToken,

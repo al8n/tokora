@@ -45,7 +45,7 @@
 
 mod compat;
 #[cfg(feature = "cst")]
-#[cfg_attr(next_cst, path = "cst_next.rs")]
+#[cfg_attr(since_0_14, path = "cst_next.rs")]
 mod cst_rows;
 #[cfg_attr(feature = "cst", allow(dead_code))]
 mod fixture;
@@ -53,13 +53,23 @@ mod fixture;
 mod input_rows;
 #[cfg_attr(feature = "cst", allow(dead_code))]
 mod list_rows;
-#[cfg_attr(any(feature = "cst", next_pratt), allow(dead_code))]
+#[cfg_attr(any(feature = "cst", since_0_14), allow(dead_code))]
 mod pratt_fixture;
 #[cfg_attr(feature = "cst", allow(dead_code))]
-#[cfg_attr(next_pratt, path = "pratt_next.rs")]
+#[cfg_attr(since_0_14, path = "pratt_next.rs")]
 mod pratt_rows;
 #[cfg_attr(feature = "cst", allow(dead_code))]
+#[cfg(not(since_0_14))]
 mod workloads;
+/// The repetitions of the layer before 0.14 have no rows here: `list_rows` has them.
+#[cfg(since_0_14)]
+mod workloads {
+  pub(crate) const NAMES: &[&str] = &[];
+
+  pub(crate) fn run(_: &str, _: u64) -> Option<usize> {
+    None
+  }
+}
 
 use std::process::ExitCode;
 

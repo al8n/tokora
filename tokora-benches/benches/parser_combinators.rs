@@ -43,21 +43,18 @@ use std::hint::black_box;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 
 use tokora::{
-  SimpleSpan, Token,
+  Ahead, FatalContext, Input, PResult, ParseAttempt, ParseInput, Parser, SimpleSpan, Token,
+  TryParseInput,
+  combinator::{any, expect},
   error::{
     FullContainer, MissingSyntax, TooFew, TooMany, Unclosed, UnexpectedEnd, UnexpectedToken,
   },
   input::Balance,
+  lexer::LogosLexer,
   logos::{self, Logos},
-  next::{
-    Ahead, FatalContext, Input, PResult, ParseAttempt, ParseInput, Parser, TryParseInput,
-    combinator::{Action, any, expect},
-    lexer::logos::LogosLexer,
-    parse::{ParseChoice, ParseTokenChoice},
-    pratt::{PrattTable, SpelledSides},
-    problem::{Edge, MissingSeparator, Position, UnexpectedSeparator},
-  },
-  pratt::{PrattInfix, PrattLHS, PrattRHS, Precedenced},
+  parse::{Action, ParseChoice, ParseTokenChoice},
+  pratt::{PrattInfix, PrattLHS, PrattRHS, PrattTable, Precedenced, SpelledSides},
+  problem::{Edge, MissingSeparator, Position, UnexpectedSeparator},
   punct::Comma,
   span::Spanned,
   token::{PrattToken, PunctuatorToken},

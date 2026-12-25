@@ -36,14 +36,14 @@ pub(crate) fn run(name: &str, iters: u64) -> Option<usize> {
   Some(acc)
 }
 
-#[cfg(next_repetition)]
+#[cfg(since_0_14)]
 mod lists {
   use std::hint::black_box;
 
-  use tokora::next::{
+  use tokora::{
     Fatal, FatalContext, Input, PResult, ParseAttempt, ParseInput, TryParseInput,
     combinator::while_kind,
-    lexer::logos::LogosLexer,
+    lexer::LogosLexer,
     problem::{Edge, MissingSeparator, Position, UnexpectedSeparator},
   };
 
@@ -140,7 +140,7 @@ mod lists {
   }
 }
 
-#[cfg(not(next_repetition))]
+#[cfg(not(since_0_14))]
 mod lists {
   use std::hint::black_box;
 

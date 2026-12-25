@@ -1,23 +1,14 @@
-//! Says which input layer the sibling `tokora/` has: see `src/input_rows.rs`, `src/list_rows.rs`,
-//! `src/pratt_next.rs` and `src/cst_next.rs`.
+//! Says which input layer the sibling `tokora/` has: the one that 0.14 brings, or the one before it.
+//!
+//! The counts build this package on both sides of a comparison. Where the sides differ in how a loop is
+//! spelled, the rows have an arm for each.
 
 fn main() {
-  println!("cargo::rustc-check-cfg=cfg(next_input)");
-  println!("cargo::rustc-check-cfg=cfg(next_repetition)");
-  println!("cargo::rustc-check-cfg=cfg(next_pratt)");
-  println!("cargo::rustc-check-cfg=cfg(next_cst)");
+  println!("cargo::rustc-check-cfg=cfg(since_0_14)");
   println!("cargo::rerun-if-changed=build.rs");
   println!("cargo::rerun-if-changed=../tokora/src");
-  if std::path::Path::new("../tokora/src/next/input").is_dir() {
-    println!("cargo::rustc-cfg=next_input");
-  }
-  if std::path::Path::new("../tokora/src/next/combinator/repetition").is_dir() {
-    println!("cargo::rustc-cfg=next_repetition");
-  }
-  if std::path::Path::new("../tokora/src/next/pratt").is_dir() {
-    println!("cargo::rustc-cfg=next_pratt");
-  }
-  if std::path::Path::new("../tokora/src/next/cst").is_dir() {
-    println!("cargo::rustc-cfg=next_cst");
+  // `Failure` and `Halt` came with that layer.
+  if std::path::Path::new("../tokora/src/failure").is_dir() {
+    println!("cargo::rustc-cfg=since_0_14");
   }
 }

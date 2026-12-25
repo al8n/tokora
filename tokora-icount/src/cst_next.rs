@@ -4,14 +4,11 @@
 use std::hint::black_box;
 
 use tokora::{
-  ScanLookahead, Token,
+  Context, CstEmitter, Fatal, Input, Limits, PResult, ParseInput, ScanLookahead, Token,
+  cst::{CstProfile, KindValidator, LosslessContext, MAX_TREE_DEPTH, parse_lossless},
+  lexer::LogosLexer,
   logos::{self, Logos},
-  next::{
-    Context, CstEmitter, Fatal, Input, Limits, PResult, ParseInput,
-    cst::{CstProfile, KindValidator, LosslessContext, MAX_TREE_DEPTH, parse_lossless},
-    lexer::logos::LogosLexer,
-    pratt::{PrattFoldOp, PrattInfix, PrattLHS, PrattRHS, Precedenced, pratt},
-  },
+  pratt::{PrattFoldOp, PrattInfix, PrattLHS, PrattRHS, Precedenced, pratt},
   rowan::{GreenNodeData, NodeOrToken},
 };
 
