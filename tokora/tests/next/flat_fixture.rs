@@ -444,24 +444,34 @@ impl MaybeIncomplete for Fail {}
 
 /// What the productions ask of their context.
 pub trait ByteCx<'inp, const SKIP: bool>:
-  Context<'inp, Lexer = ByteLexer<'inp, SKIP>, Error = Fail, Lang = ()>
+  Context<'inp, Lexer = ByteLexer<'inp, SKIP>, Error = Fail, Lang = (), Alloc = DefaultAlloc>
 {
 }
 
 impl<'inp, const SKIP: bool, C> ByteCx<'inp, SKIP> for C where
-  C: Context<'inp, Lexer = ByteLexer<'inp, SKIP>, Error = Fail, Lang = ()>
+  C: Context<'inp, Lexer = ByteLexer<'inp, SKIP>, Error = Fail, Lang = (), Alloc = DefaultAlloc>
 {
 }
 
 /// What the operand parsers ask: the fixture's token, over whichever of its lexers. They have
 /// nothing to do with the error.
 pub trait TokCx<'inp>:
-  Context<'inp, Lexer: Lexer<'inp, Token = Tok, Offset = usize, Span = SimpleSpan>, Lang = ()>
+  Context<
+    'inp,
+    Lexer: Lexer<'inp, Token = Tok, Offset = usize, Span = SimpleSpan>,
+    Lang = (),
+    Alloc = DefaultAlloc,
+  >
 {
 }
 
 impl<'inp, C> TokCx<'inp> for C where
-  C: Context<'inp, Lexer: Lexer<'inp, Token = Tok, Offset = usize, Span = SimpleSpan>, Lang = ()>
+  C: Context<
+      'inp,
+      Lexer: Lexer<'inp, Token = Tok, Offset = usize, Span = SimpleSpan>,
+      Lang = (),
+      Alloc = DefaultAlloc,
+    >
 {
 }
 
@@ -469,7 +479,7 @@ impl<'inp, C> TokCx<'inp> for C where
 pub type FatalCtx<'inp, const SKIP: bool> = FatalContext<'inp, ByteLexer<'inp, SKIP>, Fail>;
 /// A rejecting emitter over a memory of no capacity.
 pub type BareCacheCtx<'inp, const SKIP: bool> =
-  ParserContext<'inp, ByteLexer<'inp, SKIP>, Fail, Fatal, (), ()>;
+  ParserContext<'inp, ByteLexer<'inp, SKIP>, Fail, Fatal, (), DefaultAlloc, ()>;
 /// An accepting emitter over the default memory.
 pub type VerboseCtx<'inp, const SKIP: bool> =
   ParserContext<'inp, ByteLexer<'inp, SKIP>, Fail, Verbose<Fail>>;

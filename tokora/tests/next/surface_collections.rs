@@ -93,8 +93,8 @@ mod stacks {
           let parsed = fatal::<true, _>("1^2^3^4;", |input| {
             Ok(
               flat(TABLE, Operand::STRICT)
-                .folding(fold_prefix, fold_infix, fold_postfix)
                 .with_stack(&mut stack)
+                .folding(fold_prefix, fold_infix, fold_postfix)
                 .parse_input(input),
             )
           });
@@ -121,8 +121,8 @@ mod stacks {
     let parsed = fatal::<true, _>("1^2^3^4;", |input| {
       Ok(
         flat(TABLE, Operand::STRICT)
-          .folding(fold_prefix, fold_infix, fold_postfix)
           .with_stack(&mut stack)
+          .folding(fold_prefix, fold_infix, fold_postfix)
           .parse_input(input),
       )
     });

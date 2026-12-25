@@ -433,7 +433,7 @@ fn elem_attempt<'inp, Ctx: FlipCx<'inp, D>>(
 
 /// The same driver over a NON-RETAINING cache, where an unconsumed front token is *parked*
 /// rather than cached — so a rollback drops it and the close probe must re-lex.
-type BhCtx<'inp> = ParserContext<'inp, FlipLexer<'inp>, D, Verbose<D>, (), ()>;
+type BhCtx<'inp> = ParserContext<'inp, FlipLexer<'inp>, D, Verbose<D>, (), DefaultAlloc, ()>;
 
 fn drive_blackhole(src: &'static str) -> std::vec::Vec<D> {
   let probe = move |inp: &mut Input<'static, BhCtx<'static>>| -> Result<std::vec::Vec<D>, D> {
@@ -443,7 +443,7 @@ fn drive_blackhole(src: &'static str) -> std::vec::Vec<D> {
       .collect()
       .parse_input(inp);
     let _ = r;
-    Ok(inp.emitter().errors().values().flatten().cloned().collect())
+    Ok(inp.emitter().errors().map(|(_, error)| error.clone()).collect())
   };
   run_verbose(probe, src).expect("the probe converts the outcome into rows")
 }
@@ -495,7 +495,7 @@ fn drive_catching_state_mut(src: &'static str) -> std::vec::Vec<D> {
       .collect()
       .parse_input(inp);
     let _ = r;
-    Ok(inp.emitter().errors().values().flatten().cloned().collect())
+    Ok(inp.emitter().errors().map(|(_, error)| error.clone()).collect())
   };
   run_verbose(probe, src).expect("the probe converts the outcome into rows")
 }
@@ -541,7 +541,7 @@ fn drive_catching(src: &'static str) -> std::vec::Vec<D> {
       .collect()
       .parse_input(inp);
     let _ = r;
-    Ok(inp.emitter().errors().values().flatten().cloned().collect())
+    Ok(inp.emitter().errors().map(|(_, error)| error.clone()).collect())
   };
   run_verbose(probe, src).expect("the probe converts the outcome into rows")
 }
@@ -582,9 +582,7 @@ macro_rules! run_family {
             $inp
               .emitter()
               .errors()
-              .values()
-              .flatten()
-              .cloned()
+              .map(|(_, error)| error.clone())
               .collect(),
           )
         };

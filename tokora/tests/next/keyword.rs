@@ -252,9 +252,12 @@ impl<'a, T, Kind: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, Kind, S, L
 
 type KwLexer<'a> = LogosLexer<'a, KwToken>;
 
-trait KwCx<'inp, E>: Context<'inp, Lexer = KwLexer<'inp>, Error = E, Lang = ()> {}
+trait KwCx<'inp, E>:
+  Context<'inp, Lexer = KwLexer<'inp>, Error = E, Lang = (), Alloc = DefaultAlloc>
+{
+}
 impl<'inp, E, C> KwCx<'inp, E> for C where
-  C: Context<'inp, Lexer = KwLexer<'inp>, Error = E, Lang = ()>
+  C: Context<'inp, Lexer = KwLexer<'inp>, Error = E, Lang = (), Alloc = DefaultAlloc>
 {
 }
 

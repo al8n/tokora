@@ -13,6 +13,7 @@ use tokora::{
   logos::{self, Logos},
   next::{
     Ahead, Context, FatalContext, Input, PResult, ParseAttempt, ParseInput, TryParseInput,
+    alloc::DefaultAlloc,
     combinator::{Action, expect, punct},
     lexer::logos::LogosLexer,
     parse::{Branch, ParseChoice, parse},
@@ -418,10 +419,13 @@ impl From<CloseBracket> for TokenKind {
 
 type JsonLexer<'a> = LogosLexer<'a, Token<'a>>;
 
-/// What the productions ask of their context: its lexer and its error.
-trait JsonCx<'inp>: Context<'inp, Lexer = JsonLexer<'inp>, Error = JsonError<'inp>, Lang = ()> {}
+/// What the productions ask of their context: its lexer, its error, and that lists lie on the heap.
+trait JsonCx<'inp>:
+  Context<'inp, Lexer = JsonLexer<'inp>, Error = JsonError<'inp>, Lang = (), Alloc = DefaultAlloc>
+{
+}
 impl<'inp, C> JsonCx<'inp> for C where
-  C: Context<'inp, Lexer = JsonLexer<'inp>, Error = JsonError<'inp>, Lang = ()>
+  C: Context<'inp, Lexer = JsonLexer<'inp>, Error = JsonError<'inp>, Lang = (), Alloc = DefaultAlloc>
 {
 }
 

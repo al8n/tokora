@@ -58,14 +58,14 @@ fn a_decision_tells_what_it_sees() {
     .run("1 ;; 2 ,");
   let taken = [Token::Num(1), Token::Semi, Token::Semi, Token::Num(2)];
   assert_eq!(out, Ok(taken.map(Some).to_vec()));
-  let warned: Vec<_> = told.warnings().keys().copied().collect();
+  let warned: Vec<_> = told.warnings().map(|(span, _)| *span).collect();
   assert_eq!(warned, [SimpleSpan::new(3, 4)]);
-  let errors: Vec<_> = told.errors().values().flatten().collect();
+  let errors: Vec<_> = told.errors().map(|(_, error)| error).collect();
   assert_eq!(errors, [&Said("unexpected"), &Said("a comma ends it")]);
 }
 
 /// Told that a sum is written with blanks in it.
-fn check<'inp>(state: &mut ParseState<'_, 'inp, Cx<'inp>>) -> Result<(), Said> {
+fn check<'inp>(state: &mut ParseState<'_, 'inp, Cx<'inp>>) -> PResult<'inp, (), Cx<'inp>> {
   if state.text().contains(' ') {
     state.warn(state.span(), Said("blanks"))?;
   }
@@ -89,6 +89,6 @@ fn a_helper_reads_and_tells_and_moves_nothing() {
     .with_emitter(Verbose::new())
     .run("1+2; 3 + 4 ;");
   assert_eq!(out, Ok((true, true)));
-  let spans: Vec<_> = told.warnings().keys().copied().collect();
+  let spans: Vec<_> = told.warnings().map(|(span, _)| *span).collect();
   assert_eq!(spans, [SimpleSpan::new(5, 10), SimpleSpan::new(5, 12)]);
 }

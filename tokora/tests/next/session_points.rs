@@ -113,7 +113,7 @@ impl<'inp> Driver<'_, 'inp> {
 
   /// How many diagnostics the emitter is currently holding.
   fn diagnostics(&mut self) -> usize {
-    self.inp.emitter().errors().values().map(|g| g.len()).sum()
+    self.inp.emitter().errors().count()
   }
 }
 

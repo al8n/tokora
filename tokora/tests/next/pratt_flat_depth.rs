@@ -31,9 +31,12 @@ fn on_a_small_stack<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static
 
 /// Counts the items it is told.
 /// What the handler and the folds ask: the lexer that skips trivia, under any error.
-trait SkipCx<'inp>: Context<'inp, Lexer = Skip<'inp>, Lang = ()> {}
+trait SkipCx<'inp>: Context<'inp, Lexer = Skip<'inp>, Lang = (), Alloc = DefaultAlloc> {}
 
-impl<'inp, C> SkipCx<'inp> for C where C: Context<'inp, Lexer = Skip<'inp>, Lang = ()> {}
+impl<'inp, C> SkipCx<'inp> for C where
+  C: Context<'inp, Lexer = Skip<'inp>, Lang = (), Alloc = DefaultAlloc>
+{
+}
 
 #[derive(Debug, Default)]
 struct Count(usize);

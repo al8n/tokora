@@ -17,13 +17,13 @@ use core::{fmt, marker::PhantomData};
 
 use tokora::{
   SimpleSpan, Token,
-  emitter::Verbose,
   error::UnexpectedToken,
   next::{
     Aside, Failure, Fatal, FatalContext, Halt, Input, Lexer, Limits, PResult, ParseAttempt,
     ParseInput, ParserContext, Scan, TryParseInput,
     combinator::{node, node_at, node_opt},
     cst::{CstProfile, FinishError, LosslessContext, parse_lossless},
+    emitter::Verbose,
     pratt::{PrattFoldOp, PrattInfix, PrattLHS, PrattRHS, Precedenced, pratt},
   },
 };
@@ -775,7 +775,7 @@ fn refuses_the_uncovered(parser: impl for<'inp> Fn(&mut Ir<'inp>) -> Result<(), 
   assert_eq!(res, Ok(()), "the parse itself succeeds");
   let (green, emitter) = cst.finish(K_ROOT);
   assert_eq!(green, Err(FinishError::UncoveredGap { start: 1, end: 2 }));
-  assert_eq!(emitter.errors().len(), 1, "it was told");
+  assert_eq!(emitter.errors().count(), 1, "it was told");
 }
 
 /// A parser may tell a lexer's error over a text that it never took. Only the parse's own lexer
@@ -793,10 +793,8 @@ fn what_an_inner_parse_tells_licenses_no_gap() {
     let mut inner = Input::<Inner<'_>>::new("z!", Verbose::new());
     while let Ok(Some(_)) = inner.next() {}
     let told = inner.into_emitter();
-    for (span, errors) in told.errors() {
-      for error in errors {
-        inp.emit(*span, error.clone())?;
-      }
+    for (span, error) in told.errors() {
+      inp.emit(*span, error.clone())?;
     }
     Ok(())
   });

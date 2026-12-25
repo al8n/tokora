@@ -706,13 +706,13 @@ fn test_repeated_while_full_container_verbose_records_and_terminates() {
       .repeated_while(
         decide_num_rw::<ParserContext<'inp, TestLexer<'inp>, RWError, Verbose<RWError>>>,
       )
-      .collect_with(None::<i64>)
+      .collect_with(|_| None::<i64>)
       .parse_input(inp)?;
     // Only the first element fit into the capacity-1 container.
     assert_eq!(out, Some(1));
     // The overflow was recorded rather than aborting the parse — and recorded exactly once,
     // however many later pushes the full container went on to refuse.
-    let recorded: usize = inp.emitter().errors().values().map(|v| v.len()).sum();
+    let recorded: usize = inp.emitter().errors().count();
     assert_eq!(
       recorded, 1,
       "a full container reports its refusal once per construct, not once per dropped element"

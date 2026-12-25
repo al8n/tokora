@@ -5,7 +5,6 @@
 pub use tokora::{
   ScanLookahead, Token as TokenT,
   container::Container,
-  emitter::Verbose,
   error::{
     FullContainer, MissingSyntax, TooFew, TooMany, Unclosed, UnexpectedEnd, UnexpectedEot,
     UnexpectedToken,
@@ -13,8 +12,9 @@ pub use tokora::{
   input::{Balance, DelimClass, Hole},
   logos::{self, Logos},
   next::{
-    Ahead, Context, Emitter, Failure, FatalContext, Halt, Input, Limits, PResult, ParseAttempt,
-    ParseInput, ParseState, ParserContext, TryParseInput,
+    Ahead, Answer, Context, Emitter, Failure, FatalContext, Halt, Input, Limits, PResult,
+    ParseAttempt, ParseInput, ParseState, ParserContext, TryParseInput,
+    alloc::DefaultAlloc,
     combinator::repetition::{Capacity, Endless, Limited, Room},
     combinator::{
       Action, Any, Collect, Decide, angles, any, braces, brackets, delimited, empty, expect, fail,
@@ -22,7 +22,7 @@ pub use tokora::{
       peek_kind, punct, separated1, todo, try_angles, try_braces, try_brackets, try_delimited,
       try_expect, try_parens, until, while_head, while_kind,
     },
-    emitter::{Fatal, Silent},
+    emitter::{Fatal, Silent, Verbose},
     input::SessionPointId,
     lexer::logos::LogosLexer,
     memory::{Heap, Ring, Slot},
@@ -64,19 +64,25 @@ pub type TestLexer<'a> = LogosLexer<'a, Token>;
 
 /// What the tests' productions ask of their context.
 pub trait TestCx<'inp, E = ()>:
-  Context<'inp, Lexer = TestLexer<'inp>, Error = E, Lang = ()>
+  Context<'inp, Lexer = TestLexer<'inp>, Error = E, Lang = (), Alloc = DefaultAlloc>
 {
 }
 
 impl<'inp, E, C> TestCx<'inp, E> for C where
-  C: Context<'inp, Lexer = TestLexer<'inp>, Error = E, Lang = ()>
+  C: Context<'inp, Lexer = TestLexer<'inp>, Error = E, Lang = (), Alloc = DefaultAlloc>
 {
 }
 
 /// What a function asks that has nothing to do with the error.
-pub trait AnyCx<'inp>: Context<'inp, Lexer = TestLexer<'inp>, Lang = ()> {}
+pub trait AnyCx<'inp>:
+  Context<'inp, Lexer = TestLexer<'inp>, Lang = (), Alloc = DefaultAlloc>
+{
+}
 
-impl<'inp, C> AnyCx<'inp> for C where C: Context<'inp, Lexer = TestLexer<'inp>, Lang = ()> {}
+impl<'inp, C> AnyCx<'inp> for C where
+  C: Context<'inp, Lexer = TestLexer<'inp>, Lang = (), Alloc = DefaultAlloc>
+{
+}
 
 /// The context that most of them run in.
 pub type Cx<'inp, E = ()> = FatalContext<'inp, TestLexer<'inp>, E>;
@@ -196,7 +202,7 @@ where
 pub fn run_with_no_memory<'inp, E, P>(mut parser: P, src: &'inp str) -> Result<P::Output, E>
 where
   E: From<()> + 'inp,
-  P: ParseInput<'inp, ParserContext<'inp, TestLexer<'inp>, E, Fatal, (), ()>>,
+  P: ParseInput<'inp, ParserContext<'inp, TestLexer<'inp>, E, Fatal, (), DefaultAlloc, ()>>,
 {
   parser
     .parse_input(&mut Input::new(src, Fatal))
@@ -207,7 +213,7 @@ where
 pub fn run_verbose_with_no_memory<'inp, E, P>(mut parser: P, src: &'inp str) -> Result<P::Output, E>
 where
   E: From<()> + 'inp,
-  P: ParseInput<'inp, ParserContext<'inp, TestLexer<'inp>, E, Verbose<E>, (), ()>>,
+  P: ParseInput<'inp, ParserContext<'inp, TestLexer<'inp>, E, Verbose<E>, (), DefaultAlloc, ()>>,
 {
   parser
     .parse_input(&mut Input::new(src, Verbose::new()))
@@ -237,8 +243,15 @@ macro_rules! ignored_parser {
 }
 pub(crate) use ignored_parser;
 
-pub type OneAhead<'inp> =
-  ParserContext<'inp, TestLexer<'inp>, (), Silent, (), Ring<Slot<'inp, TestLexer<'inp>>, 1>>;
+pub type OneAhead<'inp> = ParserContext<
+  'inp,
+  TestLexer<'inp>,
+  (),
+  Silent,
+  (),
+  DefaultAlloc,
+  Ring<Slot<'inp, TestLexer<'inp>>, 1>,
+>;
 
 /// Over a memory of one token.
 macro_rules! small_window {
@@ -261,7 +274,7 @@ pub(crate) use silent_parser;
 macro_rules! blackhole_parser {
   ($parser:expr, $src:expr) => {
     $parser(&mut Input::<
-      ParserContext<'_, TestLexer<'_>, (), Silent, (), ()>,
+      ParserContext<'_, TestLexer<'_>, (), Silent, (), DefaultAlloc, ()>,
     >::new($src, Silent))
     .map_err(|failure: Failure<()>| failure.error().expect("no stop"))
   };

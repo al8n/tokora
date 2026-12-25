@@ -180,7 +180,7 @@ fn token_driver_returns_the_prefix_operator_after_reporting_its_missing_operand(
       tok_fold_infix::<_>,
       tok_fold_postfix::<_>,
     )?;
-    let recorded = inp.emitter().errors().values().flatten().count();
+    let recorded = inp.emitter().errors().count();
     Ok((out.map(|t| t.data().clone()), recorded))
   }
 

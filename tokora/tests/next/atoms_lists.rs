@@ -189,7 +189,7 @@ fn remaining<'inp>(
 fn error_spans<'inp>(
   inp: &mut Input<'inp, ParserContext<'inp, TestLexer<'inp>, E, Verbose<E>>>,
 ) -> Vec<SimpleSpan> {
-  inp.emitter().errors().keys().copied().collect()
+  inp.emitter().errors().map(|(span, _)| *span).collect()
 }
 
 // ── The fluent forms of the two list atoms ────────────────────────────────

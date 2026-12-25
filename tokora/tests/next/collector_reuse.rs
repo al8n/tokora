@@ -163,13 +163,17 @@ fn spanned_separated() {
 
 // ── The seed, and the unwind ──────────────────────────────────────────────────
 
-/// A `collect_with` seed belongs to the first attempt and shares its fate. A failed attempt
-/// drops the seed with the partial elements collected on top of it, rather than leaving the two
-/// as the next attempt's starting point.
+/// A container that `collect_with` hands out once belongs to the first attempt and shares its fate.
+/// A failed attempt drops it with the partial elements collected on top of it, rather than leaving
+/// the two as the next attempt's starting point.
 #[test]
 fn a_failed_attempt_drops_its_seed() {
   fn go<'inp>(inp: &mut Input<'inp, Ctx<'inp>>) -> PResult<'inp, Vec<i64>, Ctx<'inp>> {
-    let mut c = try_num.repeated().at_most(1).collect_with(vec![100i64]);
+    let mut seed = vec![100i64];
+    let mut c = try_num
+      .repeated()
+      .at_most(1)
+      .collect_with(|_| core::mem::take(&mut seed));
     let first: Result<Vec<i64>, Failure<E>> = c.parse_input(inp);
     assert!(first.is_err());
     c.parse_input(inp)

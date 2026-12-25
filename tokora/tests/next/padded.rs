@@ -607,7 +607,7 @@ fn padded_verbose_accumulates_no_errors() {
     })
     .padded()
     .parse_input(inp)?;
-    let error_count = inp.emitter().errors().len();
+    let error_count = inp.emitter().errors().count();
     Ok((num, error_count))
   }
   let mut inp = Input::<TriviaVerboseContext<'_>>::new("// c\n  42  ", Verbose::new());

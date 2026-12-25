@@ -139,24 +139,24 @@ over!(
   outlives: the_source
 );
 
-#[cfg(feature = "packvec_0_1")]
+#[cfg(feature = "packvec_0_2")]
 over!(
   packvec_bytes,
-  packvec_0_1::Vec<u8>,
-  source: |s: &str| packvec_0_1::Vec::<u8>::copy_from_slice(s.as_bytes()),
+  packvec_0_2::Vec<u8>,
+  source: |s: &str| packvec_0_2::Vec::<u8>::copy_from_slice(s.as_bytes()),
   lent: |src| src,
   bytes: |src| &src[..],
-  slice: |slice: &packvec_0_1::Vec<u8>| slice.to_vec(),
+  slice: |slice: &packvec_0_2::Vec<u8>| slice.to_vec(),
   outlives: the_source
 );
 
-#[cfg(feature = "packvec_0_1")]
+#[cfg(feature = "packvec_0_2")]
 over!(
   packvec_text,
-  packvec_0_1::Utf8Vec,
-  source: |s: &str| packvec_0_1::Utf8Vec::copy_from_str(s),
+  packvec_0_2::Utf8Vec,
+  source: |s: &str| packvec_0_2::Utf8Vec::copy_from_str(s),
   lent: |src| src,
   bytes: |src| src.as_str().as_bytes(),
-  slice: |slice: &packvec_0_1::Utf8Vec| slice.as_str().as_bytes().to_vec(),
+  slice: |slice: &packvec_0_2::Utf8Vec| slice.as_str().as_bytes().to_vec(),
   outlives: the_source
 );

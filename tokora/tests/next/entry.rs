@@ -52,7 +52,7 @@ fn a_parse_has_its_options_by_name() {
   let out = Parser::new(sum)
     .with_emitter(&mut told)
     .parse_str("1 + ; + 2 + , + 4");
-  assert_eq!((out, told.errors().len()), (Ok(7), 2));
+  assert_eq!((out, told.errors().count()), (Ok(7), 2));
 
   let few = Limits {
     items: 2,
@@ -64,7 +64,7 @@ fn a_parse_has_its_options_by_name() {
   let (out, told) = Parser::new(sum)
     .with_emitter(Verbose::<Wrong>::new())
     .run("; + 1");
-  assert_eq!((out, told.errors().len()), (Ok(1), 1));
+  assert_eq!((out, told.errors().count()), (Ok(1), 1));
 }
 
 // ── bytes, and a lexer that begins in a state ──

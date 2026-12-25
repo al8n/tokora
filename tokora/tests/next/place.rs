@@ -2,7 +2,7 @@
 //! taken to the end of the last. The cases and their numbers are those of today's `*_trimmed` forms.
 
 use crate::support::*;
-use tokora::next::memory::Memory;
+use tokora::next::{alloc::NewIn, memory::Memory};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Fail {
@@ -16,8 +16,9 @@ impl From<()> for Fail {
   }
 }
 
-type Strict<'inp, M> = ParserContext<'inp, TestLexer<'inp>, Fail, Fatal, (), M>;
-type Lenient<'inp, M> = ParserContext<'inp, TestLexer<'inp>, Fail, Verbose<Fail>, (), M>;
+type Strict<'inp, M> = ParserContext<'inp, TestLexer<'inp>, Fail, Fatal, (), DefaultAlloc, M>;
+type Lenient<'inp, M> =
+  ParserContext<'inp, TestLexer<'inp>, Fail, Verbose<Fail>, (), DefaultAlloc, M>;
 type One<'inp> = Ring<Slot<'inp, TestLexer<'inp>>, 1>;
 type Many<'inp> = Heap<Slot<'inp, TestLexer<'inp>>>;
 
@@ -67,7 +68,7 @@ macro_rules! place {
   ($src:expr, $skip:expr, $parser:expr) => {{
     fn with<'inp, M>(src: &'inp str) -> Result<(SimpleSpan, &'inp str), Failure<Fail>>
     where
-      M: Memory<Slot<'inp, TestLexer<'inp>>> + 'inp,
+      M: Memory<Slot<'inp, TestLexer<'inp>>> + NewIn<DefaultAlloc> + 'inp,
     {
       let new = || {
         let mut inp = Input::<Strict<'inp, M>>::new(src, Fatal);
@@ -150,17 +151,17 @@ fn an_error_of_the_lexer_at_the_start() {
 fn an_error_of_the_lexer_that_is_told_is_told_once() {
   fn told<'inp, M>(src: &'inp str)
   where
-    M: Memory<Slot<'inp, TestLexer<'inp>>> + 'inp,
+    M: Memory<Slot<'inp, TestLexer<'inp>>> + NewIn<DefaultAlloc> + 'inp,
   {
     let mut inp = Input::<Lenient<'inp, M>>::new(src, Verbose::new());
     assert_eq!(word.spanned().parse_input(&mut inp).unwrap().span, at(2, 3));
-    assert_eq!(inp.emitter().errors().values().flatten().count(), 1);
+    assert_eq!(inp.emitter().errors().count(), 1);
     let mut inp = Input::<Lenient<'inp, M>>::new(src, Verbose::new());
     assert_eq!(
       nothing.spanned().parse_input(&mut inp).unwrap().span,
       at(2, 2)
     );
-    assert_eq!(inp.emitter().errors().values().flatten().count(), 1);
+    assert_eq!(inp.emitter().errors().count(), 1);
   }
   told::<()>("@ a");
   told::<Many<'_>>("@ a");

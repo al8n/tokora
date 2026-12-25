@@ -948,7 +948,7 @@ fn a_skipped_lexer_error_before_the_repeat_does_not_move_the_offset() {
   );
 
   for (label, emitter) in [("empty", &empty_emitter), ("prefilled", &prefilled_emitter)] {
-    let log: Vec<LimErr> = emitter.errors().values().flatten().cloned().collect();
+    let log: Vec<LimErr> = emitter.errors().map(|(_, error)| error.clone()).collect();
     assert_eq!(
       log,
       std::vec![LimErr::Lex],
@@ -1146,7 +1146,7 @@ fn a_recording_emitter_sees_the_repeat_as_an_error_and_keeps_its_earlier_log() {
     "returned, never emitted: a recording emitter cannot turn the repeat into a success"
   );
 
-  let notes: Vec<LimErr> = emitter.errors().values().flatten().cloned().collect();
+  let notes: Vec<LimErr> = emitter.errors().map(|(_, error)| error.clone()).collect();
   assert_eq!(
     notes,
     std::vec![LimErr::Note(0), LimErr::Note(3)],
@@ -1407,15 +1407,13 @@ fn skip_then_retry_scans_from_the_attempt_origin_not_from_the_offset() {
   );
 
   assert_eq!(
-    emitter
-      .skipped_regions()
-      .get(&tokora::SimpleSpan::new(0, 1)),
-    Some(&std::vec![1usize]),
+    emitter.skipped().next(),
+    Some((&tokora::SimpleSpan::new(0, 1), 1)),
     "cycle 1's hole covers the `1` at 0..1, a region entirely before the reported offset and one \
      the parse had already accepted — a recovery that resumed at the offset could not have \
      skipped it"
   );
-  let holes: usize = emitter.skipped_regions().values().map(|g| g.len()).sum();
+  let holes = emitter.skipped().count();
   assert_eq!(holes, 2, "one per cycle that skipped: 0..1 and 4..5");
 
   assert_eq!(
@@ -1749,10 +1747,13 @@ fn trivia_token_probe<'inp, Ctx: TriviaCx<'inp, LimErr>>(
 }
 
 /// What the productions over the lexer that surfaces trivia ask of their context.
-trait TriviaCx<'inp, E>: Context<'inp, Lexer = TriviaLexer<'inp>, Error = E, Lang = ()> {}
+trait TriviaCx<'inp, E>:
+  Context<'inp, Lexer = TriviaLexer<'inp>, Error = E, Lang = (), Alloc = DefaultAlloc>
+{
+}
 
 impl<'inp, E, C> TriviaCx<'inp, E> for C where
-  C: Context<'inp, Lexer = TriviaLexer<'inp>, Error = E, Lang = ()>
+  C: Context<'inp, Lexer = TriviaLexer<'inp>, Error = E, Lang = (), Alloc = DefaultAlloc>
 {
 }
 
@@ -1940,7 +1941,7 @@ fn a_pre_trip_diagnostic_survives_the_trip() {
     matches!(got, Err(LimErr::Halted(Halt::Depth { .. }))),
     "the fourth frame trips; got {got:?}"
   );
-  let notes: Vec<LimErr> = emitter.errors().values().flatten().cloned().collect();
+  let notes: Vec<LimErr> = emitter.errors().map(|(_, error)| error.clone()).collect();
   assert_eq!(
     notes,
     std::vec![LimErr::Note(0), LimErr::Note(1), LimErr::Note(3)],

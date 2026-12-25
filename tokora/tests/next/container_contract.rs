@@ -142,7 +142,10 @@ where
   where
     C: Default + Container<i64> + Snapshot + Holds,
   {
-    let collected: C = try_num.repeated().collect().parse_input(inp)?;
+    let collected: C = try_num
+      .repeated()
+      .collect_with(|_| C::default())
+      .parse_input(inp)?;
     let diags = inp
       .emitter()
       .diagnostics()
@@ -181,8 +184,11 @@ fn slice_vec_refuses_at_capacity_without_panicking() {
 fn a_repetition_parse_overflowing_a_slice_vec_reports_instead_of_unwinding() {
   fn go<'inp>(inp: &mut Input<'inp, VCtx<'inp>>) -> PResult<'inp, Vec<Diag>, VCtx<'inp>> {
     let mut storage = [0i64; 1];
-    let target = SliceVec::from_slice_len(&mut storage, 0);
-    let collected: SliceVec<'_, i64> = try_num.repeated().collect_with(target).parse_input(inp)?;
+    let mut target = Some(SliceVec::from_slice_len(&mut storage, 0));
+    let collected: SliceVec<'_, i64> = try_num
+      .repeated()
+      .collect_with(|_| target.take().expect("one run"))
+      .parse_input(inp)?;
     assert_eq!(
       collected.as_slice(),
       &[1],
@@ -376,7 +382,7 @@ fn a_seeded_owning_destination_reports_the_refusal_at_its_first_element() {
   fn go<'inp>(inp: &mut Input<'inp, VCtx<'inp>>) -> PResult<'inp, Vec<Diag>, VCtx<'inp>> {
     let collected: Option<i64> = try_num
       .repeated()
-      .collect_with(Some(100i64))
+      .collect_with(|_| Some(100i64))
       .parse_input(inp)?;
     assert_eq!(
       collected,

@@ -28,12 +28,12 @@ impl<'inp> Emitter<'inp, TestLexer<'inp>, E> for Tracking {
 
   fn rewind(&mut self, _: &usize, (): ()) {}
 
-  fn error(&mut self, _: SimpleSpan, _: E) -> Result<(), E> {
+  fn error(&mut self, _: SimpleSpan, _: E) -> Answer<'inp, TestLexer<'inp>, E> {
     self.calls += 1;
     Ok(())
   }
 
-  fn lexer_error(&mut self, _: SimpleSpan, _: ()) -> Result<(), E> {
+  fn lexer_error(&mut self, _: SimpleSpan, _: ()) -> Answer<'inp, TestLexer<'inp>, E> {
     self.calls += 1;
     Ok(())
   }
@@ -235,9 +235,9 @@ fn sink_verbose_inner_agrees_after_rollback() {
         "the sink's rewind restores the inner emitter's own reading"
       );
       assert!(
-        inp.emitter().inner_ref().errors().is_empty(),
+        inp.emitter().inner_ref().is_empty(),
         "the forwarded specialized diagnostic is undone with the branch: {:?}",
-        inp.emitter().inner_ref().errors()
+        inp.emitter().inner_ref()
       );
       Ok(())
     },
@@ -246,7 +246,7 @@ fn sink_verbose_inner_agrees_after_rollback() {
 
   let (_green, emitter) = cst.finish(K_ROOT);
   assert!(
-    emitter.errors().is_empty(),
+    emitter.is_empty(),
     "nothing survives the rolled-back branch"
   );
 }

@@ -491,7 +491,7 @@ macro_rules! variants {
             type Ctx<'a> = VCtx<'a>;
             let _ = take_accepts();
             let anchor = inp.here()?;
-            let mut collect = Collect::new($build, Vec::<i64>::new());
+            let mut collect = Collect::<_, Vec<i64>>::new($build);
             let out: Result<Vec<i64>, Failure<Diag>> = collect.parse_input(inp);
             let accepts = take_accepts();
             let region = inp.since(anchor);
@@ -532,7 +532,7 @@ macro_rules! variants {
             inp: &mut Input<'inp, FCtx<'inp>>,
           ) -> PResult<'inp, Reuse, FCtx<'inp>> {
             type Ctx<'a> = FCtx<'a>;
-            let mut collect = Collect::new($build, Vec::<i64>::new());
+            let mut collect = Collect::<_, Vec<i64>>::new($build);
             let anchor = inp.here()?;
             let _ = take_accepts();
             let first: Result<Vec<i64>, Failure<Diag>> = collect.parse_input(inp);

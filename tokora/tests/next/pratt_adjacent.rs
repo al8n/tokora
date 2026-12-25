@@ -1146,7 +1146,7 @@ fn token_engine_at<const FLOOR: i64>(src: &str) -> TokRun {
       tok_fold_unary::<_>,
       FLOOR,
     );
-    let recorded = inp.emitter().errors().values().flatten().count();
+    let recorded = inp.emitter().errors().count();
     let mut left_on_input = 0usize;
     while inp.next()?.is_some() {
       left_on_input += 1;

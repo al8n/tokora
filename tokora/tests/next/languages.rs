@@ -5,7 +5,7 @@ use crate::support::*;
 /// The language of these problems. It need not be `Sized`, `Clone` or anything else.
 struct Mine([u8]);
 
-type MyCx<'inp> = ParserContext<'inp, TestLexer<'inp>, Said, Verbose<Said, SimpleSpan, Mine>, Mine>;
+type MyCx<'inp> = ParserContext<'inp, TestLexer<'inp>, Said, Verbose<Said>, Mine>;
 
 /// Each problem, if it comes from this language, and with it the pair that it is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,12 +175,12 @@ impl<'inp> Emitter<'inp, TestLexer<'inp>, Whose> for Log {
     self.0.truncate(mark);
   }
 
-  fn error(&mut self, _: SimpleSpan, error: Whose) -> Result<(), Whose> {
+  fn error(&mut self, _: SimpleSpan, error: Whose) -> Answer<'inp, TestLexer<'inp>, Whose> {
     self.0.push(error);
     Ok(())
   }
 
-  fn lexer_error(&mut self, _: SimpleSpan, (): ()) -> Result<(), Whose> {
+  fn lexer_error(&mut self, _: SimpleSpan, (): ()) -> Answer<'inp, TestLexer<'inp>, Whose> {
     self.0.push(Whose::from(()));
     Ok(())
   }
@@ -195,6 +195,7 @@ impl<'inp, L: ?Sized + 'inp> Context<'inp> for Shared<'inp, L> {
   type Error = Whose;
   type Emitter = &'inp mut Log;
   type Memory = ();
+  type Alloc = DefaultAlloc;
 }
 
 /// One grammar, one error and one emitter for two languages: each problem carries the language that

@@ -8,8 +8,10 @@ use core::fmt;
 use tokora::{
   ScanLookahead, SimpleSpan, Token,
   next::{
-    Aside, BuiltIn, Context, Emitter, Input, LexErrorOf, Lexer, Limits, PResult, ParseAttempt,
-    ParseInput, ParserContext, Problem, ProblemKind, ProblemView, Scan, TryParseInput,
+    Answer, Aside, BuiltIn, Context, Emitter, Input, LexErrorOf, Lexer, Limits, PResult,
+    ParseAttempt, ParseInput, ParserContext, Problem, ProblemKind, ProblemView, Scan,
+    TryParseInput,
+    alloc::DefaultAlloc,
     parse::parse_with,
     problem::{
       Leading, MissingElementOf, MissingSeparatorOf, TooFewOf, Trailing, UnclosedOf,
@@ -119,15 +121,15 @@ where
     self.0.truncate(mark);
   }
 
-  fn error(&mut self, _: SimpleSpan, error: E) -> Result<(), E> {
-    Err(error)
+  fn error(&mut self, _: SimpleSpan, error: E) -> Answer<'inp, L, E> {
+    Err(error.into())
   }
 
-  fn lexer_error(&mut self, _: SimpleSpan, error: LexErrorOf<'inp, L>) -> Result<(), E> {
-    Err(E::from(error))
+  fn lexer_error(&mut self, _: SimpleSpan, error: LexErrorOf<'inp, L>) -> Answer<'inp, L, E> {
+    Err(E::from(error).into())
   }
 
-  fn problem<P: Problem<'inp, L>>(&mut self, span: SimpleSpan, problem: P) -> Result<(), E>
+  fn problem<P: Problem<'inp, L>>(&mut self, span: SimpleSpan, problem: P) -> Answer<'inp, L, E>
   where
     E: From<P>,
   {
@@ -148,7 +150,7 @@ where
       Some(ProblemView::TooFew { found, least, .. }) => {
         format!("{found} arguments, where {least} are wanted")
       }
-      _ => return Err(E::from(problem)),
+      _ => return Err(E::from(problem).into()),
     };
     self.0.push(format!("{}: {line}", span.start()));
     Ok(())
@@ -183,7 +185,9 @@ fn number<'inp, C: Calls<'inp>>(inp: &mut Input<'inp, C>) -> PResult<'inp, Parse
 }
 
 /// `(1, 2)`: at least two numbers.
-fn arguments<'inp, C: Calls<'inp>>(inp: &mut Input<'inp, C>) -> PResult<'inp, Vec<u8>, C> {
+fn arguments<'inp, C: Calls<'inp>>(
+  inp: &mut Input<'inp, C>,
+) -> PResult<'inp, Vec<u8, C::Alloc>, C> {
   let number = |inp: &mut Input<'inp, C>| number(inp);
   let list = number.separated_by_comma().at_least(2);
   list.delimited_by_parens().collect().parse_input(inp)
@@ -233,7 +237,8 @@ impl<'inp, M: Emitter<'inp, Bytes, Named> + 'inp> Calls<'inp> for Cx<'inp, Named
 fn written<'inp, E>(src: &'inp str) -> (Option<Vec<u8>>, Vec<String>)
 where
   E: From<Refused> + 'inp,
-  Cx<'inp, E, Words>: Calls<'inp> + Context<'inp, Lexer = Bytes, Emitter = Words, Error = E>,
+  Cx<'inp, E, Words>:
+    Calls<'inp> + Context<'inp, Lexer = Bytes, Emitter = Words, Error = E, Alloc = DefaultAlloc>,
 {
   let (out, words) =
     parse_with::<Cx<'inp, E, Words>, _>(arguments, src, (), Words::default(), Limits::DEFAULT);

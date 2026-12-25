@@ -94,8 +94,7 @@ type VerboseCtx<'inp> = ParserContext<'inp, TestLexer<'inp>, RE, Verbose<RE>>;
 /// span order.
 fn recorded_unclosed(em: &Verbose<RE>) -> Vec<(String, usize)> {
   em.errors()
-    .values()
-    .flatten()
+    .map(|(_, error)| error)
     .filter_map(|e| match e {
       RE::Unclosed { name, start } => Some((name.clone(), *start)),
       RE::Other => None,
@@ -460,7 +459,7 @@ type SeqVerboseCtx<'inp> = ParserContext<'inp, TestLexer<'inp>, SeqE, Verbose<Se
 
 /// Flattened recorded diagnostics of a `Verbose<SeqE>` sink.
 fn seq_recorded(em: &Verbose<SeqE>) -> Vec<SeqE> {
-  em.errors().values().flatten().cloned().collect()
+  em.errors().map(|(_, error)| error.clone()).collect()
 }
 
 /// Asserts exactly one `Unclosed` (with `name`, at the opener) plus at least one

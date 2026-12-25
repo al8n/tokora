@@ -252,7 +252,7 @@ fn try_fold_with_error_propagates() {
     try_num
       .try_fold_with(
         || 0i64,
-        |_acc, x, _state| if x > 5 { Err(()) } else { Ok(x) },
+        |_acc, x, _state| if x > 5 { Err(().into()) } else { Ok(x) },
       )
       .parse_input(inp)
   }
@@ -339,7 +339,7 @@ fn try_fold_while_with_error() {
       .try_fold_while_with(
         while_num,
         || 0i64,
-        |_acc, x, _state| if x > 5 { Err(()) } else { Ok(x) },
+        |_acc, x, _state| if x > 5 { Err(().into()) } else { Ok(x) },
       )
       .parse_input(inp)
   }

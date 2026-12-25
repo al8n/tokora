@@ -107,7 +107,7 @@ fn a_recovery_is_a_type_with_a_name() {
     .with_emitter(Verbose::new())
     .run("a b ; +");
   assert_eq!(out, Ok((-1, -1)));
-  let spans: Vec<_> = told.errors().keys().copied().collect();
+  let spans: Vec<_> = told.errors().map(|(span, _)| *span).collect();
   assert_eq!(spans, [SimpleSpan::new(0, 3), SimpleSpan::new(6, 7)]);
 }
 
@@ -248,7 +248,7 @@ fn numbers<'inp, R>(rows: R) -> impl ParseInput<'inp, Cx<'inp>, Output = Vec<i64
 where
   R: Accumulate<'inp, Cx<'inp>, Vec<i64>>,
 {
-  Collect::new(rows, Vec::new())
+  Collect::new(rows)
 }
 
 #[test]

@@ -83,12 +83,18 @@ impl<O, Lang: ?Sized> From<NonAssociativeChain<O, Lang>> for PrattError {
 /// What the productions ask of their context: the brand stands there now, beside the lexer and
 /// the error, and no longer beside each input.
 trait UnsizedCx<'inp>:
-  Context<'inp, Lexer = TestLexer<'inp>, Error = PrattError, Lang = UnsizedLang>
+  Context<'inp, Lexer = TestLexer<'inp>, Error = PrattError, Lang = UnsizedLang, Alloc = DefaultAlloc>
 {
 }
 
 impl<'inp, C> UnsizedCx<'inp> for C where
-  C: Context<'inp, Lexer = TestLexer<'inp>, Error = PrattError, Lang = UnsizedLang>
+  C: Context<
+      'inp,
+      Lexer = TestLexer<'inp>,
+      Error = PrattError,
+      Lang = UnsizedLang,
+      Alloc = DefaultAlloc,
+    >
 {
 }
 

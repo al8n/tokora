@@ -880,8 +880,8 @@ fn an_unwind_out_of_a_fold_leaves_a_lent_storage_empty() {
     fatal::<true, _>("1^2!;", |input| {
       Ok(
         flat(TABLE, Operand::STRICT)
-          .folding(fold_prefix, fold_infix, panics_at_bang)
           .with_stack(&mut frames)
+          .folding(fold_prefix, fold_infix, panics_at_bang)
           .parse_input(input),
       )
     })
@@ -1045,8 +1045,8 @@ fn a_destructor_that_unwinds_while_a_lent_storage_empties_leaves_it_empty() {
     fatal::<true, _>("1^2^3^;", |input| {
       Ok(
         flat(TABLE, Bombs)
-          .folding(first, first_infix, first)
           .with_stack(&mut frames)
+          .folding(first, first_infix, first)
           .parse_input(input)
           .map(|_| ()),
       )

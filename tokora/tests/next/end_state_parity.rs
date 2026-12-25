@@ -156,9 +156,7 @@ macro_rules! parity {
           $inp
             .emitter()
             .errors()
-            .values()
-            .flatten()
-            .cloned()
+            .map(|(_, error)| error.clone())
             .collect(),
         )
       }

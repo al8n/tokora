@@ -150,10 +150,9 @@ fn at_least_violation_inside_delim_records_too_few() {
       .delimited::<Bracket<(), (), ()>>()
       .collect()
       .parse_input(inp)?;
-    let errs = inp.emitter().errors();
-    let count = errs.values().map(|v| v.len()).sum();
+    let count = inp.emitter().errors().count();
     assert!(
-      !errs.is_empty(),
+      count != 0,
       "the mid-scan closer runs `handle_end`, so the `at_least(2)` bound must fire on \
        a one-element list"
     );
@@ -183,10 +182,9 @@ fn default_policy_trailing_separator_inside_delim_records_diagnostic() {
       .delimited::<Bracket<(), (), ()>>()
       .collect()
       .parse_input(inp)?;
-    let errs = inp.emitter().errors();
-    let count = errs.values().map(|v| v.len()).sum();
+    let count = inp.emitter().errors().count();
     assert!(
-      !errs.is_empty(),
+      count != 0,
       "the mid-scan closer runs `handle_end`, so the default policy must reject the \
        trailing separator"
     );

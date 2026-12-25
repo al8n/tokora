@@ -188,15 +188,19 @@ fn a_handler_may_read_a_separator_without_a_copy() {
   let mut inp = input("a, b, c");
   let places = ident()
     .separated_by_comma()
-    .collect_with(Places::default())
+    .collect_with(|_| Places::default())
     .parse_input(&mut inp)
     .unwrap();
   assert_eq!((places.names, places.commas), (3, vec![1, 4]));
 
-  // The same through a borrow of the handler.
+  // The same into one that stays the caller's.
   let mut inp = input("a, b");
-  let mut list = ident().separated_by_comma().collect_with(Places::default());
-  let _ = list.as_mut().parse_input(&mut inp).unwrap();
+  let (mut list, mut places) = (ident().separated_by_comma(), Places::default());
+  let _ = list
+    .collect_into(&mut places)
+    .parse_input(&mut inp)
+    .unwrap();
+  assert_eq!((places.names, places.commas), (2, vec![1]));
 }
 
 // ── what a built repetition was built from ──────────────────────────────────
@@ -256,7 +260,7 @@ fn what_a_look_ahead_scanned_is_counted_apart() {
 /// is what the same reads spend with no look-ahead.
 #[test]
 fn with_no_memory_the_difference_is_what_the_reads_spend_alone() {
-  type Forgetful<'a> = ParserContext<'a, Words, (), Fatal, (), ()>;
+  type Forgetful<'a> = ParserContext<'a, Words, (), Fatal, (), DefaultAlloc, ()>;
   let mut alone = Input::<Forgetful<'_>>::new("a b c d", Fatal);
   take_names(&mut alone, 4);
 

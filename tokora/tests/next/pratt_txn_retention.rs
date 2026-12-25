@@ -306,10 +306,13 @@ impl<O, Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEot<O, Lang, Set>> fo
   }
 }
 /// What the productions ask of their context.
-trait CountCx<'inp, E>: Context<'inp, Lexer = CountLexer<'inp>, Error = E, Lang = ()> {}
+trait CountCx<'inp, E>:
+  Context<'inp, Lexer = CountLexer<'inp>, Error = E, Lang = (), Alloc = DefaultAlloc>
+{
+}
 
 impl<'inp, E, C> CountCx<'inp, E> for C where
-  C: Context<'inp, Lexer = CountLexer<'inp>, Error = E, Lang = ()>
+  C: Context<'inp, Lexer = CountLexer<'inp>, Error = E, Lang = (), Alloc = DefaultAlloc>
 {
 }
 
@@ -1111,12 +1114,12 @@ impl<'inp> Emitter<'inp, CountLexer<'inp>, RetErr> for CollectingEm {
     LOG.with(|d| d.borrow_mut().truncate(mark));
   }
 
-  fn error(&mut self, span: SimpleSpan, _: RetErr) -> Result<(), RetErr> {
+  fn error(&mut self, span: SimpleSpan, _: RetErr) -> Answer<'inp, CountLexer<'inp>, RetErr> {
     LOG.with(|d| d.borrow_mut().push(Rec::Diag(span.start())));
     Ok(())
   }
 
-  fn lexer_error(&mut self, span: SimpleSpan, _: ()) -> Result<(), RetErr> {
+  fn lexer_error(&mut self, span: SimpleSpan, _: ()) -> Answer<'inp, CountLexer<'inp>, RetErr> {
     LOG.with(|d| d.borrow_mut().push(Rec::Diag(span.start())));
     Ok(())
   }
@@ -1125,7 +1128,7 @@ impl<'inp> Emitter<'inp, CountLexer<'inp>, RetErr> for CollectingEm {
     &mut self,
     _: SimpleSpan,
     _: P,
-  ) -> Result<(), RetErr>
+  ) -> Answer<'inp, CountLexer<'inp>, RetErr>
   where
     RetErr: From<P>,
   {

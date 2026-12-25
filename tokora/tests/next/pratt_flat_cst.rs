@@ -113,7 +113,7 @@ fn run<'inp, O>(
     parser,
   );
   let (green, emitter) = cst.finish(K_ROOT);
-  let diagnostics = emitter.errors().values().map(Vec::len).sum();
+  let diagnostics = emitter.errors().count();
   (result.map_err(Failure::into_error), green, diagnostics)
 }
 

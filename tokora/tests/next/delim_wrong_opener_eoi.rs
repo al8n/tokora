@@ -264,7 +264,7 @@ macro_rules! driver_cases {
         let before = inp.offset();
         let items = $go(inp)?;
         let after = inp.offset();
-        let recorded: Vec<WE> = inp.emitter().errors().values().flatten().cloned().collect();
+        let recorded: Vec<WE> = inp.emitter().errors().map(|(_, error)| error.clone()).collect();
         Ok((items, before, after, recorded))
       }
       let (items, before, after, recorded) = run_verbose(probe, "x")
@@ -316,7 +316,13 @@ macro_rules! flagged_once_cases {
         inp: &mut Input<'inp, VerboseCtx<'inp>>,
       ) -> PResult<'inp, Vec<WE>, VerboseCtx<'inp>> {
         $go(inp)?;
-        Ok(inp.emitter().errors().values().flatten().cloned().collect())
+        Ok(
+          inp
+            .emitter()
+            .errors()
+            .map(|(_, error)| error.clone())
+            .collect(),
+        )
       }
       let final_wrong: Vec<WE> =
         run_verbose(probe, "x").expect("a recording emitter recovers past a wrong opener");
@@ -343,7 +349,13 @@ macro_rules! flagged_once_cases {
         inp: &mut Input<'inp, VerboseCtx<'inp>>,
       ) -> PResult<'inp, Vec<WE>, VerboseCtx<'inp>> {
         $go(inp)?;
-        Ok(inp.emitter().errors().values().flatten().cloned().collect())
+        Ok(
+          inp
+            .emitter()
+            .errors()
+            .map(|(_, error)| error.clone())
+            .collect(),
+        )
       }
       let recorded: Vec<WE> =
         run_verbose(probe, "1 2 x").expect("a recording emitter recovers past a close miss");
@@ -423,7 +435,13 @@ fn repeated_zero_width_stall_arm_flags_wrong_opener_once() {
       .delimited_by_braces()
       .collect()
       .parse_input(inp)?;
-    Ok(inp.emitter().errors().values().flatten().cloned().collect())
+    Ok(
+      inp
+        .emitter()
+        .errors()
+        .map(|(_, error)| error.clone())
+        .collect(),
+    )
   }
   let recorded: Vec<WE> =
     run_verbose(parse, "x").expect("a recording emitter recovers past a wrong opener");
@@ -457,7 +475,13 @@ fn repeated_while_zero_width_stall_arm_flags_wrong_opener_once() {
       .delimited_by_braces()
       .collect()
       .parse_input(inp)?;
-    Ok(inp.emitter().errors().values().flatten().cloned().collect())
+    Ok(
+      inp
+        .emitter()
+        .errors()
+        .map(|(_, error)| error.clone())
+        .collect(),
+    )
   }
   let recorded: Vec<WE> =
     run_verbose(parse, "x").expect("a recording emitter recovers past a wrong opener");
@@ -491,7 +515,13 @@ fn separated_while_zero_width_stall_arm_flags_wrong_opener_once() {
       .delimited_by_braces()
       .collect()
       .parse_input(inp)?;
-    Ok(inp.emitter().errors().values().flatten().cloned().collect())
+    Ok(
+      inp
+        .emitter()
+        .errors()
+        .map(|(_, error)| error.clone())
+        .collect(),
+    )
   }
   let recorded: Vec<WE> =
     run_verbose(parse, "x").expect("a recording emitter recovers past a wrong opener");
@@ -534,8 +564,9 @@ driver_cases!(
 // left it, and not from a copy the test took. Under `()` the cache refuses the put-back, so the
 // token waits in the parked slot. These two cells pin that premise for the four drivers at once.
 
-type NoCacheFatalCtx = ParserContext<'static, TestLexer<'static>, WE, Fatal, (), ()>;
-type NoCacheVerboseCtx<'inp> = ParserContext<'inp, TestLexer<'inp>, WE, Verbose<WE>, (), ()>;
+type NoCacheFatalCtx = ParserContext<'static, TestLexer<'static>, WE, Fatal, (), DefaultAlloc, ()>;
+type NoCacheVerboseCtx<'inp> =
+  ParserContext<'inp, TestLexer<'inp>, WE, Verbose<WE>, (), DefaultAlloc, ()>;
 
 // Scenario 1: the FINAL wrong opener, which the lexer has passed to EOI, is still the
 // expected-open diagnostic carrying it.
@@ -570,7 +601,13 @@ fn no_cache_wrong_opener_is_flagged_once() {
         inp: &mut Input<'inp, NoCacheVerboseCtx<'inp>>,
       ) -> PResult<'inp, Vec<WE>, NoCacheVerboseCtx<'inp>> {
         $go(inp)?;
-        Ok(inp.emitter().errors().values().flatten().cloned().collect())
+        Ok(
+          inp
+            .emitter()
+            .errors()
+            .map(|(_, error)| error.clone())
+            .collect(),
+        )
       }
       run_verbose_with_no_memory(probe, "x")
         .expect("a recording emitter recovers past a wrong opener")

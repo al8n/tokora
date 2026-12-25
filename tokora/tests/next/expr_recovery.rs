@@ -4,7 +4,6 @@
 use tokora::rowan::{Language, NodeOrToken, SyntaxNode};
 use tokora::{
   SimpleSpan, Token as TokenT,
-  emitter::{DiagnosticKind, Verbose},
   error::{
     MaybeIncomplete, MaybeTerminal, NonAssociativeChain, RecursionLimitReached, UnexpectedEoLhs,
     UnexpectedEoRhs, UnexpectedEot, UnexpectedToken,
@@ -13,6 +12,7 @@ use tokora::{
   next::{
     Context, CstEmitter, Failure, Halt, Input, Limits, PResult, ParseInput,
     cst::{CstProfile, KindValidator, LosslessContext, parse_lossless},
+    emitter::{DiagnosticKind, Verbose},
     pratt::{PrattFoldOp, PrattInfix, PrattLHS, PrattPower, PrattRHS, Precedenced, pratt},
   },
   state::RecursionLimiter,

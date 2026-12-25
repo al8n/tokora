@@ -15,6 +15,7 @@ use tokora::{
   next::{
     Context, Failure, Halt, Input, Lexer, Limits, PResult, ParseAttempt, ParseInput, ParserContext,
     TryParseInput,
+    alloc::DefaultAlloc,
     combinator::opt,
     emitter::{Emitter, Fatal, Silent},
     lexer::{Aside, Scan},
@@ -125,8 +126,11 @@ impl<P: BuiltIn> From<P> for Oops {
   }
 }
 
-trait Cx<'a>: Context<'a, Lexer = Lex, Error = Oops, Lang = ()> {}
-impl<'a, C: Context<'a, Lexer = Lex, Error = Oops, Lang = ()>> Cx<'a> for C {}
+trait Cx<'a>: Context<'a, Lexer = Lex, Error = Oops, Lang = (), Alloc = DefaultAlloc> {}
+impl<'a, C> Cx<'a> for C where
+  C: Context<'a, Lexer = Lex, Error = Oops, Lang = (), Alloc = DefaultAlloc>
+{
+}
 
 // ── the ways to swallow a stop ──
 
