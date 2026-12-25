@@ -53,6 +53,7 @@ impl<'inp> tokora::next::Lexer<'inp> for Counted {
   }
 }
 
+#[cfg(feature = "unstable-raw")]
 #[test]
 fn a_checkpoint_says_where_it_is_and_in_which_state() {
   let mut inp = Input::<FatalContext<'_, Counted, ()>>::new("a b c d", Fatal);

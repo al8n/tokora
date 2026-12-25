@@ -395,7 +395,7 @@ from the corrupt one. So [`parse_lossless`](crate::next::cst::parse_lossless) re
 time**: an inline-`const` assertion on `L::SURFACES_TRIVIA` fires a post-monomorphization error at the
 offending call site (at build/test/doc time — *not* under `cargo check`, which never monomorphizes the
 call). A lossless sink structurally requires a trivia-surfacing lexer; the wall makes that a
-type-level fact rather than a runtime hope. 
+type-level fact rather than a runtime hope.
 
 One materialization-time policy remains configurable: [`TriviaPolicy`](crate::next::cst::TriviaPolicy). Its
 only variant today is the provable one, `AsEmitted` — a committed trivia token materializes into

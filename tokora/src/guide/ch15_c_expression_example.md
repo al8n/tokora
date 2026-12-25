@@ -55,7 +55,7 @@ no operand. `parse_lhs` itself reports the end of the source where an operand sh
 use tokora::{
   Token as TokenT,
   error::{
-    NonAssociativeChain, UnexpectedEoLhs, UnexpectedEoRhs, 
+    NonAssociativeChain, UnexpectedEoLhs, UnexpectedEoRhs,
   },
   logos::{self, Logos},
 };
