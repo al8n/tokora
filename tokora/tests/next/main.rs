@@ -109,4 +109,6 @@ mod state_machine;
 mod sync;
 mod telling;
 #[cfg(feature = "rowan_0_17")]
+mod tree_of_modes;
+#[cfg(feature = "rowan_0_17")]
 mod tree_small;

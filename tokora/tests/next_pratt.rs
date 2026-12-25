@@ -12,8 +12,7 @@ use flat_fixture::{Expr, Fail, Fold, LexErr, Tok, take_folds};
 use tokora::{
   SimpleSpan,
   next::{
-    self, Context, Failure, FatalContext, Halt, Input, PResult, ParseAttempt, ParseInput,
-    TryParseInput,
+    self, Context, Failure, FatalContext, Input, PResult, ParseAttempt, ParseInput, TryParseInput,
     emitter::Fatal,
     lexer::{Aside, Scan},
     pratt::{PrattHandler, PrattTable, Spelled, SpelledInfix, flat, pratt},
@@ -834,7 +833,8 @@ fn a_fold_that_changes_the_lexer_s_state_changes_the_next_operator() {
 }
 
 /// A fold that goes back behind its operator would be handed that operator for ever. The parse
-/// stops; a debug build says so.
+/// stops; a debug build says so. Only a raw checkpoint can do that.
+#[cfg(feature = "unstable-raw")]
 #[test]
 #[cfg_attr(
   debug_assertions,
@@ -860,7 +860,7 @@ fn a_fold_cannot_go_back_behind_its_operator() {
     on_postfix,
   )
   .parse_input(&mut inp);
-  assert_eq!(out, Err(Failure::Halt(Halt::Stuck { at: 0 })));
+  assert_eq!(out, Err(Failure::Halt(next::Halt::Stuck { at: 0 })));
 }
 
 /// A point that is older than the expression is not settled in it.

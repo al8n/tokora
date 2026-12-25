@@ -2833,3 +2833,205 @@ fn the_inner_emitter_is_told_the_offsets_of_each_token() {
     std::vec![(b'a', 0, 1), (b'b', 2, 3), (b'c', 3, 4)]
   );
 }
+
+// ── A mark that an older rewind has cut away ───────────────────────────────────
+
+type ToldSink<'inp> = Sink<'inp, MiniLexer<'inp>, Told>;
+type ToldMark = SinkMark<usize>;
+
+fn told_sink(src: &str) -> ToldSink<'_> {
+  Sink::new(src, Told::default(), profile())
+}
+
+fn mark(sink: &mut ToldSink<'_>) -> ToldMark {
+  Emitter::<MiniLexer<'_>, TestErr>::mark(sink)
+}
+
+fn back(sink: &mut ToldSink<'_>, to: ToldMark) {
+  Emitter::<MiniLexer<'_>, TestErr>::rewind(sink, &0, to);
+}
+
+/// What going back to an older mark leaves of a younger one. It names one event more than are left.
+fn dead_mark(sink: &mut ToldSink<'_>) -> ToldMark {
+  let older = mark(sink);
+  sink.record_token(&MiniTok(b'z'), &span(0, 1));
+  let younger = mark(sink);
+  back(sink, older);
+  younger
+}
+
+fn caught<T>(run: impl FnOnce() -> T) -> std::boxed::Box<dyn core::any::Any + Send> {
+  match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+    Ok(_) => panic!("it has to panic"),
+    Err(payload) => payload,
+  }
+}
+
+/// In every build, and also if the log has grown to the length that the mark names.
+#[test]
+#[should_panic(expected = "rewind to a dead mark")]
+fn a_dead_mark_is_refused() {
+  let mut sink = told_sink("ab");
+  sink.record_token(&MiniTok(b'a'), &span(0, 1));
+  let dead = dead_mark(&mut sink);
+  sink.record_token(&MiniTok(b'b'), &span(1, 2));
+  assert_eq!(sink.events().len(), 2);
+  back(&mut sink, dead);
+}
+
+/// Who catches that panic has the sink as it was: the log, its links and its floor, the marks, and
+/// the inner emitter, which is not told to go back alone.
+#[test]
+fn a_refused_mark_changes_nothing() {
+  let mut sink = told_sink("ab");
+  let place = CstEmitter::<MiniLexer<'_>, TestErr>::cst_mark(&mut sink);
+  let dead = dead_mark(&mut sink);
+  sink.record_token(&MiniTok(b'a'), &span(0, 1));
+  let live = mark(&mut sink);
+  sink.record_token(&MiniTok(b'b'), &span(1, 2));
+  CstEmitter::<MiniLexer<'_>, TestErr>::cst_start_at(&mut sink, place, K_NODE);
+  CstEmitter::<MiniLexer<'_>, TestErr>::cst_finish(&mut sink, K_NODE);
+
+  let seen = |sink: &ToldSink<'_>| {
+    let events = std::format!("{:?}", sink.events());
+    let link = sink.forward_parent_at(0);
+    let inner = sink.inner_ref().0.clone();
+    (
+      events,
+      link,
+      sink.floor(),
+      sink.diag_tail(),
+      sink.depth(),
+      inner,
+    )
+  };
+  let before = seen(&sink);
+  assert!(
+    before.1.is_some() && before.2 == 2,
+    "there is something to lose"
+  );
+  let payload = caught(|| back(&mut sink, dead));
+  let why = payload
+    .downcast_ref::<std::string::String>()
+    .expect("a text");
+  assert!(why.contains("rewind to a dead mark"), "{why}");
+  assert_eq!(seen(&sink), before);
+
+  // Marks and rewinds go on from there.
+  let another = CstEmitter::<MiniLexer<'_>, TestErr>::cst_mark(&mut sink);
+  CstEmitter::<MiniLexer<'_>, TestErr>::cst_start_at(&mut sink, another, K_LIST);
+  back(&mut sink, live);
+  assert_eq!((sink.events().len(), sink.floor()), (2, 0));
+  assert_eq!(sink.inner_ref().0, [(b'a', 0, 1)]);
+  sink.record_token(&MiniTok(b'b'), &span(1, 2));
+  let (green, _) = sink.finish(K_ROOT);
+  assert_eq!(shape(&green.expect("a tree")), "Root[Tok\"a\" Tok\"b\"]");
+}
+
+/// While a panic is on its way a second one would end the program, so nothing is said then. The sink
+/// remembers it: there is no tree of a branch that should have been gone, through neither door, also
+/// if a good mark is gone back to later.
+#[test]
+fn a_mark_that_is_refused_during_a_panic_leaves_no_tree() {
+  struct Back<'a, 'inp>(&'a mut ToldSink<'inp>, Vec<ToldMark>);
+
+  impl Drop for Back<'_, '_> {
+    fn drop(&mut self) {
+      for to in self.1.drain(..) {
+        back(self.0, to);
+      }
+    }
+  }
+
+  let broken = |also_a_good_one: bool| {
+    let mut sink = told_sink("ab");
+    let start = mark(&mut sink);
+    sink.record_token(&MiniTok(b'a'), &span(0, 1));
+    let dead = dead_mark(&mut sink);
+    sink.record_token(&MiniTok(b'b'), &span(1, 2));
+    let mut marks = std::vec![dead];
+    marks.extend(also_a_good_one.then_some(start));
+    let payload = caught(|| {
+      let _guard = Back(&mut sink, marks);
+      panic!("the first failure");
+    });
+    assert_eq!(payload.downcast_ref(), Some(&"the first failure"));
+    sink
+  };
+  let sink = broken(false);
+  assert_eq!(sink.events().len(), 2);
+  assert_eq!(sink.inner_ref().0, [(b'a', 0, 1), (b'b', 1, 2)]);
+
+  let refused = FinishError::UnpairedSettle { mark: 2, len: 2 };
+  for good in [false, true] {
+    assert_eq!(broken(good).finish(K_ROOT).0, Err(refused.clone()));
+    assert_eq!(broken(good).finish_partial(K_ROOT).0, Err(refused.clone()));
+  }
+}
+
+// ── What a tree costs ──────────────────────────────────────────────────────────
+
+/// One event is 32 bytes. The log is the largest thing that a tree is made from, so an event that
+/// grows is felt in every one, and nothing else would notice.
+#[test]
+fn an_event_is_thirty_two_bytes() {
+  assert_eq!(core::mem::size_of::<Event<SimpleSpan, u8>>(), 32);
+  assert_eq!(core::mem::size_of::<Event<SimpleSpan, u16>>(), 32);
+}
+
+/// The steps of making a tree, and the tree.
+fn steps_of(sink: VerboseSink<'_>) -> (u64, GreenNode) {
+  use crate::cst::sink::finish::w;
+
+  w::reset();
+  let (green, _) = sink.finish(K_ROOT);
+  (w::read(), green.expect("a tree"))
+}
+
+/// A text of errors and tokens in turn takes one step an event, and what the gaps cost: their spans
+/// are put in order and merged once, and each gap looks into them from where the last one stopped.
+/// To look from the beginning each time would be quadratic.
+#[test]
+fn a_tree_takes_a_step_for_each_event_and_each_gap() {
+  for n in [100_u64, 400, 1600] {
+    let src = "!a".repeat(n as usize);
+    let mut sink = verbose_sink(&src);
+    for i in 0..n as usize {
+      let lo = 2 * i;
+      Emitter::<MiniLexer<'_>, TestErr>::lexer_error(&mut sink, span(lo, lo + 1), MiniErr)
+        .expect("verbose collects");
+      sink.record_token(&MiniTok(b'a'), &span(lo + 1, lo + 2));
+    }
+    let (steps, green) = steps_of(sink);
+    assert_eq!(text(green), src);
+
+    let (events, gaps) = (2 * n, n);
+    let sorted = n * u64::from(n.next_power_of_two().trailing_zeros());
+    let merged = n;
+    let looked = 2 * gaps - 1;
+    assert_eq!(
+      steps,
+      events + sorted + merged + gaps + looked,
+      "{n} errors"
+    );
+  }
+}
+
+/// Nodes from a mark on: one step for each event, one for each link that such a node writes, and at
+/// most two to find what comes behind a token.
+#[test]
+fn a_tree_takes_a_step_for_each_node_from_a_mark_on() {
+  let nodes = 64_u64;
+  let src = "a".repeat(nodes as usize);
+  let mut sink = verbose_sink(&src);
+  for i in 0..nodes as usize {
+    let place = CstEmitter::<MiniLexer<'_>, TestErr>::cst_mark(&mut sink);
+    sink.record_token(&MiniTok(b'a'), &span(i, i + 1));
+    CstEmitter::<MiniLexer<'_>, TestErr>::cst_start_at(&mut sink, place, K_WRAP);
+    CstEmitter::<MiniLexer<'_>, TestErr>::cst_finish(&mut sink, K_WRAP);
+  }
+  let (steps, green) = steps_of(sink);
+  assert_eq!(text(green), src);
+  let (events, links, looked) = (4 * nodes, nodes, 2 * (nodes - 1) + 1);
+  assert_eq!(steps, events + links + looked);
+}

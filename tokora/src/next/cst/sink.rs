@@ -56,7 +56,7 @@ impl<'inp, L: Lexer<'inp>, E: fmt::Debug> fmt::Debug for Sink<'inp, L, E> {
 }
 
 impl<'inp, L: Lexer<'inp>, E> Sink<'inp, L, E> {
-  pub(super) fn new(
+  pub(in crate::next) fn new(
     source: &'inp L::Source,
     inner: E,
     profile: CstProfile<KindOf<'inp, L>>,
