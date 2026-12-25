@@ -5,7 +5,7 @@
 use core::num::NonZeroU32;
 
 #[cfg(doc)]
-use crate::emitter::CstEmitter;
+use crate::next::emitter::CstEmitter;
 
 /// The reserved *initial* kind of a `StartNode` appended by
 /// [`cst_mark`](crate::emitter::CstEmitter::cst_mark): an inert placeholder that materializes
