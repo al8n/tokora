@@ -26,7 +26,8 @@ use crate::{
 ///   the items that the scans gave, also to a parse that looks far ahead and to one that goes back.
 /// - [`run_cut`](Self::run_cut): cut anywhere, the text gives the beginning of its items, and nothing
 ///   that more text would change. A parse that goes on over the whole gives the rest, and one that
-///   gets the text piece by piece gives all of it.
+///   gets the text piece by piece gives all of it. It says at [how many places](Cuts) more was held
+///   back than the text asked for.
 /// - [`run_moved`](Self::run_moved): the same where the rest is read out of another buffer.
 ///
 /// It checks what a text shows, and fails over a text on which every run stops at a limit before the
@@ -46,6 +47,21 @@ pub trait Cut<O>: Source<O> {
 
   /// The source up to `at`, which is one of them.
   fn cut(&self, at: &O) -> &Self;
+}
+
+/// What [`Harness::run_cut`] found where it cut.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Cuts {
+  /// How many places the text was cut at.
+  pub places: usize,
+  /// At how many of them the parse waited for more although its next item ends in front of the cut,
+  /// and the cut text read as a whole one gives that item as the whole does.
+  ///
+  /// It is no failure: a lexer that looked past an item has to hold it back there. But a number far
+  /// above what its lookahead explains says that it claims to look further than it does, as one
+  /// that gives nothing before the end of the source does.
+  pub held_back: usize,
 }
 
 impl Cut<usize> for str {
@@ -72,6 +88,14 @@ impl Cut<usize> for [u8] {
 enum Item<'inp, L: Lexer<'inp>> {
   Token(L::Token, L::Offset, L::Offset),
   Error(LexErrorOf<'inp, L>, L::Offset, L::Offset),
+}
+
+impl<'inp, L: Lexer<'inp>> Item<'inp, L> {
+  const fn end(&self) -> &L::Offset {
+    match self {
+      Self::Token(_, _, end) | Self::Error(_, _, end) => end,
+    }
+  }
 }
 
 impl<'inp, L> PartialEq for Item<'inp, L>
@@ -238,15 +262,16 @@ where
   ///
   /// # Panics
   ///
-  /// If an item is given that more text changes, or if a parse that goes on over the whole text gives
-  /// other items than one that reads it at once. The lexer then looked further than its
-  /// [scan](Scan::looked) says, or keeps something outside of its state.
+  /// If [`Cut::cut`] gives other than the beginning of the source up to the place, if an item is
+  /// given that more text changes, or if a parse that goes on over the whole text gives other items
+  /// than one that reads it at once. The lexer then looked further than its [scan](Scan::looked)
+  /// says, or keeps something outside of its state.
   #[track_caller]
-  pub fn run_cut(&self, src: &'inp L::Source)
+  pub fn run_cut(&self, src: &'inp L::Source) -> Cuts
   where
     L::Source: Cut<L::Offset>,
   {
-    self.cut(src, src);
+    self.cut(src, src)
   }
 
   /// [`run_cut`](Self::run_cut), and what comes is read out of `copy`: the same text in another
@@ -256,7 +281,7 @@ where
   ///
   /// As [`run_cut`](Self::run_cut), and if `copy` lies where `src` does.
   #[track_caller]
-  pub fn run_moved(&self, src: &'inp L::Source, copy: &'inp L::Source)
+  pub fn run_moved(&self, src: &'inp L::Source, copy: &'inp L::Source) -> Cuts
   where
     L::Source: Cut<L::Offset>,
   {
@@ -264,19 +289,27 @@ where
       src.is_empty() || !core::ptr::addr_eq(src, copy),
       "lexer kit: the copy is the text itself, so nothing has moved"
     );
-    self.cut(src, copy);
+    self.cut(src, copy)
   }
 
   #[track_caller]
-  fn cut(&self, src: &'inp L::Source, copy: &'inp L::Source)
+  fn cut(&self, src: &'inp L::Source, copy: &'inp L::Source) -> Cuts
   where
     L::Source: Cut<L::Offset>,
   {
     let way = Way::Straight;
     let (all, ended) = self.given(copy, None, true, way).0;
     compared_something(&all, &ended);
+    let mut found = Cuts::default();
     for at in src.cuts() {
-      let ((mut items, stop), resume) = self.given(src.cut(&at), None, false, way);
+      let part = src.cut(&at);
+      assert!(
+        part.len() == at && src.slice(..at.clone()) == Some(part.as_slice()),
+        "lexer kit: cut at {at:?} the source gives {:?}, which is not its beginning up to there",
+        part.as_slice()
+      );
+      found.places += 1;
+      let ((mut items, stop), resume) = self.given(part, None, false, way);
       let begins = items.len() <= all.len() && items == all[..items.len()];
       assert!(
         begins,
@@ -284,6 +317,17 @@ where
          whole gives: {all:?}. The lexer decided something by a look at what it cut off, or did not \
          say how far it looked"
       );
+      if stop == Ended::Waits {
+        // The same text as a whole one: what it gives in front of the cut was to be had.
+        let next = items.len();
+        let ((sealed, _), _) = self.given(part, None, true, way);
+        if let (Some(had), Some(whole)) = (sealed.get(next), all.get(next))
+          && had == whole
+          && *whole.end() < at
+        {
+          found.held_back += 1;
+        }
+      }
       if stop != Ended::Waits {
         assert!(
           stop == ended,
@@ -319,6 +363,7 @@ where
       "lexer kit: a parse that gets the text piece by piece gives {pieces:?}, and one that has it at \
        once {all:?}. The lexer keeps something outside of its state"
     );
+    found
   }
 
   /// Each scan of `src`, with all that one scan shows.

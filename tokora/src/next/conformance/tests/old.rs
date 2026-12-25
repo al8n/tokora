@@ -105,7 +105,9 @@ impl<'inp> Lexer<'inp> for StopsWhenCut {
 fn a_lexer_that_stops_only_where_the_text_is_cut_is_told() {
   let kit = Harness::<StopsWhenCut>::new();
   kit.run("a(bcd");
-  let told = told(|| kit.run_cut("a(bcd"));
+  let told = told(|| {
+    kit.run_cut("a(bcd");
+  });
   assert!(told.contains("the text ends as"), "{told}");
 }
 
