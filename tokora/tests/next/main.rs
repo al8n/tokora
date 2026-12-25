@@ -107,6 +107,7 @@ mod sep_while_delim;
 mod sep_while_parse;
 mod separated;
 mod session_points;
+mod shape_unclosed;
 mod small;
 mod state_machine;
 #[cfg(any(
