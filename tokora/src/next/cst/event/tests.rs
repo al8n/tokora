@@ -275,7 +275,7 @@ fn inert_mark_is_out_of_every_buffer() {
 // wrong. A census that has only ever agreed with itself is not a census.
 
 /// The guide chapter whose enumeration this census pins.
-const GUIDE_CHAPTER: &str = include_str!("../../guide/arch_event_stream_cst.md");
+const GUIDE_CHAPTER: &str = include_str!("../../../guide/arch_event_stream_cst.md");
 
 /// The module's own `mod.rs`, read as text. Rust has no variant reflection, so the census parses
 /// the source that *declares* [`Event`] rather than the type — the `CACHE_CALL_CENSUS` posture,

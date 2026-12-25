@@ -3,6 +3,7 @@
 use core::fmt::{self, Write as _};
 
 use crate::{
+  next::trace::{Traced, write_line},
   next::{
     context::Context,
     failure::{Failure, PResult},
@@ -10,7 +11,6 @@ use crate::{
     parse::{ParseAttempt, ParseInput, TryParseInput},
   },
   source::Source as _,
-  trace::{Traced, write_line},
 };
 
 /// How much of the text that comes a line shows.

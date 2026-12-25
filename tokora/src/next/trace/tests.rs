@@ -2,12 +2,12 @@ use std::{panic::AssertUnwindSafe, string::String, vec::Vec};
 
 use crate::{
   ScanLookahead, SimpleSpan, Token,
+  next::trace::capture,
   next::{
     Aside, Fatal, FatalContext, Halt, Input, Lexer, Limits, PResult, ParseAttempt, ParseInput,
     Scan, TryParseInput,
     combinator::{labelled, traced},
   },
-  trace::capture,
 };
 
 /// A byte that is a digit or a sign; `!` is refused.
