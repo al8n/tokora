@@ -339,6 +339,13 @@ impl<'inp, L: Lexer<'inp>> Tokens<'inp, L> {
     self.src
   }
 
+  /// The text of a span: of an item's, `tokens.text(&item.span)`. As
+  /// [`Input::text`](super::input::Input::text), it cuts the source at the span's two offsets.
+  #[inline]
+  pub fn text(&self, span: &L::Span) -> SliceOf<'inp, L> {
+    text(self.src, span.start_ref(), span.end_ref())
+  }
+
   /// Why it ended, if that was not the end of the source.
   #[inline]
   pub const fn halt(&self) -> Option<&Halt<L::Offset>> {

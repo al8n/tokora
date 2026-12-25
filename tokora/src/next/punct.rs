@@ -1,6 +1,8 @@
 //! Punctuation marks and pairs of them, as types.
 
-use crate::{Token, delimiter::DelimiterKind, punct::*, utils::CowStr};
+use crate::{
+  Token, delimiter::DelimiterKind, error::UnexpectedToken, punct::*, span::Spanned, utils::CowStr,
+};
 
 /// A punctuation mark of a language whose tokens are `T`, as a type: `Comma`, `OpenParen`.
 ///
@@ -13,8 +15,31 @@ pub trait Punct<'inp, T: Token<'inp>> {
   /// What it is called in an error: `COMMA`.
   fn name() -> CowStr;
 
+  /// What it is, in a sentence: `` The `,` punctuator. `` for the ready ones.
+  #[inline]
+  fn description() -> Option<CowStr> {
+    None
+  }
+
   /// The kind of its token.
   fn kind() -> T::Kind;
+
+  /// Whether a token of this kind is the mark. A mark that more than one kind stands for, as a
+  /// line's end or a `;`, says so here, and every parser of the mark asks here;
+  /// [`kind`](Self::kind) is then the one that an error names.
+  #[inline(always)]
+  fn eval(kind: &T::Kind) -> bool {
+    Self::kind() == *kind
+  }
+
+  /// The error for a token that stands where the mark has to.
+  #[inline]
+  fn unexpected_token<S, Lang: ?Sized>(
+    token: Spanned<T, S>,
+  ) -> UnexpectedToken<'inp, T, T::Kind, S, Lang> {
+    let (span, token) = token.into_components();
+    UnexpectedToken::expected_one(span, Self::kind()).with_found(token)
+  }
 
   /// The mark at a place.
   fn at<S, Lang: ?Sized>(span: S) -> Self::At<S, Lang>;
@@ -32,6 +57,75 @@ pub trait Pair<'inp, T: Token<'inp>> {
 
   /// How it is written, or called, in an error.
   fn name() -> CowStr;
+
+  /// Whether a token of this kind opens the pair: [`Open`](Self::Open)'s [`eval`](Punct::eval),
+  /// if the pair says nothing else. Every parser of the pair asks here.
+  #[inline(always)]
+  fn is_open(kind: &T::Kind) -> bool {
+    <Self::Open as Punct<'inp, T>>::eval(kind)
+  }
+
+  /// Whether a token of this kind closes the pair.
+  #[inline(always)]
+  fn is_close(kind: &T::Kind) -> bool {
+    <Self::Close as Punct<'inp, T>>::eval(kind)
+  }
+
+  /// The error for a token that stands where the pair has to open.
+  #[inline]
+  fn unexpected_open_token<S, Lang: ?Sized>(
+    token: Spanned<T, S>,
+  ) -> UnexpectedToken<'inp, T, T::Kind, S, Lang> {
+    <Self::Open as Punct<'inp, T>>::unexpected_token(token)
+  }
+
+  /// The error for a token that stands where the pair has to close.
+  #[inline]
+  fn unexpected_close_token<S, Lang: ?Sized>(
+    token: Spanned<T, S>,
+  ) -> UnexpectedToken<'inp, T, T::Kind, S, Lang> {
+    <Self::Close as Punct<'inp, T>>::unexpected_token(token)
+  }
+}
+
+/// A token with its span that has to be a certain mark: what a grammar asks of a token that it has
+/// taken already.
+///
+/// ```ignore
+/// let colon = token.expect_punct::<Colon>().map_err(Failure::new::<UnexpectedTokenOf<'_, C>>)?;
+/// ```
+pub trait ExpectPunct<'inp, T: Token<'inp>, S>: Sized {
+  /// The token, if it is a `P`; [`P`'s error](Punct::unexpected_token) otherwise.
+  #[inline]
+  fn expect_punct<P>(self) -> Result<Self, UnexpectedToken<'inp, T, T::Kind, S>>
+  where
+    P: Punct<'inp, T>,
+  {
+    self.expect_punct_of::<P, ()>()
+  }
+
+  /// [`expect_punct`](Self::expect_punct) with the error of the language `Lang`.
+  fn expect_punct_of<P, Lang: ?Sized>(
+    self,
+  ) -> Result<Self, UnexpectedToken<'inp, T, T::Kind, S, Lang>>
+  where
+    P: Punct<'inp, T>;
+}
+
+impl<'inp, T: Token<'inp>, S> ExpectPunct<'inp, T, S> for Spanned<T, S> {
+  #[inline]
+  fn expect_punct_of<P, Lang: ?Sized>(
+    self,
+  ) -> Result<Self, UnexpectedToken<'inp, T, T::Kind, S, Lang>>
+  where
+    P: Punct<'inp, T>,
+  {
+    if P::eval(&self.data().kind()) {
+      Ok(self)
+    } else {
+      Err(P::unexpected_token(self))
+    }
+  }
 }
 
 /// What the ready-made marks are called: their types in capitals, but for some.
@@ -45,7 +139,7 @@ macro_rules! called {
 }
 
 macro_rules! marks {
-  ($($name:ident $(= $word:literal)?)+) => {$(
+  ($($name:ident $written:literal $(= $word:literal)?)+) => {$(
     impl<'inp, T, S, C, Lang> Punct<'inp, T> for $name<S, C, Lang>
     where
       T: Token<'inp>,
@@ -57,6 +151,11 @@ macro_rules! marks {
       #[inline]
       fn name() -> CowStr {
         CowStr::from_static(called!($name $($word)?))
+      }
+
+      #[inline]
+      fn description() -> Option<CowStr> {
+        Some(CowStr::from_static(concat!("The `", $written, "` punctuator.")))
       }
 
       #[inline(always)]
@@ -83,10 +182,15 @@ macro_rules! marks {
       })+
 
       #[test]
-      fn each_mark_is_called_as_before() {
+      fn each_mark_is_called_and_described_as_before() {
         $(
           let before = <$name as Punctuator<'_, DummyLexer>>::name();
           assert_eq!(<$name as Punct<'_, DummyToken>>::name().as_str(), before.as_str());
+          let before = <$name as Punctuator<'_, DummyLexer>>::description();
+          assert_eq!(
+            <$name as Punct<'_, DummyToken>>::description().as_deref(),
+            before.as_deref(),
+          );
         )+
       }
     }
@@ -94,16 +198,20 @@ macro_rules! marks {
 }
 
 marks! {
-  OpenAngle CloseAngle OpenBrace CloseBrace OpenParen CloseParen OpenBracket CloseBracket
-  Comma Semicolon Colon Dot Tilde Underscore Equal Hyphen Arrow FatArrow PipeArrow DoubleColon
-  Spread Space Tab Newline CarriageReturn CarriageReturnNewline = "CRLF" Pipe Ampersand Percent Slash
-  Backslash Dollar Hash At Asterisk Apostrophe DoubleQuote Plus Exclamation Question Backtick Caret
-  ColonEqual LogicalEqual LogicalNotEqual StrictEqual StrictNotEqual LessThanOrEqual
-  GreaterThanOrEqual StrictLessThanOrEqual StrictGreaterThanOrEqual
-  PlusEqual HyphenEqual AsteriskEqual ExponentiationEqual SlashEqual BackslashEqual PercentEqual
-  AmpersandEqual PipeEqual CaretEqual ShlEqual ShrEqual SarEqual
-  ShiftLeft = "SHL" ShiftRight = "SHR" ShiftArithmeticRight = "SAR" Increment Decrement Exponentiation LogicalAnd LogicalOr
-  NullCoalesce OptionalChain
+  OpenAngle "<" CloseAngle ">" OpenBrace "{" CloseBrace "}" OpenParen "(" CloseParen ")"
+  OpenBracket "[" CloseBracket "]" Comma "," Semicolon ";" Colon ":" Dot "." Tilde "~"
+  Underscore "_" Equal "=" Hyphen "-" Arrow "->" FatArrow "=>" PipeArrow "|>" DoubleColon "::"
+  Spread "..." Space " " Tab "\t" Newline "\n" CarriageReturn "\r"
+  CarriageReturnNewline "\r\n" = "CRLF" Pipe "|" Ampersand "&" Percent "%" Slash "/"
+  Backslash "\\" Dollar "$" Hash "#" At "@" Asterisk "*" Apostrophe "'" DoubleQuote "\"" Plus "+"
+  Exclamation "!" Question "?" Backtick "`" Caret "^" ColonEqual ":=" LogicalEqual "=="
+  LogicalNotEqual "!=" StrictEqual "===" StrictNotEqual "!==" LessThanOrEqual "<="
+  GreaterThanOrEqual ">=" StrictLessThanOrEqual "<==" StrictGreaterThanOrEqual ">=="
+  PlusEqual "+=" HyphenEqual "-=" AsteriskEqual "*=" ExponentiationEqual "**=" SlashEqual "/="
+  BackslashEqual "\\=" PercentEqual "%=" AmpersandEqual "&=" PipeEqual "|=" CaretEqual "^="
+  ShlEqual "<<=" ShrEqual ">>=" SarEqual ">>>=" ShiftLeft "<<" = "SHL" ShiftRight ">>" = "SHR"
+  ShiftArithmeticRight ">>>" = "SAR" Increment "++" Decrement "--" Exponentiation "**"
+  LogicalAnd "&&" LogicalOr "||" NullCoalesce "??" OptionalChain "?."
 }
 
 macro_rules! pairs {

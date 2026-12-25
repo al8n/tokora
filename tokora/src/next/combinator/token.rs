@@ -212,7 +212,10 @@ where
 
   #[inline(always)]
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, Self::Output, C> {
-    inp.expect(P::kind()).map(P::at)
+    match inp.eat_if(P::eval)? {
+      Some(span) => Ok(P::at(span)),
+      None => Err(inp.unexpected_by(P::kind(), P::unexpected_token)),
+    }
   }
 }
 
@@ -228,13 +231,19 @@ where
     &mut self,
     inp: &mut Input<'inp, C>,
   ) -> PResult<'inp, ParseAttempt<Self::Output>, C> {
-    Ok(inp.eat(P::kind())?.map(P::at).into())
+    Ok(inp.eat_if(P::eval)?.map(P::at).into())
   }
 }
 
 // ── names and words ────────────────────────────────────────────────────────────────────────────
 
 /// See [`ident`].
+#[derive(Debug)]
+pub struct AnyName<C> {
+  _context: PhantomData<fn(C)>,
+}
+
+/// See [`ident_except`].
 #[derive(Debug)]
 pub struct Name<'x, X, C> {
   except: &'x [X],
@@ -243,8 +252,10 @@ pub struct Name<'x, X, C> {
 
 /// An identifier: a token that [says it is one](IdentifierToken::is_identifier), with its text.
 #[inline]
-pub const fn ident<C>() -> Name<'static, &'static str, C> {
-  ident_except(&[])
+pub const fn ident<C>() -> AnyName<C> {
+  AnyName {
+    _context: PhantomData,
+  }
 }
 
 /// An identifier whose text is none of `except`: GraphQL's enum values are all names but `true`,
@@ -258,6 +269,55 @@ pub const fn ident_except<X, C>(except: &[X]) -> Name<'_, X, C> {
 }
 
 type IdentOf<'inp, C> = Ident<Text<'inp, C>, Sp<'inp, C>, <C as Context<'inp>>::Lang>;
+
+impl<C> AnyName<C> {
+  /// Every name is one: nothing is asked of its text.
+  fn try_name<'inp>(&self, inp: &mut Input<'inp, C>) -> PResult<'inp, Option<IdentOf<'inp, C>>, C>
+  where
+    C: Context<'inp>,
+    Tok<'inp, C>: IdentifierToken<'inp>,
+  {
+    let Some(head) = inp.head()? else {
+      return Ok(None);
+    };
+    let text = head.text();
+    let is_name = inp.head_satisfies(IdentifierToken::is_identifier)?;
+    Ok(is_name.then(|| Ident::new(inp.take(), text)))
+  }
+}
+
+impl<'inp, C> ParseInput<'inp, C> for AnyName<C>
+where
+  C: Context<'inp>,
+  C::Error: From<UnexpectedTokenOf<'inp, C>> + From<UnexpectedEndOf<'inp, C>>,
+  Tok<'inp, C>: IdentifierToken<'inp>,
+{
+  type Output = IdentOf<'inp, C>;
+
+  #[inline]
+  fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, Self::Output, C> {
+    match self.try_name(inp)? {
+      Some(name) => Ok(name),
+      None => Err(unexpected::<C>(next(inp)?, None)),
+    }
+  }
+}
+
+impl<'inp, C> TryParseInput<'inp, C> for AnyName<C>
+where
+  C: Context<'inp>,
+  Tok<'inp, C>: IdentifierToken<'inp>,
+{
+  type Output = IdentOf<'inp, C>;
+
+  #[inline]
+  fn try_parse_input(
+    &mut self,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, ParseAttempt<Self::Output>, C> {
+    self.try_name(inp).map(Into::into)
+  }
+}
 
 impl<X, C> Name<'_, X, C> {
   fn try_name<'inp>(&self, inp: &mut Input<'inp, C>) -> PResult<'inp, Option<IdentOf<'inp, C>>, C>

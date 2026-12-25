@@ -27,10 +27,10 @@ use super::{
   combinator::Decide,
   combinator::repetition::{Adjacent, By, Declines, Refuse, Repetition, Unbounded, While},
   combinator::{
-    Accepted, AndThen, AndThenWith, AsLong, ByRef, Fold, IgnoreThen, Ignored, InPlace, InSpan,
-    InText, InplaceRecover, InplaceRecoverInput, Labelled, Map, MapWith, Opt, Padded, PaddedLeft,
-    PaddedRight, PeekThen, Recover, RecoverInput, SkipThenRetry, Then, ThenIgnore, ThenValue,
-    TryFold, TryFoldWith, Unwrapped, Validate, ValidateWith,
+    Accepted, AndThen, AndThenWith, AsLong, ByRef, Fold, IgnoreThen, Ignored, InPadding, InPlace,
+    InSpan, InText, InplaceRecover, InplaceRecoverInput, Labelled, Map, MapWith, Opt, Padded,
+    PaddedLeft, PaddedRight, PeekThen, Recover, RecoverInput, SkipThenRetry, Then, ThenIgnore,
+    ThenValue, TryFold, TryFoldWith, Unwrapped, Validate, ValidateWith,
   },
   context::Context,
   failure::PResult,
@@ -548,6 +548,20 @@ pub trait ParseInput<'inp, C: Context<'inp>> {
     InSpan(self)
   }
 
+  /// The output with its span and the blanks around it: from where the last token before the
+  /// parser ended to where the next token behind it starts, or the source ends. For an edit that
+  /// replaces a construct with the space it stands in.
+  ///
+  /// [`spanned`](Self::spanned) is the span of the construct itself. This one looks at the token
+  /// behind the construct, so that token is lexed here, and what is wrong with it is told here.
+  #[inline(always)]
+  fn spanned_padded(self) -> InPadding<Self>
+  where
+    Self: Sized,
+  {
+    InPadding(self)
+  }
+
   /// The output with its text, from the first token that was taken to the last.
   #[inline(always)]
   fn sliced(self) -> InText<Self>
@@ -660,6 +674,15 @@ pub trait TryParseInput<'inp, C: Context<'inp>> {
     &mut self,
     inp: &mut Input<'inp, C>,
   ) -> PResult<'inp, ParseAttempt<Self::Output>, C>;
+
+  /// Uses the parser and keeps it: `parser.try_by_ref().repeated()`.
+  ///
+  /// It is named apart from [`ParseInput::by_ref`], so that a parser which is both can be asked
+  /// for either without a path.
+  #[inline(always)]
+  fn try_by_ref(&mut self) -> ByRef<'_, Self> {
+    ByRef(self)
+  }
 
   /// A parser that always gives something: `Some` output, or `None` where this one declines.
   #[inline(always)]

@@ -25,6 +25,7 @@ use crate::{
     problem::{Edge, MissingSeparator, Position, UnexpectedSeparator},
   },
   punct::{CloseParen, Comma, OpenParen},
+  utils::Expected,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -52,6 +52,50 @@ pub trait Count<'inp, C: Context<'inp>> {
   }
 }
 
+/// How many elements a rule of how many asks for and allows: what a built [`Repetition`] says of
+/// itself.
+pub trait Bounds {
+  /// Fewer are an error.
+  #[inline(always)]
+  fn minimum(&self) -> usize {
+    0
+  }
+
+  /// More are an error. `None` is any number.
+  #[inline(always)]
+  fn maximum(&self) -> Option<usize> {
+    None
+  }
+}
+
+impl Bounds for Unbounded {}
+
+impl Bounds for AtLeast {
+  #[inline(always)]
+  fn minimum(&self) -> usize {
+    self.0
+  }
+}
+
+impl Bounds for AtMost {
+  #[inline(always)]
+  fn maximum(&self) -> Option<usize> {
+    Some(self.0)
+  }
+}
+
+impl Bounds for Bounded {
+  #[inline(always)]
+  fn minimum(&self) -> usize {
+    self.0.0
+  }
+
+  #[inline(always)]
+  fn maximum(&self) -> Option<usize> {
+    Some(self.1.0)
+  }
+}
+
 /// Any number of elements, also none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Unbounded;
@@ -383,7 +427,7 @@ where
 
   #[inline(always)]
   fn is(kind: Kind<'inp, C>) -> bool {
-    kind == Sep::kind()
+    Sep::eval(&kind)
   }
 
   #[inline(always)]
@@ -410,7 +454,7 @@ where
     if K::OBSERVES_SEPARATORS
       && let Some(token) = &mark.data
     {
-      into.on_separator(Spanned::new(mark.span.clone(), token.clone()));
+      into.observe_separator(Spanned::new(&mark.span, token));
     }
     *row = match row {
       Row::Nothing => Row::Leading(mark),
@@ -600,32 +644,30 @@ where
 
   #[inline(always)]
   fn open(into: &mut K, inp: &mut Input<'inp, C>) -> PResult<'inp, Self::Open, C> {
-    let kind = D::Open::kind();
-    if inp.at(kind)? {
+    if let Some(kind) = inp.at_if(D::is_open)? {
       return mark(kind, K::on_open_delimiter, into, inp).map(Opening::There);
     }
     if inp.is_end()? {
-      return Err(inp.unexpected(kind));
+      return Err(inp.unexpected(D::Open::kind()));
     }
-    unexpected_mark(kind, inp)?;
+    unexpected_mark(D::unexpected_open_token, inp)?;
     Ok(Opening::Missing(inp.mark_head()?))
   }
 
   #[inline(always)]
   fn closes(kind: Kind<'inp, C>) -> bool {
-    kind == D::Close::kind()
+    D::is_close(&kind)
   }
 
   #[inline(always)]
   fn close(open: Self::Open, into: &mut K, inp: &mut Input<'inp, C>) -> PResult<'inp, (), C> {
-    let kind = D::Close::kind();
-    if inp.at(kind)? {
+    if let Some(kind) = inp.at_if(D::is_close)? {
       return mark(kind, K::on_close_delimiter, into, inp).map(drop);
     }
     match open {
       // The token that stood for the opening mark still stands there, and was told then.
       Opening::Missing(head) if inp.is_same_head(&head) => Ok(()),
-      _ if !inp.is_end()? => unexpected_mark(kind, inp),
+      _ if !inp.is_end()? => unexpected_mark(D::unexpected_close_token, inp),
       Opening::There(open) => {
         let problem = Unclosed::of(open.clone(), D::KIND, D::name());
         inp.problem::<UnclosedOf<'inp, C>>(open, problem)
@@ -668,15 +710,17 @@ where
 /// Another token stands where a mark is wanted. It stays.
 #[cold]
 #[inline(never)]
-fn unexpected_mark<'inp, C>(wanted: Kind<'inp, C>, inp: &mut Input<'inp, C>) -> PResult<'inp, (), C>
+fn unexpected_mark<'inp, C>(
+  error: fn(Spanned<Tok<'inp, C>, Sp<'inp, C>>) -> UnexpectedTokenOf<'inp, C>,
+  inp: &mut Input<'inp, C>,
+) -> PResult<'inp, (), C>
 where
   C: Context<'inp>,
   C::Error: From<UnexpectedTokenOf<'inp, C>>,
 {
   let found = inp.peek_head_map(|token| Spanned::new(token.span.clone(), token.data.clone()))?;
   let Some(found) = found else { return Ok(()) };
-  let problem = UnexpectedToken::with_expected_of(found.span.clone(), Expected::one(wanted));
-  inp.problem::<UnexpectedTokenOf<'inp, C>>(found.span, problem.with_found(found.data))
+  inp.problem::<UnexpectedTokenOf<'inp, C>>(found.span.clone(), error(found))
 }
 
 // ── where the elements go ──────────────────────────────────────────────────────────────────────
@@ -692,6 +736,14 @@ pub trait SeparatorHandler<'inp, C: Context<'inp>> {
 
   /// A separator was taken.
   fn on_separator(&mut self, separator: Spanned<Tok<'inp, C>, Sp<'inp, C>>);
+
+  /// A separator was taken, shown by reference. This is what a repetition calls. It gives
+  /// [`on_separator`](Self::on_separator) a copy; one that only reads the separator overrides it,
+  /// and no copy is made.
+  #[inline(always)]
+  fn observe_separator(&mut self, separator: Spanned<&Tok<'inp, C>, &Sp<'inp, C>>) {
+    self.on_separator(Spanned::new(separator.span.clone(), separator.data.clone()));
+  }
 }
 
 /// A container that wants to see the marks which enclose a repetition.
@@ -839,6 +891,11 @@ where
   #[inline(always)]
   fn on_separator(&mut self, separator: Spanned<Tok<'inp, C>, Sp<'inp, C>>) {
     (**self).on_separator(separator);
+  }
+
+  #[inline(always)]
+  fn observe_separator(&mut self, separator: Spanned<&Tok<'inp, C>, &Sp<'inp, C>>) {
+    (**self).observe_separator(separator);
   }
 }
 

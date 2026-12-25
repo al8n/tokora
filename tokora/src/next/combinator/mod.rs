@@ -36,14 +36,14 @@ pub use peek::{
   Action, Decide, DispatchOnKind, FusedDispatchOnKind, PeekThen, PeekThenChoice, Until, UntilHead,
   WhileHead, WhileKind, until, until_head, while_head, while_kind,
 };
-pub use place::{InPlace, InSpan, InText, Padded, PaddedLeft, PaddedRight};
+pub use place::{InPadding, InPlace, InSpan, InText, Padded, PaddedLeft, PaddedRight};
 pub use recover::{InplaceRecover, InplaceRecoverInput, Recover, RecoverInput, SkipThenRetry};
 pub use repetition::{Collect, Repetition, try_ident_list};
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use repetition::{list, separated1};
 pub use then::{ByRef, IgnoreThen, Then, ThenIgnore, ThenValue};
 pub use token::{
-  Any, Expect, Just, Mark, Name, ReservedWord, Word, any, dispatch_take, expect, ident,
+  Any, AnyName, Expect, Just, Mark, Name, ReservedWord, Word, any, dispatch_take, expect, ident,
   ident_except, just, keyword, keyword_exact, peek_kind, punct, reserved, try_dispatch_take,
   try_expect,
 };

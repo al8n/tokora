@@ -212,6 +212,41 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     self.head = Head::Unread;
   }
 
+  /// [`at`](Self::at) for more than one kind: the head's kind, if `is` accepts it.
+  #[inline(always)]
+  pub(in crate::next) fn at_if(
+    &mut self,
+    is: impl FnOnce(&Kind<'inp, C>) -> bool,
+  ) -> PResult<'inp, Option<Kind<'inp, C>>, C> {
+    if self.head == Head::Unread {
+      self.read();
+    }
+    if let Head::Token(kind) = self.head
+      && is(&kind)
+    {
+      return Ok(Some(kind));
+    }
+    if self.head == Head::Broken {
+      return Err(self.fail());
+    }
+    Ok(None)
+  }
+
+  /// [`eat`](Self::eat) for more than one kind: takes the next token if `is` accepts its kind.
+  #[inline(always)]
+  pub(in crate::next) fn eat_if(
+    &mut self,
+    is: impl FnOnce(&Kind<'inp, C>) -> bool,
+  ) -> PResult<'inp, Option<Sp<'inp, C>>, C> {
+    match self.at_if(is)? {
+      Some(kind) => {
+        self.taking(kind);
+        Ok(Some(self.head_span()))
+      }
+      None => Ok(None),
+    }
+  }
+
   /// Takes the next token if it is of this kind.
   #[inline(always)]
   pub fn eat(&mut self, kind: Kind<'inp, C>) -> PResult<'inp, Option<Sp<'inp, C>>, C> {
@@ -242,6 +277,24 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   where
     C::Error: From<UnexpectedTokenOf<'inp, C>> + From<UnexpectedEndOf<'inp, C>>,
   {
+    self.unexpected_by(wanted, |found| {
+      let expected = Expected::one(wanted);
+      UnexpectedToken::with_expected_of(found.span, expected).with_found(found.data)
+    })
+  }
+
+  /// [`unexpected`](Self::unexpected) with the error for the token that stands there made by
+  /// `error`. Where the source has ended, `wanted` is named.
+  #[cold]
+  #[inline(never)]
+  pub(in crate::next) fn unexpected_by(
+    &mut self,
+    wanted: Kind<'inp, C>,
+    error: impl FnOnce(Spelled<'inp, C>) -> UnexpectedTokenOf<'inp, C>,
+  ) -> FailureOf<'inp, C>
+  where
+    C::Error: From<UnexpectedTokenOf<'inp, C>> + From<UnexpectedEndOf<'inp, C>>,
+  {
     let kind = match self.peek() {
       Ok(Some(kind)) => kind,
       Ok(None) => {
@@ -253,8 +306,8 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     };
     match self.show(kind, |token| token.data.clone()) {
       Ok(found) => {
-        let token = UnexpectedToken::with_expected_of(self.head_span(), Expected::one(wanted));
-        Failure::new::<UnexpectedTokenOf<'inp, C>>(token.with_found(found))
+        let found = Spanned::new(self.head_span(), found);
+        Failure::new::<UnexpectedTokenOf<'inp, C>>(error(found))
       }
       Err(failure) => failure,
     }

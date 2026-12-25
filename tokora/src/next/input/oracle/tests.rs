@@ -16,6 +16,8 @@ where
   }
 }
 
+mod looks;
+
 type T = Slot<'static, Lex>;
 type B = Slot<'static, Before>;
 
@@ -34,6 +36,46 @@ fn a_text_with_a_small_memory() {
 fn a_text_with_the_heap() {
   every::<Lex, Heap<T, 3>>(false);
   every::<Lex, Heap<T>>(false);
+}
+
+/// A memory of a user's own, through the trait alone: two places, and a refusal of the rest.
+struct Own<T>(Vec<T>);
+
+impl<T> Default for Own<T> {
+  fn default() -> Self {
+    Self(Vec::new())
+  }
+}
+
+impl<T> Memory<T> for Own<T> {
+  fn push(&mut self, make: impl FnOnce() -> T) -> bool {
+    let room = self.0.len() < 2;
+    if room {
+      self.0.push(make());
+    }
+    room
+  }
+
+  fn pop_front(&mut self) -> Option<T> {
+    (!self.0.is_empty()).then(|| self.0.remove(0))
+  }
+
+  fn truncate(&mut self, len: usize) {
+    self.0.truncate(len);
+  }
+
+  fn len(&self) -> usize {
+    self.0.len()
+  }
+
+  fn get_mut(&mut self, i: usize) -> Option<&mut T> {
+    self.0.get_mut(i)
+  }
+}
+
+#[test]
+fn a_text_with_a_memory_of_the_users() {
+  every::<Lex, Own<T>>(false);
 }
 
 #[test]

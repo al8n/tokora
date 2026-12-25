@@ -18,6 +18,7 @@
 #[allow(dead_code)]
 mod common;
 mod support;
+mod surface_words;
 
 mod atoms;
 mod atoms_lists;
@@ -106,6 +107,22 @@ mod separated;
 mod session_points;
 mod small;
 mod state_machine;
+#[cfg(any(
+  feature = "heapless_0_9",
+  feature = "smallvec_1",
+  feature = "tinyvec_1"
+))]
+mod surface_collections;
+mod surface_forms;
+mod surface_marks;
+#[cfg(any(
+  feature = "bytes_1",
+  feature = "bstr_1",
+  feature = "hipstr_0_8",
+  feature = "packvec_0_1"
+))]
+mod surface_sources;
+mod surface_unit_error;
 mod sync;
 mod telling;
 #[cfg(feature = "rowan_0_17")]

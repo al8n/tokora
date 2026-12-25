@@ -563,6 +563,23 @@ impl<T, K: Clone, S, At: Edge, Lang: ?Sized> fmt::Display
   }
 }
 
+// `()`, the error of a grammar that only says whether a text is one, takes every problem. The rest
+// of them are converted beside their types.
+impl<D, S, Lang: ?Sized> From<Unclosed<D, S, Lang>> for () {
+  #[inline]
+  fn from(_: Unclosed<D, S, Lang>) -> Self {}
+}
+
+impl<K: Clone, O, At, Lang: ?Sized> From<MissingSeparator<'_, K, O, At, Lang>> for () {
+  #[inline]
+  fn from(_: MissingSeparator<'_, K, O, At, Lang>) -> Self {}
+}
+
+impl<T, K: Clone, S, At, Lang: ?Sized> From<UnexpectedSeparator<'_, T, K, S, At, Lang>> for () {
+  #[inline]
+  fn from(_: UnexpectedSeparator<'_, T, K, S, At, Lang>) -> Self {}
+}
+
 /// The position becomes a value.
 impl<'a, T, K: Clone, S, At: Edge, Lang: ?Sized> From<UnexpectedSeparator<'a, T, K, S, At, Lang>>
   for SeparatedError<'a, T, K, S, Lang>

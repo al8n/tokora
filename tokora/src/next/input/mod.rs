@@ -176,6 +176,10 @@ struct Cold<'inp, C: Context<'inp>> {
   branches: u64,
   /// How often the state was changed from outside.
   changes: u64,
+  /// How many of the scans were for a [look-ahead](Input::look_ahead).
+  looked: usize,
+  /// How many look-aheads run.
+  looking: usize,
   /// The head left something aside, and that was given away before a rollback.
   lost: bool,
   /// The operand that is read next stands on the right of an infix operator.
@@ -251,6 +255,8 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         branch: 0,
         branches: 0,
         changes: 0,
+        looked: 0,
+        looking: 0,
         #[cfg(feature = "pratt")]
         right: false,
         #[cfg(all(feature = "pratt", debug_assertions))]
@@ -619,6 +625,27 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       .items
       .wrapping_sub(self.fuel)
       .wrapping_sub(self.cold.hold)
+  }
+
+  /// How many of [`spent`](Self::spent)'s scans were made for a
+  /// [look-ahead](Self::look_ahead).
+  ///
+  /// Never more than `spent()`. The difference `spent() - look_ahead_spent()` is what the parse
+  /// spent outside every look-ahead: its own reads, and its kept and its refused attempts alike. A
+  /// look-ahead leaves that difference where it found it, however the parse goes back later.
+  ///
+  /// So the difference is what the same parse spends without its look-aheads, with any memory:
+  /// [`look_ahead`](Self::look_ahead) leaves the input as it found it, and what it scanned is
+  /// scanned again, and paid again, when the parse comes to it. [`ahead`](Self::ahead) is the look
+  /// whose items the memory keeps. A look-ahead that meets a [stop](Halt) stops the parse, and
+  /// then nothing is promised.
+  ///
+  /// The count moves when a look-ahead ends, not while it reads: inside one it still says what it
+  /// said when that look-ahead began. No rollback lowers it, and a look-ahead inside another is
+  /// counted once.
+  #[inline]
+  pub const fn look_ahead_spent(&self) -> usize {
+    self.cold.looked
   }
 
   // ── the window ──────────────────────────────────────────────────────────────────────────────
