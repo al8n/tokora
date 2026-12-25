@@ -9,7 +9,7 @@ mod tests;
 use super::{Answer, Emitter, Ending};
 use crate::{
   SimpleSpan,
-  emitter::{Diagnostic, DiagnosticKind, ReplaySafeEmitter},
+  next::emitter::{Diagnostic, DiagnosticKind, ReplaySafeEmitter},
   next::{
     alloc::{Alloc, DefaultAlloc},
     lexer::{LexErrorOf, Lexer},

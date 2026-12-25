@@ -2902,12 +2902,6 @@ fn cst_composition_census_every_family_method_is_overridden() {
         "likewise a bundle, asserted at the type level by \
          `sink_satisfies_the_public_emitter_bundles`",
       ),
-      (
-        "mod.rs",
-        "ReplaySafeEmitter",
-        "a method-less marker trait — it carries no channel that could be severed by a \
-         non-forwarding default",
-      ),
     ];
 
     let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/emitter"));
@@ -2968,7 +2962,7 @@ fn cst_composition_census_every_family_method_is_overridden() {
     // The detectors are the two exact assertions that follow: every exemption observed exactly
     // once at its stated path, and every discovered trait listed or exempted.
     assert!(
-      declared_traits.len() >= 15,
+      declared_traits.len() >= 14,
       "the emitter-trait sweep found only {} trait(s) across {} scanned file(s) — it is \
        measuring a broken walk or a broken predicate, not a complete surface",
       declared_traits.len(),

@@ -17,8 +17,8 @@ use self::lexers::*;
 use super::*;
 use crate::{
   Span as _, Token as _,
-  emitter::ReplaySafeEmitter,
   error::{TooFew, UnexpectedEot, UnexpectedToken},
+  next::emitter::ReplaySafeEmitter,
   next::input::Balance,
   next::{
     alloc::DefaultAlloc,

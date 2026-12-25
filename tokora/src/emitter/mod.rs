@@ -8,6 +8,8 @@ use crate::{
 
 use super::Token;
 
+#[doc(inline)]
+pub use crate::next::emitter::Severity;
 pub use cst::*;
 pub use delimited::*;
 pub use policy::*;
@@ -16,7 +18,6 @@ pub use policy::*;
 pub use pratt::*;
 pub use repeated::*;
 pub use separated::*;
-pub use severity::*;
 pub use view::EmitterView;
 
 #[cfg(all(test, any(feature = "std", feature = "alloc")))]
@@ -28,7 +29,6 @@ mod policy;
 mod pratt;
 mod repeated;
 mod separated;
-mod severity;
 mod view;
 
 /// A trait for handling and emitting errors during tokenization and parsing.
@@ -816,33 +816,8 @@ where
   }
 }
 
-/// Marks an [`Emitter`] that may be told the start of one source more than once.
-///
-/// [`PartialSession`](crate::input::PartialSession) drives every attempt from the base again, so an
-/// emitter that outlives an attempt (a `&mut` to a collector) hears the replayed prefix once for
-/// each attempt. This marker states that such a repeat is harmless: at worst the same diagnostic
-/// is there twice.
-///
-/// It is **not** harmless for an emitter that builds something out of what it is told. The
-/// recording CST `Sink` would hold the prefix's tokens and nodes twice, and a tree of them can
-/// look like the tree of one legal parse. So `Sink` is deliberately **not** an implementor, and a
-/// session refuses it at compile time. A session takes a fresh sink for each attempt instead.
-///
-/// The type system cannot check the promise. Implement it for your own emitter if a repeated
-/// prefix does no harm to what it holds.
-///
-/// # Implementors
-///
-#[cfg_attr(
-  any(feature = "std", feature = "alloc"),
-  doc = " [`Verbose`], [`Fatal`], [`Silent`],"
-)]
-#[cfg_attr(
-  not(any(feature = "std", feature = "alloc")),
-  doc = " `Verbose`, [`Fatal`], [`Silent`],"
-)]
-/// [`Ignored`](crate::utils::Ignored), and `&mut U` where `U` is one.
-pub trait ReplaySafeEmitter {}
+#[doc(inline)]
+pub use crate::next::emitter::ReplaySafeEmitter;
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 impl<Error, S, Lang: ?Sized> ReplaySafeEmitter for Verbose<Error, S, Lang> {}
