@@ -131,7 +131,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       return Ok(None);
     };
     if self.cold.lost {
-      self.regain()?;
+      self.recall();
     }
     Ok(Some(HeadRef {
       src: self.src,
@@ -181,7 +181,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     f: impl FnOnce(Shown<'_, 'inp, C>) -> O,
   ) -> PResult<'inp, O, C> {
     if self.cold.lost {
-      self.regain()?;
+      self.recall();
     }
     let span = self.head_span();
     Ok(match &self.aside {
@@ -380,7 +380,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     kind: Kind<'inp, C>,
   ) -> PResult<'inp, Spelled<'inp, C>, C> {
     if self.cold.lost {
-      self.regain()?;
+      self.recall();
     }
     let token = match self.aside.take() {
       Aside::Token(token) => token,

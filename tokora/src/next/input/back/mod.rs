@@ -642,20 +642,21 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     if let Some(first) = self.cold.away.take() {
       self.cold.first = first;
     }
-    let mut gone = Aside::Empty;
-    if self.head == Head::Broken {
-      // The parse is stopped, and what lies ahead goes with that.
-      self.forget_ahead();
+    let gone = if self.head == Head::Broken {
+      // The parse is stopped, and its head was given back. What that left aside is in its slot, or it
+      // is lexed again.
+      had.aside
     } else {
       let own = match self.last_slot() {
         Some(slot) if had.in_the_slot => slot.aside.take(),
         _ => had.aside,
       };
       let had_aside = !own.is_empty() || had.in_the_slot;
-      gone = mem::replace(&mut self.aside, own);
+      let gone = mem::replace(&mut self.aside, own);
       // Of a head that is not read nothing is lost: the next read may be hot.
       self.cold.lost = had.read && (had.lost || had_aside && self.aside.is_empty());
-    }
+      gone
+    };
     let c = &mut self.cold;
     if c.unmet >= c.first + c.window.len() as u64 {
       c.unmet = NOBODY;

@@ -115,7 +115,7 @@ impl<'inp, C: Context<'inp>> Ahead<'_, 'inp, C> {
     if self.given == 0 {
       return self.input.head();
     }
-    self.input.head_of(self.walk.as_ref(), kind)
+    Ok(self.input.head_of(self.walk.as_ref(), kind))
   }
 
   fn find(&mut self) -> PResult<'inp, Option<Kind<'inp, C>>, C> {
@@ -300,18 +300,14 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         return Err(self.fail());
       }
     };
-    let left = if aside.is_empty() {
-      Left::Nothing
-    } else {
-      Left::Aside
-    };
+    let had_aside = !aside.is_empty();
     let kept = is_next
       && self.cold.window.push(|| Slot {
         what,
         start: start.clone(),
         end: end.clone(),
         state: state.clone(),
-        left,
+        had_aside,
         aside: aside.take(),
       });
     if is_next && !kept {
@@ -331,37 +327,27 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     &'a mut self,
     walk: Option<&'a Walk<'inp, C>>,
     kind: Kind<'inp, C>,
-  ) -> PResult<'inp, Option<HeadRef<'a, 'inp, C>>, C> {
-    let Some(walk) = walk else {
-      return Ok(None);
-    };
+  ) -> Option<HeadRef<'a, 'inp, C>> {
+    let walk = walk?;
     let src = self.src;
     let aside = match &walk.beyond {
       Some((_, aside)) => aside,
-      None => self.aside_at(walk.number - 1)?,
+      None => self.aside_at(walk.number - 1),
     };
-    Ok(Some(HeadRef {
+    Some(HeadRef {
       src,
       kind,
       start: &walk.start,
       end: &walk.at,
       aside,
-    }))
+    })
   }
 
   /// What the item of this number left aside, which the window holds. If it was given away, and a
-  /// rollback wants it again, it is scanned again and paid for.
-  fn aside_at(&mut self, number: u64) -> PResult<'inp, &AsideOf<'inp, C>, C> {
-    let looks = self.cold.looking != 0;
+  /// rollback wants it again, it is scanned again: see [`recall`](Self::recall).
+  fn aside_at(&mut self, number: u64) -> &AsideOf<'inp, C> {
     let slot = self.cold.slot(number);
-    let (left, is_there) = slot.map_or((Left::Nothing, true), |slot| {
-      (slot.left, !slot.aside.is_empty())
-    });
-    if left != Left::Nothing && !is_there {
-      if !self.pay() {
-        let at = self.end.clone();
-        return Err(self.over_budget(at));
-      }
+    if slot.is_some_and(|slot| slot.had_aside && slot.aside.is_empty()) {
       let last = self.cold.slot(number - 1);
       let before = last.map(|last| (last.end.clone(), last.state.clone()));
       let (at, mut state) = before.unwrap_or_else(|| (self.end.clone(), self.state.clone()));
@@ -369,21 +355,12 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       let _ = LexerOf::<'inp, C>::scan(self.src, at, &mut state, &mut aside, &mut self.scratch);
       if let Some(slot) = self.cold.slot(number) {
         slot.aside = aside;
-        if looks {
-          slot.left = Left::ForALook;
-        }
-      }
-    } else if left == Left::ForALook && !looks {
-      // The parse takes it over.
-      self.cold.looked -= 1;
-      if let Some(slot) = self.cold.slot(number) {
-        slot.left = Left::Aside;
       }
     }
-    Ok(match self.cold.slot(number) {
+    match self.cold.slot(number) {
       Some(slot) => &slot.aside,
       None => &self.aside,
-    })
+    }
   }
 }
 

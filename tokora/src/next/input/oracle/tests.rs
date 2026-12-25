@@ -110,7 +110,8 @@ fn raw_checkpoints_in_any_order() {
       let mut rng = Rng::new(seed ^ 0xD6E8_FEB8_6659_FD93);
       let src = S::source(&mut rng);
       let mut inp = In::<S, Fatal, W>::new(src, Fatal);
-      let mut model = Model::<S>::new(src, true, Manner::FATAL);
+      let purse = Purse::new(usize::MAX, false);
+      let mut model = Model::<S>::new(src, true, Manner::FATAL, purse);
       model.raw = true;
       model.levels = Limits::DEFAULT.levels;
       model.most_levels = Limits::DEFAULT.levels;

@@ -3,9 +3,11 @@
 //! A program is a row of random operations. The oracle does each in the plainest way, over a place
 //! and a mode, and answers have to agree: tokens, errors, stops, and what the emitter holds.
 
+use core::cell::Cell;
 use std::{
   format,
   panic::{AssertUnwindSafe, catch_unwind},
+  rc::Rc,
   string::String,
   vec,
   vec::Vec,
@@ -137,6 +139,23 @@ impl Manner {
   };
 }
 
+/// The budget. An item is paid for when it is read first, and the items of a text come in one order:
+/// so it is known by how many of them were read, wherever the parse went back to.
+struct Purse {
+  items: usize,
+  paid: Cell<usize>,
+  /// The memory keeps everything, and nobody has changed the lexer's state: then nothing is ever read
+  /// again.
+  exact: Cell<bool>,
+}
+
+impl Purse {
+  fn new(items: usize, exact: bool) -> Rc<Self> {
+    let (paid, exact) = (Cell::new(0), Cell::new(exact));
+    Rc::new(Self { items, paid, exact })
+  }
+}
+
 /// Where a parse stands, and nothing about how it came there.
 struct Oracle<S: Subject> {
   src: &'static S::Source,
@@ -144,6 +163,9 @@ struct Oracle<S: Subject> {
   manner: Manner,
   at: Off<S>,
   mode: Mode,
+  /// How many items lie before the place. All places share the purse.
+  number: usize,
+  purse: Rc<Purse>,
   /// The borders of the last token taken.
   last: Off<S>,
   taken: Off<S>,
@@ -166,6 +188,8 @@ impl<S: Subject> Clone for Oracle<S> {
       manner: self.manner,
       at: self.at.clone(),
       mode: self.mode,
+      number: self.number,
+      purse: self.purse.clone(),
       last: self.last.clone(),
       taken: self.taken.clone(),
       log: self.log.clone(),
@@ -215,6 +239,20 @@ impl<S: Subject> Oracle<S> {
     (Seen::Fail(Failure::Halt(halt)), self.at.clone(), self.mode)
   }
 
+  /// Pays for the item at the place, or says that the budget is spent.
+  fn pay(&self) -> Option<Read<S>> {
+    let Purse { items, paid, exact } = &*self.purse;
+    if !exact.get() || self.number < paid.get() {
+      return None;
+    }
+    if paid.get() < *items {
+      paid.set(paid.get() + 1);
+      return None;
+    }
+    let (at, limit) = (self.at.clone(), shown(*items as u64));
+    Some(self.halt(Halt::Budget { at, limit }))
+  }
+
   /// The item at the place, and the place behind it. Errors on the way are told.
   fn read(&mut self) -> Read<S> {
     if mem::take(&mut self.waits)
@@ -259,6 +297,10 @@ impl<S: Subject> Oracle<S> {
           });
         }
         Scan::Halt { start, end, .. } => {
+          let is_over = self.number >= self.purse.paid.get().max(self.purse.items);
+          if self.purse.exact.get() && is_over {
+            return self.pay().expect("nothing is left");
+          }
           let Aside::Error(bad) = out else {
             unreachable!()
           };
@@ -274,11 +316,15 @@ impl<S: Subject> Oracle<S> {
           at: self.at.clone(),
         });
       }
+      if let Some(spent) = self.pay() {
+        return spent;
+      }
       let Some(kind) = kind else {
         let Aside::Error(bad) = out else {
           unreachable!()
         };
         (self.at, self.mode) = (end.clone(), mode);
+        self.number += 1;
         match self.tell(S::span(self.src, start, end.clone()), bad.into()) {
           Ok(()) => continue,
           Err(Failure::Halt(halt)) => {
@@ -306,6 +352,9 @@ impl<S: Subject> Oracle<S> {
       all.push(seen);
       if done {
         return all;
+      }
+      if let Some(Seen::Token(..)) = all.last() {
+        me.number += 1;
       }
       (me.at, me.mode) = (at, mode);
     }
@@ -454,7 +503,7 @@ struct Model<S: Subject> {
 type Step = Result<(), Spent>;
 
 impl<S: Subject> Model<S> {
-  fn new(src: &'static S::Source, whole: bool, manner: Manner) -> Self {
+  fn new(src: &'static S::Source, whole: bool, manner: Manner, purse: Rc<Purse>) -> Self {
     let at = Off::<S>::default();
     Self {
       oracle: Oracle {
@@ -463,6 +512,8 @@ impl<S: Subject> Model<S> {
         manner,
         at: at.clone(),
         mode: Mode::default(),
+        number: 0,
+        purse,
         last: at.clone(),
         taken: at,
         log: vec![],
@@ -511,6 +562,7 @@ impl<S: Subject> Model<S> {
     };
     (self.oracle.at, self.oracle.mode) = (at, mode);
     (self.oracle.last, self.oracle.taken) = (start, end);
+    self.oracle.number += 1;
     token
   }
 
@@ -590,13 +642,19 @@ impl<S: Subject> Model<S> {
     Failure::Halt(halt)
   }
 
+  /// The budget is spent, and the oracle does not know when: that ends the program.
+  fn is_spent<T>(&self, mine: &Result<T, Failed<S>>) -> bool {
+    let is_exact = self.oracle.purse.exact.get();
+    self.budget && !is_exact && matches!(mine, Err(Failure::Halt(Halt::Budget { .. })))
+  }
+
   /// Both sides answer the same.
   fn agree<T: PartialEq + fmt::Debug>(
     &self,
     mine: Result<T, Failed<S>>,
     theirs: Result<T, Failed<S>>,
   ) -> Step {
-    if self.budget && matches!(mine, Err(Failure::Halt(Halt::Budget { .. }))) {
+    if self.is_spent(&mine) {
       return Err(Spent { stopped: true });
     }
     assert_eq!(mine, theirs);
@@ -643,6 +701,10 @@ impl<S: Subject> Model<S> {
         log, &self.oracle.log,
         "a parse that was stopped has told why"
       );
+    }
+    let purse = &self.oracle.purse;
+    if purse.exact.get() && !self.bomb {
+      assert_eq!(inp.spent(), purse.paid.get(), "each item is paid for once");
     }
     Ok(())
   }
@@ -740,6 +802,7 @@ impl<S: Subject> Model<S> {
           ..self.oracle.clone()
         };
         self.places.push(after.clone());
+        self.oracle.purse.exact.set(false);
         if rng.below(2) == 0 {
           real(|| inp.set_state(mode));
         } else {
@@ -949,7 +1012,10 @@ impl<S: Subject> Model<S> {
           self.did(Op::LiftStop);
         }
         let lifted = inp.lift_stop();
-        if self.budget && matches!(lifted, Some(Halt::Budget { .. })) {
+        let spent = lifted
+          .clone()
+          .map_or(Ok(()), |halt| Err(Failure::Halt(halt)));
+        if self.is_spent(&spent) {
           return Err(Spent { stopped: false });
         }
         assert_eq!(lifted, met);
@@ -1327,7 +1393,7 @@ impl<S: Subject> Model<S> {
           }
           shown.map(drop)
         };
-        if self.budget && matches!(shown, Err(Failure::Halt(Halt::Budget { .. }))) {
+        if self.is_spent(&shown) {
           return Err(Spent { stopped: true });
         }
         if let Seen::Fail(failure) = &seen {
@@ -1338,7 +1404,7 @@ impl<S: Subject> Model<S> {
         assert_eq!(shown, Ok(()));
       }
       let mine = real(|| ahead.next());
-      if self.budget && matches!(mine, Err(Failure::Halt(Halt::Budget { .. }))) {
+      if self.is_spent(&mine) {
         return Err(Spent { stopped: true });
       }
       match seen {
@@ -1354,6 +1420,10 @@ impl<S: Subject> Model<S> {
         break;
       }
       passed += 1;
+      if i == 0 {
+        there.number = self.oracle.number;
+      }
+      there.number += 1;
       (there.at, there.mode) = (at, mode);
     }
     assert_eq!(ahead.given(), passed);
@@ -1650,6 +1720,20 @@ impl<S: Subject> Model<S> {
   }
 }
 
+/// Does the memory keep whatever a program can read?
+fn keeps_all<S: Subject, W: Window<S>>() -> bool {
+  let mut memory = Parts::<Cx<S, Fatal, W>>::new(Fatal).memory;
+  let slot = || Slot {
+    what: What::End,
+    start: Off::<S>::default(),
+    end: Off::<S>::default(),
+    state: Mode::default(),
+    had_aside: false,
+    aside: Aside::Empty,
+  };
+  (0..256).all(|_| memory.push(slot))
+}
+
 /// One program over an input whose memory is a `W`. With a `bomb` some hook of the user's panics.
 fn run<S, M, W>(seed: u64, bomb: bool) -> Coverage
 where
@@ -1677,7 +1761,8 @@ where
     is_final: whole,
   };
   let mut inp = In::<S, M, W>::with(src, Mode::default(), M::new(), limits);
-  let mut model = Model::<S>::new(src, whole, M::MANNER);
+  let keeps_all = keeps_all::<S, W>();
+  let mut model = Model::<S>::new(src, whole, M::MANNER, Purse::new(items, keeps_all));
   (model.budget, model.bomb) = (budget, bomb);
   (model.levels, model.most_levels) = (limits.levels, limits.levels);
   for _ in 0..rng.below(30) {
@@ -1736,6 +1821,8 @@ where
       model.oracle.taken = model.oracle.at.clone();
       model.oracle.last = model.oracle.at.clone();
       model.oracle.goes_on();
+      model.oracle.number = 0;
+      model.oracle.purse = Purse::new(items, keeps_all);
       model.read = None;
     }
   }
@@ -1776,12 +1863,24 @@ pub fn pieces(seed: u64) -> Coverage {
   coverage.mark(Op::Session);
   let mut rng = Rng::new(seed);
   let all = Lex::source(&mut rng);
-  let mut session = PartialSession::new(Mode::default(), Budget::Unbounded);
+  let items = if rng.below(3) == 0 {
+    rng.below(12) as usize
+  } else {
+    usize::MAX
+  };
+  let rest = |src, is_final| {
+    let purse = Purse::new(items, true);
+    let model = Model::<Lex>::new(src, is_final, Manner::GOES_ON, purse);
+    model.oracle.rest()
+  };
+  let mut session = PartialSession::new(Mode::default(), Budget::Unbounded).with_limits(Limits {
+    items,
+    ..Limits::DEFAULT
+  });
   let (mut len, mut spent) = (0, 0);
   loop {
     let is_final = len == all.len() && rng.below(2) == 0;
     let src = &all[..len];
-    let oracle = Model::<Lex>::new(src, is_final, Manner::GOES_ON).oracle;
     let mut given = vec![];
     let out = session.parse::<Cx<Lex, Hooked<Lex>, ()>, _>(src, is_final, Hooked::new(), |inp| {
       loop {
@@ -1792,7 +1891,7 @@ pub fn pieces(seed: u64) -> Coverage {
       }
     });
     given.push(out.map_or_else(Seen::Fail, Seen::End));
-    assert_eq!(given, oracle.rest(), "seed {seed}, {src:?}");
+    assert_eq!(given, rest(src, is_final), "seed {seed}, {src:?}");
     spent += len as u64;
     assert_eq!(
       (session.spent(), session.budget()),
@@ -1811,6 +1910,8 @@ pub fn pieces(seed: u64) -> Coverage {
     });
     assert_eq!(*session.committed(), taken.unwrap_or(0));
     if !waits {
+      // Whatever ends the session ends the parse of the whole text there, too.
+      assert_eq!(given, rest(all, true), "seed {seed}, {src:?} of {all:?}");
       return coverage;
     }
     len = (len + rng.below(6) as usize).min(all.len());

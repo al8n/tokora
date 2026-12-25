@@ -318,6 +318,54 @@ fn a_lexer_that_stands_still_is_stopped() {
   each::<Heap<Slot<'static, Stands>, { usize::MAX }>>();
 }
 
+/// A token that a branch took out and gave back comes again for nothing, also when it has to be lexed
+/// again: whatever the grammar does, five tokens cost five.
+#[test]
+fn a_token_is_paid_for_once() {
+  const TEXT: &str = "\"a\" b \"c\" d \"e\"";
+  let run = |items| {
+    let limits = Limits {
+      items,
+      levels: 0,
+      ..Limits::DEFAULT
+    };
+    Input::<Cx<'_>>::with(TEXT, Mode::default(), Fatal, limits)
+  };
+  let all = |inp: &mut Input<'static, Cx<'static>>| {
+    let tokens = core::iter::from_fn(|| inp.next().transpose());
+    let tokens: Vec<_> = tokens.take_while(Result::is_ok).collect();
+    tokens.len()
+  };
+  let mut inp = run(5);
+  for _ in 0..3 {
+    let declined = inp.attempt(|inp| {
+      inp.attempt(|inp| (all(inp) == 5).then_some(()))?;
+      None::<()>
+    });
+    assert_eq!((declined, inp.spent()), (None, 5));
+  }
+  // A stop that is lifted: what was read behind it is still there, and the token in front of it.
+  let too_deep = inp.attempt(|inp| {
+    let _ = inp.kinds::<4>();
+    let _ = inp.descend(|_| Ok(()));
+    None::<()>
+  });
+  assert_eq!(too_deep, None);
+  assert!(matches!(inp.lift_stop(), Some(Halt::Depth { at: 0, .. })));
+  assert_eq!((all(&mut inp), inp.spent()), (5, 5));
+  assert_eq!(inp.is_end(), Ok(true));
+
+  // With less, as many come again as were paid for.
+  let mut inp = run(3);
+  inp.attempt(|inp| (all(inp) == 9).then_some(()));
+  inp.lift_stop();
+  assert_eq!((all(&mut inp), inp.spent()), (3, 3));
+  assert_eq!(
+    inp.peek(),
+    Err(Failure::Halt(Halt::Budget { at: 9, limit: 3 }))
+  );
+}
+
 /// After a rollback, items that were paid for come again, also when the budget is spent. What has to
 /// be scanned anew is charged, and stops.
 #[test]

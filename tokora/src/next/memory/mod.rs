@@ -15,18 +15,6 @@ pub(super) enum What<K> {
   End,
 }
 
-/// What became of the thing that a scan left aside.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Left {
-  /// There was none.
-  Nothing,
-  /// It is in the slot, unless it was given away.
-  Aside,
-  /// It was given away, and a look-ahead has scanned it again. The parse takes that over when it
-  /// wants it.
-  ForALook,
-}
-
 /// One lexed item, with the state behind it.
 ///
 /// The input makes and reads them. A [`Memory`] only holds them.
@@ -35,7 +23,8 @@ pub struct Slot<'inp, L: Lexer<'inp>> {
   pub(super) start: L::Offset,
   pub(super) end: L::Offset,
   pub(super) state: L::State,
-  pub(super) left: Left,
+  /// The scan left something aside. It is here, unless it was given away.
+  pub(super) had_aside: bool,
   pub(super) aside: Aside<L::Token, LexErrorOf<'inp, L>>,
 }
 
@@ -45,7 +34,7 @@ impl<'inp, L: Lexer<'inp>> core::fmt::Debug for Slot<'inp, L> {
       .field("what", &self.what)
       .field("start", &self.start)
       .field("end", &self.end)
-      .field("left", &self.left)
+      .field("had_aside", &self.had_aside)
       .finish_non_exhaustive()
   }
 }
@@ -75,7 +64,8 @@ impl<'inp, L: Lexer<'inp>> core::fmt::Debug for Slot<'inp, L> {
 /// such as `Lent`, is handed over by [`Input::from_parts`](super::Input::from_parts).
 ///
 /// A memory may refuse an item. The input then lexes it again when it is wanted: a small memory costs
-/// time, and never an answer.
+/// time, and never an answer. A parse with a [budget](super::Limits::items) pays for the item again,
+/// too, so it may be stopped earlier.
 ///
 /// # Contract
 ///

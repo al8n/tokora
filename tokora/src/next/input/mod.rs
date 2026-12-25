@@ -51,7 +51,7 @@ use super::{
   emitter::Emitter,
   failure::{Failure, FailureOf, Halt, PResult, shown},
   lexer::{Aside, Empties, KindOf, LexErrorOf, Lexer, Scan, SliceOf, text},
-  memory::{Left, Memory, Slot, What},
+  memory::{Memory, Slot, What},
 };
 use crate::{Source, lexer::ReadFrontier, span::Spanned};
 
@@ -86,7 +86,7 @@ type Mark<'inp, C> = <<C as Context<'inp>>::Emitter as Emitter<
 /// What a parse may use, and whether its source is whole.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-  /// How many items may be scanned. `usize::MAX` is no limit.
+  /// How many items may be read: see [`Input::spent`]. `usize::MAX` is no limit.
   pub items: usize,
   /// How many levels [`Input::descend`] may open at once.
   pub levels: usize,
@@ -707,21 +707,21 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// Puts the item that was just read into the window. The caller knows that it is the next there.
   #[inline(always)]
   fn keep(&mut self, what: What<Kind<'inp, C>>) {
+    self.keep_with(what, !self.aside.is_empty());
+  }
+
+  #[inline(always)]
+  fn keep_with(&mut self, what: What<Kind<'inp, C>>, had_aside: bool) {
     let (start, end, state) = (&self.start, &self.end, &self.state);
     let aside = &self.aside;
-    let left = if aside.is_empty() {
-      Left::Nothing
-    } else {
-      Left::Aside
-    };
     // A look-ahead takes the token out of the head, and the parse finds it here.
-    let is_copied = left == Left::Aside && self.cold.looking != 0;
+    let is_copied = had_aside && self.cold.looking != 0;
     let is_kept = self.cold.window.push(|| Slot {
       what,
       start: start.clone(),
       end: end.clone(),
       state: state.clone(),
-      left,
+      had_aside,
       // Nothing that is refused is made, and dropped here: the item is not in its place yet.
       aside: if is_copied {
         aside.clone()
@@ -807,10 +807,47 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   #[inline(never)]
   pub(in crate::next) fn stop_with(&mut self, halt: Halt<Offset<'inp, C>>) -> FailureOf<'inp, C> {
     trace!(self, "stop: {halt}");
+    self.cool();
+    let is_kept = self.keep_the_head();
     self.unread();
     self.halt(halt.clone());
-    self.forget_ahead();
+    if !is_kept {
+      self.forget_ahead();
+    }
     Failure::Halt(halt)
+  }
+
+  /// The parse is about to be stopped, and the head is given back. It goes into the window, if it is
+  /// not there, so that whoever lifts the stop finds it there: it was read, and is paid for. `false`:
+  /// there was no room, and what the window holds behind the gap is of no use.
+  fn keep_the_head(&mut self) -> bool {
+    let what = match self.head {
+      Head::Token(kind) => What::Token(kind),
+      Head::End => What::End,
+      Head::Unread | Head::Broken => return true,
+    };
+    let c = &mut self.cold;
+    let (number, ahead) = (c.next - 1, c.window.len());
+    if ahead != 0 && c.first != c.next {
+      // It is there, or the memory has refused it.
+      return true;
+    }
+    // What it left aside may have been given away.
+    self.keep_with(what, !self.aside.is_empty() || self.cold.lost);
+    let c = &mut self.cold;
+    if c.window.len() == ahead {
+      return false;
+    }
+    // It was put behind the items that a look has read ahead, and belongs in front of them. No number
+    // names a place there meanwhile.
+    c.first = AWAY;
+    for _ in 0..ahead {
+      if let Some(slot) = c.window.pop_front() {
+        c.window.push(|| slot);
+      }
+    }
+    c.first = number;
+    true
   }
 
   fn fail_with(&mut self, failure: FailureOf<'inp, C>) {
@@ -919,8 +956,12 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     }
   }
 
-  /// How many items were scanned. A rollback gives none back, and an item that is given once more
-  /// without a scan counts for nothing.
+  /// How many items were read, tokens and refused texts alike. The end of the source is none, and
+  /// neither is what stopped the parse.
+  ///
+  /// An item is paid for once. After a rollback it comes again for nothing, also when a branch had
+  /// taken the token itself out and it is lexed again. Two things are read anew, and paid for again:
+  /// what the [memory](Context::Memory) did not keep, and what was read in another state of the lexer.
   #[inline]
   pub const fn spent(&self) -> usize {
     self
@@ -987,13 +1028,8 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         start: slot.start.clone(),
         end: slot.end.clone(),
         state: slot.state.clone(),
-        left: slot.left,
-        aside: match slot.left {
-          // What the parse finds here stays for the parse.
-          _ if looks => slot.aside.clone(),
-          Left::ForALook => Aside::Empty,
-          _ => slot.aside.take(),
-        },
+        had_aside: slot.had_aside,
+        aside: slot.hand_out(looks),
       })
     };
     let Some(Slot {
@@ -1001,21 +1037,16 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       start,
       end,
       state,
-      left,
-      mut aside,
+      had_aside,
+      aside,
     }) = slot
     else {
       return false;
     };
-    let unpaid = if left == Left::ForALook && !looks {
-      aside.take()
-    } else {
-      Aside::Empty
-    };
     if number >= c.unmet && !looks {
       c.meet(number, what == What::End);
     }
-    c.lost = left != Left::Nothing && aside.is_empty();
+    c.lost = had_aside && aside.is_empty();
     c.next += 1;
     c.empties = match what {
       What::End => Empties::NONE,
@@ -1030,18 +1061,11 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       mem::replace(&mut self.before, before),
       mem::replace(&mut self.aside, aside),
     );
-    if what == What::Error
-      && self.cold.lost
-      && let Err(halt) = self.recall()
-    {
-      // Not read after all: the error is told by whoever can pay for it.
-      (self.end, self.state) = self.before.clone();
-      self.cold.next -= 1;
-      self.halt(halt);
-    } else {
-      self.place(what);
+    if what == What::Error && self.cold.lost {
+      self.recall();
     }
-    drop((old, unpaid));
+    self.place(what);
+    drop(old);
     true
   }
 
@@ -1089,34 +1113,22 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   }
 
   /// Gets what the head left aside once more: from its slot, if nobody took it out, or by another
-  /// scan, which is paid for.
+  /// scan. That one costs nothing: the item was paid for when it was read first.
   #[cold]
   #[inline(never)]
-  fn recall(&mut self) -> Result<(), Halt<Offset<'inp, C>>> {
+  fn recall(&mut self) {
     let looks = self.cold.looking != 0;
-    if let Some(slot) = self.last_slot()
-      && !slot.aside.is_empty()
-    {
-      let (aside, is_taken_over) = slot.hand_over(looks);
-      self.aside = aside;
-      self.cold.lost = false;
-      self.cold.looked -= usize::from(is_taken_over);
-      return Ok(());
-    }
-    if !self.pay() {
-      return Err(self.spent_at(self.end.clone()));
-    }
-    let (at, mut state) = self.before.clone();
+    let slot = self.last_slot().filter(|slot| !slot.aside.is_empty());
+    self.aside = match slot {
+      Some(slot) => slot.hand_out(looks),
+      None => {
+        let (at, mut state) = self.before.clone();
+        let mut aside = Aside::Empty;
+        let _ = LexerOf::<'inp, C>::scan(self.src, at, &mut state, &mut aside, &mut self.scratch);
+        aside
+      }
+    };
     self.cold.lost = false;
-    let _ = LexerOf::<'inp, C>::scan(self.src, at, &mut state, &mut self.aside, &mut self.scratch);
-    Ok(())
-  }
-
-  /// [`recall`](Self::recall) for a token that is wanted now. Nobody pays for it: the parse stops.
-  #[cold]
-  #[inline(never)]
-  fn regain(&mut self) -> PResult<'inp, (), C> {
-    self.recall().map_err(|halt| self.stop_with(halt))
   }
 
   /// The head is as good as unread again: the place before it is where the next scan starts.
@@ -1180,20 +1192,19 @@ impl<'inp, C: Context<'inp>> Cold<'inp, C> {
     if looks && !slot.aside.is_empty() {
       return aside;
     }
-    slot.left = if looks { Left::ForALook } else { Left::Aside };
     mem::replace(&mut slot.aside, aside)
   }
 }
 
 impl<'inp, L: Lexer<'inp>> Slot<'inp, L> {
-  /// Hands out what lies aside here: to a look-ahead as a copy. With `true`, the parse takes over what
-  /// a look-ahead had scanned.
-  fn hand_over(&mut self, looks: bool) -> (Aside<L::Token, LexErrorOf<'inp, L>>, bool) {
+  /// Hands out what lies aside here. A look-ahead gets a copy: what the parse finds here stays for the
+  /// parse.
+  fn hand_out(&mut self, looks: bool) -> Aside<L::Token, LexErrorOf<'inp, L>> {
     if looks {
-      return (self.aside.clone(), false);
+      self.aside.clone()
+    } else {
+      self.aside.take()
     }
-    let was_for_a_look = mem::replace(&mut self.left, Left::Aside) == Left::ForALook;
-    (self.aside.take(), was_for_a_look)
   }
 }
 
