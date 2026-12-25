@@ -1,7 +1,6 @@
 //! Today's unit tests of `combinator/keyword`, over `keyword` and `keyword_exact`. Today's sliced
 //! forms, which give the word where the others give the token, are the span's text.
 
-
 use crate::support::*;
 
 #[derive(Debug, Clone, Logos, PartialEq)]
