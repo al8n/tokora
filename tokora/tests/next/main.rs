@@ -154,5 +154,6 @@ mod typed_unclosed;
 mod unclosed_kind_dispatch;
 mod unit_keyword;
 mod unit_leaves;
+mod unit_recover;
 mod unit_select;
 mod wapi_b;
