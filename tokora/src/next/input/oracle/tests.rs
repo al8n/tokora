@@ -102,31 +102,55 @@ fn a_panic_skips_no_token() {
   every::<Before, Heap<B>>(true);
 }
 
-/// Raw checkpoints settled in any order, or never: a place is always a place.
+/// Raw checkpoints settled in any order, or never. One is over when the input goes back behind the place
+/// where it was made: then nobody goes back to it, and the input stands as before.
 #[test]
 fn raw_checkpoints_in_any_order() {
+  fn is_refused<T>(f: impl FnOnce() -> T) {
+    assert!(catch_unwind(AssertUnwindSafe(f)).is_err());
+  }
   fn each<S: Subject, W: Window<S>>() {
     for seed in seeds(4_000) {
       let mut rng = Rng::new(seed ^ 0xD6E8_FEB8_6659_FD93);
       let src = S::source(&mut rng);
       let mut inp = In::<S, Fatal, W>::new(src, Fatal);
+      let mut other = In::<S, Fatal, W>::new(src, Fatal);
       let purse = Purse::new(usize::MAX, false);
       let mut model = Model::<S>::new(src, true, Manner::FATAL, purse);
       model.raw = true;
       model.levels = Limits::DEFAULT.levels;
       model.most_levels = Limits::DEFAULT.levels;
-      let mut open = vec![];
-      for _ in 0..rng.below(40) {
-        match rng.below(8) {
-          0 | 1 => open.push((inp.save(), model.place())),
+      // Those that can be gone back to, and those that are over.
+      let (mut open, mut over) = (vec![], vec![]);
+      for made in 0..rng.below(40) {
+        match rng.below(9) {
+          0 | 1 => open.push((made, inp.save(), model.place())),
           2 | 3 if !open.is_empty() => {
-            let (to, place) = open.swap_remove(rng.below(open.len() as u64) as usize);
+            let (made, to, place) = open.swap_remove(rng.below(open.len() as u64) as usize);
             match rng.below(4) {
               0 => inp.commit(to),
               1 => drop(to),
               _ => {
                 inp.restore(to);
                 model.go_back(place);
+                let younger = open.extract_if(.., |(other, ..)| *other > made);
+                over.extend(younger.map(|(_, to, _)| to));
+              }
+            }
+          }
+          4 => {
+            if let Some(to) = over.pop() {
+              if rng.below(2) == 0 {
+                inp.commit(to);
+              } else {
+                is_refused(|| inp.restore(to));
+              }
+            } else {
+              let foreign = other.save();
+              if rng.below(2) == 0 {
+                is_refused(|| inp.commit(foreign));
+              } else {
+                is_refused(|| inp.restore(foreign));
               }
             }
           }

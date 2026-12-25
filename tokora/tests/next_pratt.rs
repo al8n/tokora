@@ -865,7 +865,7 @@ fn a_fold_cannot_go_back_behind_its_operator() {
 
 /// A point that is older than the expression is not settled in it.
 #[test]
-#[should_panic(expected = "an expression that was begun after it is not over")]
+#[should_panic(expected = "an expression or a node that was begun after it is not over")]
 fn a_point_that_is_older_than_the_expression_is_not_settled_in_it() {
   let mut inp = Input::<Cx<'_, true>>::new("1+2;", Fatal);
   let point = inp.begin_point();

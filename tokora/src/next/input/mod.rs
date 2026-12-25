@@ -332,6 +332,7 @@ struct Cold<'inp, C: Context<'inp>> {
   wrong: Option<&'static str>,
   #[cfg(any(feature = "std", feature = "alloc"))]
   points: back::Points<'inp, C>,
+  hand: back::Hand,
   alloc: C::Alloc,
   /// How many traced parsers are running.
   #[cfg(feature = "trace")]
@@ -440,6 +441,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         lost: false,
         #[cfg(any(feature = "std", feature = "alloc"))]
         points: back::Points::new_in(alloc.clone()),
+        hand: back::Hand::NONE,
         alloc,
         #[cfg(feature = "trace")]
         depth: 0,
@@ -1073,12 +1075,6 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   #[inline]
   pub const fn refused_items(&self) -> u64 {
     self.cold.refused
-  }
-
-  /// How often the emitter was told something so far. What was taken back counts, too.
-  #[inline(always)]
-  pub(in crate::next) const fn told(&self) -> u64 {
-    self.cold.told
   }
 
   /// Is this parsed to know whether it is there?

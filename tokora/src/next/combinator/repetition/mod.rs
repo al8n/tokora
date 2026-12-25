@@ -25,8 +25,8 @@
 //! has none.
 //!
 //! Whether a separator is missing is known only once an element was found. Where the element's own parser
-//! is the one who says so, it runs in a branch there. If it tells something, it runs once more, since the
-//! separator comes first.
+//! is the one who says so, and the element tells something itself, it is parsed once more: the separator
+//! comes first.
 //!
 //! # Where it ends
 //!
@@ -472,9 +472,8 @@ impl<P, S, N, L, T, U, D> Repetition<P, S, N, L, T, U, D> {
   /// element is, or its error. The separator is told, and before all that the element tells.
   ///
   /// Only the element's own parser knows whether there is one. Mostly there is none: a list that no mark
-  /// closes ends here. So the parser is asked first, in a branch, and nothing is told. If it finds an
-  /// element that tells something, that comes too early, and the parser runs once more behind the
-  /// separator.
+  /// closes ends here. So the parser is asked first, and nothing is told. If it finds an element that
+  /// tells something, that comes too early, and the parser runs once more behind the separator.
   ///
   /// A list within that element does not ask, but tells first, and takes that back if there is no
   /// element. If each list ran its element again, lists in lists would cost two to the power of their
@@ -494,21 +493,17 @@ impl<P, S, N, L, T, U, D> Repetition<P, S, N, L, T, U, D> {
     if inp.is_asked() {
       return self.behind_none_in_order::<C, K>(lack, at, inp);
     }
-    let told = inp.told();
-    let mut branch = inp.begin();
-    branch.set_asked(true);
-    let found = self.found(&mut branch);
-    branch.set_asked(false);
-    if matches!(found, Ok(None)) || branch.told() == told {
-      branch.commit();
+    let place = inp.remember();
+    inp.set_asked(true);
+    let found = self.found(inp);
+    inp.set_asked(false);
+    if matches!(found, Ok(None)) || !inp.has_told(&place) {
       if let Ok(Some(_)) = found {
         S::tell(lack, at, inp)?;
       }
       return found;
     }
-    // If something stops the parse in there, it does so again.
-    branch.lift_stop();
-    branch.rollback();
+    inp.go_again(place);
     S::tell(lack, at, inp)?;
     inp.set_asked(true);
     let found = self.found(inp);

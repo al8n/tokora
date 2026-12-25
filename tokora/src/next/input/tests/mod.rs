@@ -733,7 +733,10 @@ fn a_panic_leaves_no_point_of_what_it_takes_back() {
   drop(inp.next());
   let went = catch_unwind(AssertUnwindSafe(|| {
     inp.whole(|inp| {
-      assert!(message(|| inp.rollback_point(point)).contains("an expression that was begun after"));
+      assert!(
+        message(|| inp.rollback_point(point))
+          .contains("an expression or a node that was begun after")
+      );
       inp.commit_point(point);
       let _left_open = inp.begin_point();
       drop(inp.next());

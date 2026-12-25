@@ -8,6 +8,9 @@ use core::{
 use super::*;
 use crate::parse::ParseAttempt;
 
+mod hand;
+#[cfg(any(feature = "std", feature = "alloc", feature = "unstable-raw", test))]
+mod identity;
 mod level;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod points;
@@ -19,6 +22,8 @@ mod raw;
 mod stacked;
 
 pub use policy::{Commit, DropPolicy, Rollback};
+#[cfg(any(feature = "unstable-raw", test))]
+pub use raw::Checkpoint;
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use {
@@ -26,20 +31,12 @@ pub use {
   stacked::{SavepointId, StackedTransaction},
 };
 
-pub(super) use level::Level;
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub(super) use points::Points;
+pub(super) use {hand::Hand, level::Level};
 
-/// A place to come back to: a value, with the head in it.
-///
-/// It is settled with `Input::restore` or `Input::commit`. To go back to one settles those that were
-/// made after it, and the end of an attempt those that were made in it. One that nobody settles costs
-/// time and memory: the input goes on keeping what it lexes.
-///
-/// For the input a checkpoint is harmless in any order: a place is always a place. What an emitter
-/// makes of a mark that comes back late is the emitter's to say.
-#[must_use = "a checkpoint is settled with `restore` or `commit`"]
-pub struct Checkpoint<'inp, C: Context<'inp>> {
+/// What the input needs to stand again where it stood: a value, with the head in it.
+struct Stand<'inp, C: Context<'inp>> {
   head: Head<Kind<'inp, C>>,
   start: Offset<'inp, C>,
   end: Offset<'inp, C>,
@@ -56,6 +53,8 @@ pub struct Checkpoint<'inp, C: Context<'inp>> {
   empties: Empties,
   /// What was open with this one.
   open: Level,
+  /// The newest checkpoint by hand that was open then.
+  hand: Hand,
   mark: Mark<'inp, C>,
 }
 
@@ -72,28 +71,9 @@ enum Beside {
   Raised,
 }
 
-#[cfg(feature = "unstable-raw")]
-impl<'inp, C: Context<'inp>> Checkpoint<'inp, C> {
-  /// The input's [`offset`](Input::offset) when the checkpoint was made: the end of the last token
-  /// taken.
-  #[inline]
-  pub const fn offset(&self) -> &Offset<'inp, C> {
-    &self.taken
-  }
-
-  /// The input's [`state`](Input::state) when the checkpoint was made.
-  #[inline]
-  pub const fn state(&self) -> &State<'inp, C> {
-    match self.head {
-      Head::Token(_) | Head::End => &self.before.1,
-      Head::Unread | Head::Broken => &self.state,
-    }
-  }
-}
-
-impl<'inp, C: Context<'inp>> fmt::Debug for Checkpoint<'inp, C> {
+impl<'inp, C: Context<'inp>> fmt::Debug for Stand<'inp, C> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    f.debug_struct("Checkpoint")
+    f.debug_struct("Stand")
       .field("head", &self.head)
       .field("taken", &self.taken)
       .field("level", &self.open)
@@ -118,7 +98,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// Marks this place. While one is marked the input keeps what it lexes, as far as its memory goes,
   /// so that nothing is lexed twice.
   #[inline(always)]
-  fn save_as(&mut self, one: Level) -> Checkpoint<'inp, C> {
+  fn save_as(&mut self, one: Level) -> Stand<'inp, C> {
     trace!(self, "begin at {:?}", self.taken);
     // The emitter first: if that panics, nothing has begun.
     let mark = self.emitter.mark();
@@ -131,7 +111,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     } else {
       (None, Beside::Nothing)
     };
-    Checkpoint {
+    Stand {
       head: self.head,
       start: self.start.clone(),
       end: self.end.clone(),
@@ -145,6 +125,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       branch: self.cold.branch,
       empties: self.cold.empties,
       open: self.cold.open,
+      hand: self.cold.hand,
       mark,
     }
   }
@@ -179,9 +160,10 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
 
   /// The checkpoint is over, with all that was begun after it, and the input stays here.
   #[inline(always)]
-  fn stay(&mut self, to: Checkpoint<'inp, C>, one: Level) {
+  fn stay(&mut self, to: Stand<'inp, C>, one: Level) {
     trace!(self, "keep {:?}..{:?}", to.taken, self.taken);
     self.cold.settle(to.open, one);
+    self.cold.hand = to.hand;
     #[cfg(any(feature = "std", feature = "alloc"))]
     if self.cold.points.are_met(self.cold.open) {
       return self.stay_with_points(to);
@@ -213,12 +195,13 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// The checkpoint is over, with all that was begun after it, and the input goes back to it. A stop
   /// that was met since then is still one: the next read gives it.
   #[inline]
-  fn leave(&mut self, to: Checkpoint<'inp, C>, one: Level) {
+  fn leave(&mut self, to: Stand<'inp, C>, one: Level) {
     trace!(self, "back to {:?}", to.taken);
     if !self.cold.settle(to.open, one) {
       // Reads may be hot since then, and the place may have something that is rare.
       self.cool();
     }
+    self.cold.hand = to.hand;
     #[cfg(any(feature = "std", feature = "alloc"))]
     if self.cold.points.are_met(self.cold.open) {
       return self.leave_with_points(to);
@@ -229,7 +212,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// The input is whole again before any code of the user's runs: the place is installed from the
   /// checkpoint, then the emitter goes back, and what the input let go of is dropped last.
   #[inline]
-  fn go_back(&mut self, to: Checkpoint<'inp, C>) {
+  fn go_back(&mut self, to: Stand<'inp, C>) {
     let c = &mut self.cold;
     if c.branch == to.branch && self.taken == to.taken {
       let read = matches!(self.head, Head::Token(_) | Head::End);
@@ -256,7 +239,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   }
 
   #[inline(always)]
-  fn install<G>(&mut self, to: Checkpoint<'inp, C>, gone: G) {
+  fn install<G>(&mut self, to: Stand<'inp, C>, gone: G) {
     self.cold.lost = to.beside == Beside::Aside && self.aside.is_empty();
     self.cold.empties = to.empties;
     self.head = to.head;
@@ -274,7 +257,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// Back over a change of the state, over the edge of the memory, or out of a failure.
   #[cold]
   #[inline(never)]
-  fn go_back_far(&mut self, mut to: Checkpoint<'inp, C>) {
+  fn go_back_far(&mut self, mut to: Stand<'inp, C>) {
     let stop = self.stop_that_stays();
     let c = &mut self.cold;
     if c.is_final && to.halt.as_ref().is_some_and(Halt::is_incomplete) {
@@ -330,13 +313,149 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// emitter may hold it from before, so it is told once more for its answer alone.
   fn wait_again(&mut self) {
     let mark = self.emitter.mark();
+    self.find_the_limit();
     self.tell_the_limit();
     self.emitter.rewind(&self.taken, mark);
+  }
+
+  /// The parse is stopped at a limit of the lexer's, and perhaps has met another one since: then the
+  /// text here is lexed once more to know which it was.
+  fn find_the_limit(&mut self) {
+    let Some(Failure::Halt(halt @ Halt::Lexer { .. })) = &self.cold.failure else {
+      return;
+    };
+    if let Some(limit) = &self.cold.limit
+      && *halt.at() == limit.start
+    {
+      return;
+    }
+    let (at, mut state) = (self.end.clone(), self.state.clone());
+    let mut aside = Aside::Empty;
+    let scan = LexerOf::<'inp, C>::scan(self.src, at, &mut state, &mut aside, &mut self.scratch);
+    if let (Scan::Halt { start, end, .. }, Aside::Error(error)) = (scan, aside) {
+      self.cold.limit = Some(Limit { error, start, end });
+    }
+  }
+}
+
+/// Where something begins that may have to be parsed once more.
+///
+/// It is no checkpoint: nothing is kept for it, and the reads stay as hot as they are. So it costs next
+/// to nothing where nobody goes back, and mostly nobody does. Whoever does has the tokens lexed again,
+/// but for those that a checkpoint has kept.
+pub(in crate::next) struct Place<'inp, C: Context<'inp>> {
+  at: Offset<'inp, C>,
+  state: State<'inp, C>,
+  last: Offset<'inp, C>,
+  taken: Offset<'inp, C>,
+  empties: Empties,
+  open: Level,
+  /// The last point that was begun.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  points: u64,
+  number: u64,
+  branch: u64,
+  /// What was spent, and how much of that a look-ahead alone has wanted, if the reads were hot: then
+  /// nothing behind the head was read.
+  spent: Option<(usize, usize)>,
+  told: u64,
+  mark: Mark<'inp, C>,
+}
+
+/// # Going back: the same once more
+impl<'inp, C: Context<'inp>> Input<'inp, C> {
+  /// Remembers this place, in front of a token that was read.
+  #[inline(always)]
+  pub(in crate::next) fn remember(&mut self) -> Place<'inp, C> {
+    if self.cold.open != Level::NONE {
+      // It may have been read before the checkpoint began. Then it is not kept yet.
+      self.keep_the_head();
+    }
+    let (at, state) = self.before.clone();
+    Place {
+      at,
+      state,
+      last: self.last.clone(),
+      taken: self.taken.clone(),
+      empties: self.cold.empties.without_one(),
+      open: self.cold.open,
+      #[cfg(any(feature = "std", feature = "alloc"))]
+      points: self.cold.points.begun(),
+      number: self.cold.next - 1,
+      branch: self.cold.branch,
+      spent: (self.fuel != 0).then(|| (self.spent(), self.cold.looked)),
+      told: self.cold.told,
+      mark: self.emitter.mark(),
+    }
+  }
+
+  /// Was the emitter told something since then, taken back or not?
+  #[inline(always)]
+  pub(in crate::next) const fn has_told(&self, since: &Place<'inp, C>) -> bool {
+    self.cold.told != since.told
+  }
+
+  /// Goes back to `to`, and the emitter forgets what it was told since. A stop is lifted: what has met
+  /// it is parsed again, and meets it again. What was begun since is over.
+  #[cold]
+  #[inline(never)]
+  pub(in crate::next) fn go_again(&mut self, to: Place<'inp, C>) {
+    self.lift_stop();
+    self.cool();
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    let older = mem::replace(&mut self.cold.points.older, to.points);
+    if to.open == Level::NONE {
+      // Nothing was kept, and what was read has no numbers: it is lexed again, and paid for then. So what
+      // was paid for it comes back, the head with it. Where something was read ahead of the head, that is
+      // not known, and it is paid for twice.
+      if let Some((spent, looked)) = to.spent {
+        self.cold.hold = self.cold.items.wrapping_sub(spent - 1);
+        self.cold.looked = looked;
+      }
+      return self.abandon(Began {
+        at: to.at,
+        state: to.state,
+        last: to.last,
+        taken: to.taken,
+        empties: to.empties,
+        halt: None,
+        beside: Beside::Nothing,
+        open: to.open,
+        #[cfg(any(feature = "std", feature = "alloc"))]
+        older,
+        hand: self.cold.hand,
+        mark: to.mark,
+      });
+    }
+    self.cold.open = self.cold.open.min(to.open);
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    let left = {
+      self.cold.points.older = older;
+      self.leave_younger(to.points)
+    };
+    self.go_back(Stand {
+      head: Head::Unread,
+      start: to.at.clone(),
+      end: to.at.clone(),
+      last: to.last,
+      taken: to.taken,
+      state: to.state.clone(),
+      before: (to.at, to.state),
+      beside: Beside::Nothing,
+      halt: None,
+      number: to.number,
+      branch: to.branch,
+      empties: to.empties,
+      open: to.open,
+      hand: self.cold.hand,
+      mark: to.mark,
+    });
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    self.let_go(left);
   }
 }
 
 /// Where something began that has to end whole, or not to have been.
-#[cfg(feature = "pratt")]
 struct Began<'inp, C: Context<'inp>> {
   at: Offset<'inp, C>,
   state: State<'inp, C>,
@@ -348,16 +467,17 @@ struct Began<'inp, C: Context<'inp>> {
   open: Level,
   #[cfg(any(feature = "std", feature = "alloc"))]
   older: u64,
+  hand: Hand,
   mark: Mark<'inp, C>,
 }
 
 /// # Going back: out of a panic
-#[cfg(feature = "pratt")]
 impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// Runs `f`. If a panic ends it, the input goes back to where `f` began.
   ///
   /// No checkpoint is open meanwhile, so nothing is kept of what is read: it is lexed again then, and
   /// paid for again. In `f`, nobody goes back to a point that was begun before it.
+  #[cfg(any(feature = "pratt", feature = "rowan_0_17"))]
   #[inline]
   pub(in crate::next) fn whole<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
     struct Whole<'a, 'inp, C: Context<'inp>> {
@@ -397,6 +517,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       mark: self.emitter.mark(),
       #[cfg(any(feature = "std", feature = "alloc"))]
       older: self.cold.points.close_older(),
+      hand: mem::replace(&mut self.cold.hand, Hand::NONE),
     };
     let mut whole = Whole {
       input: self,
@@ -408,6 +529,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       {
         whole.input.cold.points.older = began.older;
       }
+      whole.input.cold.hand = began.hand;
       drop(began);
     }
     out
@@ -425,6 +547,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     let stop = stop.filter(|stop| !(is_final && stop.is_incomplete()));
     self.cool();
     self.cold.open = self.cold.open.min(began.open);
+    self.cold.hand = began.hand;
     #[cfg(any(feature = "std", feature = "alloc"))]
     let left = {
       let older = mem::replace(&mut self.cold.points.older, began.older);
@@ -439,6 +562,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     c.branches += 1;
     c.branch = c.branches;
     c.first = c.next;
+    c.unmet = if c.looking == 0 { NOBODY } else { c.next };
     c.empties = began.empties;
     c.lost = false;
     let gone = (
@@ -709,7 +833,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
 #[must_use = "a transaction that is dropped at once goes back at once"]
 pub struct Transaction<'t, 'inp, C: Context<'inp>, P: DropPolicy = Rollback> {
   input: &'t mut Input<'inp, C>,
-  to: Option<Checkpoint<'inp, C>>,
+  to: Option<Stand<'inp, C>>,
   policy: PhantomData<P>,
 }
 

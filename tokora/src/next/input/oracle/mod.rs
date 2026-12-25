@@ -493,6 +493,8 @@ struct Model<S: Subject> {
   /// The guards and expressions that are open, and the savepoints and raw checkpoints.
   guards: Vec<u64>,
   by_hand: Vec<u64>,
+  /// Those of the two that are no checkpoints: nothing is kept for them.
+  no_checkpoints: Vec<u64>,
   /// Several tokens are being taken at once.
   accepting: bool,
   /// How many levels can still be opened.
@@ -538,6 +540,7 @@ impl<S: Subject> Model<S> {
       made: 0,
       guards: vec![],
       by_hand: vec![],
+      no_checkpoints: vec![],
       accepting: false,
       levels: usize::MAX,
       most_levels: usize::MAX,
@@ -723,17 +726,20 @@ impl<S: Subject> Model<S> {
     M: Holds<S>,
     W: Window<S>,
   {
-    let op = rng.below(38);
+    let op = rng.below(39);
     if std::env::var_os("TOKORA_SEED").is_some() {
       let indent = 2 * depth as usize;
       let cold = &inp.cold;
       std::eprintln!(
-        "{:indent$}{op} at {:?} {:?} | {inp:?} window {}..{} of {}, {:?} open",
+        "{:indent$}{op} spent {}, paid {} of {} at {:?} {:?} | {inp:?} window {}..{} of {}, {:?} open",
         "",
+        inp.spent(),
+        self.oracle.purse.paid.get(),
+        self.oracle.number,
         self.oracle.at,
         self.read,
-        cold.first - FIRST,
-        cold.next - FIRST,
+        cold.first.wrapping_sub(FIRST) as i64,
+        cold.next.wrapping_sub(FIRST) as i64,
         cold.window.len(),
         cold.open,
       );
@@ -848,6 +854,8 @@ impl<S: Subject> Model<S> {
           // An older point was gone back to. What is left of it changes nothing.
           if back {
             real(|| inp.commit(to));
+          } else {
+            self.is_stale(rng, || inp.restore(to));
           }
           self.places.pop();
           return Ok(());
@@ -1011,6 +1019,7 @@ impl<S: Subject> Model<S> {
         self.made += 1;
         let made = self.made;
         self.guards.push(made);
+        self.no_checkpoints.push(made);
         let out = inp.whole(|inp| self.steps(inp, rng, depth));
         self.guards.retain(|open| *open < made);
         self.whole = outer;
@@ -1034,6 +1043,49 @@ impl<S: Subject> Model<S> {
           self.oracle.goes_on();
           self.read = None;
         }
+        Ok(())
+      }
+      38 if depth < 4 => {
+        let theirs = self.look();
+        let mine = real(|| inp.peek());
+        let is_there = matches!(mine, Ok(Some(_)));
+        self.agree(mine, theirs)?;
+        if !is_there {
+          return Ok(());
+        }
+        let made = self.begin();
+        self.by_hand.push(made);
+        self.no_checkpoints.push(made);
+        let (mut place, is_hot) = (self.place(), inp.fuel != 0);
+        let to = real(|| inp.remember());
+        self.steps(inp, rng, depth)?;
+        if !self.by_hand.contains(&made) {
+          // An older point was gone back to, and this place is none any more.
+          self.places.pop();
+          return Ok(());
+        }
+        let again = rng.below(2) == 0;
+        if again {
+          self.did(Op::Again);
+          if self.met().is_some() {
+            self.oracle.goes_on();
+            self.read = None;
+          }
+          if is_hot {
+            // It is lexed again, and what was paid for it was given back, for the head, too.
+            self.oracle.purse.paid.set(place.0.number);
+            place.1 = None;
+          } else {
+            // Who has kept what was read, if anybody: what was open before, and is not settled since.
+            let points = self.points.iter().map(|point| &point.made);
+            let mut open = points.chain(&self.guards).chain(&self.by_hand);
+            if !open.any(|open| *open < made && !self.no_checkpoints.contains(open)) {
+              self.oracle.purse.exact.set(false);
+            }
+          }
+          real(|| inp.go_again(to));
+        }
+        self.end(made, again.then_some(place));
         Ok(())
       }
       31 if rng.below(8) == 0 => {
