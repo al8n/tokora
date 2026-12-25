@@ -46,6 +46,12 @@ pub trait Punct<'inp, T: Token<'inp>> {
 }
 
 /// A pair of marks that encloses something, as a type: `Paren`, `Brace`.
+///
+/// The ready ones are pairs in each language whose kinds can be made of their marks. A pair of one's own
+/// is one for the tokens that it is implemented for: a grammar over other tokens does not compile with
+/// it. So a token type of its own keeps the marks of a language apart from those of another, and two
+/// languages over one type of token share them. The mark that comes out of a parse has the language of
+/// that parse.
 pub trait Pair<'inp, T: Token<'inp>> {
   /// The one that opens.
   type Open: Punct<'inp, T>;

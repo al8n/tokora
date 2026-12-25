@@ -3044,3 +3044,17 @@ fn a_tree_takes_a_step_for_each_node_from_a_mark_on() {
   let (events, links, looked) = (4 * nodes, nodes, 2 * (nodes - 1) + 1);
   assert_eq!(steps, events + links + looked);
 }
+
+/// A parser may refuse a text as the lexer does: no token has to cover it then.
+#[cfg(feature = "std")]
+#[test]
+fn what_a_parser_refuses_as_the_lexer_does_needs_no_token() {
+  type In<'a> = Input<'a, Over<'a, VerboseSink<'a>>>;
+  let mut inp = In::new("ab", Sink::new(Verbose::new(), profile()));
+  assert!(inp.next().expect("no stop").is_some());
+  assert_eq!(inp.lexer_error(span(0, 1), MiniErr), Ok(()));
+  assert_eq!(inp.lexer_error(span(1, 2), MiniErr), Ok(()));
+  let (green, told) = inp.into_emitter().finish(K_ROOT);
+  assert_eq!(text(green.expect("a tree")), "ab");
+  assert_eq!(told.errors().count(), 2);
+}

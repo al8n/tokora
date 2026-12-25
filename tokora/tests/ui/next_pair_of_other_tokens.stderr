@@ -1,0 +1,18 @@
+error[E0277]: the trait bound `Block: tokora::next::punct::Pair<'static, Theirs>` is not satisfied
+  --> tests/ui/next_pair_of_other_tokens.rs:91:22
+   |
+91 |   encloses::<Theirs, Block>();
+   |                      ^^^^^ unsatisfied trait bound
+   |
+help: the trait `Pair<'static, Theirs>` is not implemented for `Block`
+      but trait `Pair<'_, Mine>` is implemented for it
+  --> tests/ui/next_pair_of_other_tokens.rs:76:1
+   |
+76 | impl Pair<'_, Mine> for Block {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: for that trait implementation, expected `Mine`, found `Theirs`
+note: required by a bound in `encloses`
+  --> tests/ui/next_pair_of_other_tokens.rs:87:35
+   |
+87 | fn encloses<T: Token<'static>, D: Pair<'static, T>>() {}
+   |                                   ^^^^^^^^^^^^^^^^ required by this bound in `encloses`

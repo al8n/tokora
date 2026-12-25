@@ -6,6 +6,7 @@ use crate::next::{
   emitter::CstEmitter,
   failure::FailureOf,
   input::{Offset, Sp, State, Text},
+  lexer::LexErrorOf,
   problem::Problem,
 };
 
@@ -63,6 +64,16 @@ impl<'a, 'inp, C: Context<'inp>> ParseState<'a, 'inp, C> {
     C::Error: From<P>,
   {
     self.inp.problem(span, problem)
+  }
+
+  /// Tells an error of the lexer's type about `span`: see [`Input::lexer_error`].
+  #[inline]
+  pub fn lexer_error(
+    &mut self,
+    span: Sp<'inp, C>,
+    error: LexErrorOf<'inp, C::Lexer>,
+  ) -> PResult<'inp, (), C> {
+    self.inp.lexer_error(span, error)
   }
 
   /// Tells something that is no error.

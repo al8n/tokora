@@ -671,6 +671,32 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     self.heed(answer)
   }
 
+  /// Tells an error of the lexer's type about `span`: for a parser that looks into a token itself, as for
+  /// the escapes in a string, and finds there what a lexer would have refused.
+  ///
+  /// The emitter hears it as it hears the lexer. Once the parse was stopped, the [stop](Halt) is given
+  /// instead.
+  #[inline]
+  pub fn lexer_error(
+    &mut self,
+    span: Sp<'inp, C>,
+    error: LexError<'inp, C>,
+  ) -> PResult<'inp, (), C> {
+    if self.head == Head::Broken
+      && let Some(halt) = self.stopped()
+    {
+      return Err(Failure::Halt(halt));
+    }
+    trace!(
+      self,
+      "error {:?}..{:?}, of the lexer's type: {error:?}",
+      span.start_ref(),
+      span.end_ref()
+    );
+    let answer = self.emitter.lexer_error(span, error);
+    self.heed(answer)
+  }
+
   /// Tells something that is no error.
   #[inline]
   pub fn warn(&mut self, span: Sp<'inp, C>, warning: C::Error) -> PResult<'inp, (), C> {

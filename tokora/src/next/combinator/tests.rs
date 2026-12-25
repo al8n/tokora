@@ -954,3 +954,55 @@ fn a_place_is_there_where_nothing_can_be_read() {
     }
   }
 }
+
+/// A parser that looks into a token itself tells what it finds there as the lexer would.
+#[test]
+fn an_error_of_the_lexers_is_told_by_a_parser() {
+  #[derive(Default)]
+  struct Apart {
+    by_lexer: Vec<SimpleSpan>,
+    ends: bool,
+  }
+  impl crate::next::Emitter<'_, Lex, Wrong> for Apart {
+    type Mark = usize;
+    fn mark(&mut self) -> usize {
+      self.by_lexer.len()
+    }
+    fn rewind(&mut self, _: &usize, mark: usize) {
+      self.by_lexer.truncate(mark);
+    }
+    fn error(&mut self, _: SimpleSpan, _: Wrong) -> crate::next::Answer<Wrong> {
+      panic!("it is no error of the grammar")
+    }
+    fn lexer_error(&mut self, span: SimpleSpan, _: Bad) -> crate::next::Answer<Wrong> {
+      self.by_lexer.push(span);
+      if self.ends {
+        return Err(crate::next::Ending::Stopped(7));
+      }
+      Ok(())
+    }
+  }
+  type A<'a> = ParserContext<'a, Lex, Wrong, Apart>;
+  fn odd<'a>(inp: &mut Input<'a, A<'a>>) -> PResult<'a, (), A<'a>> {
+    let word = inp.take();
+    let end = *word.end_ref();
+    let last = SimpleSpan::new(end - 1, end);
+    inp.parse_state(end).lexer_error(last, Bad)
+  }
+
+  let mut inp = Input::<A<'_>>::new("abc d", Apart::default());
+  assert_eq!(inp.peek(), Ok(Some(K::Word)));
+  assert_eq!(odd(&mut inp), Ok(()));
+  assert_eq!(inp.emitter().by_lexer, [SimpleSpan::new(2, 3)]);
+  // Its stop is one, as after every other thing that is told.
+  inp.emitter_mut().ends = true;
+  assert_eq!(inp.peek(), Ok(Some(K::Word)));
+  let stop = Failure::Halt(Halt::stopped(5, 7));
+  assert_eq!(odd(&mut inp), Err(stop.clone()));
+  assert_eq!(inp.lexer_error(SimpleSpan::new(0, 1), Bad), Err(stop));
+  assert_eq!(
+    inp.emitter().by_lexer.len(),
+    2,
+    "a stopped parse tells nothing"
+  );
+}

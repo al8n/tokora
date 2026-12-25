@@ -229,6 +229,8 @@ fn every_ui_case_file_is_registered() {
 ///
 /// `next_list_elsewhere` pins that no list goes to the heap of the program unseen: in a context with an
 /// allocator of its own, a `Vec` without that allocator is refused.
+///
+/// `next_pair_of_other_tokens` pins what keeps the marks of two languages apart: their types of token.
 const BOUND_CASES: &[&str] = &[
   "tests/ui/session_sink.rs",
   "tests/ui/bundle1_policy.rs",
@@ -246,6 +248,7 @@ const BOUND_CASES: &[&str] = &[
   "tests/ui/next_repetition_problem.rs",
   "tests/ui/next_repetition_twice.rs",
   "tests/ui/next_list_elsewhere.rs",
+  "tests/ui/next_pair_of_other_tokens.rs",
 ];
 
 /// Per case: the ui file, the curated headline its trait's attribute must produce, and

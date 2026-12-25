@@ -74,6 +74,10 @@ fn every_door_of_the_input_is_driven() {
       ],
     ),
     ("made of `here` and `since`", &["spanning"]),
+    (
+      "heeded as `problem` is: see `combinator::tests::an_error_of_the_lexers_is_told_by_a_parser`",
+      &["lexer_error"],
+    ),
     ("made of `Ahead::next`", &["kinds"]),
     ("a view of the input for a callback", &["parse_state"]),
     (
