@@ -140,7 +140,7 @@ where
   C: Context<'inp>,
   P: TryParseInput<'inp, C>,
   I: FnMut() -> A,
-  F: FnMut(A, P::Output, ParseState<'_, 'inp, C>) -> Result<A, C::Error>,
+  F: FnMut(A, P::Output, ParseState<'_, 'inp, C>) -> PResult<'inp, A, C>,
 {
   type Output = A;
 
@@ -154,7 +154,7 @@ where
         return Ok(all);
       };
       let moved = inp.moved(&before);
-      all = (self.f)(all, out, ParseState::new(inp, start)).map_err(Failure::Error)?;
+      all = (self.f)(all, out, ParseState::new(inp, start))?;
       if !moved {
         return Ok(all);
       }
@@ -174,10 +174,9 @@ where
 
   #[inline]
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, A, C> {
-    let mut outs = Vec::new();
-    each(&mut self.parser, inp, |out, _| {
-      outs.push(out);
-      Ok(())
+    let mut outs = Vec::new_in(inp.alloc());
+    each(&mut self.parser, inp, |out, inp| {
+      inp.push_into(&mut outs, out)
     })?;
     Ok(outs.into_iter().rfold((self.init)(), &mut self.f))
   }

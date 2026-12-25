@@ -148,7 +148,7 @@ impl<'inp, C, P, U, F> ParseInput<'inp, C> for AndThenWith<P, F>
 where
   C: Context<'inp>,
   P: ParseInput<'inp, C>,
-  F: FnMut(P::Output, ParseState<'_, 'inp, C>) -> Result<U, C::Error>,
+  F: FnMut(P::Output, ParseState<'_, 'inp, C>) -> PResult<'inp, U, C>,
 {
   type Output = U;
 
@@ -156,7 +156,7 @@ where
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, U, C> {
     let start = inp.here()?;
     let out = self.parser.parse_input(inp)?;
-    (self.f)(out, ParseState::new(inp, start)).map_err(Failure::Error)
+    (self.f)(out, ParseState::new(inp, start))
   }
 }
 
@@ -164,7 +164,7 @@ impl<'inp, C, P, U, F> TryParseInput<'inp, C> for AndThenWith<P, F>
 where
   C: Context<'inp>,
   P: TryParseInput<'inp, C>,
-  F: FnMut(P::Output, ParseState<'_, 'inp, C>) -> Result<U, C::Error>,
+  F: FnMut(P::Output, ParseState<'_, 'inp, C>) -> PResult<'inp, U, C>,
 {
   type Output = U;
 
@@ -172,8 +172,7 @@ where
   fn try_parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, ParseAttempt<U>, C> {
     let start = inp.here()?;
     let out = self.parser.try_parse_input(inp)?;
-    let out = out.and_then(|out| (self.f)(out, ParseState::new(inp, start)));
-    out.map_err(Failure::Error)
+    out.and_then(|out| (self.f)(out, ParseState::new(inp, start)))
   }
 }
 
@@ -197,7 +196,7 @@ impl<'inp, C, P, F> ParseInput<'inp, C> for ValidateWith<P, F>
 where
   C: Context<'inp>,
   P: ParseInput<'inp, C>,
-  F: FnMut(&P::Output, ParseState<'_, 'inp, C>) -> Result<(), C::Error>,
+  F: FnMut(&P::Output, ParseState<'_, 'inp, C>) -> PResult<'inp, (), C>,
 {
   type Output = P::Output;
 
@@ -205,7 +204,7 @@ where
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, P::Output, C> {
     let start = inp.here()?;
     let out = self.parser.parse_input(inp)?;
-    (self.f)(&out, ParseState::new(inp, start)).map_err(Failure::Error)?;
+    (self.f)(&out, ParseState::new(inp, start))?;
     Ok(out)
   }
 }

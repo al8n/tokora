@@ -760,12 +760,18 @@ pub trait DelimiterHandler<'inp, C: Context<'inp>> {
   fn on_close_delimiter(&mut self, close: Spanned<Tok<'inp, C>, Sp<'inp, C>>);
 }
 
-/// Whether a container can be full.
+/// Whether a container can be full, and what it means.
 ///
-/// A repetition into one that can asks the grammar's error for [`FullContainerOf`]. Into one that
-/// cannot, it does not.
+/// | `Room` | a push that is refused |
+/// |---|---|
+/// | [`Limited`] | is an error of the text, [`FullContainerOf`], which the grammar's error has to cover |
+/// | [`Allocated`] | is the end of the memory: the parse stops with [`Halt::Memory`] |
+/// | [`Endless`] | does not happen |
+///
+/// A container that ends the program when it gets no memory, as most that know no allocator do, is
+/// `Endless`.
 pub trait Capacity {
-  /// [`Limited`] or [`Endless`].
+  /// [`Limited`], [`Allocated`] or [`Endless`].
   type Room;
 }
 
@@ -774,6 +780,11 @@ pub enum Limited {}
 
 /// There is always room for another element: see [`Capacity`].
 pub enum Endless {}
+
+/// There is room for another element as long as there is memory: see [`Capacity`]. A container that
+/// asks its allocator and hands the element back when it gets nothing stops the parse with
+/// [`Halt::Memory`].
+pub enum Allocated {}
 
 /// What happens when a container has no room for an element.
 #[diagnostic::on_unimplemented(
@@ -805,6 +816,18 @@ where
     let span = inp.since(start.clone());
     let problem = FullContainer::of(span.clone(), n, capacity);
     inp.problem::<FullContainerOf<'inp, C>>(span, problem)
+  }
+}
+
+impl<'inp, C: Context<'inp>> Room<'inp, C> for Allocated {
+  #[cold]
+  fn is_full(
+    _: usize,
+    _: usize,
+    _: &Offset<'inp, C>,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, (), C> {
+    Err(inp.out_of_memory())
   }
 }
 
@@ -855,8 +878,13 @@ sees_no_marks! {
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 sees_no_marks! {
-  [O] std::vec::Vec<O>: Endless;
+  [O, A: crate::next::alloc::Alloc] std::vec::Vec<O, A>: Allocated;
   [O] std::collections::VecDeque<O>: Endless;
+}
+
+#[cfg(feature = "packvec_0_2")]
+sees_no_marks! {
+  [O, S: packvec_0_2::SharedSize, A: packvec_0_2::Allocator] packvec_0_2::VecMut<O, S, A>: Allocated;
 }
 
 #[cfg(feature = "heapless_0_9")]

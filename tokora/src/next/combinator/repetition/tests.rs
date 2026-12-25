@@ -11,15 +11,15 @@ use std::{
 use super::*;
 use crate::{
   ScanLookahead, SimpleSpan, Token,
-  emitter::Verbose,
   error::{
     FullContainer, MissingSyntax, SeparatorPosition, TooFew, TooMany, UnexpectedEot,
     UnexpectedToken,
   },
   next::{
+    alloc::{DefaultAlloc, NewIn},
     combinator::{Action, just, until, while_head},
     context::{FatalContext, ParserContext},
-    emitter::Fatal,
+    emitter::{Fatal, Verbose},
     input::Ahead,
     lexer::{Aside, Scan},
     problem::{Edge, MissingSeparator, Position, UnexpectedSeparator},
@@ -607,7 +607,7 @@ fn the_order_of_the_rules_is_nothing() {
 /// rule tells asks for a conversion.
 #[test]
 fn a_rule_asks_for_its_own_problem_alone() {
-  fn plain<'a, C, P>(item: P, inp: &mut Input<'a, C>) -> PResult<'a, Vec<P::Output>, C>
+  fn plain<'a, C, P>(item: P, inp: &mut Input<'a, C>) -> PResult<'a, Vec<P::Output, C::Alloc>, C>
   where
     C: Context<'a>,
     P: TryParseInput<'a, C>,
@@ -623,7 +623,10 @@ fn a_rule_asks_for_its_own_problem_alone() {
     item.repeated().at_most(1).collect().parse_input(inp)
   }
 
-  fn separated<'a, C, P>(item: P, inp: &mut Input<'a, C>) -> PResult<'a, Vec<P::Output>, C>
+  fn separated<'a, C, P>(
+    item: P,
+    inp: &mut Input<'a, C>,
+  ) -> PResult<'a, Vec<P::Output, C::Alloc>, C>
   where
     C: Context<'a>,
     C::Error: From<crate::next::problem::MissingElementOf<'a, C>>
@@ -652,7 +655,7 @@ fn a_rule_asks_for_its_own_problem_alone() {
 fn a_container_may_be_full() {
   fn run<K>(src: &str) -> (Option<K>, Vec<Told>)
   where
-    K: Container<usize> + Capacity<Room: for<'a> Room<'a, Lenient<'a>>> + Default,
+    K: Container<usize> + Capacity<Room: for<'a> Room<'a, Lenient<'a>>> + NewIn<DefaultAlloc>,
   {
     let mut inp = Input::<Lenient<'_>>::new(src, Verbose::new());
     let list = maybe.repeated().bounded(4, 1);
@@ -737,7 +740,9 @@ fn a_container_may_look_at_the_marks() {
   let mut inp = Input::<Strict<'_>>::new("( w , w , )", Fatal);
   let all = vec![('(', 0), ('w', 2), (',', 4), ('w', 6), (',', 8), (')', 10)];
   assert_eq!(
-    list().collect().parse_input(&mut inp),
+    list()
+      .collect_with(|_| Seen::default())
+      .parse_input(&mut inp),
     Ok(Seen(all.clone()))
   );
   // The same into a container that stays the caller's, also when the list fails.
@@ -751,16 +756,21 @@ fn a_container_may_look_at_the_marks() {
 }
 
 #[test]
-fn a_container_is_taken_by_the_first_run() {
-  let mut list = maybe.repeated().at_most(2).collect_with(vec![7]);
+fn a_container_is_made_for_each_run() {
+  let mut list = maybe.repeated().at_most(2).collect_with(|_| vec![7]);
   let mut inp = Input::<Strict<'_>>::new("w x w", Fatal);
   assert_eq!(list.parse_input(&mut inp), Ok(vec![7, 0]));
   drop(inp.next());
-  assert_eq!(
-    list.parse_input(&mut inp),
-    Ok(vec![4]),
-    "and the next one begins anew"
-  );
+  assert_eq!(list.parse_input(&mut inp), Ok(vec![7, 4]));
+
+  // One that is there once is taken out of its place by the first run.
+  let mut once = vec![7];
+  let list = maybe.repeated().at_most(2);
+  let mut list = list.collect_with(|_| core::mem::take(&mut once));
+  let mut inp = Input::<Strict<'_>>::new("w x w", Fatal);
+  assert_eq!(list.parse_input(&mut inp), Ok(vec![7, 0]));
+  drop(inp.next());
+  assert_eq!(list.parse_input(&mut inp), Ok(vec![4]));
 }
 
 // ── the end ────────────────────────────────────────────────────────────────────────────────────

@@ -34,6 +34,7 @@ use crate::{
   container::Container,
   error::Unclosed,
   next::{
+    alloc::NewIn,
     input::{HeadMark, Kind, LexerOf, Offset, Sp, Tok},
     lexer::Lexer,
     problem::{UnclosedOf, UnexpectedEndOf, UnexpectedTokenOf},
@@ -48,14 +49,14 @@ mod collect;
 mod list;
 mod policy;
 
-pub use collect::{Accumulate, Collect, CollectInto};
+pub use collect::{Accumulate, Collect, CollectInto, FromAlloc, FromContext, MadeBy, Make};
 pub use list::{IdentLists, try_ident_list};
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use list::{List, Separated1, list, separated1};
 pub use policy::{
-  Adjacent, Allow, AtEdge, AtLeast, AtMost, Bare, Bounded, Bounds, By, Called, Capacity, Count,
-  Declines, DelimiterHandler, Elements, Enclosure, Endless, Limited, Refuse, Require, Room, Row,
-  Separation, SeparatorHandler, Unbounded, While, Within,
+  Adjacent, Allocated, Allow, AtEdge, AtLeast, AtMost, Bare, Bounded, Bounds, By, Called, Capacity,
+  Count, Declines, DelimiterHandler, Elements, Enclosure, Endless, Limited, Refuse, Require, Room,
+  Row, Separation, SeparatorHandler, Unbounded, While, Within,
 };
 
 /// Several elements of one kind, with the rules for them.
@@ -274,18 +275,36 @@ impl<P, S, N, L, T, U> Repetition<P, S, N, L, T, U> {
 /// # A parser of it
 impl<P, S, N, L, T, U, D> Repetition<P, S, N, L, T, U, D> {
   /// Puts the elements into a `K`: `.collect::<Vec<_>>()`. `()` drops them.
+  ///
+  /// The container is made with the [context's allocator](Context::Alloc). A grammar that leaves that
+  /// open says `Vec<_, _>`, and what it gives is a `Vec<Item, C::Alloc>`.
   #[inline(always)]
-  pub fn collect<K: Default>(self) -> Collect<Self, K> {
-    Collect::new(self, K::default())
+  pub const fn collect<K>(self) -> Collect<Self, K> {
+    Collect::new(self)
   }
 
-  /// Puts the elements into `container`, behind those that are in it.
-  ///
-  /// The container goes with the first run of the parser, also if that fails. A second run begins
-  /// with an empty one, as [`collect`](Self::collect) does.
+  /// [`collect`](Self::collect) with another allocator for this list alone, such as a scratch block.
   #[inline(always)]
-  pub fn collect_with<K: Default>(self, container: K) -> Collect<Self, K> {
-    Collect::new(self, container)
+  pub const fn collect_in<K, A>(self, alloc: A) -> Collect<Self, K, FromAlloc<A>> {
+    Collect::new_in(self, alloc)
+  }
+
+  /// Puts the elements into the container that `make` gives, behind those that are in it. It is
+  /// called when a run begins, and has the input at hand:
+  ///
+  /// ```ignore
+  /// row.repeated().collect_with(|inp| Vec::with_capacity_in(8, inp.alloc()))
+  /// ```
+  ///
+  /// A container that is there once, such as one over a borrowed buffer, is taken out of its place:
+  /// `|_| core::mem::take(&mut buffer)`.
+  #[inline(always)]
+  pub const fn collect_with<'inp, C, K, F>(self, make: F) -> Collect<Self, K, MadeBy<F>>
+  where
+    C: Context<'inp>,
+    F: FnMut(&mut Input<'inp, C>) -> K,
+  {
+    Collect::with(self, make)
   }
 
   /// Puts the elements into `container`, which stays the caller's, behind those that are in it. A run

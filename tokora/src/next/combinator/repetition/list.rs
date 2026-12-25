@@ -10,28 +10,31 @@ use crate::{
 };
 #[cfg(any(feature = "std", feature = "alloc"))]
 use {
-  crate::next::combinator::{UntilHead, WhileHead, until_head, while_head},
+  crate::next::{
+    alloc::DefaultAlloc,
+    combinator::{UntilHead, WhileHead, until_head, while_head},
+  },
   std::vec::Vec,
 };
 
 /// What [`list()`] makes.
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
-pub type List<P, F, O> =
-  Collect<Repetition<P, Adjacent, Unbounded, Refuse, Refuse, While<UntilHead<F>>>, Vec<O>>;
+pub type List<P, F, O, A = DefaultAlloc> =
+  Collect<Repetition<P, Adjacent, Unbounded, Refuse, Refuse, While<UntilHead<F>>>, Vec<O, A>>;
 
 /// What [`separated1()`] makes.
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
-pub type Separated1<P, Sep, F, O> =
-  Collect<Repetition<P, By<Sep>, AtLeast, Allow, Refuse, While<WhileHead<F>>>, Vec<O>>;
+pub type Separated1<P, Sep, F, O, A = DefaultAlloc> =
+  Collect<Repetition<P, By<Sep>, AtLeast, Allow, Refuse, While<WhileHead<F>>>, Vec<O, A>>;
 
 /// `item`s one behind the other, until `until` accepts the next token, which stays, or the source
 /// ends. None at all is fine.
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 #[inline]
-pub fn list<'inp, C, P, F>(item: P, until: F) -> List<P, F, P::Output>
+pub fn list<'inp, C, P, F>(item: P, until: F) -> List<P, F, P::Output, C::Alloc>
 where
   C: Context<'inp>,
   P: ParseInput<'inp, C>,
@@ -48,7 +51,10 @@ where
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 #[inline]
-pub fn separated1<'inp, Sep, C, P, F>(item: P, peek: F) -> Separated1<P, Sep, F, P::Output>
+pub fn separated1<'inp, Sep, C, P, F>(
+  item: P,
+  peek: F,
+) -> Separated1<P, Sep, F, P::Output, C::Alloc>
 where
   C: Context<'inp>,
   P: ParseInput<'inp, C>,
@@ -69,7 +75,7 @@ pub struct IdentLists<Sep, C, K>(Collect<Repetition<AnyName<C>, By<Sep>>, K>);
 ///
 /// It takes as many as there are, also none, and does not decline.
 #[inline]
-pub fn try_ident_list<Sep, C, K: Default>() -> IdentLists<Sep, C, K> {
+pub const fn try_ident_list<Sep, C, K>() -> IdentLists<Sep, C, K> {
   IdentLists(Repetition::new(ident(), Declines).collect())
 }
 

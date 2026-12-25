@@ -13,7 +13,7 @@ use super::*;
 ///   C: Context<'inp>,
 ///   R: Accumulate<'inp, C, Page>,
 /// {
-///   Collect::new(rows, Page::default())
+///   Collect::with(rows, |_| Page::default())
 /// }
 /// ```
 pub trait Accumulate<'inp, C: Context<'inp>, K> {
@@ -42,15 +42,76 @@ where
   }
 }
 
-/// See [`Repetition::collect`] and [`Repetition::collect_with`]. Gives the container.
-#[derive(Debug, Clone, Copy)]
-pub struct Collect<R, K> {
+/// A repetition with a container for its elements, which it gives: see [`Repetition::collect`].
+///
+/// `M` says how the container is made when a run begins: [`FromContext`], [`FromAlloc`] or
+/// [`MadeBy`].
+pub struct Collect<R, K, M = FromContext> {
   repetition: R,
-  container: K,
+  make: M,
+  _container: PhantomData<fn() -> K>,
+}
+
+/// A container that is made with the context's allocator: see [`Repetition::collect`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FromContext;
+
+/// A container that is made with this allocator: see [`Repetition::collect_in`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FromAlloc<A>(pub(in crate::next) A);
+
+/// A container that a function makes: see [`Repetition::collect_with`].
+#[derive(Clone, Copy)]
+pub struct MadeBy<F>(F);
+
+impl<F> fmt::Debug for MadeBy<F> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str("MadeBy(..)")
+  }
+}
+
+/// How a `K` is made when a run of a list begins: [`FromContext`], [`FromAlloc`] or [`MadeBy`].
+pub trait Make<'inp, C: Context<'inp>, K> {
+  /// Makes one.
+  fn make(&mut self, inp: &mut Input<'inp, C>) -> K;
+}
+
+impl<'inp, C, K> Make<'inp, C, K> for FromContext
+where
+  C: Context<'inp>,
+  K: NewIn<C::Alloc>,
+{
+  #[inline(always)]
+  fn make(&mut self, inp: &mut Input<'inp, C>) -> K {
+    K::new_in(inp.alloc())
+  }
+}
+
+impl<'inp, C, K, A> Make<'inp, C, K> for FromAlloc<A>
+where
+  C: Context<'inp>,
+  K: NewIn<A>,
+  A: Clone,
+{
+  #[inline(always)]
+  fn make(&mut self, _: &mut Input<'inp, C>) -> K {
+    K::new_in(self.0.clone())
+  }
+}
+
+impl<'inp, C, K, F> Make<'inp, C, K> for MadeBy<F>
+where
+  C: Context<'inp>,
+  F: FnMut(&mut Input<'inp, C>) -> K,
+{
+  #[inline(always)]
+  fn make(&mut self, inp: &mut Input<'inp, C>) -> K {
+    (self.0)(inp)
+  }
 }
 
 /// A repetition that fills a container which stays the caller's: see
-/// [`Repetition::collect_into`] and [`Collect::as_mut`].
+/// [`Repetition::collect_into`].
 ///
 /// Gives the span of the whole. A run that fails leaves in the container what was parsed so far.
 #[derive(Debug)]
@@ -71,12 +132,40 @@ impl<'a, R, K> CollectInto<'a, R, K> {
 }
 
 impl<R, K> Collect<R, K> {
-  /// `repetition` into `container`.
+  /// `repetition` into a `K` that is made with the context's allocator.
   #[inline(always)]
-  pub const fn new(repetition: R, container: K) -> Self {
+  pub const fn new(repetition: R) -> Self {
+    Self::made(repetition, FromContext)
+  }
+}
+
+impl<R, K, A> Collect<R, K, FromAlloc<A>> {
+  /// `repetition` into a `K` that is made with `alloc`.
+  #[inline(always)]
+  pub const fn new_in(repetition: R, alloc: A) -> Self {
+    Self::made(repetition, FromAlloc(alloc))
+  }
+}
+
+impl<R, K, F> Collect<R, K, MadeBy<F>> {
+  /// `repetition` into what `make` gives when a run begins.
+  #[inline(always)]
+  pub const fn with<'inp, C>(repetition: R, make: F) -> Self
+  where
+    C: Context<'inp>,
+    F: FnMut(&mut Input<'inp, C>) -> K,
+  {
+    Self::made(repetition, MadeBy(make))
+  }
+}
+
+impl<R, K, M> Collect<R, K, M> {
+  #[inline(always)]
+  const fn made(repetition: R, make: M) -> Self {
     Self {
       repetition,
-      container,
+      make,
+      _container: PhantomData,
     }
   }
 
@@ -91,25 +180,37 @@ impl<R, K> Collect<R, K> {
   pub const fn repetition_mut(&mut self) -> &mut R {
     &mut self.repetition
   }
+}
 
-  /// A parser that fills the container in here and leaves it here.
-  #[inline(always)]
-  pub const fn as_mut(&mut self) -> CollectInto<'_, R, K> {
-    CollectInto::new(&mut self.repetition, &mut self.container)
+impl<R: Clone, K, M: Clone> Clone for Collect<R, K, M> {
+  #[inline]
+  fn clone(&self) -> Self {
+    Self::made(self.repetition.clone(), self.make.clone())
   }
 }
 
-impl<'inp, C, R, K> ParseInput<'inp, C> for Collect<R, K>
+impl<R: Copy, K, M: Copy> Copy for Collect<R, K, M> {}
+
+impl<R: fmt::Debug, K, M: fmt::Debug> fmt::Debug for Collect<R, K, M> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("Collect")
+      .field("repetition", &self.repetition)
+      .field("make", &self.make)
+      .finish()
+  }
+}
+
+impl<'inp, C, R, K, M> ParseInput<'inp, C> for Collect<R, K, M>
 where
   C: Context<'inp>,
   R: Accumulate<'inp, C, K>,
-  K: Default,
+  M: Make<'inp, C, K>,
 {
   type Output = K;
 
   #[inline]
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, K, C> {
-    let mut container = core::mem::take(&mut self.container);
+    let mut container = self.make.make(inp);
     self.repetition.accumulate(&mut container, inp)?;
     Ok(container)
   }

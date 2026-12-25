@@ -1,15 +1,14 @@
 //! What no test of the old layer asks. Those that do were moved: `tests/next/`.
 
-use std::{format, string::String, vec, vec::Vec};
+use std::{format, string::String, vec::Vec};
 
 use super::*;
 use crate::{
   ScanLookahead, SimpleSpan, Token,
-  emitter::Verbose,
   input::Balance,
   next::{
     context::{FatalContext, ParserContext},
-    emitter::Fatal,
+    emitter::{Fatal, Verbose},
     failure::Halt,
     input::Limits,
     lexer::{Aside, Lexer, Scan},
@@ -398,8 +397,12 @@ fn a_label_ends_with_its_parser() {
   let mut outer = labelled("outer", body);
   assert!(outer.parse_input(&mut inp).is_err());
   assert_eq!(tell(&mut inp, "in none"), Ok(()));
-  let labels: Vec<_> = inp.emitter().labels().values().flatten().cloned().collect();
-  assert_eq!(labels, vec![vec!["outer"], vec!["outer", "inner"], vec![]]);
+  let labels: Vec<_> = inp
+    .emitter()
+    .diagnostics()
+    .map(|told| told.labels())
+    .collect();
+  assert_eq!(labels, [&["outer"][..], &["outer", "inner"], &[]]);
 }
 
 /// A callback sees from the first token that its parser took to the last, and may tell something.
@@ -415,16 +418,17 @@ fn a_callback_sees_the_place() {
       Ok(state.span())
     });
   assert_eq!(pair.parse_input(&mut inp), Ok(SimpleSpan::new(2, 5)));
-  assert_eq!(
-    inp.emitter().errors()[&SimpleSpan::new(2, 5)],
-    vec![Wrong("a 1".into())]
-  );
+  let told: Vec<_> = inp.emitter().errors().collect();
+  assert_eq!(told, [(&SimpleSpan::new(2, 5), &Wrong("a 1".into()))]);
   let mut fatal = input("a 1");
   let mut told = just(K::Word).map_with(|_, mut state: ParseState<'_, '_, Cx<'_>>| {
     let span = state.span();
     state.emit(span, Wrong("no".into()))
   });
-  assert_eq!(told.parse_input(&mut fatal), Ok(Err(Wrong("no".into()))));
+  assert_eq!(
+    told.parse_input(&mut fatal),
+    Ok(Err(Wrong("no".into()).into()))
+  );
 }
 
 /// The first of several that a look ahead picks, by as many tokens as that takes.
@@ -497,7 +501,7 @@ fn a_pair_without_its_closing_mark_goes_on() {
       (SimpleSpan::new(0, end), SimpleSpan::new(2, end)),
       "{src}"
     );
-    assert_eq!(inp.emitter().errors().len(), errors);
+    assert_eq!(inp.emitter().errors().count(), errors);
     let whole = inp.since(0);
     assert_eq!(whole, out.span(), "what encloses it ends where it ends");
   }
