@@ -4,6 +4,29 @@
 //! those methods give. A parser that is no function and holds none names its context, so that
 //! `expect(Comma).spanned()` leaves nothing open.
 
+/// `Clone` and `Copy` for a parser, where all that it holds is. A derive would ask the same of what the
+/// type only names: a context, a language, an output. The first field holds nothing.
+macro_rules! copied {
+  ($([$($param:tt)*] $name:ident<$($arg:tt),*> { $nothing:tt $(, $field:ident: $held:ty)* })+) => {$(
+    impl<$($param)*> Clone for $name<$($arg),*>
+    where
+      $($held: Clone,)*
+    {
+      #[inline]
+      fn clone(&self) -> Self {
+        Self {
+          $($field: Clone::clone(&self.$field),)*
+          $nothing: core::marker::PhantomData,
+        }
+      }
+    }
+
+    impl<$($param)*> Copy for $name<$($arg),*> where $($held: Copy,)* {}
+  )+};
+}
+#[cfg(feature = "pratt")]
+pub(in crate::next) use copied;
+
 mod attempt;
 mod delimited;
 mod fold;

@@ -80,6 +80,17 @@ where
   }
 }
 
+copied! {
+  [Is, C] Expect<Is, C> { _context, is: Is }
+  [C] Any<C> { 0 }
+  [K, C] Just<K, C> { _context, kind: K }
+  [P, C] Mark<P, C> { 0 }
+  [C] AnyName<C> { _context }
+  ['x, X, C] Name<'x, X, C> { _context, except: &'x [X] }
+  ['x, X: ?Sized, C] Word<'x, X, C> { _context, exact: Option<&'x X> }
+  [W, C] ReservedWord<W, C> { 0 }
+}
+
 // ── what a classifier says ─────────────────────────────────────────────────────────────────────
 
 /// See [`expect`] and [`try_expect`].

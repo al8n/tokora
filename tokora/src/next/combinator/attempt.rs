@@ -115,6 +115,13 @@ impl<'inp, C: Context<'inp>, P: TryParseInput<'inp, C>> TryParseInput<'inp, C> f
 #[derive(Debug)]
 pub struct Empty<C>(PhantomData<fn(C)>);
 
+copied! {
+  [C] Empty<C> { 0 }
+  [T, C] Todo<T, C> { 0 }
+  [F, T, C] Fail<F, T, C> { _types, error: F }
+  [F, T, C] FailWith<F, T, C> { _types, error: F }
+}
+
 /// Takes nothing, and gives `()`.
 #[inline]
 pub const fn empty<C>() -> Empty<C> {

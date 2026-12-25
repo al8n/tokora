@@ -71,6 +71,15 @@ where
 #[derive(Debug)]
 pub struct IdentLists<Sep, C, K>(Collect<Repetition<AnyName<C>, By<Sep>>, K>);
 
+impl<Sep, C, K> Clone for IdentLists<Sep, C, K> {
+  #[inline]
+  fn clone(&self) -> Self {
+    *self
+  }
+}
+
+impl<Sep, C, K> Copy for IdentLists<Sep, C, K> {}
+
 /// Names with a `Sep` between two of them, with the place of the whole: `a.b.c`.
 ///
 /// It takes as many as there are, also none, and does not decline.

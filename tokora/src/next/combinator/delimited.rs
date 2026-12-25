@@ -22,6 +22,8 @@ pub struct Between<D, P> {
   _pair: PhantomData<fn(D)>,
 }
 
+copied! { [D, P] Between<D, P> { _pair, inner: P } }
+
 /// `inner` between the marks of pair `D`: `delimited::<Paren, _>(value)`. Gives both marks with
 /// their spans, the output between them, and the span of the whole.
 ///

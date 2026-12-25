@@ -34,8 +34,22 @@ pub struct Checked<Power, B = Open, S = Fresh> {
   floor: Power,
   cap: Option<usize>,
   stack: S,
-  _bound: PhantomData<B>,
+  _bound: PhantomData<fn() -> B>,
 }
+
+impl<Power: Clone, B, S: Clone> Clone for Checked<Power, B, S> {
+  #[inline]
+  fn clone(&self) -> Self {
+    Self {
+      floor: self.floor.clone(),
+      cap: self.cap,
+      stack: self.stack.clone(),
+      _bound: PhantomData,
+    }
+  }
+}
+
+impl<Power: Copy, B, S: Copy> Copy for Checked<Power, B, S> {}
 
 impl<Power: PrattPower> Checked<Power> {
   #[inline]

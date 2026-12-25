@@ -74,6 +74,42 @@ pub struct FlatFold<Expr: ?Sized, Power, Operand, Folds, S = Fresh, Cst = NoCst>
   _table: PhantomData<fn() -> *const Expr>,
 }
 
+impl<Expr, Power, Operand, Folds, S, Cst> Clone for FlatFold<Expr, Power, Operand, Folds, S, Cst>
+where
+  Expr: ?Sized,
+  Power: Clone,
+  Operand: Clone,
+  Folds: Clone,
+  S: Clone,
+  Cst: Clone,
+{
+  #[inline]
+  fn clone(&self) -> Self {
+    Self {
+      operand: self.operand.clone(),
+      folds: self.folds.clone(),
+      cst: self.cst.clone(),
+      floor: self.floor.clone(),
+      cap: self.cap,
+      stack: self.stack.clone(),
+      #[cfg(test)]
+      growth: self.growth,
+      _table: PhantomData,
+    }
+  }
+}
+
+impl<Expr, Power, Operand, Folds, S, Cst> Copy for FlatFold<Expr, Power, Operand, Folds, S, Cst>
+where
+  Expr: ?Sized,
+  Power: Copy,
+  Operand: Copy,
+  Folds: Copy,
+  S: Copy,
+  Cst: Copy,
+{
+}
+
 impl<Expr: ?Sized, Power, Operand, Folds, S, Cst> FlatFold<Expr, Power, Operand, Folds, S, Cst> {
   #[inline]
   pub(super) fn new(

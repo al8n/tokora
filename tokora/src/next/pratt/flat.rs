@@ -135,6 +135,15 @@ pub struct Flat<Expr: ?Sized, Power, Operand, Mode = Checked<Power>, Cst = NoCst
   _table: PhantomData<fn() -> (*const Expr, Power)>,
 }
 
+crate::next::combinator::copied! {
+  [Expr: ?Sized, Power, Operand, Mode, Cst] Flat<Expr, Power, Operand, Mode, Cst> {
+    _table,
+    operand: Operand,
+    mode: Mode,
+    cst: Cst
+  }
+}
+
 /// An expression over `table`, with `operand` for its operands, that needs no call stack: however
 /// deeply a text nests its operators, they wait on a stack of their own.
 ///

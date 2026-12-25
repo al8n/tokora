@@ -709,3 +709,168 @@ fn a_pair_without_its_closing_mark_goes_on() {
     assert_eq!(whole, out.span(), "what encloses it ends where it ends");
   }
 }
+
+/// A parser can be cloned and copied where all that it holds can. What it only names, a context, a
+/// language, an output, need not be. The types are read out of the source, so that none is forgotten.
+#[cfg(all(feature = "std", feature = "pratt", not(miri)))]
+#[test]
+fn every_parser_is_copied_where_what_it_holds_is() {
+  use super::repetition::{
+    AtLeast, AtMost, Bounded, Collect, Declines, FromAlloc, FromContext, IdentLists, MadeBy,
+    Repetition, Unbounded, While,
+  };
+  use crate::next::pratt::{
+    self, Checked, Flat, FlatFold, Fresh, Kept, NoCst, Pratt, PrattTable, PrattTableLHS,
+    PrattTableRHS, WithCstKind, WithCstKinds,
+  };
+
+  /// It is named, and never held.
+  struct No;
+  type Y = u8;
+
+  fn name<T: ?Sized>() -> &'static str {
+    let path = core::any::type_name::<T>();
+    let path = path.split('<').next().unwrap_or(path);
+    path.rsplit("::").next().unwrap_or(path)
+  }
+  fn copied<T: Copy>() -> &'static str {
+    name::<T>()
+  }
+
+  let copied = [
+    copied::<Accepted<Y>>(),
+    copied::<AndThen<Y, Y>>(),
+    copied::<AndThenWith<Y, Y>>(),
+    copied::<Any<No>>(),
+    copied::<AnyName<No>>(),
+    copied::<AsLong<Y, Y>>(),
+    copied::<AtLeast>(),
+    copied::<AtMost>(),
+    copied::<Between<No, Y>>(),
+    copied::<Bounded>(),
+    copied::<Boxed<Y>>(),
+    copied::<BoxedIn<Y, Y>>(),
+    copied::<Collect<Y, No, Y>>(),
+    copied::<Declines>(),
+    copied::<DispatchOnKind<Y, Y>>(),
+    copied::<Empty<No>>(),
+    copied::<Expect<Y, No>>(),
+    copied::<Fail<Y, No, No>>(),
+    copied::<FailWith<Y, No, No>>(),
+    copied::<Fold<Y, Y, Y>>(),
+    copied::<FromAlloc<Y>>(),
+    copied::<FromContext>(),
+    copied::<FusedDispatchOnKind<Y, Y>>(),
+    copied::<IdentLists<No, No, No>>(),
+    copied::<Ignored<Y>>(),
+    copied::<IgnoreThen<Y, Y>>(),
+    copied::<InPadding<Y>>(),
+    copied::<InPlace<Y>>(),
+    copied::<InplaceRecover<Y, Y>>(),
+    copied::<InSpan<Y>>(),
+    copied::<InText<Y>>(),
+    copied::<Just<Y, No>>(),
+    copied::<Labelled<Y>>(),
+    copied::<MadeBy<Y>>(),
+    copied::<Map<Y, Y>>(),
+    copied::<MapWith<Y, Y>>(),
+    copied::<Mark<No, No>>(),
+    copied::<Name<'_, No, No>>(),
+    copied::<Node<Y>>(),
+    copied::<NodeAt<Y>>(),
+    copied::<NodeOpt<Y>>(),
+    copied::<Opt<Y>>(),
+    copied::<Padded<Y>>(),
+    copied::<PaddedLeft<Y>>(),
+    copied::<PaddedRight<Y>>(),
+    copied::<PeekThen<Y, Y>>(),
+    copied::<PeekThenChoice<Y, Y>>(),
+    copied::<Recover<Y, Y>>(),
+    copied::<Repetition<Y, No, Y, No, No, Y, No>>(),
+    copied::<ReservedWord<No, No>>(),
+    copied::<RFold<Y, Y, Y>>(),
+    copied::<SkipThenRetry<Y, Y, Y>>(),
+    copied::<Then<Y, Y>>(),
+    copied::<ThenIgnore<Y, Y>>(),
+    copied::<ThenValue<Y, Y>>(),
+    copied::<Todo<No, No>>(),
+    copied::<TryFold<Y, Y, Y>>(),
+    copied::<TryFoldWith<Y, Y, Y>>(),
+    copied::<Unbounded>(),
+    copied::<Until<Y>>(),
+    copied::<UntilHead<Y>>(),
+    copied::<Unwrapped<Y>>(),
+    copied::<Validate<Y, Y>>(),
+    copied::<ValidateWith<Y, Y>>(),
+    copied::<While<Y>>(),
+    copied::<WhileHead<Y>>(),
+    copied::<WhileKind<Y>>(),
+    copied::<Word<'_, No, No>>(),
+    // Expressions.
+    copied::<pratt::Bare>(),
+    copied::<Checked<Y, No, Y>>(),
+    copied::<Flat<No, No, Y, Y, Y>>(),
+    copied::<FlatFold<No, Y, Y, Y, Y, Y>>(),
+    copied::<Fresh<Y>>(),
+    copied::<Kept<Y>>(),
+    copied::<NoCst>(),
+    copied::<pratt::Open>(),
+    copied::<Pratt<Y, Y, Y, Y, Y, Y, Y>>(),
+    copied::<PrattTable<No, No>>(),
+    copied::<PrattTableLHS<No, No, Y>>(),
+    copied::<PrattTableRHS<No, No>>(),
+    copied::<WithCstKind>(),
+    copied::<WithCstKinds<Y>>(),
+  ];
+  // They hold a borrow that nobody shares.
+  let lent = ["ByRef", "CollectInto"];
+  // The state of one parse, the words of the machine under an expression, and names of which there is
+  // no value.
+  let others = [
+    "BareRun",
+    "CheckedRun",
+    "PrattStack",
+    "PrattResolver",
+    "PrattFrame",
+    "PrattPrefixReduction",
+    "PrattInfixReduction",
+    "PrattPostfixReduction",
+    "PrattRefused",
+    "Precedenced",
+    "Called",
+    "By",
+    "Within",
+  ];
+
+  fn files(dir: &std::path::Path, all: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("the source is there") {
+      let path = entry.expect("a readable entry").path();
+      if path.is_dir() {
+        files(&path, all);
+      } else {
+        all.push(path);
+      }
+    }
+  }
+  let next = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/next");
+  let mut all = Vec::new();
+  files(&next.join("combinator"), &mut all);
+  files(&next.join("pratt"), &mut all);
+  let mut found = 0;
+  for file in all.iter().filter(|file| !file.ends_with("tests.rs")) {
+    for line in std::fs::read_to_string(file).expect("readable").lines() {
+      let Some(rest) = line.strip_prefix("pub struct ") else {
+        continue;
+      };
+      let end = rest.find(|c: char| !c.is_alphanumeric());
+      let name = &rest[..end.unwrap_or(rest.len())];
+      found += 1;
+      assert!(
+        copied.contains(&name) || lent.contains(&name) || others.contains(&name),
+        "{name}, in {}: is it copied where what it holds is?",
+        file.display()
+      );
+    }
+  }
+  assert!(found >= copied.len(), "{found} types were found");
+}
