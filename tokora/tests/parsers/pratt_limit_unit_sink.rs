@@ -1,43 +1,16 @@
-//! What a **discarding error sink** does — and no longer does — to the two errors `pratt_limit.rs`
-//! pins.
+//! `pratt_limit.rs` runs its ladder over an error that keeps what it was made of. Here the same shapes run
+//! over `()`, which keeps nothing, and the answers have to be the same:
 //!
-//! `pratt_limit.rs` drives its ladder through `LimErr`, a grammar error that *stores* both payloads
-//! and delegates `is_terminal`. This file drives the same shape through `()` — the sink every error
-//! type under `tokora::error` carries a `From` into, `RecursionLimitReached` and
-//! `NonAssociativeChain` included — and **measures** the difference rather than reading it off the
-//! type signatures.
+//! * a `NonAssociativeChain` is an error of the text, so a recovery takes it over either error type;
+//! * `Halt::Depth` is no error at all, so no recovery takes it, whatever the error type throws away.
 //!
-//! The conversion is not new: fourteen of the sixteen `From<..> for ()` impls under
-//! `tokora/src/error/` predate this ladder, `terminal.rs`'s own included. Two of the sixteen sit on
-//! a **resource guard** rather than on a malformed-input report, and the answer for those two is
-//! now the same as for a delegating error type:
+//! Each cell of the first section names its counterpart in `pratt_limit.rs`, and the pair must keep
+//! agreeing. If a recovery could take a stop, `skip_then_retry` would skip and commit input that the
+//! other type never touches (#148).
 //!
-//! * [`NonAssociativeChain`](tokora::error::NonAssociativeChain) is non-terminal to begin with, so
-//!   the sink changes nothing and never did. The cells below run the same recovery through both
-//!   error types and get the same answer.
-//! * [`RecursionLimitReached`](tokora::error::RecursionLimitReached) is terminal for every value,
-//!   and **the terminality is not carried by the payload**. The trip counts on
-//!   `Input::resource_trips`, a monotone cell on the input session, and `Recover`,
-//!   `InplaceRecover` and `skip_then_retry` read that cell beside `MaybeTerminal::is_terminal` —
-//!   each against a snapshot taken before its own attempt, so what re-raises is a trip *that
-//!   attempt* caused. So the sink discards the *value* and cannot discard the *stop*.
-//!
-//! # This file is the regression witness for the erasure
-//!
-//! Without issue #148's fix, `Recover` re-raises a trip through a delegating error type and
-//! **spends** the very same trip through `()`, and `skip_then_retry` skips and commits 68 bytes of
-//! input a delegating type never touches. Every cell in section 1 asserts the opposite of that
-//! defect, so its return is noticed. Each names its counterpart in `pratt_limit.rs`, and the pair
-//! must keep agreeing: that agreement *is* the invariance #148 asked for.
-//!
-//! # What the sink still does not cost
-//!
-//! The *stack safety* was never at risk and is still measured rather than argued. `Descent`'s
-//! destructor releases its level on the unwind that carries the error out, so by the time anything
-//! outside the engine sees the error, every frame the budget was protecting has already returned.
-//! Both halves are read directly here: the depth cell through [`InputRef::recursion`], and the
-//! **native** stack through the address of a local, which is the quantity the depth cell is only a
-//! proxy for.
+//! The stack itself is measured, not argued: every frame that the levels protect has returned by the time
+//! anything outside the engine sees the failure. Both halves are read here, the levels through
+//! `Input::levels_left` and the **native** stack through the address of a local.
 //!
 //! # Termination defects do not fail; they hang
 //!
@@ -122,7 +95,7 @@ fn fold_postfix<'inp, Ctx: TestCx<'inp>>(
 //
 // The issue's acceptance criteria ask for the two engines to behave identically under the sink,
 // and identical behaviour is not inherited by reading the source: both engines take their level
-// through `InputRef::descend`, which is one call site each, and a future engine could grow a
+// through `Input::descend`, which is one call site each, and a future engine could grow a
 // second recursion site that forgets it. So the token engine is driven here too, against the same
 // budget and the same input shape.
 
@@ -298,7 +271,7 @@ fn bounded<T: Send + 'static>(secs: u64, f: impl FnOnce() -> T + Send + 'static)
 // ── Observation ────────────────────────────────────────────────────────────────
 //
 // Thread-local rather than captured, because a recoverer written as a capturing closure cannot be
-// spelled with elided lifetimes here: `Recover`'s blanket impl unifies the `InputRef`'s five
+// spelled with elided lifetimes here: `Recover`'s blanket impl unifies the `Input`'s five
 // parameters across the whole `apply`, and a closure's inferred signature does not. Every cell
 // runs on its own `bounded` worker, so the cells stay independent.
 
@@ -595,7 +568,7 @@ fn a_discarding_sink_cannot_let_inplace_recovery_spend_a_trip() {
 
 /// The **token** engine, same sink, same answer as the typed engine one section up.
 ///
-/// Both engines take their level at the frame prologue through `InputRef::descend`, so they inherit
+/// Both engines take their level at the frame prologue through `Input::descend`, so they inherit
 /// the latch from the same place — but "inherit it from the same place" is a claim about today's
 /// source. This runs it.
 #[test]
@@ -862,11 +835,11 @@ fn every_level_and_every_frame_is_released_before_the_trip_surfaces() {
 ///
 /// The nesting is what makes the cell say something a top-level run cannot: a counter that is reset
 /// rather than balanced would also read 0 at the top, so this enters three levels by hand first and
-/// requires the cell to come back to **3**. The `Descent` destructor is the only witness that gets
+/// requires the cell to come back to **3**. The the level guard destructor is the only witness that gets
 /// that right on an unwind, which is why the guard exists in the first place.
 ///
 /// The second half is that a **panic is not a trip**. The unwind carries no
-/// `RecursionLimitReached`, so nothing latches, and the proof is behavioural rather than a peek at
+/// `Halt::Depth`, so nothing latches, and the proof is behavioural rather than a peek at
 /// a private cell: an ordinary recoverable failure afterwards still reaches the recoverer. Without
 /// that half the cell could pass with a latch that armed on any unwind, which would quietly disable
 /// recovery for the rest of any parse a `catch_unwind` grammar caught.

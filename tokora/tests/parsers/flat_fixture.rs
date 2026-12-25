@@ -339,22 +339,19 @@ impl PrattToken<'_, Expr, u8> for Tok {
 
 // ── The error ─────────────────────────────────────────────────────────────────────────────────
 
-/// Keeps what the drivers report, so a cell can assert the offset and the terminal mark.
+/// Keeps what the drivers report, so a cell can assert the offset.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fail {
   Lex,
   Unexpected,
   Eot {
     at: usize,
-    terminal: bool,
   },
   EoLhs {
     at: usize,
-    terminal: bool,
   },
   EoRhs {
     at: usize,
-    terminal: bool,
   },
   Chain {
     at: usize,
@@ -392,28 +389,19 @@ impl<'a, T, Kind: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, Kind, S, L
 
 impl<Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEot<usize, Lang, Set>> for Fail {
   fn from(e: UnexpectedEot<usize, Lang, Set>) -> Self {
-    Fail::Eot {
-      at: e.offset(),
-      terminal: e.is_terminal(),
-    }
+    Fail::Eot { at: e.offset() }
   }
 }
 
 impl<Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEoLhs<usize, Lang, Set>> for Fail {
   fn from(e: UnexpectedEoLhs<usize, Lang, Set>) -> Self {
-    Fail::EoLhs {
-      at: e.offset(),
-      terminal: e.is_terminal(),
-    }
+    Fail::EoLhs { at: e.offset() }
   }
 }
 
 impl<Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEoRhs<usize, Lang, Set>> for Fail {
   fn from(e: UnexpectedEoRhs<usize, Lang, Set>) -> Self {
-    Fail::EoRhs {
-      at: e.offset(),
-      terminal: e.is_terminal(),
-    }
+    Fail::EoRhs { at: e.offset() }
   }
 }
 

@@ -221,26 +221,14 @@ fn a_missing_operand_is_told_at_the_end_of_what_was_taken_over_a_skipping_lexer(
   let got = fatal::<true, _>(";", |input| {
     Ok((lhs(input, Operand::STRICT)?, landing(input)?))
   });
-  assert_eq!(
-    got.0,
-    Err(Fail::EoLhs {
-      at: 0,
-      terminal: false
-    })
-  );
+  assert_eq!(got.0, Err(Fail::EoLhs { at: 0 }));
   assert_eq!(got.1.next, Some((b';', 0)));
 
   // `1`@0, `+`@2, `;`@4: the operator ends at 3.
   let got = fatal::<true, _>("1 + ;", |input| {
     Ok((typed(input, Operand::STRICT, 0)?, landing(input)?))
   });
-  assert_eq!(
-    got.0,
-    Err(Fail::EoRhs {
-      at: 3,
-      terminal: false
-    })
-  );
+  assert_eq!(got.0, Err(Fail::EoRhs { at: 3 }));
   assert_eq!(got.1.handback, 3);
   assert_eq!(got.1.next, Some((b';', 4)));
 }
@@ -252,27 +240,14 @@ fn a_missing_operand_is_told_at_the_end_of_what_was_taken_over_a_surfacing_lexer
   let got = fatal::<false, _>("  ;", |input| {
     Ok((lhs(input, Operand::STRICT)?, landing(input)?))
   });
-  assert_eq!(
-    got.0,
-    Err(Fail::EoLhs {
-      at: 2,
-      terminal: false
-    })
-  );
+  assert_eq!(got.0, Err(Fail::EoLhs { at: 2 }));
   assert_eq!(got.1.next, Some((b';', 2)));
 
   for operand in [Operand::STRICT, Operand::CROSSING] {
     let got = fatal::<false, _>("1 +  ;", |input| {
       Ok((typed(input, operand, 0)?, landing(input)?))
     });
-    assert_eq!(
-      got.0,
-      Err(Fail::EoRhs {
-        at: 5,
-        terminal: false
-      }),
-      "{operand:?}"
-    );
+    assert_eq!(got.0, Err(Fail::EoRhs { at: 5 }), "{operand:?}");
     assert_eq!(got.1.handback, 5, "{operand:?}");
     assert_eq!(got.1.next, Some((b';', 5)), "{operand:?}");
   }
@@ -285,25 +260,13 @@ fn a_missing_operand_is_told_at_the_end_of_what_was_taken_over_a_surfacing_lexer
 #[test]
 fn an_adjacent_row_is_eorhs_with_its_token_left_on_the_input() {
   let got = fatal::<true, _>("@;", |input| Ok((rhs(input)?, landing(input)?)));
-  assert_eq!(
-    got.0,
-    Err(Fail::EoRhs {
-      at: 0,
-      terminal: false
-    })
-  );
+  assert_eq!(got.0, Err(Fail::EoRhs { at: 0 }));
   assert_eq!(got.1.next, Some((b'@', 0)));
 
   let got = fatal::<false, _>("1 @;", |input| {
     Ok((typed(input, Operand::STRICT, 0)?, landing(input)?))
   });
-  assert_eq!(
-    got.0,
-    Err(Fail::EoRhs {
-      at: 2,
-      terminal: false
-    })
-  );
+  assert_eq!(got.0, Err(Fail::EoRhs { at: 2 }));
   assert_eq!(got.1.handback, 2);
   assert_eq!(got.1.next, Some((b'@', 2)));
 }
@@ -315,12 +278,6 @@ fn an_adjacent_row_is_refused_below_the_floor_too() {
   let got = fatal::<true, _>("1@;", |input| {
     Ok((typed(input, Operand::STRICT, 20)?, landing(input)?))
   });
-  assert_eq!(
-    got.0,
-    Err(Fail::EoRhs {
-      at: 1,
-      terminal: false
-    })
-  );
+  assert_eq!(got.0, Err(Fail::EoRhs { at: 1 }));
   assert_eq!(got.1.next, Some((b'@', 1)));
 }

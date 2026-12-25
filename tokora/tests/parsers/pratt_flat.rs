@@ -240,14 +240,8 @@ fn a_strict_operand_parser_behind_trivia_is_asked_again() {
 /// operator before it.
 #[test]
 fn a_missing_operand_over_a_skipping_lexer() {
-  let no_term = |at| Fail::EoLhs {
-    at,
-    terminal: false,
-  };
-  let no_right = |at| Fail::EoRhs {
-    at,
-    terminal: false,
-  };
+  let no_term = |at| Fail::EoLhs { at };
+  let no_right = |at| Fail::EoRhs { at };
 
   let got = fatal::<true, _>(";", |input| open(input, Operand::STRICT));
   assert_eq!(got.result, Err(no_term(0)));
@@ -272,25 +266,11 @@ fn a_missing_operand_over_a_skipping_lexer() {
 fn a_missing_operand_over_a_surfacing_lexer() {
   for operand in [Operand::STRICT, Operand::CROSSING] {
     let got = fatal::<false, _>("1 +  ;", |input| open(input, operand));
-    assert_eq!(
-      got.result,
-      Err(Fail::EoRhs {
-        at: 5,
-        terminal: false
-      }),
-      "{operand:?}"
-    );
+    assert_eq!(got.result, Err(Fail::EoRhs { at: 5 }), "{operand:?}");
     assert_eq!(got.landing.next, Some((b';', 5)), "{operand:?}");
 
     let got = fatal::<false, _>("1 + - ;", |input| open(input, operand));
-    assert_eq!(
-      got.result,
-      Err(Fail::EoLhs {
-        at: 6,
-        terminal: false
-      }),
-      "{operand:?}"
-    );
+    assert_eq!(got.result, Err(Fail::EoLhs { at: 6 }), "{operand:?}");
     assert_eq!(got.landing.next, Some((b';', 6)), "{operand:?}");
   }
 }
@@ -362,10 +342,7 @@ fn an_adjacent_row_is_declined_chained_or_refused() {
   assert_eq!(got.result, Err(Fail::Chain { at: 3 }));
   assert_eq!(got.landing.next, Some((b'@', 3)));
 
-  let refused = Err(Fail::EoRhs {
-    at: 1,
-    terminal: false,
-  });
+  let refused = Err(Fail::EoRhs { at: 1 });
   let got = fatal::<true, _>("1@;", |input| open(input, Operand::STRICT));
   assert_eq!(got.result, refused);
   assert_eq!(got.landing.next, Some((b'@', 1)));
@@ -729,37 +706,13 @@ fn folding_asks_the_operand_parser_first() {
 #[test]
 fn folding_ends_and_refuses_where_parse_into_does() {
   let cases = [
-    (
-      "1 + - ;",
-      0,
-      Err(Fail::EoLhs {
-        at: 5,
-        terminal: false,
-      }),
-      Some((b';', 6)),
-    ),
-    (
-      "1 + ;",
-      0,
-      Err(Fail::EoRhs {
-        at: 3,
-        terminal: false,
-      }),
-      Some((b';', 4)),
-    ),
+    ("1 + - ;", 0, Err(Fail::EoLhs { at: 5 }), Some((b';', 6))),
+    ("1 + ;", 0, Err(Fail::EoRhs { at: 3 }), Some((b';', 4))),
     ("1<2<3;", 0, Err(Fail::Chain { at: 3 }), Some((b'<', 3))),
     ("1*2+3;", 11, Ok(String::from("(1*2)")), Some((b'+', 3))),
     ("1@;", 20, Ok(String::from("1")), Some((b'@', 1))),
     ("1<2@;", 0, Err(Fail::Chain { at: 3 }), Some((b'@', 3))),
-    (
-      "1@;",
-      0,
-      Err(Fail::EoRhs {
-        at: 1,
-        terminal: false,
-      }),
-      Some((b'@', 1)),
-    ),
+    ("1@;", 0, Err(Fail::EoRhs { at: 1 }), Some((b'@', 1))),
   ];
   for (src, floor, result, next) in cases {
     let got = fatal::<true, _>(src, |input| folded(input, Operand::STRICT, floor));
@@ -846,13 +799,7 @@ fn one_folding_driver_serves_three_parses() {
   let failed = kept("1^2^3^4^5^;", |input| {
     Ok(driver.parse_input(input).map_err(Failure::into_error))
   });
-  assert_eq!(
-    failed,
-    Err(Fail::EoRhs {
-      at: 10,
-      terminal: false
-    })
-  );
+  assert_eq!(failed, Err(Fail::EoRhs { at: 10 }));
   let unwound = catch_unwind(AssertUnwindSafe(|| {
     kept("1^2^3^4^5^6!;", |input| {
       Ok(driver.parse_input(input).map_err(Failure::into_error))
@@ -1117,7 +1064,7 @@ fn retakes<'inp>(
 /// look past it: over N prefix operators that each peek two tokens ahead, `x` in `1x;` is
 /// classified once, though every peek lexes `;` again. So it is across folds that take the head and
 /// give it back: what a lexer gives depends on the place and the state alone, so it is the same
-/// token. After a change of the state it is not: `next_pratt.rs` holds that.
+/// token. After a change of the state it is not: `tests/pratt.rs` holds that.
 #[test]
 fn a_parked_head_keeps_its_classification_across_lookahead_and_a_rollback() {
   for n in [16, 64] {

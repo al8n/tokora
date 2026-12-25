@@ -244,12 +244,6 @@ where
   /// dispatch tables), which keeps `Set` a single trailing type parameter rather than forcing a
   /// lifetime onto the whole type.
   expected: Option<Expected<'static, Set>>,
-  /// Whether this end-of-input error stands in for a **terminal scanner stop** (a resource-limit
-  /// trip, or the poison boundary it latches) rather than a genuine end of input. `false` for every
-  /// ordinary constructor; raised only through [`into_terminal`](Self::into_terminal). Read back
-  /// through [`is_terminal`](Self::is_terminal) — the signal recovery keys off via
-  /// [`MaybeTerminal`](crate::error::MaybeTerminal) to re-raise the stop instead of recovering it.
-  terminal: bool,
   _lang: PhantomData<Lang>,
 }
 
@@ -595,7 +589,6 @@ impl<Hint, O, Lang: ?Sized> UnexpectedEnd<Hint, O, Lang> {
       name,
       hint,
       expected: None,
-      terminal: false,
       _lang: PhantomData,
     }
   }
@@ -636,7 +629,6 @@ impl<Hint, O, Lang: ?Sized> UnexpectedEnd<Hint, O, Lang> {
       name: None,
       hint,
       expected: None,
-      terminal: false,
       _lang: PhantomData,
     }
   }
@@ -734,16 +726,14 @@ impl<Hint, O, Lang: ?Sized> UnexpectedEnd<Hint, O, Lang> {
       name: self.name,
       hint: f(self.hint),
       expected: self.expected,
-      terminal: self.terminal,
       _lang: PhantomData,
     }
   }
 
   /// Reconstructs the error with a new (optional) name and a transformed hint.
   ///
-  /// The offset, the optional end-of-input [`expected`](Self::expected) set, and the
-  /// [`terminal`](Self::is_terminal) stop flag all carry over unchanged — only the name and the
-  /// hint are replaced.
+  /// The offset and the [`expected`](Self::expected) set carry over; only the name and the hint are
+  /// replaced.
   ///
   /// ## Example
   ///
@@ -769,16 +759,14 @@ impl<Hint, O, Lang: ?Sized> UnexpectedEnd<Hint, O, Lang> {
       name: name.map(Into::into),
       hint: f(self.hint),
       expected: self.expected,
-      terminal: self.terminal,
       _lang: PhantomData,
     }
   }
 
   /// Reconstructs the error with a new name and a transformed hint.
   ///
-  /// The offset, the optional end-of-input [`expected`](Self::expected) set, and the
-  /// [`terminal`](Self::is_terminal) stop flag all carry over unchanged — only the name and the
-  /// hint are replaced.
+  /// The offset and the [`expected`](Self::expected) set carry over; only the name and the hint are
+  /// replaced.
   ///
   /// ## Example
   ///
@@ -804,16 +792,13 @@ impl<Hint, O, Lang: ?Sized> UnexpectedEnd<Hint, O, Lang> {
       name: Some(name.into()),
       hint: f(self.hint),
       expected: self.expected,
-      terminal: self.terminal,
       _lang: PhantomData,
     }
   }
 
   /// Reconstructs the error with a transformed hint.
   ///
-  /// The name is cleared, by contract. The offset, the optional end-of-input
-  /// [`expected`](Self::expected) set, and the [`terminal`](Self::is_terminal) stop flag all
-  /// carry over unchanged.
+  /// The name is cleared. The offset and the [`expected`](Self::expected) set carry over.
   ///
   /// ## Example
   ///
@@ -837,7 +822,6 @@ impl<Hint, O, Lang: ?Sized> UnexpectedEnd<Hint, O, Lang> {
       name: None,
       hint: f(self.hint),
       expected: self.expected,
-      terminal: self.terminal,
       _lang: PhantomData,
     }
   }
@@ -988,7 +972,6 @@ where
       name,
       hint,
       expected,
-      terminal: false,
       _lang: PhantomData,
     }
   }
@@ -1002,38 +985,6 @@ where
   #[inline]
   pub const fn expected(&self) -> Option<&Expected<'static, Set>> {
     self.expected.as_ref()
-  }
-
-  /// Returns whether this end-of-input error stands in for a **terminal scanner stop** — a
-  /// resource-limit trip, or the poison boundary it latches — rather than a genuine end of input.
-  ///
-  /// `false` for every ordinary constructor; `true` only after [`into_terminal`](Self::into_terminal).
-  /// This is the signal [`MaybeTerminal`](crate::error::MaybeTerminal) exposes so recovery re-raises
-  /// the stop instead of spending it as a recoverable failure.
-  #[inline]
-  pub const fn is_terminal(&self) -> bool {
-    self.terminal
-  }
-
-  /// Marks this end-of-input error as standing in for a **terminal scanner stop**, returning it by
-  /// value.
-  ///
-  /// The attempt/decline leaves and the delimited close use this so a resource-limit trip surfaces
-  /// as the committed form's end-of-input error yet stays distinguishable from a genuine end of
-  /// input — see [`is_terminal`](Self::is_terminal) and
-  /// [`MaybeTerminal`](crate::error::MaybeTerminal).
-  ///
-  /// They reach this constructor only once the trip's own diagnostic has been **accepted** by the
-  /// emitter. A fatal emitter's rejection of it propagates that emitter's own value from the
-  /// scan instead, converted from the lexer error, and nothing on that path is built for this
-  /// to mark — so the same trip can reach a caller unmarked. See
-  /// [`MaybeTerminal`](crate::error::MaybeTerminal#where-the-set-stops-being-closed) for the arm
-  /// that answers for it.
-  #[inline]
-  #[must_use]
-  pub fn into_terminal(mut self) -> Self {
-    self.terminal = true;
-    self
   }
 }
 

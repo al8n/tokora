@@ -310,30 +310,9 @@ fn every_expression_gets_its_node() {
 #[test]
 fn an_error_of_the_loop_leaves_no_node() {
   let cases = [
-    (
-      "1 + ;",
-      Fail::EoRhs {
-        at: 4,
-        terminal: false,
-      },
-      "Root[Lit[1], ws, +, ws, ;]",
-    ),
-    (
-      "1+-;",
-      Fail::EoLhs {
-        at: 3,
-        terminal: false,
-      },
-      "Root[Lit[1], +, -, ;]",
-    ),
-    (
-      "1@",
-      Fail::EoRhs {
-        at: 1,
-        terminal: false,
-      },
-      "Root[Lit[1], @]",
-    ),
+    ("1 + ;", Fail::EoRhs { at: 4 }, "Root[Lit[1], ws, +, ws, ;]"),
+    ("1+-;", Fail::EoLhs { at: 3 }, "Root[Lit[1], +, -, ;]"),
+    ("1@", Fail::EoRhs { at: 1 }, "Root[Lit[1], @]"),
   ];
   for (src, error, expected) in cases {
     let (result, tree) = both(src);
@@ -684,10 +663,7 @@ fn leading_trivia_is_outside() {
 /// operand is at 0 with a kind as without one.
 #[test]
 fn the_seam_moves_over_no_lexer_error() {
-  let missing = Err(Fail::EoLhs {
-    at: 0,
-    terminal: false,
-  });
+  let missing = Err(Fail::EoLhs { at: 0 });
   let (with_kind, _, _) = run("$", |input| {
     flat(TABLE, PLAIN)
       .with_cst_kind(K_EXPR)

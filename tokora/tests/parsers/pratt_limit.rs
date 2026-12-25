@@ -1,25 +1,14 @@
-//! The two pratt contracts that are not about precedence:
+//! The two contracts of the engines that are not about precedence:
 //!
-//! * **R1 — the recursion budget.** Every pratt frame, in either engine, enters one level of the
-//!   input's [`RecursionLimiter`] through `InputRef::descend`, and exceeding it fails the parse
-//!   with the always-terminal `RecursionLimitReached`. On by default (at
-//!   `RecursionLimiter::PARSE_DEFAULT_DEPTH`), configurable
-//!   through the context, shared by every parser on one input, and released on every exit
-//!   including an unwind.
-//! * **R2 — the non-associative contract.** A second same-power `PrattInfix::Neither` operator in
-//!   one chain is a **syntax error** (`NonAssociativeChain`, non-terminal, operator left on the
-//!   input), not a place to stop. Both engines, same trigger. The offset both report is the
-//!   **handback position**, and that is one specific number: `InputRef::span().end()` after the
-//!   error comes back — the committed frontier the input was restored (typed engine) or parked
-//!   (token engine) to. Every offset cell here reads that frontier and asserts `at == frontier`,
-//!   so the claim is a measured identity rather than a literal that happens to match.
-//!
-//!   It is deliberately **not** "the offending operator's head", and the two differ whenever
-//!   anything the caller is also handed back sits between them: whitespace the lexer skips, trivia
-//!   tokens a `ParsePrattRHS` skips, the gap inside a multi-token operator, or a region a
-//!   non-fatal lexer error was reported over. This file has one fixture per shape, and each pins
-//!   the identity against the position the operator actually starts at, so a future edit that
-//!   "corrects" the offset to the head reds with a reason.
+//! * **The levels.** Every frame of either engine opens one level with `Input::descend`, and one too many
+//!   stops the parse with `Halt::Depth`. There are `RecursionLimiter::PARSE_DEFAULT_DEPTH` of them unless
+//!   the limits say otherwise; all parsers of one input share them, and every way out gives them back, an
+//!   unwind too.
+//! * **The chain.** A second operator at the power of a `PrattInfix::Neither` in one chain is a
+//!   `NonAssociativeChain`, an error of the text, with the operator left on the input. Its offset is
+//!   where the input stands: `Input::offset()`, the end of the last token taken. The cells read that and
+//!   assert `at == frontier`, and each pins as well where the operator itself starts, behind blanks,
+//!   trivia tokens, the gap in an operator of two tokens, or a piece of text that is no token.
 //!
 //! # Termination defects do not fail; they hang or abort
 //!
@@ -35,9 +24,7 @@ use crate::support::*;
 // The error type: it keeps what the engines report, so the assertions can be exact
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// A grammar error that **stores** both new payloads rather than collapsing them, so a test can
-/// assert the offset the engine chose and so `is_terminal` can delegate — the migration posture
-/// the terminal law asks of a consumer error type.
+/// An error that keeps what it is made of, so that a cell can assert the offset that the engine chose.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum LimErr {
   Lex,
@@ -49,7 +36,6 @@ enum LimErr {
   /// stall is marked terminal and names the position the offending report failed to advance past.
   EoRhs {
     at: usize,
-    terminal: bool,
   },
   /// A diagnostic a grammar hook emitted on purpose, so a Verbose log can be asserted whole.
   Note(usize),
@@ -94,10 +80,7 @@ impl<O, Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEoLhs<O, Lang, Set>> 
 }
 impl<Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEoRhs<usize, Lang, Set>> for LimErr {
   fn from(e: UnexpectedEoRhs<usize, Lang, Set>) -> Self {
-    LimErr::EoRhs {
-      at: e.offset(),
-      terminal: e.is_terminal(),
-    }
+    LimErr::EoRhs { at: e.offset() }
   }
 }
 impl<Lang: ?Sized> From<NonAssociativeChain<usize, Lang>> for LimErr {
@@ -241,7 +224,7 @@ fn prefilled_typed_probe<'inp, Ctx: TestCx<'inp, LimErr>>(
 /// `< >` — one non-associative infix operator, spelled with **two** tokens and a gap between
 /// them, at the chain's own power.
 ///
-/// A `ParsePrattRHS` holds a whole `InputRef` and may consume as much as its operator needs;
+/// A `ParsePrattRHS` holds a whole `Input` and may consume as much as its operator needs;
 /// `not in`, `is not` and `<>` are all real spellings. What that buys this suite is a case where
 /// the operator's first and last tokens sit at different offsets, so the offset the trip reports
 /// and the offset the surrounding grammar resumes at can be compared rather than assumed equal.
@@ -269,7 +252,7 @@ fn two_token_rhs<'inp, Ctx: TestCx<'inp, LimErr>>(
 ///
 /// The middle field is the contract. `NonAssociativeChain::offset` is *defined* as the position
 /// the input was handed back at, so the claim a cell makes is `at == frontier` — and the frontier
-/// is **read**, from `InputRef::span().end()`, never assumed. The third field is the observable
+/// is **read**, from `Input::offset()`, never assumed. The third field is the observable
 /// that drifts away from it: an offset derived from something near the first token a scan can
 /// produce is wrong whenever trivia, a multi-token operator's gap or a skipped lexer error pushes
 /// that token past the position the caller was actually handed.
@@ -320,7 +303,7 @@ fn prefilled_typed_resumption_probe<'inp, Ctx: TestCx<'inp, LimErr>>(
 }
 
 /// **The fourth shape, covered rather than argued away.** A `ParsePrattRHS` that opens a
-/// [session point](tokora::InputRef::begin_point) and **abandons** it — dropping the handle while
+/// [session point](tokora::Input::begin_point) and **abandons** it — dropping the handle while
 /// the point is still live, which `begin_point`'s contract permits — before reading its operator.
 /// The point pins its base, so the probe's restore takes its reconciling path
 /// (`abandon_points_above`, then the rewind) rather than the plain one.
@@ -660,7 +643,7 @@ fn typed_repeat_under_an_enclosing_operator_is_rejected_not_reassociated() {
 ///
 /// The two hand back by different means: the typed driver rolls a probe transaction back, the
 /// token driver parks the classified token. Neither reports what it did — both report where the
-/// input ended up, `InputRef::span().end()`, and that is the same number on the same input because
+/// input ended up, `Input::offset()`, and that is the same number on the same input because
 /// neither engine committed the operator. The cell reads that frontier out of both and asserts the
 /// whole triple is equal, so a change to either mechanism that moved one engine's answer reds here
 /// naming which column drifted.
@@ -850,7 +833,7 @@ fn a_multi_token_repeat_is_named_where_the_handback_leaves_the_input() {
   let (at, frontier, head) = empty;
   assert_eq!(
     at, frontier,
-    "THE CONTRACT: `NonAssociativeChain::offset` is `InputRef::span().end()` after the handback"
+    "THE CONTRACT: `NonAssociativeChain::offset` is `Input::offset()` after the handback"
   );
   assert_ne!(
     Some(at),
@@ -921,7 +904,7 @@ fn a_skipped_lexer_error_before_the_repeat_does_not_move_the_offset() {
   let (at, frontier, next) = empty;
   assert_eq!(
     at, frontier,
-    "THE CONTRACT: `NonAssociativeChain::offset` is `InputRef::span().end()` after the handback"
+    "THE CONTRACT: `NonAssociativeChain::offset` is `Input::offset()` after the handback"
   );
   assert_ne!(
     Some(at),
@@ -1019,7 +1002,7 @@ fn a_trivia_skipping_classifier_is_named_at_the_handback_not_at_the_operator() {
   let (at, frontier, next, operator_head) = empty;
   assert_eq!(
     at, frontier,
-    "THE CONTRACT: `NonAssociativeChain::offset` is `InputRef::span().end()` after the handback"
+    "THE CONTRACT: `NonAssociativeChain::offset` is `Input::offset()` after the handback"
   );
   assert_eq!(
     Some(at),
@@ -1038,7 +1021,7 @@ fn a_trivia_skipping_classifier_is_named_at_the_handback_not_at_the_operator() {
 /// The **token** engine cannot express the grammar above at all, which is what scopes the
 /// two-engine offset parity to trivia-less grammars.
 ///
-/// `PrattToken::try_pratt_rhs` is a pure function of one token: there is no `InputRef` to skip
+/// `PrattToken::try_pratt_rhs` is a pure function of one token: there is no `Input` to skip
 /// with. So the whitespace at 1..2 answers `None`, the expression ends there, and the chain's
 /// second `;` is never reached — the parse returns the bare operand `1` with the whitespace left
 /// at the front. No `NonAssociativeChain`, because no repeat was ever seen.
@@ -1829,9 +1812,8 @@ fn the_trip_is_identical_with_an_empty_and_a_prefilled_cache() {
   assert_eq!(empty, prefilled);
 }
 
-/// A recoverer **may not** spend a trip: `Recover` consults `MaybeTerminal` *and* the input's
-/// resource-trip latch and re-raises, so the recovery body never runs. The contrast with
-/// `an_explicit_recovery_may_spend_the_repeat` is the whole point of the two classifications.
+/// A recoverer **may not** spend a trip: `recover` hands a `Halt` on, and its body never runs. The
+/// contrast with `an_explicit_recovery_may_spend_the_repeat` is the point of the two kinds of failure.
 ///
 /// Paired with `pratt_limit_unit_sink.rs::a_discarding_sink_cannot_let_recovery_spend_a_trip`,
 /// which runs this ladder, this limit and this input through `()`. The two must keep agreeing:
@@ -2111,7 +2093,7 @@ fn the_default_budget_refuses_a_deeper_chain_and_unlimited_restores_it() {
 
 /// After a successful parse and after a failing one, the depth is back to where it started.
 ///
-/// The reads happen inside the grammar, through `InputRef::recursion()`, which is the only place
+/// The reads happen inside the grammar, through `Input::levels_left()`, which is the only place
 /// the live cell is visible.
 #[test]
 fn the_depth_is_balanced_after_success_and_after_an_error() {
@@ -2459,7 +2441,7 @@ fn with_stacker_the_same_chain_parses_past_the_thread_it_runs_on() {
 ///
 /// The extension of `descent/tests.rs`'s `descending_releases_the_level_when_the_body_unwinds` to
 /// the case that file cannot reach: with `stacker` on, the frame body runs on a different stack
-/// than the `Descent` guard that owns its level, because `maybe_grow` sits *inside* the guard's
+/// than the guard of the level guard that owns its level, because `maybe_grow` sits *inside* the guard's
 /// scope. stacker catches the unwind on the segment and resumes it on the calling stack, so the
 /// guard's destructor runs on the stack it was created on — but that is stacker's contract, not
 /// tokora's, and a version bump could change it silently.
@@ -2540,10 +2522,10 @@ fn a_panic_on_a_segment_unwinds_and_releases_every_level() {
 /// nothing on the `Result` channel ever stops it. There is no depth at which this returns `Err`:
 /// it returns `Ok`, using memory linear in the depth, until the machine's memory is gone — and
 /// then the process is killed, or stacker's own `mmap` assertion fires. Neither is a value a
-/// caller can match on, neither is [`MaybeTerminal`], and under `panic = "abort"` the second is
+/// caller can match on, neither is a `Halt`, and under `panic = "abort"` the second is
 /// not even an unwind.
 ///
-/// **That is why `InputRef::descend` stays and why deleting it because this feature exists would
+/// **That is why `Input::descend` stays and why deleting it because this feature exists would
 /// restore the abort both defaults were written to delete.** `stacker` moved the ceiling from
 /// hardware to policy; it did not remove it, and it is not a safety mechanism on its own.
 ///

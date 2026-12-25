@@ -11,9 +11,8 @@
 //!
 //! That gap has cost this crate twice, both times the same way:
 //!
-//! - `UnexpectedEnd` gained a private `terminal: bool`. The derive picked it up, four
-//!   downstream parity tests and five golden fixtures went red, and the change was disclosed
-//!   nowhere.
+//! - `UnexpectedEnd` gained a private field. The derive picked it up, four downstream parity tests
+//!   and five golden fixtures went red, and the change was disclosed nowhere.
 //! - `MissingToken` and `UnexpectedToken` composed `Expected`'s `Display` — which opens with
 //!   the word "expected" — under a literal `", expected {}"`, rendering `expected expected`.
 //!   `MissingToken`'s doubling was pinned, so it was *known*. `UnexpectedToken`'s was pinned
@@ -204,12 +203,11 @@ fn display_renders_are_frozen() {
 
 #[test]
 fn debug_renders_are_frozen() {
-  // Derived. A field addition moves this by itself — the `UnexpectedEnd`/`terminal` class.
+  // Derived. A field that is added or taken away moves this by itself.
   let eot: UnexpectedEot<usize> = UnexpectedEot::eot(7);
-  let rendered = format!("{eot:?}");
-  assert!(
-    rendered.contains("terminal: false"),
-    "the derived Debug must carry the terminal flag it gained; got {rendered:?}"
+  assert_eq!(
+    format!("{eot:?}"),
+    "UnexpectedEnd { offset: 7, name: Some(\"token stream\"), hint: TokenHint, expected: None, _lang: PhantomData<()> }"
   );
 
   // Hand-written. A field addition leaves these STALE unless someone edits them, which is the
@@ -273,15 +271,6 @@ fn the_freeze_can_fail() {
     format!("{}", ShowMissing(without)),
     format!("{}", ShowMissing(with)),
     "the name channel must reach Display, or the pins above cannot see it move"
-  );
-
-  // The terminal flag: the exact field whose silent addition cost a bisect.
-  let ordinary: UnexpectedEot<usize> = UnexpectedEot::eot(7);
-  let terminal: UnexpectedEot<usize> = UnexpectedEot::eot(7).into_terminal();
-  assert_ne!(
-    format!("{ordinary:?}"),
-    format!("{terminal:?}"),
-    "the terminal flag must reach Debug, or this suite could not have caught the R1 break"
   );
 
   // The `Expected` composition: with and without an expected set.

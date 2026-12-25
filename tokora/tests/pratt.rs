@@ -108,10 +108,10 @@ impl Model<'_> {
         if self.blanks {
           self.at = self.past(self.at);
         }
-        let (at, terminal) = (self.at, false);
+        let at = self.at;
         return Err(match right {
-          true => Fail::EoRhs { at, terminal },
-          false => Fail::EoLhs { at, terminal },
+          true => Fail::EoRhs { at },
+          false => Fail::EoLhs { at },
         });
       }
     };
@@ -128,10 +128,7 @@ impl Model<'_> {
           return Err(if neither == Some(adjacent.into_precedence()) {
             Fail::Chain { at }
           } else {
-            Fail::EoRhs {
-              at,
-              terminal: false,
-            }
+            Fail::EoRhs { at }
           });
         }
         Some(PrattRHS::Infix(infix)) if floor.admits(*infix.precedence()) => {
@@ -578,10 +575,7 @@ fn check(text: &str, floor: u8) {
   let calls = on_calls::<true>(text, floor);
   let mut on_calls = model.clone();
   if table_refuses_first(text, &model) {
-    on_calls.tree = Err(Fail::EoRhs {
-      at: model.at,
-      terminal: false,
-    });
+    on_calls.tree = Err(Fail::EoRhs { at: model.at });
   }
   assert_eq!(calls, on_calls, "pratt, {case}");
   let stack = on_a_stack::<true>(text, floor);
@@ -612,10 +606,7 @@ fn check_blanks(text: &str, floor: u8) {
   let model = Came {
     tree: model.tree.map_err(|fail| match fail {
       Fail::Chain { at } => Fail::Chain { at: past(at) },
-      Fail::EoRhs { at, terminal } => Fail::EoRhs {
-        at: past(at),
-        terminal,
-      },
+      Fail::EoRhs { at } => Fail::EoRhs { at: past(at) },
       other => other,
     }),
     at: past(model.at),
