@@ -382,11 +382,12 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     if self.cold.lost {
       self.recall();
     }
+    // The emitter hears of it first: if that panics, the head has all that it had.
+    self.taking(kind);
     let token = match self.aside.take() {
       Aside::Token(token) => token,
       _ => self.token_of(kind),
     };
-    self.taking(kind);
     Ok(Spanned::new(self.head_span(), token))
   }
 

@@ -531,19 +531,20 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   }
 
   /// Scans from `end` on, and remembers where that was. A lexer that panics leaves the state as it
-  /// was.
+  /// was, and nothing aside.
   #[inline(always)]
   fn scan(&mut self) -> Scan<Kind<'inp, C>, Offset<'inp, C>> {
-    struct Undo<'a, S: Clone>(&'a mut S, &'a S);
-    impl<S: Clone> Drop for Undo<'_, S> {
+    struct Undo<'a, S: Clone, T, E>(&'a mut S, &'a S, &'a mut Aside<T, E>);
+    impl<S: Clone, T, E> Drop for Undo<'_, S, T, E> {
       fn drop(&mut self) {
         *self.0 = self.1.clone();
+        self.2.clear();
       }
     }
     self.before = (self.end.clone(), self.state.clone());
     let at = self.end.clone();
-    let undo = Undo(&mut self.state, &self.before.1);
-    let scan = LexerOf::<'inp, C>::scan(self.src, at, undo.0, &mut self.aside, &mut self.scratch);
+    let undo = Undo(&mut self.state, &self.before.1, &mut self.aside);
+    let scan = LexerOf::<'inp, C>::scan(self.src, at, undo.0, undo.2, &mut self.scratch);
     mem::forget(undo);
     scan
   }

@@ -242,11 +242,15 @@ impl<'inp> Lexer<'inp> for Lex {
       b'.' => token(K::Dot, at, at + 1).looked(ReadFrontier::ReadTo(at)),
       b'"' => {
         let end = at + 1 + count(at + 1, |c| *c != b'"');
-        if b.get(end).is_none() {
-          return out.error(Bad(at), at, end);
-        }
-        out.token(Lexeme::Str(Owned(src[at + 1..end].to_owned())));
-        token(K::Str, at, end + 1)
+        // The hook comes behind what is left aside: a panic leaves it there.
+        let scan = if b.get(end).is_none() {
+          out.error(Bad(at), at, end)
+        } else {
+          out.token(Lexeme::Str(Owned(src[at + 1..end].to_owned())));
+          token(K::Str, at, end + 1)
+        };
+        hook();
+        scan
       }
       b'(' | b'{' => {
         state.depth += 1;
@@ -271,8 +275,16 @@ impl<'inp> Lexer<'inp> for Lex {
       }
       b'<' if b.get(at + 1) == Some(&b'=') => token(K::Le, at, at + 2),
       // No token by itself, and a limit instead of an error.
-      b'<' => out.halt(Bad(at), at, at + 1),
-      _ => out.error(Bad(at), at, at + 1),
+      b'<' => {
+        let scan = out.halt(Bad(at), at, at + 1);
+        hook();
+        scan
+      }
+      _ => {
+        let scan = out.error(Bad(at), at, at + 1);
+        hook();
+        scan
+      }
     }
   }
 

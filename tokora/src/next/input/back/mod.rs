@@ -118,6 +118,8 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   #[inline(always)]
   fn save_as(&mut self, one: Level) -> Checkpoint<'inp, C> {
     trace!(self, "begin at {:?}", self.taken);
+    // The emitter first: if that panics, nothing has begun.
+    let mark = self.emitter.mark();
     self.cool();
     self.cold.open = self.cold.open.and(one);
     let (halt, beside) = if self.head == Head::Broken {
@@ -141,7 +143,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       branch: self.cold.branch,
       empties: self.cold.empties,
       open: self.cold.open,
-      mark: self.emitter.mark(),
+      mark,
     }
   }
 

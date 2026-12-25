@@ -389,7 +389,12 @@ impl<S: Subject, const ENDS: bool, const MOST: usize> Emitter<'static, S, Oops>
 {
   type Mark = usize;
 
+  fn token(&mut self, _: K, _: &Off<S>, _: &Off<S>) {
+    hook();
+  }
+
   fn mark(&mut self) -> usize {
+    hook();
     self.0.len()
   }
 
@@ -496,6 +501,8 @@ struct Model<S: Subject> {
   bomb: bool,
   /// Raw checkpoints are settled in no order: then there are no points.
   raw: bool,
+  /// Raw checkpoints that are open. A panic drops them, and nobody settles them then.
+  saves: usize,
   /// What was done.
   coverage: Coverage,
 }
@@ -536,6 +543,7 @@ impl<S: Subject> Model<S> {
       budget: false,
       bomb: false,
       raw: false,
+      saves: 0,
       coverage: Coverage::new(),
     }
   }
@@ -830,8 +838,10 @@ impl<S: Subject> Model<S> {
         let made = self.begin();
         self.by_hand.push(made);
         let place = self.place();
+        self.saves += 1;
         let to = real(|| inp.save());
         self.steps(inp, rng, depth)?;
+        self.saves -= 1;
         let back = rng.below(2) == 0;
         if !self.by_hand.contains(&made) {
           // An older point was gone back to. What is left of it changes nothing.
@@ -1773,6 +1783,9 @@ where
       }));
       if disarm() && went.is_err() {
         model.did(Op::Panic);
+        if model.points.is_empty() && model.saves == 0 {
+          assert_eq!(inp.cold.open, back::Level::NONE, "a level is left over");
+        }
         model.survives(&mut inp);
         return model.coverage;
       }
