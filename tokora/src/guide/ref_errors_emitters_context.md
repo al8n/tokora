@@ -422,7 +422,7 @@ let document = document(&mut inp)?;
 - The window alone does without. An item that it cannot keep is lexed again if it is wanted again, so
   the answer is the same and comes later. Under a budget of items it is paid for again, too, and the
   parse may be stopped sooner. [`inp.refused_items()`](crate::next::Input::refused_items), and the
-  [`Parts`](crate::next::Parts) that [`parse_in`](crate::next::parse_in) gives back, say how often that
+  [`Parts`](crate::next::Parts) that [`parse_in`](crate::next::parse::parse_in) gives back, say how often that
   was.
 
 ### A dialect is one trait

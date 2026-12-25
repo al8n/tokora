@@ -43,6 +43,16 @@ token is like this", "… while its kind is that"). For "repeat until a closing 
 in place" there is [`list_until(until)`](crate::next::ParseInput::list_until): it collects into a
 `Vec` and stops before the token that `until` says yes to, so the caller's next step still sees it.
 
+A list takes its memory from where the [context](crate::next::Context) says: the heap of the program,
+unless somebody names another [allocator](crate::next::alloc). A production over *any* context does not
+know which, and the compiler refuses a plain `Vec` there. Calc wants the heap and nothing else, and says
+so once, in its dialect:
+
+```rust,ignore
+trait Calc<'inp>:
+  Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError, Alloc = DefaultAlloc> {}
+```
+
 ```rust
 # use tokora::{Token as TokenT, logos::{self, Logos}};
 # #[derive(Clone, Debug, Default, PartialEq)]
@@ -106,7 +116,7 @@ in place" there is [`list_until(until)`](crate::next::ParseInput::list_until): i
 # type CalcLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
 # use tokora::{
 #   error::{Unclosed, UnexpectedEot, UnexpectedToken},
-#   next::{Context, Fatal, FatalContext, Input, PResult},
+#   next::{Context, Fatal, FatalContext, Input, PResult, alloc::DefaultAlloc},
 # };
 # #[derive(Debug, Clone, PartialEq)]
 # enum CalcError { Lex, Unexpected, UnexpectedEnd }
@@ -120,8 +130,8 @@ in place" there is [`list_until(until)`](crate::next::ParseInput::list_until): i
 # impl<D, S, G: ?Sized> From<Unclosed<D, S, G>> for CalcError {
 #   fn from(_: Unclosed<D, S, G>) -> Self { CalcError::UnexpectedEnd }
 # }
-# trait Calc<'inp>: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
-# impl<'inp, C> Calc<'inp> for C where C: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
+# trait Calc<'inp>: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError, Alloc = DefaultAlloc> {}
+# impl<'inp, C> Calc<'inp> for C where C: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError, Alloc = DefaultAlloc> {}
 # type Cx<'inp> = FatalContext<'inp, CalcLexer<'inp>, CalcError>;
 use tokora::next::{ParseAttempt, ParseInput, TryParseInput, parse::parse};
 
@@ -259,7 +269,7 @@ leading separator, no trailing one, collected into a `Vec`.
 # type CalcLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
 # use tokora::{
 #   error::{Unclosed, UnexpectedEot, UnexpectedToken},
-#   next::{Context, Fatal, FatalContext, Input, PResult},
+#   next::{Context, Fatal, FatalContext, Input, PResult, alloc::DefaultAlloc},
 # };
 # #[derive(Debug, Clone, PartialEq)]
 # enum CalcError { Lex, Unexpected, UnexpectedEnd }
@@ -273,8 +283,8 @@ leading separator, no trailing one, collected into a `Vec`.
 # impl<D, S, G: ?Sized> From<Unclosed<D, S, G>> for CalcError {
 #   fn from(_: Unclosed<D, S, G>) -> Self { CalcError::UnexpectedEnd }
 # }
-# trait Calc<'inp>: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
-# impl<'inp, C> Calc<'inp> for C where C: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
+# trait Calc<'inp>: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError, Alloc = DefaultAlloc> {}
+# impl<'inp, C> Calc<'inp> for C where C: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError, Alloc = DefaultAlloc> {}
 # type Cx<'inp> = FatalContext<'inp, CalcLexer<'inp>, CalcError>;
 use tokora::{
   error::MissingSyntax,

@@ -35,7 +35,7 @@ mod tests;
 /// `A` is where its log comes from. If that has no more, there is no tree:
 /// [`Cst::finish`](super::Cst::finish) says [`FinishError::OutOfMemory`]. A token is taken without an
 /// answer, so the parse goes on up to the next thing that is told, and stops there with
-/// [`Halt::Memory`].
+/// [`Halt::Memory`](crate::next::Halt::Memory).
 ///
 /// # Panics
 ///

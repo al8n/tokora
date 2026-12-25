@@ -50,7 +50,7 @@ use crate::{
 /// # Its memory
 ///
 /// `A` is where it comes from: [`new_in`](Self::new_in). If there is none left for something that is
-/// told, the parse stops with [`Halt::Memory`].
+/// told, the parse stops with [`Halt::Memory`](crate::next::Halt::Memory).
 pub struct Verbose<E, S = SimpleSpan, A: Alloc = DefaultAlloc> {
   /// In the order in which they were told.
   records: Vec<Record<E, S>, A>,

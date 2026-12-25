@@ -71,7 +71,7 @@ where
 /// rowan's and lies on the heap of the program.
 ///
 /// Where the log is to lie elsewhere than the rest, a [`Sink`] is made by hand, given to
-/// [`parse_in`](crate::next::parse_in) as every emitter is, and taken back with [`Cst::new`].
+/// [`parse_in`](crate::next::parse::parse_in) as every emitter is, and taken back with [`Cst::new`].
 pub fn parse_lossless_in<'inp, C, M, P>(
   src: &'inp Src<'inp, C>,
   state: State<'inp, C>,

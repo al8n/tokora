@@ -8,7 +8,7 @@ use crate::{Lexer, Token, error::UnexpectedToken, punct::*, span::Spanned, utils
 /// ```
 /// use tokora::{SimpleSpan, delimiter::DelimiterKind, error::Unclosed};
 ///
-/// fn message(error: &Unclosed<()>) -> &'static str {
+/// fn message<D>(error: &Unclosed<D>) -> &'static str {
 ///   match error.kind() {
 ///     DelimiterKind::Bracket => "this list is never closed",
 ///     DelimiterKind::Custom("my_crate::DocComment") => "this comment is never closed",
@@ -18,7 +18,7 @@ use crate::{Lexer, Token, error::UnexpectedToken, punct::*, span::Spanned, utils
 ///
 /// let open = SimpleSpan::new(3, 4);
 /// assert_eq!(message(&Unclosed::bracket(open)), "this list is never closed");
-/// let mine = Unclosed::new(open, DelimiterKind::Custom("my_crate::DocComment"), "/**".into());
+/// let mine = Unclosed::<()>::new(open, DelimiterKind::Custom("my_crate::DocComment"), "/**".into());
 /// assert_eq!(message(&mine), "this comment is never closed");
 /// ```
 ///

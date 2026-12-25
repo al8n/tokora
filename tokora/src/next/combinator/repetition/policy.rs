@@ -850,7 +850,7 @@ pub trait DelimiterHandler<'inp, C: Context<'inp>> {
 /// | `Room` | a push that is refused |
 /// |---|---|
 /// | [`Limited`] | is an error of the text, [`FullContainerOf`], which the grammar's error has to cover |
-/// | [`Allocated`] | is the end of the memory: the parse stops with [`Halt::Memory`] |
+/// | [`Allocated`] | is the end of the memory: the parse stops with [`Halt::Memory`](crate::next::Halt::Memory) |
 /// | [`Endless`] | does not happen |
 ///
 /// A container that ends the program when it gets no memory, as most that know no allocator do, is
@@ -868,7 +868,7 @@ pub enum Endless {}
 
 /// There is room for another element as long as there is memory: see [`Capacity`]. A container that
 /// asks its allocator and hands the element back when it gets nothing stops the parse with
-/// [`Halt::Memory`].
+/// [`Halt::Memory`](crate::next::Halt::Memory).
 pub enum Allocated {}
 
 /// What happens when a container has no room for an element. The trait is sealed.

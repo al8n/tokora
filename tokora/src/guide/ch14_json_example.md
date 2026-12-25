@@ -128,12 +128,18 @@ diagnostic.
 #   fn from(_: tokora::error::UnexpectedEnd<H, O, Lang, Set>) -> Self { Self::End }
 # }
 use tokora::{
-  next::{Context, FatalContext, Input, PResult, ParseInput, combinator::expect, parse::parse},
+  next::{
+    Context, FatalContext, Input, PResult, ParseInput, alloc::DefaultAlloc, combinator::expect,
+    parse::parse,
+  },
   utils::Expected,
 };
 
-trait Json<'inp>: Context<'inp, Lexer = JsonLexer<'inp>, Error = JsonError> {}
-impl<'inp, C> Json<'inp> for C where C: Context<'inp, Lexer = JsonLexer<'inp>, Error = JsonError> {}
+// Its lists are plain `Vec`s: so it says that they lie on the heap of the program.
+trait Json<'inp>:
+  Context<'inp, Lexer = JsonLexer<'inp>, Error = JsonError, Alloc = DefaultAlloc> {}
+impl<'inp, C> Json<'inp> for C
+where C: Context<'inp, Lexer = JsonLexer<'inp>, Error = JsonError, Alloc = DefaultAlloc> {}
 
 fn boolean<'inp, C: Json<'inp>>(input: &mut Input<'inp, C>) -> PResult<'inp, bool, C> {
   expect(|token: &Token| if matches!(token, Token::Bool(_)) {
@@ -242,8 +248,9 @@ siblings):
 # impl<'a, T, K: Clone, S, At, G: ?Sized> From<UnexpectedSeparator<'a, T, K, S, At, G>> for JsonError {
 #   fn from(_: UnexpectedSeparator<'a, T, K, S, At, G>) -> Self { Self::Separator }
 # }
-# trait Json<'inp>: Context<'inp, Lexer = JsonLexer<'inp>, Error = JsonError> {}
-# impl<'inp, C> Json<'inp> for C where C: Context<'inp, Lexer = JsonLexer<'inp>, Error = JsonError> {}
+# use tokora::next::alloc::DefaultAlloc;
+# trait Json<'inp>: Context<'inp, Lexer = JsonLexer<'inp>, Error = JsonError, Alloc = DefaultAlloc> {}
+# impl<'inp, C> Json<'inp> for C where C: Context<'inp, Lexer = JsonLexer<'inp>, Error = JsonError, Alloc = DefaultAlloc> {}
 # fn try_number<'inp, C: Json<'inp>>(input: &mut Input<'inp, C>) -> PResult<'inp, ParseAttempt<u64>, C> {
 #   Ok(match input.try_expect(|token| matches!(token.data, JsonToken::Number(_)))? {
 #     Some(token) => match token.data { JsonToken::Number(value) => ParseAttempt::Accept(value), _ => unreachable!() },
