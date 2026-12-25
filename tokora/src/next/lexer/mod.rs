@@ -373,6 +373,7 @@ impl<'inp, L: Lexer<'inp>> Tokens<'inp, L> {
     self.halt.as_ref()
   }
 
+  #[cold]
   fn stop(&mut self, halt: Halt<L::Offset>) {
     self.halt = Some(halt);
     self.done = true;
@@ -391,6 +392,9 @@ impl<'inp, L: Lexer<'inp>> fmt::Debug for Tokens<'inp, L> {
 impl<'inp, L: Lexer<'inp>> Iterator for Tokens<'inp, L> {
   type Item = Spanned<Lexed<'inp, L::Token>, L::Span>;
 
+  // In the caller's loop the fields of the iterator are registers, and what of an item nobody asks for
+  // is not made.
+  #[inline]
   fn next(&mut self) -> Option<Self::Item> {
     if self.done {
       return None;
