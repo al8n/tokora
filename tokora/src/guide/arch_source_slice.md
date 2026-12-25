@@ -75,8 +75,6 @@ pub trait Source<Cursor>: core::fmt::Debug {
 
     fn find_boundary(&self, index: Cursor) -> Cursor { index } // default
     fn is_boundary(&self, index: Cursor) -> bool;
-
-    const REFERENT_IS_BYTES: bool = false; // default; true where a reference is the data
 }
 ```
 
@@ -84,7 +82,7 @@ Three things are worth reading closely.
 
 - **`Cursor` is a type parameter, not `usize`.** A `Source` is addressed by whatever offset type
   its lexer uses; the core impls fix it to `usize`, but the trait does not. This is the same
-  `Offset` a [`Lexer`](crate::next::Lexer) declares (`Lexer::Source: Source<Lexer::Offset>`), so
+  `Offset` a [`Lexer`](crate::Lexer) declares (`Lexer::Source: Source<Lexer::Offset>`), so
   the places that a lexer gives and the addressing that the source understands are one type. The
   input compares and clones offsets and never computes one, so a source may be a list of tokens
   lexed before, with a token's number for an offset.
@@ -236,15 +234,15 @@ The feature graph layers up from there:
 
 - **no feature** → `core` only. Core `str` / `[u8]` sources, the parser, and looks of any width —
   no allocator in sight. What the input lexes and may be asked for again it keeps in a
-  [`Memory`](crate::next::Memory) that the context names: without a heap that is a
-  [`Ring`](crate::next::Ring) of four items by default, in place; with one, a
-  [`Heap`](crate::next::Heap) of at most 4,096 items, allocated when the first one is kept.
+  [`Memory`](crate::Memory) that the context names: without a heap that is a
+  [`Ring`](crate::Ring) of four items by default, in place; with one, a
+  [`Heap`](crate::Heap) of at most 4,096 items, allocated when the first one is kept.
 
   A memory never decides an answer, only how often a place is lexed: what it does not hold is
   lexed again. So an embedded target chooses the size by what its stack can carry
   (`N × size_of` of an item: a kind, two borders, the lexer's state behind it, and the token where
   a kind and a text do not make it), and `()` keeps nothing at all. A
-  [`kinds::<N>()`](crate::next::Input::kinds) look is an array of `N` kinds and no more, and
+  [`kinds::<N>()`](crate::Input::kinds) look is an array of `N` kinds and no more, and
   nothing grows with the length of the input.
 - **`alloc`** → adds the allocator-backed pieces (growable containers, the session stack) while
   staying `no_std`.
@@ -270,8 +268,8 @@ call site, not in the grammar.
 
 ### The front doors
 
-[`parse`](crate::next::parse::parse), [`parse_with`](crate::next::parse::parse_with) and
-[`Input::new`](crate::next::Input::new) are the front doors. Each takes `&L::Source` for whatever
+[`parse`](crate::parse::parse), [`parse_with`](crate::parse::parse_with) and
+[`Input::new`](crate::Input::new) are the front doors. Each takes `&L::Source` for whatever
 source your lexer declares, so a lexer whose `Source` is `bytes::Bytes` or `packvec::Utf8Bytes`
 is run through exactly these, and its tokens are views into a shared buffer.
 

@@ -15,9 +15,9 @@ consumes exactly the tokens that its grammar form owns, and evaluation happens a
 The lexer owns keyword strings and produces integers, booleans, built-ins, parentheses, and a
 quote token. The output model distinguishes syntax (`Expr`) from evaluated values (`Atom`), while
 `BuiltIn` makes functions first-class values. The public parser APIs are `Token`,
-[`LogosLexer`](crate::next::lexer::logos::LogosLexer), [`Input::next`](crate::next::Input::next),
-[`Input::try_expect`](crate::next::Input::try_expect), [`Context`](crate::next::Context) and
-[`parse`](crate::next::parse::parse).
+[`LogosLexer`](crate::lexer::LogosLexer), [`Input::next`](crate::Input::next),
+[`Input::try_expect`](crate::Input::try_expect), [`Context`](crate::Context) and
+[`parse`](crate::parse::parse).
 
 ## Implement atom and built-in branches in `parse_expr`
 
@@ -54,14 +54,14 @@ the maintained program.
 #   fn kind(&self) -> Kind { match self { Self::Int(_) => Kind::Int, Self::Open => Kind::Open, Self::Close => Kind::Close } }
 #   fn is_trivia(&self) -> bool { false }
 # }
-# type SExprLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
+# type SExprLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
 # #[derive(Debug, PartialEq)]
 # enum SExprError { Lex, Unexpected, End }
 # impl From<LexError> for SExprError { fn from(_: LexError) -> Self { Self::Lex } }
 # impl<O, G: ?Sized, K: Clone + 'static> From<tokora::error::UnexpectedEot<O, G, K>> for SExprError {
 #   fn from(_: tokora::error::UnexpectedEot<O, G, K>) -> Self { Self::End }
 # }
-use tokora::next::{Context, FatalContext, Input, PResult, parse::parse};
+use tokora::{Context, FatalContext, Input, PResult, parse::parse};
 
 trait SExpr<'inp>: Context<'inp, Lexer = SExprLexer<'inp>, Error = SExprError> {}
 impl<'inp, C> SExpr<'inp> for C where C: Context<'inp, Lexer = SExprLexer<'inp>, Error = SExprError> {}
@@ -94,8 +94,8 @@ assert_eq!(parsed, Ok(Expr::List(vec![Expr::Int(1), Expr::List(vec![Expr::Int(2)
 ```
 
 `parse_expr` calls `parse_list`, which calls `parse_expr`, as deeply as the text is nested. So the call
-goes through [`descend`](crate::next::Input::descend), which counts the level: a text of a million `(`
-stops the parse with [`Halt::Depth`](crate::next::Halt) and does not overflow the stack. Nothing else in
+goes through [`descend`](crate::Input::descend), which counts the level: a text of a million `(`
+stops the parse with [`Halt::Depth`](crate::Halt) and does not overflow the stack. Nothing else in
 a grammar of functions counts it.
 
 ## Implement quote and parenthesized branches

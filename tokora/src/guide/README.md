@@ -3,7 +3,7 @@
 Tokora writes parsers as plain Rust functions with the reach of a combinator library. It lexes on
 demand as the parser pulls tokens — there is no separate tokenize pass — and gives you typed,
 structured errors with rich diagnostics, explicit backtracking and recovery, streaming over
-partial input, and optional [lossless concrete syntax trees](crate::next::cst) that preserve every byte
+partial input, and optional [lossless concrete syntax trees](crate::cst) that preserve every byte
 (whitespace and comments included) for formatters, refactoring tools, and language servers.
 
 This guide is the tour. The reference documentation explains each API in isolation; the guide

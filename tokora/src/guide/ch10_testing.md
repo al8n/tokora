@@ -3,88 +3,42 @@
 Calc works. But *how do you know*, and — the harder question — how would you find out if it
 stopped?
 
-Testing a parser's grammar is ordinary work: feed it strings, check the trees. What is *not*
-ordinary is the layer underneath. tokora's input machinery does things to your lexer that no
-hand-written driver would: it truncates the token cache after a rollback, it re-lexes a rewound
-region on demand, it resumes a lexer from a saved [`State`](crate::state::State) at an arbitrary
-offset. Every one of those moves is sound **only because the [`Lexer`](crate::Lexer) contract
-holds**. If your lexer quietly violates it — a token whose identity depends on lookahead past
-its own span, a `with_state` + [`bump`](crate::Lexer::bump) resume that does not reproduce the
-suffix — nothing fails loudly. Instead your parser is subtly wrong *only after a backtrack*,
-which is the worst bug in this entire crate to find by hand.
+Testing a grammar is ordinary work: feed it strings, check the trees. What is *not* ordinary is the
+layer underneath. The input goes back over tokens and may lex them again; it lexes from a place in the
+middle of the text, in a [state](crate::Lexer) that it has saved; it looks at tokens that a parser never
+takes. Each of these is right **only because the [`Lexer`](crate::Lexer) keeps its contract**. If yours
+quietly breaks it, with a token that depends on what stands far behind it, or with a mode that is not in
+its state, nothing fails loudly. Your parser is wrong *only after it went back*, and that is the hardest
+mistake of all to find by hand.
 
 So do not find it by hand.
 
 ## The conformance kit
 
-The [`conformance`](crate::conformance) module (feature `conformance`) ships a
-[`Harness`](crate::conformance::Harness) that drives your lexer against the contract and panics,
-with the input index, position, operation and expected-vs-got, at the first violation. Build it
-over a corpus with [`new`](crate::conformance::Harness::new) or
-[`over`](crate::conformance::Harness::over), then call
-[`run`](crate::conformance::Harness::run). It checks:
+The [`conformance`](crate::conformance) module (feature `conformance`) has a
+[`Harness`](crate::conformance::Harness) for your lexer. It lexes your texts in every way that an input
+may, and panics where two of them differ, with the clause that is broken and the place:
 
-1. **replay identity** — two fresh runs produce the identical token/span/slice sequence, and
-   identical means **by value**: the whole token, the whole error payload, never a rendering of
-   either and never the token's kind standing in for it;
-2. **state-resume faithfulness** — at every position a caller may resume from, saving the state
-   and resuming there reproduces the rest of the run, up to and including the first
-   [terminal item](crate::Lexer#resuming-stops-at-the-first-terminal-item). This is the
-   prefix-replay assumption, verbatim;
-3. **monotone progress** — spans advance, none is empty, and the run terminates;
-4. **sticky exhaustion** — once [`lex`](crate::Lexer::lex) returns `None`, it keeps doing so;
-5. **span/slice coherence** — every slice equals the source over its span;
-6. **gap-free tiling** — opt-in via [`lossless`](crate::conformance::Harness::lossless), for a
-   lexer that emits trivia as tokens rather than skipping it. Calc's skips whitespace, so Calc
-   does *not* ask for this one.
+- [`run`](crate::conformance::Harness::run) asks a whole text. It is lexed twice, and once more from
+  behind each item, in the state that was there; the items, their borders and their errors have to be the
+  same. Borders have to be borders of the source, a scan does not go back, and there is an end.
+- [`run_cut`](crate::conformance::Harness::run_cut) cuts the text at every place, as a stream does. What
+  is given before the cut has to stay what it is when more comes. The
+  [`Cuts`](crate::conformance::Cuts) that it gives count how often an item was held back that need not
+  have been: that is no mistake, but a stream waits for it.
+- [`run_moved`](crate::conformance::Harness::run_moved) lexes the same text at another address: a source
+  that is a handle may move.
 
-On top of the trait tier it drives a real `Input` session through fixed, named
-save/peek/drain/restore schedules and requires the committed token stream to equal the
-straight-lex stream, up to the first terminal item — no randomness, the schedules are
-enumerated — and
-[`run_partial`](crate::conformance::Harness::run_partial) adds chapter 9's tier: for **every**
-split point of every input, a non-final drain of the prefix must yield a *prefix of* the items
-before the cut and end incomplete, while a final drain of the whole source must reproduce the
-complete parse exactly. (A prefix that trips a limit stops there instead, and the complete parse
-must stop at the same item.) An **item** is a committed token *or* a lexer error the input layer
-raised — a refusal is a decision about bytes exactly as a token is, and appending can turn one
-into the other. That is the check that catches a lexer which is unfaithful under truncation — and
-truncation is exactly what a stream does to you.
+There are kits for the other parts that you may write, too: an emitter
+([`emitter_forgets`](crate::conformance::emitter_forgets)), an emitter around another one
+([`wrapper_forwards`](crate::conformance::wrapper_forwards)), and a memory
+([`memory_keeps_order`](crate::conformance::memory_keeps_order)).
 
-It asks for a prefix rather than equality because withholding *more* is always sound, and a lexer
-that reports a read frontier past its own spans does exactly that. Calc's lexer is logos-backed
-and declares [`SCAN_LOOKAHEAD`](crate::Token::SCAN_LOOKAHEAD) as
-[`Unbounded`](crate::ScanLookahead::Unbounded) — the const has no default, so that is a
-written choice — and this run therefore withholds every item until the input is final. The
-run still passes, and it still catches an item that *changes* — a token whose kind, span or
-**value** moved, a token that became an error, an error whose payload moved. See
-[`Lexer::read_frontier`](crate::Lexer::read_frontier) for what declaring the class buys back.
+## Watching a parse
 
-Comparing the *value* is why the kit asks for `PartialEq` on your token and on its error type. It
-is one derive on a data type, and it is what makes the comparison total: every field
-participates, including the one you add next year. The alternative, a comparison key written by
-hand, is a projection, and the field it forgets is exactly the field that drifts. Calc's `Tok`
-and `LexError` already derive it. Both entry points ask for it:
-[`run`](crate::conformance::Harness::run) compared an error's `Debug` rendering and a token's
-*kind* until 0.10.0, so its replay-identity green meant less than the word said — two unequal
-error values that print alike passed, and a payload rendering a counter reddened a conforming
-lexer. A vocabulary whose token or error genuinely cannot be `PartialEq` loses the kit and
-recovers it with a hand-written impl or a newtype.
-
-One thing `PartialEq` does *not* promise is reflexivity, and a payload holding an `f64` that can
-be `NaN` is not equal to itself. `Eq` and `Ord` *do* promise it — but they are markers, and
-nothing checks the promise, so a `Kind`, a span, an offset or a source slice can break it too.
-Either way it is your obligation, not the kit's — hand-write the impl that says what equality
-means for such a type — and either way the kit will not misreport it: a comparison decided by a
-value that will not equal itself is refused, tagged `non-reflexive-payload` and naming the
-component, instead of being reported as a conformance failure of your lexer.
-
-The kit refuses only when it has nothing better to say. A difference it *can* convict on — one at
-the discriminant, one in item count, or one between two values that each equal themselves —
-outranks a comparison it cannot use, wherever both are available: two runs yielding `[Tok(NaN)]`
-and `[Tok(NaN), Tok(0.0)]` are reported as a length mismatch, because the extra item proves the
-divergence whatever `NaN` does. The refusal is the answer of last resort, and it means the kit
-searched and found nothing it could stand behind.
+When a parse surprises you, name its parsers with [`traced`](crate::combinator::traced). With the feature
+`trace` each run of one prints to stderr where it begins, what the input did meanwhile, what was taken
+back, and how it ended. Without the feature `traced(name, parser)` is `parser`, so the name may stay.
 
 ```rust
 # use tokora::{Token as TokenT, logos::{self, Logos}};
@@ -151,23 +105,18 @@ searched and found nothing it could stand behind.
 # #[derive(Debug, Clone, PartialEq)]
 # enum CalcError { Lex, Unexpected, UnexpectedEnd }
 # impl From<LexError> for CalcError { fn from(_: LexError) -> Self { CalcError::Lex } }
-# impl<'a, T, K: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, K, S, Lang>> for CalcError {
-#   fn from(_: UnexpectedToken<'a, T, K, S, Lang>) -> Self { CalcError::Unexpected }
+# impl<'a, T, K: Clone, S, G: ?Sized> From<UnexpectedToken<'a, T, K, S, G>> for CalcError {
+#   fn from(_: UnexpectedToken<'a, T, K, S, G>) -> Self { CalcError::Unexpected }
 # }
-# impl<O, Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEot<O, Lang, Set>> for CalcError {
-#   fn from(_: UnexpectedEot<O, Lang, Set>) -> Self { CalcError::UnexpectedEnd }
-# }
-# impl<'inp, L: tokora::Lexer<'inp>, Lang: ?Sized> tokora::emitter::FromUnclosed<'inp, L, Lang> for CalcError {
-#   fn from_unclosed<D>(_: tokora::error::Unclosed<D, L::Span, Lang>) -> Self { CalcError::UnexpectedEnd }
+# impl<O, G: ?Sized, K: Clone + 'static> From<UnexpectedEot<O, G, K>> for CalcError {
+#   fn from(_: UnexpectedEot<O, G, K>) -> Self { CalcError::UnexpectedEnd }
 # }
 use tokora::{
-  Emitter, InputRef, Parse, ParseContext, ParseInput, Parser, combinator::traced,
-  conformance::Harness,
+  FatalContext, Input, PResult, ParseInput, combinator::{just, traced}, conformance::Harness, parse,
 };
 
-// A corpus: the shapes Calc actually sees, plus the empty source, which is where
-// off-by-one bugs live.
-const CORPUS: [&str; 5] = [
+// The texts that Calc really sees, and the empty one, where a count is wrong by one if it ever is.
+const TEXTS: [&str; 5] = [
   "",
   "let x = 1 ;",
   "print 1 , 2 ;",
@@ -175,81 +124,41 @@ const CORPUS: [&str; 5] = [
   "let ab = 12 ; print ab ;",
 ];
 
-// The contract, checked. Note the absence of `.lossless()`: Calc's lexer *skips* whitespace,
-// so its spans legitimately leave gaps. Ask for gap-free tiling only from a lossless lexer.
-Harness::<CalcLexer<'_>>::over(CORPUS).run();
-
-// And the streaming tier: every split point of every input, chunked-equivalence checked.
-Harness::<CalcLexer<'_>>::over(CORPUS).run_partial();
-
-// ── Debugging a parse you do not understand ──
-# fn parse_stmt<'inp, Ctx>(
-#   inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, Ctx>,
-# ) -> Result<i64, CalcError>
-# where
-#   Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-# {
-#   if inp.try_expect(|t| matches!(t.data(), Tok::Print))?.is_none() {
-#     return Err(CalcError::Unexpected);
-#   }
-#   let value = match inp.next()? {
-#     Some(tok) => match tok.into_data() {
-#       Tok::Int(n) => n,
-#       _ => return Err(CalcError::Unexpected),
-#     },
-#     None => return Err(CalcError::UnexpectedEnd),
-#   };
-#   if inp.try_expect(|t| matches!(t.data(), Tok::Semi))?.is_none() {
-#     return Err(CalcError::Unexpected);
-#   }
-#   Ok(value)
-# }
-// (Hidden: `parse_stmt`, a `print <int> ;` parser in chapter 2's style.)
-
-/// Wrapping a parser in [`traced`] prints an indented `enter` / `exit` transcript to stderr
-/// as it runs — including the crate's own instrumented combinators, and including the
-/// backtracks, which is usually the part you could not see.
-fn traced_stmt<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, Ctx>,
-) -> Result<i64, CalcError>
-where
-  Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-{
-  traced("statement", parse_stmt).parse_input(inp)
+for text in TEXTS {
+  let kit = Harness::<CalcLexer<'_>>::new();
+  kit.run(text);
+  kit.run_cut(text);
 }
 
-// With the `trace` feature *off*, `traced(name, p)` is literally `p` — no wrapper type, no
-// branch, nothing to strip before shipping. The line above can stay where it is.
-assert_eq!(
-  Parser::new().apply(traced_stmt).parse_str("print 7 ;"),
-  Ok(7)
-);
+type Cx<'inp> = FatalContext<'inp, CalcLexer<'inp>, CalcError>;
+
+/// `print <int> ;`
+fn statement<'inp>(inp: &mut Input<'inp, Cx<'inp>>) -> PResult<'inp, i64, Cx<'inp>> {
+  just(TokKind::Print).parse_input(inp)?;
+  let number = just(TokKind::Int).parse_input(inp)?;
+  just(TokKind::Semi).parse_input(inp)?;
+  Ok(inp.text(&number).parse().unwrap_or(i64::MAX))
+}
+
+assert_eq!(parse::<Cx<'_>, _>(traced("statement", statement), "print 7 ;"), Ok(7));
 ```
 
-## Fuzzing the machinery, not just the grammar
+## The machinery itself
 
-The conformance kit checks your *lexer* against the contract. The
-`fuzz` module (feature `fuzz`) checks the layer above it: a deterministic
-**operation-script** fuzzer that drives the input and backtracking machinery — consume, peek,
-the `sync` family, `attempt`, the transaction guards, stacked savepoints, session points,
-partial-mode chunking — against a scriptable synthetic lexer, and verifies the documented laws
-after *every* operation. `run_case` runs one
-`Case`; `run_seeds` sweeps a range of them. They
-are ordinary `#[test]`s on stable Rust — no nightly, no external fuzzer — so the arbitrary
-operation orders your grammar will eventually produce get exercised long before your users
-produce them.
+The kit checks your *lexer*. The [`fuzz`](crate::fuzz) module (feature `fuzz`) checks the layer above it:
+random programs of takes, looks, branches, points, lists and stops over a lexer of its own, each step
+against a model that is too simple to be wrong. [`run_case`](crate::fuzz::run_case) runs one program, and
+[`run_seeds`](crate::fuzz::run_seeds) many. They are ordinary functions on stable Rust, and no fuzzer is
+needed. A change of tokora that you carry yourself is what they are for.
 
 ## A testing ladder for your language
 
-1. **Conformance** your lexer, once, over a corpus of real inputs — including the empty one,
-   the one-token one, and the one that ends mid-token. If you use a
-   [`LogosLexer`](crate::lexer::LogosLexer) this is already true, and the check is cheap
-   insurance against the day you replace `LogosLexer` with a custom lexer.
+1. **Run the kit** over real texts: the empty one, one token, and one that ends within a token among
+   them. With a [`LogosLexer`](crate::lexer::LogosLexer) most of the contract is kept for you; what a
+   callback of yours does is not.
 2. **Golden-test the grammar**: source in, AST out. Ordinary table tests.
-3. **Golden-test the *diagnostics*** under [`Verbose`](crate::next::Verbose) — chapter 7's
-   [`diagnostics()`](crate::next::Verbose::diagnostics) view is a stable, orderable thing to
+3. **Golden-test the *diagnostics*** under [`Verbose`](crate::Verbose) — chapter 7's
+   [`diagnostics()`](crate::Verbose::diagnostics) view is a stable, orderable thing to
    snapshot. A recovery regression shows up here as a changed hole, and nowhere else.
 4. **Reach for [`traced`](crate::combinator::traced)** the moment a parse surprises you, and delete
    nothing afterwards — it costs nothing with the feature off.

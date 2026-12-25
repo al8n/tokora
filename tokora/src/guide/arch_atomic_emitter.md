@@ -19,8 +19,8 @@ inp.emit(span, err)?;
 
 The protocol is a `Result`. `Ok(())` means that the parse goes on; `Err` means that it ends, with an
 error of the grammar or with a stop. *The emitter returns that verdict, not the call site.*
-[`Fatal`](crate::next::Fatal) answers `Err`, so the `?` ends the parse;
-[`Verbose`](crate::next::Verbose) records and answers `Ok`, so the loop goes on. The parser cannot
+[`Fatal`](crate::Fatal) answers `Err`, so the `?` ends the parse;
+[`Verbose`](crate::Verbose) records and answers `Ok`, so the loop goes on. The parser cannot
 tell which it runs under.
 
 Why an object beside the parser rather than a richer return type? Because the choice is the same
@@ -34,7 +34,7 @@ of the rest of the trait.
 
 ## One trait
 
-<!-- api-digest: Emitter @ next/emitter/mod.rs; complete -->
+<!-- api-digest: Emitter @ emitter/mod.rs; complete -->
 ```text
 pub trait Emitter<'inp, L: Lexer<'inp>, E> {
     // What this emitter needs to go back: `()`, a count, a struct, or the inner emitter's.
@@ -59,26 +59,26 @@ pub trait Emitter<'inp, L: Lexer<'inp>, E> {
 
 The error type `E` is the context's, not the emitter's: one emitter serves every grammar.
 
-An [`Answer`](crate::next::Answer) is `Result<(), Ending<E>>`. `Err(error.into())` ends the parse with
+An [`Answer`](crate::Answer) is `Result<(), Ending<E>>`. `Err(error.into())` ends the parse with
 an error of the grammar, and a recovery may still pick that up. The two other
-[endings](crate::next::Ending) stop it, and nothing picks that up: every read from there on
-gives the same [`Halt`](crate::next::Halt). An emitter that has seen a hundred errors, and has enough,
+[endings](crate::Ending) stop it, and nothing picks that up: every read from there on
+gives the same [`Halt`](crate::Halt). An emitter that has seen a hundred errors, and has enough,
 answers `Err(Ending::Stopped(reason))`; `Verbose` answers `Err(Ending::Memory)` when there is no
 memory for what it is told. The input fills in the place. If the branch in which the emitter said so
 goes back, the stop goes with what was told there: the emitter says it again when it is so again.
 
 **What tokora itself finds wrong** is one type for each mistake — an unexpected token, an unclosed
 pair, a list that is too short, an operator without an operand — and each has the small trait
-[`Problem`](crate::next::Problem). A combinator asks your error type for what it can meet, by
+[`Problem`](crate::Problem). A combinator asks your error type for what it can meet, by
 `From`, so the compiler checks that the error covers the grammar and no more. An emitter hears all
-of them through the one method [`problem`](crate::next::Emitter::problem). One that treats a class
-of them in its own way looks at [`Problem::KIND`](crate::next::Problem), a constant, so the test
+of them through the one method [`problem`](crate::Emitter::problem). One that treats a class
+of them in its own way looks at [`Problem::KIND`](crate::Problem), a constant, so the test
 is decided when the code is compiled.
 
 ### Going back
 
-[`mark`](crate::next::Emitter::mark) is taken when a place is kept, and
-[`rewind`](crate::next::Emitter::rewind) is handed it when the input goes back. `rewind` has no
+[`mark`](crate::Emitter::mark) is taken when a place is kept, and
+[`rewind`](crate::Emitter::rewind) is handed it when the input goes back. `rewind` has no
 body: a recording emitter that inherited one that does nothing would keep the diagnostics of
 branches that were abandoned, and nothing could notice. So every emitter says how its record goes
 back; for one that records nothing the mark is `()` and the body empty.
@@ -93,22 +93,22 @@ A diagnostics emitter needs none of them. The one that matters for a wrapper is 
 **does nothing, or the usual thing**: an emitter that wraps another one forwards each, or the inner
 one does not hear of it.
 
-- [`skipped`](crate::next::Emitter::skipped) — a recovery passed over a region. It is told once for
+- [`skipped`](crate::Emitter::skipped) — a recovery passed over a region. It is told once for
   the region, not for each token.
-- [`token`](crate::next::Emitter::token) — a token was taken. It is told once for each, everywhere
+- [`token`](crate::Emitter::token) — a token was taken. It is told once for each, everywhere
   a token is taken, which is why every parser that takes tokens can build a tree.
-- [`bind`](crate::next::Emitter::bind) — the input hands over its own source before the first item.
+- [`bind`](crate::Emitter::bind) — the input hands over its own source before the first item.
   An emitter that reads the text, as a recorder of trees does, needs no one to name the source to
   it.
 
 ## The one capability beside it
 
-[`CstEmitter`](crate::next::CstEmitter) hears where the nodes of a tree begin and end. It is a
+[`CstEmitter`](crate::CstEmitter) hears where the nodes of a tree begin and end. It is a
 trait of its own, because it is the bound of a grammar that says so. `Fatal`, `Silent`, `Ignored`
 and `Verbose` are `CstEmitter`s that build no tree: they do nothing in each method, so one grammar
 serves with and without a tree.
 
-One method, [`cst_demote`](crate::next::CstEmitter::cst_demote) — the failing exit of a node — has
+One method, [`cst_demote`](crate::CstEmitter::cst_demote) — the failing exit of a node — has
 no body, for the same reason as `rewind`: a wrapper that forwarded the others and left this one out
 would keep nodes in the tree that were none, and only on the paths of errors. And a grammar that
 builds a tree asks for `CstEmitter` although most of its methods have bodies, so that a wrapper
@@ -118,11 +118,11 @@ which forwards the diagnostics and forgets the structure is a compile error and 
 
 | Emitter | Effect | State |
 |---|---|---|
-| [`Fatal`](crate::next::Fatal) | returns the error, so the first diagnostic ends the parse | none |
-| [`Verbose<E, S, A>`](crate::next::Verbose) | records every diagnostic, or the first `n`, and goes on | one log in the order of telling, and its order by places |
-| [`Silent`](crate::next::Silent) | drops every diagnostic, and never converts one | none |
+| [`Fatal`](crate::Fatal) | returns the error, so the first diagnostic ends the parse | none |
+| [`Verbose<E, S, A>`](crate::Verbose) | records every diagnostic, or the first `n`, and goes on | one log in the order of telling, and its order by places |
+| [`Silent`](crate::Silent) | drops every diagnostic, and never converts one | none |
 | [`Ignored`](crate::emitter::Ignored) | the same | none |
-| [`Sink`](crate::next::cst::Sink) | writes down tokens and nodes, and forwards to the emitter inside | events and the inner emitter (`rowan`) |
+| [`Sink`](crate::cst::Sink) | writes down tokens and nodes, and forwards to the emitter inside | events and the inner emitter (`rowan`) |
 
 `Verbose` is the reference for an emitter that records. Its mark counts what it was told, and its
 `rewind` takes back every entry past the mark, newest first. That it goes by the **order** of the
@@ -138,7 +138,7 @@ the one-character lexer of the [engine chapter](super::arch_parsing_engine).
 # use tokora::{
 #   SimpleSpan, Token,
 #   error::{UnexpectedEot, UnexpectedToken},
-#   next::{Aside, Lexer, Scan},
+#   Aside, Lexer, Scan,
 # };
 # #[derive(Debug, PartialEq)]
 # struct Error;
@@ -206,10 +206,8 @@ the one-character lexer of the [engine chapter](super::arch_parsing_engine).
 #
 use tokora::{
   emitter::Severity,
-  next::{
-    Context, FatalContext, Input, Limits, PResult, ParserContext, Silent, Verbose,
+  Context, FatalContext, Input, Limits, PResult, ParserContext, Silent, Verbose,
     parse::{parse, parse_with},
-  },
 };
 
 fn digits<'a, C>(inp: &mut Input<'a, C>) -> PResult<'a, Vec<u32>, C>

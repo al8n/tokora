@@ -11,11 +11,11 @@ the source may go on.
 
 ## One fact about the source
 
-[`Limits::is_final`](crate::next::Limits) says whether the source is whole. It is `true` unless you
+[`Limits::is_final`](crate::Limits) says whether the source is whole. It is `true` unless you
 say otherwise, and then nothing in this chapter happens: chapters 1-8 were all of that kind.
 
 With `is_final: false` the source is a **prefix of a stream that may still grow**, and three rules
-hold. In each the parse gets [`Halt::Incomplete`](crate::next::Halt) instead of an answer that
+hold. In each the parse gets [`Halt::Incomplete`](crate::Halt) instead of an answer that
 later bytes could contradict:
 
 1. **A token that more bytes could change is held back.** One that ends at the end of what is there
@@ -25,8 +25,8 @@ later bytes could contradict:
 3. **The end of what is there is not the end of the source.** It is a request for more bytes.
 
 How far a token was decided is the lexer's to say. A scan answers
-[`Scan::Token`](crate::next::Scan) for a token that it decided within its own end, with at most one
-look behind it, and says with [`Scan::looked`](crate::next::Scan::looked) when it looked further — an
+[`Scan::Token`](crate::Scan) for a token that it decided within its own end, with at most one
+look behind it, and says with [`Scan::looked`](crate::Scan::looked) when it looked further — an
 integer beside a float, `1` of `1.`, is such a case. So a token may be held back although it ends
 before the end of the buffer. A lexer that cannot say how far it looked holds every token back
 until the source is whole.
@@ -39,7 +39,7 @@ the start of `23` is another byte, or a promise that there will not be one.
 
 `is_final` is not a fact about the *grammar*. It is a fact about the **world**: nothing more is
 coming. Only the code that holds the socket can know it, so it is stated where the input is made,
-in its [`Limits`](crate::next::Limits), or later with [`seal`](crate::next::Input::seal).
+in its [`Limits`](crate::Limits), or later with [`seal`](crate::Input::seal).
 
 It only goes one way. There is no call that makes a whole source partial again, and going back
 (chapter 6) does not: a rollback that un-ended a stream would ask for a refill that can never come.
@@ -48,7 +48,7 @@ seals a stream throws away rule 1, and accepts a `2` that may be a `23`.
 
 ## A stop, not an error
 
-`Halt::Incomplete` is a [stop](crate::next::Failure), like a spent budget. So it is not in your
+`Halt::Incomplete` is a [stop](crate::Failure), like a spent budget. So it is not in your
 error type, and your error type needs nothing for partial input. No recovery takes it
 (chapter 8), no look or choice takes it for "not here", and a repetition does not take it for its
 end. A parser that was written for a whole source runs on a partial one unchanged.
@@ -123,10 +123,10 @@ never waits, never owns a socket. It parses what you hand it and tells you when 
 #   }
 #   fn is_trivia(&self) -> bool { false }
 # }
-# type CalcLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
+# type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
 # use tokora::{
 #   error::{Unclosed, UnexpectedEot, UnexpectedToken},
-#   next::{Context, Fatal, FatalContext, Input, PResult},
+#   Context, Fatal, FatalContext, Input, PResult,
 # };
 # #[derive(Debug, Clone, PartialEq)]
 # enum CalcError { Lex, Unexpected, UnexpectedEnd }
@@ -143,7 +143,7 @@ never waits, never owns a socket. It parses what you hand it and tells you when 
 # trait Calc<'inp>: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
 # impl<'inp, C> Calc<'inp> for C where C: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
 # type Cx<'inp> = FatalContext<'inp, CalcLexer<'inp>, CalcError>;
-use tokora::next::{Failure, Halt, Limits, parse::parse_with};
+use tokora::{Failure, Halt, Limits, parse::parse_with};
 
 /// Sum every integer in the chunk. Nothing here knows about partial input.
 fn sum<'inp, C: Calc<'inp>>(inp: &mut Input<'inp, C>) -> PResult<'inp, i64, C> {
@@ -205,8 +205,8 @@ assert_eq!(refills, 2);
 ## A session that keeps count
 
 A loop like the one above reads the buffer from its beginning each time, so a stream that comes a
-byte at a time costs the square of its length. [`PartialSession`](crate::next::input::PartialSession)
-is that loop with a bound: you give it a [`Budget`](crate::next::input::Budget) over all attempts
+byte at a time costs the square of its length. [`PartialSession`](crate::input::PartialSession)
+is that loop with a bound: you give it a [`Budget`](crate::input::Budget) over all attempts
 together, it refuses a buffer that became shorter, and after a stop that more input cannot lift
 (a spent budget, a refused level) every further attempt answers that stop at once. Its attempts run
 with an emitter of their own each, so it takes only an emitter that can be told the same thing
@@ -272,10 +272,10 @@ twice.
 #   }
 #   fn is_trivia(&self) -> bool { false }
 # }
-# type CalcLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
+# type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
 # use tokora::{
 #   error::{Unclosed, UnexpectedEot, UnexpectedToken},
-#   next::{Context, Fatal, FatalContext, Input, PResult},
+#   Context, Fatal, FatalContext, Input, PResult,
 # };
 # #[derive(Debug, Clone, PartialEq)]
 # enum CalcError { Lex, Unexpected, UnexpectedEnd }
@@ -292,7 +292,7 @@ twice.
 # trait Calc<'inp>: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
 # impl<'inp, C> Calc<'inp> for C where C: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
 # type Cx<'inp> = FatalContext<'inp, CalcLexer<'inp>, CalcError>;
-use tokora::next::{
+use tokora::{
   Failure, Halt,
   input::{Budget, PartialSession},
 };
@@ -323,8 +323,8 @@ assert_eq!(session.parse::<Cx<'_>, _>(&buffer, true, Fatal, sum), Ok(33));
 ```
 
 A grammar whose text is a row of items need not start over at all:
-[`resume`](crate::next::Input::resume) gives the place and the lexer's state between two items, and
-[`resume_at`](crate::next::Input::resume_at) makes an input that goes on from there when more has
+[`resume`](crate::Input::resume) gives the place and the lexer's state between two items, and
+[`resume_at`](crate::Input::resume_at) makes an input that goes on from there when more has
 arrived.
 
 ## Why chapter 8 came first

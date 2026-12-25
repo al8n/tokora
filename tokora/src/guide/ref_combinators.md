@@ -4,8 +4,8 @@ The tutorial chapters build Calc with a slice of the combinator surface. This ch
 **catalog**: every combinator method and free function, the repetition builder, the error types and
 the feature matrix — each with a small compiling use.
 
-The two core traits are [`ParseInput`](crate::next::ParseInput) (gives a value or fails) and
-[`TryParseInput`](crate::next::TryParseInput) (may also *decline*, having taken nothing); both are
+The two core traits are [`ParseInput`](crate::ParseInput) (gives a value or fails) and
+[`TryParseInput`](crate::TryParseInput) (may also *decline*, having taken nothing); both are
 introduced in [chapter 2](super::ch02_parsers) and [chapter 3](super::ch03_combinators). A function
 `fn(&mut Input<'inp, C>) -> PResult<'inp, O, C>` is a `ParseInput`, and one whose output is a
 `ParseAttempt<O>` is a `TryParseInput`. Every parser runs over a whole source and over one that may
@@ -21,7 +21,7 @@ is `Expect<_, C>`, and `C` is inferred from the input that it is run on.
 - Every example shares one hidden scaffold: a small lexer written by hand, `CharLexer`, over
   one-character tokens (`Digit`, `Ident`, and `,` `;` `+` `*` `(` `)` `[` `]`), an `Error` with a
   `From` for everything that a combinator can find, and `Ctx`, a
-  [`FatalContext`](crate::next::FatalContext) over the two. `In<'a>` is `Input<'a, Ctx<'a>>`.
+  [`FatalContext`](crate::FatalContext) over the two. `In<'a>` is `Input<'a, Ctx<'a>>`.
 - The examples fix a concrete context for brevity. A parser that is to run under any emitter is
   generic over `C` ([chapter 2](super::ch02_parsers)).
 
@@ -31,25 +31,25 @@ is `Expect<_, C>`, and `C` is inferred from the input that it is run on.
 
 | Atom | Gives | One-liner |
 |------|-------|-----------|
-| [`any()`](crate::next::combinator::any) | the token | take one token of any kind; fails at the end |
-| [`expect(check)`](crate::next::combinator::expect) | the token | take one token that `check` accepts, else an `UnexpectedToken` |
-| [`try_expect(check)`](crate::next::combinator::try_expect) | the token | the same, but *declines* |
-| [`just(kind)`](crate::next::combinator::just) | the token's span | a token of this kind |
-| [`punct::<P, _>()`](crate::next::combinator::punct) | the mark | a punctuation mark as a type |
-| [`ident()`](crate::next::combinator::ident), [`keyword()`](crate::next::combinator::keyword), [`keyword_exact(w)`](crate::next::combinator::keyword_exact) | a name, a keyword | see the [vocabulary reference](super::ref_vocabulary_macros_features) |
-| [`empty()`](crate::next::combinator::empty) | `()` | succeed, take nothing |
-| [`todo()`](crate::next::combinator::todo) | `O` | type-checks as any parser, **panics** if run |
-| [`fail(f)`](crate::next::combinator::fail) | `O` | always fail with `f()` |
+| [`any()`](crate::combinator::any) | the token | take one token of any kind; fails at the end |
+| [`expect(check)`](crate::combinator::expect) | the token | take one token that `check` accepts, else an `UnexpectedToken` |
+| [`try_expect(check)`](crate::combinator::try_expect) | the token | the same, but *declines* |
+| [`just(kind)`](crate::combinator::just) | the token's span | a token of this kind |
+| [`punct::<P, _>()`](crate::combinator::punct) | the mark | a punctuation mark as a type |
+| [`ident()`](crate::combinator::ident), [`keyword()`](crate::combinator::keyword), [`keyword_exact(w)`](crate::combinator::keyword_exact) | a name, a keyword | see the [vocabulary reference](super::ref_vocabulary_macros_features) |
+| [`empty()`](crate::combinator::empty) | `()` | succeed, take nothing |
+| [`todo()`](crate::combinator::todo) | `O` | type-checks as any parser, **panics** if run |
+| [`fail(f)`](crate::combinator::fail) | `O` | always fail with `f()` |
 
 **A wrong token stays** where it stands: `just`, `punct`, and the parsers of names and words name it in
 the error and leave it to whoever recovers. `expect` alone takes the token either way.
 
-[`expect`](crate::next::combinator::expect) is preferred over `any()` plus a filter because it
+[`expect`](crate::combinator::expect) is preferred over `any()` plus a filter because it
 gives an [`expected …, found …`](crate::error::UnexpectedToken) error from the
 [`Expected`](crate::utils::Expected) that the check returns.
 
 When the token's **payload** is what you want, the input has it as one operation:
-[`try_expect_take`](crate::next::Input::try_expect_take) tests the next token by reference, takes
+[`try_expect_take`](crate::Input::try_expect_take) tests the next token by reference, takes
 it, and moves it *by value* into a function that lifts the payload out with no clone.
 
 ```rust
@@ -57,10 +57,8 @@ it, and moves it *by value* into a function that lifts the payload out with no c
 # use tokora::{
 #   SimpleSpan, Token,
 #   error::{FullContainer, MissingSyntax, TooFew, TooMany, Unclosed, UnexpectedEot, UnexpectedToken},
-#   next::{
-#     Aside, FatalContext, Input, Lexer, PResult, Scan,
+#   Aside, FatalContext, Input, Lexer, PResult, Scan,
 #     problem::{MissingSeparator, UnexpectedSeparator},
-#   },
 #   punct::{CloseBracket, CloseParen, Comma, OpenBracket, OpenParen, Semicolon},
 #   token::PunctuatorToken,
 # };
@@ -134,7 +132,7 @@ it, and moves it *by value* into a function that lifts the payload out with no c
 # type Ctx<'a> = FatalContext<'a, CharLexer, Error>;
 # type In<'a> = Input<'a, Ctx<'a>>;
 use tokora::{
-  next::{ParseInput as _, combinator::{any, empty, expect, fail}, parse::parse},
+  ParseInput as _, combinator::{any, empty, expect, fail}, parse::parse,
   utils::Expected,
 };
 
@@ -181,28 +179,26 @@ assert!(parse::<Ctx<'_>, _>(digit_value, "+").is_err());
 
 ## Transforming output
 
-All are methods on [`ParseInput`](crate::next::ParseInput). Each has a `_with` form that is also
-handed a [`ParseState`](crate::next::ParseState): the span and text of what was taken, and the
+All are methods on [`ParseInput`](crate::ParseInput). Each has a `_with` form that is also
+handed a [`ParseState`](crate::ParseState): the span and text of what was taken, and the
 emitter.
 
 | Method | Shape | One-liner |
 |--------|-------|-----------|
-| [`map`](crate::next::ParseInput::map) | `FnMut(O) -> U` | transform the output |
-| [`filter`](crate::next::ParseInput::filter) | `FnMut(&O) -> Result<(), E>` | keep the value, or fail |
-| [`filter_map`](crate::next::ParseInput::filter_map) | `FnMut(O) -> Result<U, E>` | transform or fail in one step |
-| [`and_then`](crate::next::ParseInput::and_then) | `FnMut(O) -> Result<U, E>` | the same, under the other name |
-| [`validate`](crate::next::ParseInput::validate) | `FnMut(&O) -> Result<(), E>` | assert a rule, keep the value |
-| [`unwrap`](crate::next::ParseInput::unwrap) | `Option<O>` → `O` | unwrap an `Option` output, **panic** on `None` |
+| [`map`](crate::ParseInput::map) | `FnMut(O) -> U` | transform the output |
+| [`filter`](crate::ParseInput::filter) | `FnMut(&O) -> Result<(), E>` | keep the value, or fail |
+| [`filter_map`](crate::ParseInput::filter_map) | `FnMut(O) -> Result<U, E>` | transform or fail in one step |
+| [`and_then`](crate::ParseInput::and_then) | `FnMut(O) -> Result<U, E>` | the same, under the other name |
+| [`validate`](crate::ParseInput::validate) | `FnMut(&O) -> Result<(), E>` | assert a rule, keep the value |
+| [`unwrap`](crate::ParseInput::unwrap) | `Option<O>` → `O` | unwrap an `Option` output, **panic** on `None` |
 
 ```rust
 # use core::{convert::Infallible, fmt};
 # use tokora::{
 #   SimpleSpan, Token,
 #   error::{FullContainer, MissingSyntax, TooFew, TooMany, Unclosed, UnexpectedEot, UnexpectedToken},
-#   next::{
-#     Aside, FatalContext, Input, Lexer, PResult, Scan,
+#   Aside, FatalContext, Input, Lexer, PResult, Scan,
 #     problem::{MissingSeparator, UnexpectedSeparator},
-#   },
 #   punct::{CloseBracket, CloseParen, Comma, OpenBracket, OpenParen, Semicolon},
 #   token::PunctuatorToken,
 # };
@@ -276,7 +272,7 @@ emitter.
 # type Ctx<'a> = FatalContext<'a, CharLexer, Error>;
 # type In<'a> = Input<'a, Ctx<'a>>;
 use tokora::{
-  next::{ParseAttempt, ParseInput as _, combinator::{expect, opt}, parse::parse},
+  ParseAttempt, ParseInput as _, combinator::{expect, opt}, parse::parse,
   utils::Expected,
 };
 
@@ -320,11 +316,11 @@ assert_eq!(parse::<Ctx<'_>, _>(required, "9").unwrap(), 9);
 
 | Method | Gives |
 |--------|-------|
-| [`spanned`](crate::next::ParseInput::spanned) | `Spanned<O, Span>` — output + its span |
-| [`sliced`](crate::next::ParseInput::sliced) | `Sliced<O, Slice>` — output + its text |
-| [`located`](crate::next::ParseInput::located) | `Located<O, Span, Slice>` — both |
-| [`ignored`](crate::next::ParseInput::ignored) | `()` — drop the output, keep what was taken |
-| [`by_ref`](crate::next::ParseInput::by_ref) | use a parser without moving it |
+| [`spanned`](crate::ParseInput::spanned) | `Spanned<O, Span>` — output + its span |
+| [`sliced`](crate::ParseInput::sliced) | `Sliced<O, Slice>` — output + its text |
+| [`located`](crate::ParseInput::located) | `Located<O, Span, Slice>` — both |
+| [`ignored`](crate::ParseInput::ignored) | `()` — drop the output, keep what was taken |
+| [`by_ref`](crate::ParseInput::by_ref) | use a parser without moving it |
 
 The place of a parser is from the first token that it took to the last: blanks that the lexer
 skips around it are no part of it.
@@ -334,10 +330,8 @@ skips around it are no part of it.
 # use tokora::{
 #   SimpleSpan, Token,
 #   error::{FullContainer, MissingSyntax, TooFew, TooMany, Unclosed, UnexpectedEot, UnexpectedToken},
-#   next::{
-#     Aside, FatalContext, Input, Lexer, PResult, Scan,
+#   Aside, FatalContext, Input, Lexer, PResult, Scan,
 #     problem::{MissingSeparator, UnexpectedSeparator},
-#   },
 #   punct::{CloseBracket, CloseParen, Comma, OpenBracket, OpenParen, Semicolon},
 #   token::PunctuatorToken,
 # };
@@ -410,7 +404,7 @@ skips around it are no part of it.
 # }
 # type Ctx<'a> = FatalContext<'a, CharLexer, Error>;
 # type In<'a> = Input<'a, Ctx<'a>>;
-use tokora::{next::{ParseInput as _, combinator::any, parse::parse}, span::Spanned};
+use tokora::{ParseInput as _, combinator::any, parse::parse, span::Spanned};
 
 // `.spanned()` wraps the output with the span that it covers.
 fn spanned<'a>(inp: &mut In<'a>) -> PResult<'a, Spanned<Tok, SimpleSpan>, Ctx<'a>> {
@@ -432,25 +426,23 @@ assert!(parse::<Ctx<'_>, _>(ignored, "+").is_ok());
 ## Sequencing
 
 A **delimited** shape is sequencing with the marks ignored — `open.ignore_then(body).then_ignore(close)`
-— packaged ready-made as [`delimited`](crate::next::combinator::delimited) and
-[`parens`](crate::next::combinator::parens) and its sisters ([Delimited shapes](#delimited-shapes)).
+— packaged ready-made as [`delimited`](crate::combinator::delimited) and
+[`parens`](crate::combinator::parens) and its sisters ([Delimited shapes](#delimited-shapes)).
 
 | Method | Keeps |
 |--------|-------|
-| [`then`](crate::next::ParseInput::then) | `(O, U)` |
-| [`then_ignore`](crate::next::ParseInput::then_ignore) | `O` |
-| [`ignore_then`](crate::next::ParseInput::ignore_then) | `U` |
-| [`then_value`](crate::next::ParseInput::then_value) | `f()`, after `self` |
+| [`then`](crate::ParseInput::then) | `(O, U)` |
+| [`then_ignore`](crate::ParseInput::then_ignore) | `O` |
+| [`ignore_then`](crate::ParseInput::ignore_then) | `U` |
+| [`then_value`](crate::ParseInput::then_value) | `f()`, after `self` |
 
 ```rust
 # use core::{convert::Infallible, fmt};
 # use tokora::{
 #   SimpleSpan, Token,
 #   error::{FullContainer, MissingSyntax, TooFew, TooMany, Unclosed, UnexpectedEot, UnexpectedToken},
-#   next::{
-#     Aside, FatalContext, Input, Lexer, PResult, Scan,
+#   Aside, FatalContext, Input, Lexer, PResult, Scan,
 #     problem::{MissingSeparator, UnexpectedSeparator},
-#   },
 #   punct::{CloseBracket, CloseParen, Comma, OpenBracket, OpenParen, Semicolon},
 #   token::PunctuatorToken,
 # };
@@ -523,7 +515,7 @@ A **delimited** shape is sequencing with the marks ignored — `open.ignore_then
 # }
 # type Ctx<'a> = FatalContext<'a, CharLexer, Error>;
 # type In<'a> = Input<'a, Ctx<'a>>;
-use tokora::next::{ParseInput as _, parse::parse};
+use tokora::{ParseInput as _, parse::parse};
 
 fn digit<'a>(inp: &mut In<'a>) -> PResult<'a, u32, Ctx<'a>> {
   match inp.next()?.map(|t| t.data) { Some(Tok::Digit(n)) => Ok(n), _ => Err(Error.into()) }
@@ -555,27 +547,27 @@ assert_eq!(parse::<Ctx<'_>, _>(tagged, "+").unwrap(), "op");
 
 ## Optional & choice
 
-[`opt(p)`](crate::next::combinator::opt) turns a parser that may decline into one that gives
-`Option`. [`accepted()`](crate::next::TryParseInput::accepted) keeps the
-[`ParseAttempt`](crate::next::ParseAttempt). A choice is a **tuple** of parsers, driven by one of
+[`opt(p)`](crate::combinator::opt) turns a parser that may decline into one that gives
+`Option`. [`accepted()`](crate::TryParseInput::accepted) keeps the
+[`ParseAttempt`](crate::ParseAttempt). A choice is a **tuple** of parsers, driven by one of
 the deterministic selectors of [chapter 4](super::ch04_dispatch):
 
 | Selector | On | One-liner |
 |----------|----|-----------|
-| [`dispatch_on_kind(table)`](crate::next::parse::ParseChoice::dispatch_on_kind) | `(P0, …)` | branch `i` when the next token's kind is `table[i]`; a miss names the whole table |
-| [`peek_then_choice(f)`](crate::next::parse::ParseChoice::peek_then_choice) | `(P0, …)` | you decide from a look ahead, and give the branch |
-| [`peek_then_try_choice(f)`](crate::next::parse::ParseChoice::peek_then_try_choice) | `(P0, …)` | the same; `None` declines |
-| [`fused_dispatch_on_kind(table)`](crate::next::parse::ParseTokenChoice::fused_dispatch_on_kind) | `(F0, …)` | as `dispatch_on_kind`, but the arm is handed the token |
-| [`next_select!(inp, { … })`](crate::next_select) | the input | the kinds are the arms' own first column, and the token moves into its arm |
-| [`next_try_select!(inp, { … })`](crate::next_try_select) | the input | the same, and declines on a miss |
-| [`peek_then(look)`](crate::next::ParseInput::peek_then) | a parser | let a function look ahead before the parser runs |
+| [`dispatch_on_kind(table)`](crate::parse::ParseChoice::dispatch_on_kind) | `(P0, …)` | branch `i` when the next token's kind is `table[i]`; a miss names the whole table |
+| [`peek_then_choice(f)`](crate::parse::ParseChoice::peek_then_choice) | `(P0, …)` | you decide from a look ahead, and give the branch |
+| [`peek_then_try_choice(f)`](crate::parse::ParseChoice::peek_then_try_choice) | `(P0, …)` | the same; `None` declines |
+| [`fused_dispatch_on_kind(table)`](crate::parse::ParseTokenChoice::fused_dispatch_on_kind) | `(F0, …)` | as `dispatch_on_kind`, but the arm is handed the token |
+| [`select!(inp, { … })`](crate::select) | the input | the kinds are the arms' own first column, and the token moves into its arm |
+| [`try_select!(inp, { … })`](crate::try_select) | the input | the same, and declines on a miss |
+| [`peek_then(look)`](crate::ParseInput::peek_then) | a parser | let a function look ahead before the parser runs |
 
-A look ahead is an [`Ahead`](crate::next::Ahead): it gives the kinds of the tokens that come, as
+A look ahead is an [`Ahead`](crate::Ahead): it gives the kinds of the tokens that come, as
 far as one likes, and takes nothing.
 
 ```text
-next_select!(inp,     { Kind::A => (span, Tok::A(x)) => expr, … }) -> PResult<O>
-next_try_select!(inp, { Kind::A => (span, Tok::A(x)) => expr, … }) -> PResult<ParseAttempt<O>>
+select!(inp,     { Kind::A => (span, Tok::A(x)) => expr, … }) -> PResult<O>
+try_select!(inp, { Kind::A => (span, Tok::A(x)) => expr, … }) -> PResult<ParseAttempt<O>>
 // The kind expressions must be const-promotable (a unit variant or a `const`).
 ```
 
@@ -584,10 +576,8 @@ next_try_select!(inp, { Kind::A => (span, Tok::A(x)) => expr, … }) -> PResult<
 # use tokora::{
 #   SimpleSpan, Token,
 #   error::{FullContainer, MissingSyntax, TooFew, TooMany, Unclosed, UnexpectedEot, UnexpectedToken},
-#   next::{
-#     Aside, FatalContext, Input, Lexer, PResult, Scan,
+#   Aside, FatalContext, Input, Lexer, PResult, Scan,
 #     problem::{MissingSeparator, UnexpectedSeparator},
-#   },
 #   punct::{CloseBracket, CloseParen, Comma, OpenBracket, OpenParen, Semicolon},
 #   token::PunctuatorToken,
 # };
@@ -660,7 +650,7 @@ next_try_select!(inp, { Kind::A => (span, Tok::A(x)) => expr, … }) -> PResult<
 # }
 # type Ctx<'a> = FatalContext<'a, CharLexer, Error>;
 # type In<'a> = Input<'a, Ctx<'a>>;
-use tokora::next::{
+use tokora::{
   ParseAttempt, ParseInput as _, combinator::opt, parse::{ParseChoice as _, parse},
 };
 
@@ -694,9 +684,9 @@ assert_eq!(parse::<Ctx<'_>, _>(choose, "8").unwrap(), 8);
 assert_eq!(parse::<Ctx<'_>, _>(choose, "+").unwrap(), 0);
 assert!(parse::<Ctx<'_>, _>(choose, ";").is_err()); // `;` is in no slot of the table
 
-// `next_select!`: the same decision with the table beside the patterns.
+// `select!`: the same decision with the table beside the patterns.
 fn select_value<'a>(inp: &mut In<'a>) -> PResult<'a, u32, Ctx<'a>> {
-  tokora::next_select!(inp, {
+  tokora::select!(inp, {
     Kind::Digit => (_span, Tok::Digit(n)) => n,
     Kind::Plus  => (_span, Tok::Plus)     => 0,
   })
@@ -704,9 +694,9 @@ fn select_value<'a>(inp: &mut In<'a>) -> PResult<'a, u32, Ctx<'a>> {
 assert_eq!(parse::<Ctx<'_>, _>(select_value, "8").unwrap(), 8);
 assert!(parse::<Ctx<'_>, _>(select_value, ";").is_err()); // a committed miss
 
-// `next_try_select!`: the same table, declining instead of failing.
+// `try_select!`: the same table, declining instead of failing.
 fn try_select_value<'a>(inp: &mut In<'a>) -> PResult<'a, Option<u32>, Ctx<'a>> {
-  Ok(tokora::next_try_select!(inp, {
+  Ok(tokora::try_select!(inp, {
     Kind::Digit => (_span, Tok::Digit(n)) => n,
     Kind::Plus  => (_span, Tok::Plus)     => 0,
   })?
@@ -720,21 +710,21 @@ assert_eq!(parse::<Ctx<'_>, _>(try_select_value, ";").unwrap(), None);
 
 ## Repetition & folding
 
-[`repeated`](crate::next::TryParseInput::repeated) runs a `TryParseInput` element until it
-declines; [`repeated_while`](crate::next::ParseInput::repeated_while) runs a `ParseInput` element
-while *your* look says [`Continue`](crate::next::combinator::Action). `collect` gathers the values
+[`repeated`](crate::TryParseInput::repeated) runs a `TryParseInput` element until it
+declines; [`repeated_while`](crate::ParseInput::repeated_while) runs a `ParseInput` element
+while *your* look says [`Continue`](crate::parse::Action). `collect` gathers the values
 into any [`Container`](crate::container::Container). The **fold** family combines elements without
 a container.
 
 | Combinator | On | One-liner |
 |------------|----|-----------|
-| [`repeated()`](crate::next::TryParseInput::repeated) | `TryParseInput` | until the element declines |
-| [`repeated_while(decide)`](crate::next::ParseInput::repeated_while) | `ParseInput` | while the decision says go on |
-| [`while_head(pred)`](crate::next::combinator::while_head), [`until_head`](crate::next::combinator::until_head) | a decision | by the next token |
-| [`while_kind(kind)`](crate::next::combinator::while_kind), [`until`](crate::next::combinator::until) | a decision | by the next token's kind |
-| [`fold(init, f)`](crate::next::TryParseInput::fold), [`try_fold`](crate::next::TryParseInput::try_fold) | `TryParseInput` | left fold, plain or fallible |
-| [`rfold(init, f)`](crate::next::TryParseInput::rfold) | `TryParseInput` | right fold (buffers, `alloc`) |
-| [`fold_while(decide, init, f)`](crate::next::ParseInput::fold_while) | `ParseInput` | left fold while a decision says go on (also `try_fold_while`, `rfold_while`) |
+| [`repeated()`](crate::TryParseInput::repeated) | `TryParseInput` | until the element declines |
+| [`repeated_while(decide)`](crate::ParseInput::repeated_while) | `ParseInput` | while the decision says go on |
+| [`while_head(pred)`](crate::combinator::while_head), [`until_head`](crate::combinator::until_head) | a decision | by the next token |
+| [`while_kind(kind)`](crate::combinator::while_kind), [`until`](crate::combinator::until) | a decision | by the next token's kind |
+| [`fold(init, f)`](crate::TryParseInput::fold), [`try_fold`](crate::TryParseInput::try_fold) | `TryParseInput` | left fold, plain or fallible |
+| [`rfold(init, f)`](crate::TryParseInput::rfold) | `TryParseInput` | right fold (buffers, `alloc`) |
+| [`fold_while(decide, init, f)`](crate::ParseInput::fold_while) | `ParseInput` | left fold while a decision says go on (also `try_fold_while`, `rfold_while`) |
 
 A decision of your own is a function `fn(&mut Ahead<'_, 'inp, C>) -> PResult<'inp, Action, C>`. A
 closure written inline for `while_head` needs its parameter's type (`|t: &Tok| …`); a named
@@ -745,10 +735,8 @@ function and `while_kind` do not.
 # use tokora::{
 #   SimpleSpan, Token,
 #   error::{FullContainer, MissingSyntax, TooFew, TooMany, Unclosed, UnexpectedEot, UnexpectedToken},
-#   next::{
-#     Aside, FatalContext, Input, Lexer, PResult, Scan,
+#   Aside, FatalContext, Input, Lexer, PResult, Scan,
 #     problem::{MissingSeparator, UnexpectedSeparator},
-#   },
 #   punct::{CloseBracket, CloseParen, Comma, OpenBracket, OpenParen, Semicolon},
 #   token::PunctuatorToken,
 # };
@@ -821,7 +809,7 @@ function and `while_kind` do not.
 # }
 # type Ctx<'a> = FatalContext<'a, CharLexer, Error>;
 # type In<'a> = Input<'a, Ctx<'a>>;
-use tokora::next::{
+use tokora::{
   ParseAttempt, ParseInput as _, TryParseInput as _,
   combinator::{while_head, while_kind}, parse::parse,
 };
@@ -865,12 +853,12 @@ assert_eq!(parse::<Ctx<'_>, _>(digit_run, "12+").unwrap(), vec![1, 2]);
 
 ## Separation — comma-separated and friends
 
-[`separated`](crate::next::TryParseInput::separated) runs a declining element between a separator
-mark; [`separated_by_comma`](crate::next::TryParseInput::separated_by_comma) and its family
+[`separated`](crate::TryParseInput::separated) runs a declining element between a separator
+mark; [`separated_by_comma`](crate::TryParseInput::separated_by_comma) and its family
 (`_semicolon`, `_colon`, `_pipe`, …) name the separator. Your token says which kind is the comma
 ([`PunctuatorToken`](crate::token::PunctuatorToken)), and your kind type is made from the mark
 (`From<Comma<(), (), ()>>`). For an element that cannot decline there is
-[`separated_while`](crate::next::ParseInput::separated_while) (and the `separated_by_*_while`
+[`separated_while`](crate::ParseInput::separated_while) (and the `separated_by_*_while`
 forms).
 
 ```rust
@@ -878,10 +866,8 @@ forms).
 # use tokora::{
 #   SimpleSpan, Token,
 #   error::{FullContainer, MissingSyntax, TooFew, TooMany, Unclosed, UnexpectedEot, UnexpectedToken},
-#   next::{
-#     Aside, FatalContext, Input, Lexer, PResult, Scan,
+#   Aside, FatalContext, Input, Lexer, PResult, Scan,
 #     problem::{MissingSeparator, UnexpectedSeparator},
-#   },
 #   punct::{CloseBracket, CloseParen, Comma, OpenBracket, OpenParen, Semicolon},
 #   token::PunctuatorToken,
 # };
@@ -954,7 +940,7 @@ forms).
 # }
 # type Ctx<'a> = FatalContext<'a, CharLexer, Error>;
 # type In<'a> = Input<'a, Ctx<'a>>;
-use tokora::next::{ParseAttempt, ParseInput as _, TryParseInput as _, parse::parse};
+use tokora::{ParseAttempt, ParseInput as _, TryParseInput as _, parse::parse};
 
 fn try_digit<'a>(inp: &mut In<'a>) -> PResult<'a, ParseAttempt<u32>, Ctx<'a>> {
   Ok(match inp.try_expect(|t| matches!(t.data, Tok::Digit(_)))? {
@@ -975,7 +961,7 @@ assert!(parse::<Ctx<'_>, _>(csv, "1,,2").is_err()); // two separators in a row
 
 ## The repetition builder
 
-Every repetition is one type, [`Repetition`](crate::next::combinator::repetition::Repetition), with
+Every repetition is one type, [`Repetition`](crate::repetition::Repetition), with
 its rules as type parameters, set before `collect`. The rules may come in any order; a rule that is
 said twice does not compile.
 
@@ -998,10 +984,8 @@ Each rule asks your error type for its `From` only when it is used.
 # use tokora::{
 #   SimpleSpan, Token,
 #   error::{FullContainer, MissingSyntax, TooFew, TooMany, Unclosed, UnexpectedEot, UnexpectedToken},
-#   next::{
-#     Aside, FatalContext, Input, Lexer, PResult, Scan,
+#   Aside, FatalContext, Input, Lexer, PResult, Scan,
 #     problem::{MissingSeparator, UnexpectedSeparator},
-#   },
 #   punct::{CloseBracket, CloseParen, Comma, OpenBracket, OpenParen, Semicolon},
 #   token::PunctuatorToken,
 # };
@@ -1074,7 +1058,7 @@ Each rule asks your error type for its `From` only when it is used.
 # }
 # type Ctx<'a> = FatalContext<'a, CharLexer, Error>;
 # type In<'a> = Input<'a, Ctx<'a>>;
-use tokora::next::{ParseAttempt, ParseInput as _, TryParseInput as _, parse::parse};
+use tokora::{ParseAttempt, ParseInput as _, TryParseInput as _, parse::parse};
 
 fn try_digit<'a>(inp: &mut In<'a>) -> PResult<'a, ParseAttempt<u32>, Ctx<'a>> {
   Ok(match inp.try_expect(|t| matches!(t.data, Tok::Digit(_)))? {
@@ -1105,9 +1089,9 @@ assert!(parse::<Ctx<'_>, _>(bracketed, "[1 2").is_err());
 
 | Function | Method form | One-liner |
 |----------|-------------|-----------|
-| [`separated1::<Sep, _, _, _>(item, peek)`](crate::next::combinator::separated1) | [`item.separated1_by::<Sep, _>(peek)`](crate::next::ParseInput::separated1_by) | one or more, separated by `Sep`, a leading one allowed |
-| [`list(item, until)`](crate::next::combinator::list) | [`item.list_until(until)`](crate::next::ParseInput::list_until) | zero or more, until `until` accepts the next token, which stays |
-| [`try_ident_list`](crate::next::combinator::try_ident_list) | — | a separated list of identifiers, as an [`IdentList`](crate::types::IdentList) |
+| [`separated1::<Sep, _, _, _>(item, peek)`](crate::combinator::separated1) | [`item.separated1_by::<Sep, _>(peek)`](crate::ParseInput::separated1_by) | one or more, separated by `Sep`, a leading one allowed |
+| [`list(item, until)`](crate::combinator::list) | [`item.list_until(until)`](crate::ParseInput::list_until) | zero or more, until `until` accepts the next token, which stays |
+| [`try_ident_list`](crate::combinator::try_ident_list) | — | a separated list of identifiers, as an [`IdentList`](crate::types::IdentList) |
 
 `peek` and `until` look at a token and answer `bool`: plain functions, not parsers.
 
@@ -1116,10 +1100,8 @@ assert!(parse::<Ctx<'_>, _>(bracketed, "[1 2").is_err());
 # use tokora::{
 #   SimpleSpan, Token,
 #   error::{FullContainer, MissingSyntax, TooFew, TooMany, Unclosed, UnexpectedEot, UnexpectedToken},
-#   next::{
-#     Aside, FatalContext, Input, Lexer, PResult, Scan,
+#   Aside, FatalContext, Input, Lexer, PResult, Scan,
 #     problem::{MissingSeparator, UnexpectedSeparator},
-#   },
 #   punct::{CloseBracket, CloseParen, Comma, OpenBracket, OpenParen, Semicolon},
 #   token::PunctuatorToken,
 # };
@@ -1192,7 +1174,7 @@ assert!(parse::<Ctx<'_>, _>(bracketed, "[1 2").is_err());
 # }
 # type Ctx<'a> = FatalContext<'a, CharLexer, Error>;
 # type In<'a> = Input<'a, Ctx<'a>>;
-use tokora::next::{ParseInput as _, combinator::{list, separated1}, parse::parse};
+use tokora::{ParseInput as _, combinator::{list, separated1}, parse::parse};
 
 fn digit<'a>(inp: &mut In<'a>) -> PResult<'a, u32, Ctx<'a>> {
   match inp.next()?.map(|t| t.data) { Some(Tok::Digit(n)) => Ok(n), _ => Err(Error.into()) }
@@ -1217,12 +1199,12 @@ assert_eq!(parse::<Ctx<'_>, _>(run, "123]").unwrap(), vec![1, 2, 3]);
 
 ## Delimited shapes
 
-[`delimited::<D, _>(inner)`](crate::next::combinator::delimited) takes the opening mark, runs the
+[`delimited::<D, _>(inner)`](crate::combinator::delimited) takes the opening mark, runs the
 inner parser, takes the closing one, and gives a [`Delimited`](crate::utils::Delimited) — both
 marks with their spans, the inner output, and the span of the whole.
-[`parens`](crate::next::combinator::parens), [`braces`](crate::next::combinator::braces),
-[`brackets`](crate::next::combinator::brackets) and [`angles`](crate::next::combinator::angles) fix
-the pair. A pair of your own implements [`Pair`](crate::next::punct::Pair).
+[`parens`](crate::combinator::parens), [`braces`](crate::combinator::braces),
+[`brackets`](crate::combinator::brackets) and [`angles`](crate::combinator::angles) fix
+the pair. A pair of your own implements [`Pair`](crate::punct::Pair).
 
 - The opening mark is not there: an error. As a parser that may decline, it declines.
 - Another token stands where the closing mark is wanted: an
@@ -1231,7 +1213,7 @@ the pair. A pair of your own implements [`Pair`](crate::next::punct::Pair).
 - The source ends there: an [`Unclosed`](crate::error::Unclosed) at the opening mark is told, and
   the same holds.
 
-[`try_delimited`](crate::next::combinator::try_delimited) (and `try_parens` and its sisters) give
+[`try_delimited`](crate::combinator::try_delimited) (and `try_parens` and its sisters) give
 `None` if the opening mark is not there. Behind it they are committed: an unclosed group is told,
 never a silent decline.
 
@@ -1240,10 +1222,8 @@ never a silent decline.
 # use tokora::{
 #   SimpleSpan, Token,
 #   error::{FullContainer, MissingSyntax, TooFew, TooMany, Unclosed, UnexpectedEot, UnexpectedToken},
-#   next::{
-#     Aside, FatalContext, Input, Lexer, PResult, Scan,
+#   Aside, FatalContext, Input, Lexer, PResult, Scan,
 #     problem::{MissingSeparator, UnexpectedSeparator},
-#   },
 #   punct::{CloseBracket, CloseParen, Comma, OpenBracket, OpenParen, Semicolon},
 #   token::PunctuatorToken,
 # };
@@ -1316,7 +1296,7 @@ never a silent decline.
 # }
 # type Ctx<'a> = FatalContext<'a, CharLexer, Error>;
 # type In<'a> = Input<'a, Ctx<'a>>;
-use tokora::next::{
+use tokora::{
   ParseInput as _, combinator::{delimited, parens, try_parens}, parse::parse,
 };
 use tokora::punct::Paren;
@@ -1353,25 +1333,23 @@ assert!(parse::<Ctx<'_>, _>(attempt, "(1").is_err());
 
 ## Nodes of a tree
 
-[`node(kind, p)`](crate::next::combinator::node) puts everything that `p` takes into one node of a
+[`node(kind, p)`](crate::combinator::node) puts everything that `p` takes into one node of a
 tree ([chapter 16](super::ch16_lossless_cst)). The diagnostics emitters build no tree, so the same
 parser runs under them and gives the inner value alone.
 
 | Combinator | One-liner |
 |------------|-----------|
-| [`node(kind, p)`](crate::next::combinator::node) | a node around what `p` takes; none if it declines or fails |
-| [`node_opt(kind, p)`](crate::next::combinator::node_opt) | the same over a declining `p`, giving `Option` |
-| [`node_at(mark, kind, p)`](crate::next::combinator::node_at) | a node from a mark that was taken before |
+| [`node(kind, p)`](crate::combinator::node) | a node around what `p` takes; none if it declines or fails |
+| [`node_opt(kind, p)`](crate::combinator::node_opt) | the same over a declining `p`, giving `Option` |
+| [`node_at(mark, kind, p)`](crate::combinator::node_at) | a node from a mark that was taken before |
 
 ```rust
 # use core::{convert::Infallible, fmt};
 # use tokora::{
 #   SimpleSpan, Token,
 #   error::{FullContainer, MissingSyntax, TooFew, TooMany, Unclosed, UnexpectedEot, UnexpectedToken},
-#   next::{
-#     Aside, FatalContext, Input, Lexer, PResult, Scan,
+#   Aside, FatalContext, Input, Lexer, PResult, Scan,
 #     problem::{MissingSeparator, UnexpectedSeparator},
-#   },
 #   punct::{CloseBracket, CloseParen, Comma, OpenBracket, OpenParen, Semicolon},
 #   token::PunctuatorToken,
 # };
@@ -1444,7 +1422,7 @@ parser runs under them and gives the inner value alone.
 # }
 # type Ctx<'a> = FatalContext<'a, CharLexer, Error>;
 # type In<'a> = Input<'a, Ctx<'a>>;
-use tokora::next::{
+use tokora::{
   ParseAttempt, ParseInput as _, combinator::{node, node_opt}, parse::parse,
 };
 
@@ -1477,13 +1455,13 @@ assert_eq!(parse::<Ctx<'_>, _>(opt_number, "+").unwrap(), None);
 
 | Wrapper | One-liner |
 |---------|-----------|
-| [`recover(r)`](crate::next::ParseInput::recover) | on an error, go back and run `r(inp, error)` |
-| [`inplace_recover(r)`](crate::next::ParseInput::inplace_recover) | on an error, run `r(inp, start, error)` where the parser stopped |
-| [`skip_then_retry(class, pred)`](crate::next::ParseInput::skip_then_retry) | on an error, [`sync_balanced`](crate::next::Input::sync_balanced) and try again |
-| [`padded()`](crate::next::ParseInput::padded) | pass trivia around (also `padded_left`, `padded_right`) |
-| [`labelled(name, p)`](crate::next::combinator::labelled) | what `p` tells is told *"while parsing name"* |
+| [`recover(r)`](crate::ParseInput::recover) | on an error, go back and run `r(inp, error)` |
+| [`inplace_recover(r)`](crate::ParseInput::inplace_recover) | on an error, run `r(inp, start, error)` where the parser stopped |
+| [`skip_then_retry(class, pred)`](crate::ParseInput::skip_then_retry) | on an error, [`sync_balanced`](crate::Input::sync_balanced) and try again |
+| [`padded()`](crate::ParseInput::padded) | pass trivia around (also `padded_left`, `padded_right`) |
+| [`labelled(name, p)`](crate::combinator::labelled) | what `p` tells is told *"while parsing name"* |
 
-The three recoveries take errors only: a [stop](crate::next::Failure) passes through them
+The three recoveries take errors only: a [stop](crate::Failure) passes through them
 ([chapter 8](super::ch08_recovery)).
 
 ```rust
@@ -1491,10 +1469,8 @@ The three recoveries take errors only: a [stop](crate::next::Failure) passes thr
 # use tokora::{
 #   SimpleSpan, Token,
 #   error::{FullContainer, MissingSyntax, TooFew, TooMany, Unclosed, UnexpectedEot, UnexpectedToken},
-#   next::{
-#     Aside, FatalContext, Input, Lexer, PResult, Scan,
+#   Aside, FatalContext, Input, Lexer, PResult, Scan,
 #     problem::{MissingSeparator, UnexpectedSeparator},
-#   },
 #   punct::{CloseBracket, CloseParen, Comma, OpenBracket, OpenParen, Semicolon},
 #   token::PunctuatorToken,
 # };
@@ -1567,7 +1543,7 @@ The three recoveries take errors only: a [stop](crate::next::Failure) passes thr
 # }
 # type Ctx<'a> = FatalContext<'a, CharLexer, Error>;
 # type In<'a> = Input<'a, Ctx<'a>>;
-use tokora::next::{ParseInput as _, combinator::labelled, parse::parse};
+use tokora::{ParseInput as _, combinator::labelled, parse::parse};
 
 fn digit<'a>(inp: &mut In<'a>) -> PResult<'a, u32, Ctx<'a>> {
   match inp.next()?.map(|t| t.data) { Some(Tok::Digit(n)) => Ok(n), _ => Err(Error.into()) }
@@ -1591,13 +1567,13 @@ assert_eq!(parse::<Ctx<'_>, _>(labelled_digit, "4").unwrap(), 4);
 
 ## Error types
 
-The types are under [`crate::error`] and [`next::problem`](crate::next::problem); your error enum
+The types are under [`crate::error`] and [`tokora::problem`](crate::problem); your error enum
 takes the ones that its grammar can meet, by `From`. The
 [errors reference](super::ref_errors_emitters_context) says which combinator asks for which.
 
 | Category | Types |
 |----------|-------|
-| **Token** | [`UnexpectedToken`](crate::error::UnexpectedToken), [`MissingSeparator`](crate::next::problem::MissingSeparator), [`UnexpectedSeparator`](crate::next::problem::UnexpectedSeparator) |
+| **Token** | [`UnexpectedToken`](crate::error::UnexpectedToken), [`MissingSeparator`](crate::problem::MissingSeparator), [`UnexpectedSeparator`](crate::problem::UnexpectedSeparator) |
 | **End of source** | [`UnexpectedEnd`](crate::error::UnexpectedEnd) with the aliases `UnexpectedEot` / `UnexpectedEof` / `UnexpectedEos` |
 | **Lexer** | [`UnknownLexeme`](crate::error::UnknownLexeme), [`Malformed`](crate::error::Malformed), [`Invalid`](crate::error::Invalid), escape errors — for a lexer's own error type |
 | **Syntax** | [`TooFew`](crate::error::TooFew), [`TooMany`](crate::error::TooMany), [`FullContainer`](crate::error::FullContainer), [`MissingSyntax`](crate::error::MissingSyntax), [`IncompleteSyntax`](crate::error::IncompleteSyntax) |
@@ -1617,12 +1593,12 @@ is the combinator half of the table; the
 | `std` *(default)* | the `std` library, all std-only backends | with `combinators`, the whole of `default` |
 | `alloc` | `Vec`/`String` drivers without `std` | no-std with an allocator |
 | *(neither)* | core-only parsing | bounded containers only |
-| `logos` / `logos_0_16` | the [`LogosLexer`](crate::next::lexer::logos::LogosLexer) adapter | 0.16 is the only supported major |
-| `rowan` / `rowan_0_17` | the recording [`Sink`](crate::next::cst::Sink) and typed tree views | implies `std` |
+| `logos` / `logos_0_16` | the [`LogosLexer`](crate::lexer::LogosLexer) adapter | 0.16 is the only supported major |
+| `rowan` / `rowan_0_17` | the recording [`Sink`](crate::cst::Sink) and typed tree views | implies `std` |
 | `unstable-raw` | the raw checkpoint triple | otherwise the guards are the surface |
 | `conformance` | the lexer test kit | implies `alloc` |
 | `fuzz` | the operation-script harness | implies `std` |
-| `trace` | `traced`, and what each input does: see [`trace`](crate::next::trace) | implies `std` |
+| `trace` | `traced`, and what each input does: see [`trace`](crate::combinator::traced) | implies `std` |
 | `stacker` | a fresh stack segment under each Pratt frame when the native stack is nearly used up | implies `std` and `pratt`; it does not raise the depth budget |
 | `bytes` / `bstr` / `hipstr` / `packvec` | more [`Source`](crate::Source)/[`Slice`](crate::Slice) backends | none implies `std` |
 | `smallvec` / `heapless` / `tinyvec` | more [`Container`](crate::container::Container) backends | `smallvec` needs `alloc` or `std` beside it |

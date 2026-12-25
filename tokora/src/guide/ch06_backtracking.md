@@ -14,12 +14,12 @@ kind is the same. The decision lives on the *second* token.
 
 | Shape | Reach for it when |
 |-------|-------------------|
-| [`attempt`](crate::next::Input::attempt) | speculation in a closure; a decline is `None` and carries nothing out |
-| [`try_attempt`](crate::next::Input::try_attempt) | the same, but the failure is a value you need |
-| [`begin`](crate::next::Input::begin) → [`Transaction`](crate::next::Transaction) | imperative flow with several exits (loops, `match` arms) |
-| [`begin_with::<Commit>`](crate::next::Input::begin_with) | the same, but *keeping* progress is the common case |
-| [`begin_stacked`](crate::next::Input::begin_stacked) → [`StackedTransaction`](crate::next::input::StackedTransaction) | several live fallback points at once (best/longest match) |
-| [`begin_point`](crate::next::Input::begin_point) → session points | a driver that marks, parses, and decides across *separate calls* |
+| [`attempt`](crate::Input::attempt) | speculation in a closure; a decline is `None` and carries nothing out |
+| [`try_attempt`](crate::Input::try_attempt) | the same, but the failure is a value you need |
+| [`begin`](crate::Input::begin) → [`Transaction`](crate::Transaction) | imperative flow with several exits (loops, `match` arms) |
+| [`begin_with::<Commit>`](crate::Input::begin_with) | the same, but *keeping* progress is the common case |
+| [`begin_stacked`](crate::Input::begin_stacked) → [`StackedTransaction`](crate::input::StackedTransaction) | several live fallback points at once (best/longest match) |
+| [`begin_point`](crate::Input::begin_point) → session points | a driver that marks, parses, and decides across *separate calls* |
 
 All of them are the *same* mechanism — save a place, maybe go back to it — wearing a different
 shape. Going back restores the place in the source, the lexer's state, and the emitter: what it was
@@ -31,16 +31,16 @@ level, a source that may go on — then the input goes back, and the next read g
 A parser that knows of the stop, and goes on all the same, lifts it first:
 `branch.lift_stop(); branch.rollback();`.
 
-Beneath all of them is the [`Checkpoint`](crate::next::Checkpoint) that
-[`save`](crate::next::Input::save) gives and [`restore`](crate::next::Input::restore) takes. The
-guards are the way to use it: a nested [`Transaction`](crate::next::Transaction) mutably borrows its
+Beneath all of them is the [`Checkpoint`](crate::Checkpoint) that
+[`save`](crate::Input::save) gives and [`restore`](crate::Input::restore) takes. The
+guards are the way to use it: a nested [`Transaction`](crate::Transaction) mutably borrows its
 parent, so deciding the parent while a child is undecided is a *borrow error*, not a bug at run
 time. Guards first. Always.
 
 ## Closure-shaped speculation
 
-[`attempt`](crate::next::Input::attempt) runs a closure and goes back if it returns `None`.
-[`try_attempt`](crate::next::Input::try_attempt) is its `Result` sibling: go back on `Err`, and
+[`attempt`](crate::Input::attempt) runs a closure and goes back if it returns `None`.
+[`try_attempt`](crate::Input::try_attempt) is its `Result` sibling: go back on `Err`, and
 hand the error to the caller. The difference matters, because a speculative parse has *two*
 ways to not work out — "this is not the shape I was looking for" (a decline; try something
 else) and "this is the shape, and it is broken" (a real error; report it). Keep them apart or
@@ -106,12 +106,12 @@ you will report the wrong one.
 #   }
 #   fn is_trivia(&self) -> bool { false }
 # }
-# type CalcLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
+# type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
 # #[derive(Debug, Clone, PartialEq)]
 # enum CalcError { Lex, Unexpected, UnexpectedEnd }
 # use tokora::{
 #   error::{Unclosed, UnexpectedEot, UnexpectedToken},
-#   next::{Context, Fatal, FatalContext, Input, PResult},
+#   Context, Fatal, FatalContext, Input, PResult,
 # };
 # impl From<LexError> for CalcError { fn from(_: LexError) -> Self { CalcError::Lex } }
 # impl<'a, T, K: Clone, S, G: ?Sized> From<UnexpectedToken<'a, T, K, S, G>> for CalcError {
@@ -126,7 +126,7 @@ you will report the wrong one.
 # trait Calc<'inp>: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
 # impl<'inp, C> Calc<'inp> for C where C: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
 # type Cx<'inp> = FatalContext<'inp, CalcLexer<'inp>, CalcError>;
-use tokora::next::{Failure, parse::parse};
+use tokora::{Failure, parse::parse};
 
 /// Calc's two identifier-initial statements.
 #[derive(Debug, Clone, PartialEq)]
@@ -267,18 +267,18 @@ assert_eq!(
 ## Guard-shaped speculation
 
 A closure is a poor fit for control flow with several exits — a loop with two `break`s, a
-`match` with an early return. [`begin`](crate::next::Input::begin) gives you a
-[`Transaction`](crate::next::Transaction) guard instead: parse *through* it (it dereferences to the
-`Input`), then [`commit`](crate::next::Transaction::commit) to keep the work or
-[`rollback`](crate::next::Transaction::rollback) to discard it. Say nothing and the drop decides —
+`match` with an early return. [`begin`](crate::Input::begin) gives you a
+[`Transaction`](crate::Transaction) guard instead: parse *through* it (it dereferences to the
+`Input`), then [`commit`](crate::Transaction::commit) to keep the work or
+[`rollback`](crate::Transaction::rollback) to discard it. Say nothing and the drop decides —
 and **the default is to go back**, so an early `return`, a `break`, or a `?` that hands on an
 error all go back on the way out. You cannot forget to undo a speculative branch, because
 undoing it is what happens if you write no code at all.
 
-The dual exists too. [`begin_with::<Commit>`](crate::next::Input::begin_with) flips the drop
+The dual exists too. [`begin_with::<Commit>`](crate::Input::begin_with) flips the drop
 policy — the guard *keeps* progress unless you roll it back. That is what an operator loop wants:
 every successful round keeps its tokens with no `commit()` call, and only the branch that backs out
-of a half-taken operator says so. The policy is a [type parameter](crate::next::input::DropPolicy):
+of a half-taken operator says so. The policy is a [type parameter](crate::input::DropPolicy):
 the choice is compiled in, not branched on.
 
 One thing overrides the policy: **a panic is not a decision**. An undecided guard dropped while
@@ -290,12 +290,12 @@ not an unwind, so the keep-on-`?` behaviour above is untouched. Under `no_std` t
 
 And when you need *several* live fallback points at once — the longest-match shape, where you
 keep parsing and want to return to the best place you have seen — reach for
-[`begin_stacked`](crate::next::Input::begin_stacked). Its
-[`savepoint`](crate::next::input::StackedTransaction::savepoint)s follow SQL:
-[`rollback_to`](crate::next::input::StackedTransaction::rollback_to) an older savepoint destroys
+[`begin_stacked`](crate::Input::begin_stacked). Its
+[`savepoint`](crate::input::StackedTransaction::savepoint)s follow SQL:
+[`rollback_to`](crate::input::StackedTransaction::rollback_to) an older savepoint destroys
 every younger one while the target stays good for a later rollback, and
-[`release`](crate::next::input::StackedTransaction::release) forgets savepoints while *keeping*
-what was parsed. A [`SavepointId`](crate::next::input::SavepointId) carries the lifetime of its
+[`release`](crate::input::StackedTransaction::release) forgets savepoints while *keeping*
+what was parsed. A [`SavepointId`](crate::input::SavepointId) carries the lifetime of its
 transaction, so it cannot outlive it.
 
 ```rust
@@ -358,12 +358,12 @@ transaction, so it cannot outlive it.
 #   }
 #   fn is_trivia(&self) -> bool { false }
 # }
-# type CalcLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
+# type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
 # #[derive(Debug, Clone, PartialEq)]
 # enum CalcError { Lex, Unexpected, UnexpectedEnd }
 # use tokora::{
 #   error::{Unclosed, UnexpectedEot, UnexpectedToken},
-#   next::{Context, Fatal, FatalContext, Input, PResult},
+#   Context, Fatal, FatalContext, Input, PResult,
 # };
 # impl From<LexError> for CalcError { fn from(_: LexError) -> Self { CalcError::Lex } }
 # impl<'a, T, K: Clone, S, G: ?Sized> From<UnexpectedToken<'a, T, K, S, G>> for CalcError {
@@ -378,7 +378,7 @@ transaction, so it cannot outlive it.
 # trait Calc<'inp>: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
 # impl<'inp, C> Calc<'inp> for C where C: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
 # type Cx<'inp> = FatalContext<'inp, CalcLexer<'inp>, CalcError>;
-use tokora::next::{input::Commit, parse::parse};
+use tokora::{input::Commit, parse::parse};
 
 # #[derive(Debug, Clone, PartialEq)]
 # enum Stmt<'a> {
@@ -556,16 +556,16 @@ struct Driver<'a, 'inp, C: Context<'inp>> {
 ```
 
 A **session point** is the form without a scope. It is a *value*, not a borrow of the input:
-[`begin_point`](crate::next::Input::begin_point) keeps a place on the input's own stack and gives
-a plain [`SessionPointId`](crate::next::input::SessionPointId), which is `Copy`. Nothing stays
-borrowed, so everything — [`next`](crate::next::Input::next),
-[`try_expect`](crate::next::Input::try_expect), any parser you hand the input to — can still be
+[`begin_point`](crate::Input::begin_point) keeps a place on the input's own stack and gives
+a plain [`SessionPointId`](crate::input::SessionPointId), which is `Copy`. Nothing stays
+borrowed, so everything — [`next`](crate::Input::next),
+[`try_expect`](crate::Input::try_expect), any parser you hand the input to — can still be
 called with the point open, in this call and in later ones.
-[`commit_point`](crate::next::Input::commit_point) keeps the work;
-[`rollback_point`](crate::next::Input::rollback_point) takes it all back. Both take the id. Points
+[`commit_point`](crate::Input::commit_point) keeps the work;
+[`rollback_point`](crate::Input::rollback_point) takes it all back. Both take the id. Points
 settle newest first, and the id says *which* point is meant: an id that is not the newest open one
 is refused instead of settling whatever is newest.
-[`points()`](crate::next::Input::points) is how many are open.
+[`points()`](crate::Input::points) is how many are open.
 
 Here is the shape the guards cannot express: `Speculator` holds the input, `mark`s in one call,
 parses in the next, and decides in a third.
@@ -630,12 +630,12 @@ parses in the next, and decides in a third.
 #   }
 #   fn is_trivia(&self) -> bool { false }
 # }
-# type CalcLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
+# type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
 # #[derive(Debug, Clone, PartialEq)]
 # enum CalcError { Lex, Unexpected, UnexpectedEnd }
 # use tokora::{
 #   error::{Unclosed, UnexpectedEot, UnexpectedToken},
-#   next::{Context, Fatal, FatalContext, Input, PResult},
+#   Context, Fatal, FatalContext, Input, PResult,
 # };
 # impl From<LexError> for CalcError { fn from(_: LexError) -> Self { CalcError::Lex } }
 # impl<'a, T, K: Clone, S, G: ?Sized> From<UnexpectedToken<'a, T, K, S, G>> for CalcError {
@@ -650,7 +650,7 @@ parses in the next, and decides in a third.
 # trait Calc<'inp>: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
 # impl<'inp, C> Calc<'inp> for C where C: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
 # type Cx<'inp> = FatalContext<'inp, CalcLexer<'inp>, CalcError>;
-use tokora::next::{input::SessionPointId, parse::parse};
+use tokora::{input::SessionPointId, parse::parse};
 
 # fn expect_tok<'inp, C: Calc<'inp>>(
 #   inp: &mut Input<'inp, C>,
@@ -748,7 +748,7 @@ assert_eq!(
 
 Three rules keep sessions honest. Points settle newest first: a call that names another point
 than the newest open one panics, and the point stays open. Going back to a point
-([`rollback_point`](crate::next::Input::rollback_point)) also panics while a guard that was begun
+([`rollback_point`](crate::Input::rollback_point)) also panics while a guard that was begun
 after it is not over; keeping it is allowed whatever becomes of that guard. A guard that goes back
 takes the points with it that were begun inside it, and a guard that stays leaves them open. And
 dropping the input with open points does **nothing** for them: a session ends *explicitly*. Going

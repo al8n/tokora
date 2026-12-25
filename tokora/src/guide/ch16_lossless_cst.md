@@ -13,22 +13,22 @@ with decides whether it also builds a tree.
 Two crates share the work:
 
 - **tokora** parses and records. Each token that the input takes is told to the emitter
-  ([`Emitter::token`](crate::next::Emitter::token), once for each token, everywhere — you never
+  ([`Emitter::token`](crate::Emitter::token), once for each token, everywhere — you never
   call it), and node structure is declared with the
-  [`node`](crate::next::combinator::node()) combinators. This half is rowan-free and compiles in
+  [`node`](crate::combinator::node()) combinators. This half is rowan-free and compiles in
   every build.
 - **[rowan](https://docs.rs/rowan)** stores the finished tree. Under the `rowan_0_17` feature,
-  [`parse_lossless`](crate::next::cst::parse_lossless) runs the parse with a
-  [`Sink`](crate::next::cst::Sink) emitter made from the same source, which keeps a flat stream of
-  events, and [`finish`](crate::next::cst::Cst::finish) makes the returned
-  [`Cst`](crate::next::cst::Cst) into a rowan green tree, once. The source is named **once**, to
+  [`parse_lossless`](crate::cst::parse_lossless) runs the parse with a
+  [`Sink`](crate::cst::Sink) emitter made from the same source, which keeps a flat stream of
+  events, and [`finish`](crate::cst::Cst::finish) makes the returned
+  [`Cst`](crate::cst::Cst) into a rowan green tree, once. The source is named **once**, to
   the driver: the buffer that the tree's text comes from is the buffer that the parse read.
 
 The event stream between the two is an implementation detail: you never construct, inspect, or
 replay events. (The [`cst`](crate::cst#the-event-vocabulary) module documents the events and their
 laws, for the curious.) What matters is *where* the events live — in the emitter, which goes back
 when the parse goes back. The mark that takes diagnostics back takes tree events back, so
-[`attempt`](crate::next::Input::attempt), the [`Transaction`](crate::next::Transaction) guards and
+[`attempt`](crate::Input::attempt), the [`Transaction`](crate::Transaction) guards and
 an expression's own going back rewind the tree for free.
 
 ## Enable Rowan
@@ -45,9 +45,9 @@ tokora = { version = "0.13", features = ["logos", "rowan_0_17"] }
 The `rowan_0_17` feature implies `std` (rowan itself requires it); it does not imply `logos`. The
 unversioned `rowan` is an alias for it, so a manifest that says `features = ["rowan"]` keeps
 working.
-Only the *materializing* half — [`Sink`](crate::next::cst::Sink) and the typed tree views —
-lives behind the feature. The recording half ([`CstEmitter`](crate::next::CstEmitter),
-the [`node`](crate::next::combinator::node()) combinators, the marks) is unconditional, which is what
+Only the *materializing* half — [`Sink`](crate::cst::Sink) and the typed tree views —
+lives behind the feature. The recording half ([`CstEmitter`](crate::CstEmitter),
+the [`node`](crate::combinator::node()) combinators, the marks) is unconditional, which is what
 lets a grammar crate stay rowan-free while its tooling consumers opt in.
 
 ## One enum owns the kind space
@@ -65,7 +65,7 @@ aliases, and integer arguments. Its lossless lexer (hidden below, a logos derive
 chapter 1's — just without a `skip` rule, so whitespace, comments, and commas are real
 tokens with [`is_trivia`](crate::Token::is_trivia) returning `true`) produces `Tok`. Because
 the lexer surfaces every byte, its `Tok` declares `const SURFACES_TRIVIA = true`, and the
-lossless [`Sink`](crate::next::cst::Sink) refuses **at compile time** to wrap a trivia-skipping
+lossless [`Sink`](crate::cst::Sink) refuses **at compile time** to wrap a trivia-skipping
 lexer — a skipped-whitespace gap is indistinguishable from a dropped committed token. The
 unified kind space maps it like this:
 
@@ -106,7 +106,7 @@ unified kind space maps it like this:
 #   fn is_trivia(&self) -> bool { matches!(self, Tok::Whitespace | Tok::Comment | Tok::Comma) }
 # }
 use tokora::rowan::Language;
-use tokora::next::cst::{CstProfile, KindValidator};
+use tokora::cst::{CstProfile, KindValidator};
 
 /// The dialect's whole u16 space: token images first, node kinds after, plus the three
 /// bookkeeping kinds. One enum means one place to look and no way to collide. (One value
@@ -195,12 +195,12 @@ identifiers on the hot path for no structural gain.
 
 ## The grammar declares the tree
 
-Here is the heart of the chapter. [`node(kind, parser)`](crate::next::combinator::node()) wraps a
+Here is the heart of the chapter. [`node(kind, parser)`](crate::combinator::node()) wraps a
 parser so that, on success, **everything the sub-parse committed** — tokens, trivia, nested
 nodes — becomes the children of one syntax node of that kind. Structure is declared exactly
 where the grammar already is; nothing else about the parser changes. Compare these functions
 with chapter 2's: they differ in one bound. A function that *declares tree structure* asks its
-context for an emitter that is a [`CstEmitter`](crate::next::CstEmitter); a helper that only takes
+context for an emitter that is a [`CstEmitter`](crate::CstEmitter); a helper that only takes
 tokens does not. Say each of the two once, as a trait:
 
 ```rust
@@ -239,7 +239,7 @@ tokens does not. Say each of the two once, as a trait:
 #   fn kind(&self) -> Tok { *self }
 #   fn is_trivia(&self) -> bool { matches!(self, Tok::Whitespace | Tok::Comment | Tok::Comma) }
 # }
-# type QueryLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
+# type QueryLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
 # #[derive(Debug, Clone, PartialEq)]
 # enum QueryError { Lex, Unexpected }
 # impl From<LexError> for QueryError { fn from(_: LexError) -> Self { QueryError::Lex } }
@@ -298,7 +298,7 @@ tokens does not. Say each of the two once, as a trait:
 #   }
 #   fn kind_to_raw(kind: SyntaxKind) -> tokora::rowan::SyntaxKind { tokora::rowan::SyntaxKind(kind as u16) }
 # }
-use tokora::next::{
+use tokora::{
   Context, CstEmitter, Failure, Fatal, Input, Limits, PResult, ParseAttempt, ParseInput, TryParseInput,
   combinator::{node, node_at},
   cst::{CstProfile, KindValidator, LosslessContext, parse_lossless},
@@ -523,7 +523,7 @@ assert_eq!(user_node.first_child().unwrap().text().to_string(), "(id: 4)");
 - **Success** wraps precisely the region committed since entry.
 - **A decline** (the inner parser is a `try_` parser that declined) records no node — not
   even an empty one. `opt_arguments` above leans on this;
-  [`node_opt`](crate::next::combinator::node_opt()) packages the same shape as an `Option`.
+  [`node_opt`](crate::combinator::node_opt()) packages the same shape as an `Option`.
 - **An error-path unwind** (`?` out of the inner parser) records no node and leaves no
   dangling half-open bracket: materialization stays balanced, whatever already committed
   stays in the tree, and gap tiling (below) keeps the round trip.
@@ -540,8 +540,8 @@ identifier is the field's *name* or an *alias*: only a following `:` decides. Re
 grammar to lookahead twice would contort it; wrapping too eagerly would put a wrong node in
 the tree.
 
-[`node_at`](crate::next::combinator::node_at()) is the retro-wrap: take a
-[mark](crate::next::CstEmitter::cst_mark) *before* the first identifier, parse it, and
+[`node_at`](crate::combinator::node_at()) is the retro-wrap: take a
+[mark](crate::CstEmitter::cst_mark) *before* the first identifier, parse it, and
 spend the mark only when the colon shows up — the new node wraps everything recorded since
 the mark, including tokens committed before the wrap was conceivable.
 
@@ -581,7 +581,7 @@ the mark, including tokens committed before the wrap was conceivable.
 #   fn kind(&self) -> Tok { *self }
 #   fn is_trivia(&self) -> bool { matches!(self, Tok::Whitespace | Tok::Comment | Tok::Comma) }
 # }
-# type QueryLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
+# type QueryLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
 # #[derive(Debug, Clone, PartialEq)]
 # enum QueryError { Lex, Unexpected }
 # impl From<LexError> for QueryError { fn from(_: LexError) -> Self { QueryError::Lex } }
@@ -640,7 +640,7 @@ the mark, including tokens committed before the wrap was conceivable.
 #   }
 #   fn kind_to_raw(kind: SyntaxKind) -> tokora::rowan::SyntaxKind { tokora::rowan::SyntaxKind(kind as u16) }
 # }
-# use tokora::next::{
+# use tokora::{
 #   Context, CstEmitter, Failure, Fatal, Input, Limits, PResult, ParseAttempt, ParseInput, TryParseInput,
 #   combinator::{node, node_at},
 #   cst::{CstProfile, KindValidator, LosslessContext, parse_lossless},
@@ -814,22 +814,22 @@ Two safety properties keep caller-held marks honest. A mark whose branch was rol
 **stale**, and spending it panics in every build — the alternative would be silently
 wrapping whatever the retry parsed over the same buffer positions, a wrong tree nothing
 downstream can detect. And for the common single-wrap decision tree, the
-[`Marker`](crate::next::cst::Marker) typestate makes double-spends and
+[`Marker`](crate::cst::Marker) typestate makes double-spends and
 wrap-before-complete compile errors rather than conventions.
 
 ## Tokens reach the tree on their own
 
 Notice what the grammar above never does: it never records a token. There is no
 `builder.token(...)`, no recording wrapper around `next`, no per-atom plumbing. Every token that
-the input **takes** — by `try_expect`, by [`skip_while`](crate::next::Input::skip_while), by
+the input **takes** — by `try_expect`, by [`skip_while`](crate::Input::skip_while), by
 accepting what was looked at — is told to the emitter then. Looks, declines, and speculation that
 is taken back record nothing, because nothing was taken.
 
 That is why trivia handling costs no code: the trivia skips in the helpers
-(`skip_while(|t| t.is_trivia())`, or the [`padded`](crate::next::ParseInput::padded) combinator,
+(`skip_while(|t| t.is_trivia())`, or the [`padded`](crate::ParseInput::padded) combinator,
 which does the same) *take* the trivia tokens that they pass, so the whitespace lands in the tree
 although no grammar rule mentions it. A trivia token goes into whichever node was open where it
-was taken (the [`TriviaPolicy::AsEmitted`](crate::next::cst::TriviaPolicy) placement: exactly
+was taken (the [`TriviaPolicy::AsEmitted`](crate::cst::TriviaPolicy) placement: exactly
 where the code that took it stood).
 
 ```rust
@@ -868,7 +868,7 @@ where the code that took it stood).
 #   fn kind(&self) -> Tok { *self }
 #   fn is_trivia(&self) -> bool { matches!(self, Tok::Whitespace | Tok::Comment | Tok::Comma) }
 # }
-# type QueryLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
+# type QueryLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
 # #[derive(Debug, Clone, PartialEq)]
 # enum QueryError { Lex, Unexpected }
 # impl From<LexError> for QueryError { fn from(_: LexError) -> Self { QueryError::Lex } }
@@ -927,7 +927,7 @@ where the code that took it stood).
 #   }
 #   fn kind_to_raw(kind: SyntaxKind) -> tokora::rowan::SyntaxKind { tokora::rowan::SyntaxKind(kind as u16) }
 # }
-# use tokora::next::{
+# use tokora::{
 #   Context, CstEmitter, Failure, Fatal, Input, Limits, PResult, ParseAttempt, ParseInput, TryParseInput,
 #   combinator::{node, node_at},
 #   cst::{CstProfile, KindValidator, LosslessContext, parse_lossless},
@@ -1118,9 +1118,9 @@ assert!(
 ## One assembly, two configurations
 
 The grammar functions above bound their emitter as
-[`CstEmitter`](crate::next::CstEmitter) — and every diagnostics-only emitter the crate
-ships ([`Fatal`](crate::next::Fatal), [`Verbose`](crate::next::Verbose),
-[`Silent`](crate::next::Silent), and [`Ignored`](crate::emitter::Ignored)) already
+[`CstEmitter`](crate::CstEmitter) — and every diagnostics-only emitter the crate
+ships ([`Fatal`](crate::Fatal), [`Verbose`](crate::Verbose),
+[`Silent`](crate::Silent), and [`Ignored`](crate::emitter::Ignored)) already
 implements it, through defaulted no-op event methods. So the same functions run in a plain
 fail-fast context with no sink anywhere in sight — no `rowan` feature, no tree, and no
 cost: the no-op event calls take references, inline to empty bodies, and compile to
@@ -1162,7 +1162,7 @@ nothing.
 #   fn kind(&self) -> Tok { *self }
 #   fn is_trivia(&self) -> bool { matches!(self, Tok::Whitespace | Tok::Comment | Tok::Comma) }
 # }
-# type QueryLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
+# type QueryLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
 # #[derive(Debug, Clone, PartialEq)]
 # enum QueryError { Lex, Unexpected }
 # impl From<LexError> for QueryError { fn from(_: LexError) -> Self { QueryError::Lex } }
@@ -1192,7 +1192,7 @@ nothing.
 # impl SyntaxKind {
 #   const fn raw(self) -> u16 { self as u16 }
 # }
-# use tokora::next::{
+# use tokora::{
 #   Context, CstEmitter, Failure, Fatal, Input, Limits, PResult, ParseAttempt, ParseInput, TryParseInput,
 #   combinator::{node, node_at},
 #   cst::{CstProfile, KindValidator, LosslessContext, parse_lossless},
@@ -1326,7 +1326,7 @@ nothing.
 #   })
 #   .parse_input(inp)
 # }
-use tokora::next::{FatalContext, parse::parse};
+use tokora::{FatalContext, parse::parse};
 
 // The exact same `selection_set` — chapter 2's default fail-fast context, no sink,
 // no tree. This code needs no `rowan` feature to compile.
@@ -1341,16 +1341,16 @@ Why a *subtrait* bound instead of more defaulted methods on `Emitter`? Because t
 are load-bearing where diagnostics are advisory. A custom **wrapper** emitter that forwards
 the diagnostic methods but forgot the event methods would produce a parse whose errors flow
 perfectly and whose tree is silently empty. With the events on
-[`CstEmitter`](crate::next::CstEmitter), a `node`-bearing parser refuses a non-forwarding
+[`CstEmitter`](crate::CstEmitter), a `node`-bearing parser refuses a non-forwarding
 wrapper at **compile time** — the structural gate. (Wrapper authors: implement and forward
 `CstEmitter` deliberately; the shipped diagnostics emitters already do.)
 
 ## Backtracking rewinds the tree
 
-The sink's [`mark`](crate::next::Emitter::mark) covers its events and the wrapped emitter's
+The sink's [`mark`](crate::Emitter::mark) covers its events and the wrapped emitter's
 diagnostics as one. Every way of going back in [chapter 6](super::ch06_backtracking) —
-[`attempt`](crate::next::Input::attempt) / [`try_attempt`](crate::next::Input::try_attempt), the
-[`Transaction`](crate::next::Transaction) guards, session points — therefore takes the tree back
+[`attempt`](crate::Input::attempt) / [`try_attempt`](crate::Input::try_attempt), the
+[`Transaction`](crate::Transaction) guards, session points — therefore takes the tree back
 as it takes the place and the diagnostics back. Speculation can take tokens, wrap nodes, even
 recover from errors; if the branch is abandoned, its events are cut away as if they never
 happened.
@@ -1391,7 +1391,7 @@ happened.
 #   fn kind(&self) -> Tok { *self }
 #   fn is_trivia(&self) -> bool { matches!(self, Tok::Whitespace | Tok::Comment | Tok::Comma) }
 # }
-# type QueryLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
+# type QueryLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
 # #[derive(Debug, Clone, PartialEq)]
 # enum QueryError { Lex, Unexpected }
 # impl From<LexError> for QueryError { fn from(_: LexError) -> Self { QueryError::Lex } }
@@ -1436,7 +1436,7 @@ happened.
 #     K::Gap.raw(),
 #   )
 # }
-# use tokora::next::{
+# use tokora::{
 #   Context, CstEmitter, Failure, Fatal, Input, Limits, PResult, ParseAttempt, ParseInput, TryParseInput,
 #   combinator::{node, node_at},
 #   cst::{CstProfile, KindValidator, LosslessContext, parse_lossless},
@@ -1623,9 +1623,9 @@ straight drive — is a tested law of the sink, not an accident of this example.
 ## Recovery: holes become error nodes
 
 [Chapter 8](super::ch08_recovery)'s recovery needs nothing new to be right in a tree. When
-[`sync_balanced`](crate::next::Input::sync_balanced) passes over a region of garbage, the tokens
+[`sync_balanced`](crate::Input::sync_balanced) passes over a region of garbage, the tokens
 are taken — so they reach the sink like any other — and the one
-[`skipped`](crate::next::Emitter::skipped) for the region puts them in a node of the `error_kind`
+[`skipped`](crate::Emitter::skipped) for the region puts them in a node of the `error_kind`
 that you chose. The tree keeps the **real tokens**, not an opaque blob: syntax highlighting inside
 the broken region keeps working, completion sees the partial identifier, and a formatter writes
 the garbage out as it was. (A sync that passes over nothing makes no node, and tells nothing. A
@@ -1667,7 +1667,7 @@ search that *fails* goes back over what it did.)
 #   fn kind(&self) -> Tok { *self }
 #   fn is_trivia(&self) -> bool { matches!(self, Tok::Whitespace | Tok::Comment | Tok::Comma) }
 # }
-# type QueryLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
+# type QueryLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
 # #[derive(Debug, Clone, PartialEq)]
 # enum QueryError { Lex, Unexpected }
 # impl From<LexError> for QueryError { fn from(_: LexError) -> Self { QueryError::Lex } }
@@ -1726,7 +1726,7 @@ search that *fails* goes back over what it did.)
 #   }
 #   fn kind_to_raw(kind: SyntaxKind) -> tokora::rowan::SyntaxKind { tokora::rowan::SyntaxKind(kind as u16) }
 # }
-# use tokora::next::{
+# use tokora::{
 #   Context, CstEmitter, Failure, Fatal, Input, Limits, PResult, ParseAttempt, ParseInput, TryParseInput,
 #   combinator::{node, node_at},
 #   cst::{CstProfile, KindValidator, LosslessContext, parse_lossless},
@@ -1861,7 +1861,7 @@ search that *fails* goes back over what it did.)
 #   })
 #   .parse_input(inp)
 # }
-use tokora::{SimpleSpan, input::Balance, next::Verbose};
+use tokora::{SimpleSpan, input::Balance, Verbose};
 
 /// The bracket classifier (chapter 8): the skip counts nesting so a sync point inside
 /// brackets is never mistaken for a boundary.
@@ -1953,13 +1953,13 @@ assert_eq!(emitter.errors().count(), 1);
 
 ## Materialization is a typed wall
 
-[`finish(root_kind)`](crate::next::cst::Cst::finish) consumes the handle, validates the
+[`finish(root_kind)`](crate::cst::Cst::finish) consumes the handle, validates the
 recorded stream, and builds the green tree — returning the inner emitter either way, so
 collected diagnostics survive materialization. It **never panics**: a stream that cannot
-become a correct tree comes back as a typed [`FinishError`](crate::next::cst::FinishError)
+become a correct tree comes back as a typed [`FinishError`](crate::cst::FinishError)
 naming the offending event, and no wrong tree is ever built. Under the blessed combinators
 you will not meet these errors — the brackets are total — but the raw
-[`CstEmitter`](crate::next::CstEmitter) transport is sharp on purpose, and `finish` is
+[`CstEmitter`](crate::CstEmitter) transport is sharp on purpose, and `finish` is
 the wall that keeps a hand-rolled mistake loud:
 
 ```rust
@@ -1998,7 +1998,7 @@ the wall that keeps a hand-rolled mistake loud:
 #   fn kind(&self) -> Tok { *self }
 #   fn is_trivia(&self) -> bool { matches!(self, Tok::Whitespace | Tok::Comment | Tok::Comma) }
 # }
-# type QueryLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
+# type QueryLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
 # #[derive(Debug, Clone, PartialEq)]
 # enum QueryError { Lex, Unexpected }
 # impl From<LexError> for QueryError { fn from(_: LexError) -> Self { QueryError::Lex } }
@@ -2057,7 +2057,7 @@ the wall that keeps a hand-rolled mistake loud:
 #   }
 #   fn kind_to_raw(kind: SyntaxKind) -> tokora::rowan::SyntaxKind { tokora::rowan::SyntaxKind(kind as u16) }
 # }
-# use tokora::next::{
+# use tokora::{
 #   Context, CstEmitter, Failure, Fatal, Input, Limits, PResult, ParseAttempt, ParseInput, TryParseInput,
 #   combinator::{node, node_at},
 #   cst::{CstProfile, KindValidator, LosslessContext, parse_lossless},
@@ -2073,7 +2073,7 @@ the wall that keeps a hand-rolled mistake loud:
 #     None => Err(QueryError::Unexpected.into()),
 #   }
 # }
-use tokora::next::cst::FinishError;
+use tokora::cst::FinishError;
 
 /// The raw transport, deliberately skipping the `node()` bracket. Don't write this —
 /// this is what the bracket exists to make unnecessary.
@@ -2119,20 +2119,20 @@ assert_eq!(tree.first_child().unwrap().kind(), SyntaxKind::SelectionSet);
 Note the two incompletenesses `finish_partial` forgives. A parse that ended with an error through
 the combinators leaves no node open — so it never earns `UnclosedNodes`; but the text behind the
 last token is covered by nothing and explained by nothing, and strict `finish` refuses that as an
-[`UncoveredGap`](crate::next::cst::FinishError::UncoveredGap) (a lost token and an abandoned tail
+[`UncoveredGap`](crate::cst::FinishError::UncoveredGap) (a lost token and an abandoned tail
 look the same to it). `finish_partial` closes any open node *and* covers that tail. A parse that
 stopped because [the source may go on](super::ch09_streaming) (`Halt::Incomplete`) has a tree of
 this kind too, and it is **not a continuation**: it holds that one attempt's events, and nothing
 makes its `finish` a success later. To go on, drop it and run
-[`parse_lossless`](crate::next::cst::parse_lossless) again over the larger slice, with
-[`Limits::is_final`](crate::next::Limits) saying whether it is whole; reach for `finish_partial`
+[`parse_lossless`](crate::cst::parse_lossless) again over the larger slice, with
+[`Limits::is_final`](crate::Limits) saying whether it is whole; reach for `finish_partial`
 only when a deliberately cut tree is what you want.
 
 ### Tree depth has its own ceiling
 
 The wall has a depth to it as well as a shape. A node opened past
 [`cst::MAX_TREE_DEPTH`](crate::cst::MAX_TREE_DEPTH) is refused, and `finish` returns
-[`FinishError::TooDeep`](crate::next::cst::FinishError::TooDeep) rather than building a tree nobody can
+[`FinishError::TooDeep`](crate::cst::FinishError::TooDeep) rather than building a tree nobody can
 drop — dropping a deep `rowan` green tree is itself a recursive walk, and that walk is compiled
 under *`rowan`'s* profile, which `cfg!(debug_assertions)` in this crate cannot observe. So the
 default is one number for both profiles, derived from the tighter row:
@@ -2157,10 +2157,10 @@ coincidence. Where they meet, the answer is a typed refusal instead of an abort,
 trade the ceiling exists to make.
 
 **A long chain meets it without any depth of its own.** `1 + 1 + 1 …` with a
-[node for each fold](crate::next::pratt::Pratt::with_cst_kinds) is as deep as it has operators. A
+[node for each fold](crate::pratt::Pratt::with_cst_kinds) is as deep as it has operators. A
 caller who drops the tree on threads with a larger stack says how deep it may be, with
-[`Cst::with_max_tree_depth`](crate::next::cst::Cst::with_max_tree_depth); a dialect that wants one
-flat node for a chain takes the [flat form](crate::next::pratt::Flat::with_cst_kind).
+[`Cst::with_max_tree_depth`](crate::cst::Cst::with_max_tree_depth); a dialect that wants one
+flat node for a chain takes the [flat form](crate::pratt::Flat::with_cst_kind).
 
 ## Reading the tree back: the cast layer
 
@@ -2236,7 +2236,7 @@ Reading this chapter's tree wants the second position:
 #   fn kind(&self) -> Tok { *self }
 #   fn is_trivia(&self) -> bool { matches!(self, Tok::Whitespace | Tok::Comment | Tok::Comma) }
 # }
-# type QueryLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
+# type QueryLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
 # #[derive(Debug, Clone, PartialEq)]
 # enum QueryError { Lex, Unexpected }
 # impl From<LexError> for QueryError { fn from(_: LexError) -> Self { QueryError::Lex } }
@@ -2295,7 +2295,7 @@ Reading this chapter's tree wants the second position:
 #   }
 #   fn kind_to_raw(kind: SyntaxKind) -> tokora::rowan::SyntaxKind { tokora::rowan::SyntaxKind(kind as u16) }
 # }
-# use tokora::next::{
+# use tokora::{
 #   Context, CstEmitter, Failure, Fatal, Input, Limits, PResult, ParseAttempt, ParseInput, TryParseInput,
 #   combinator::{node, node_at},
 #   cst::{CstProfile, KindValidator, LosslessContext, parse_lossless},
@@ -2533,11 +2533,11 @@ nineteen extra kinds in the image space.
 ## Pratt expressions
 
 The typed Pratt driver of [chapter 5](super::ch05_pratt) has a hook for trees:
-[`with_cst_kinds`](crate::next::pratt::Pratt::with_cst_kinds) takes a function from a fold's
+[`with_cst_kinds`](crate::pratt::Pratt::with_cst_kinds) takes a function from a fold's
 operator to a node kind, and the driver wraps each folded region itself — it holds the mark and
 spends it once for each fold, and your folds keep their signatures. `1 + 2 * 3` becomes
 `Bin[1, +, Bin[2, *, 3]]` with the folds computing the same values; a driver without the hook
-records no nodes at all. The token-level driver ([`Input::pratt`](crate::next::Input::pratt))
+records no nodes at all. The token-level driver ([`Input::pratt`](crate::Input::pratt))
 folds into tokens of its own and has no such hook.
 
 ## Where to go next

@@ -21,7 +21,7 @@ the completeness argument (or `_`).
 - **Signatures** are trimmed in `text` blocks; the ` ```rust ` blocks are compiling doctests.
 - Doctests that drive a real parse reuse the hidden scaffold from the
   [combinator reference](super::ref_combinators): a byte-per-character
-  [`Lexer`](crate::next::Lexer) (`CharLexer`) over single-character tokens, an `Error` that absorbs the
+  [`Lexer`](crate::Lexer) (`CharLexer`) over single-character tokens, an `Error` that absorbs the
   taxonomy through `From`, and a concrete [`FatalContext`](crate::FatalContext) so the emitter
   `where`-clauses collapse. Value-only entries (macros that just declare a type,
   [`Expected`](crate::utils::Expected), `Require`/`Check`) need no lexer and stand alone.
@@ -99,10 +99,8 @@ punct::<Comma, _>().opt()    // Option of it: declines instead
 # use tokora::{
 #   SimpleSpan, Token,
 #   error::{FullContainer, MissingSyntax, TooFew, TooMany, Unclosed, UnexpectedEot, UnexpectedToken},
-#   next::{
-#     Aside, FatalContext, Input, Lexer, PResult, Scan,
+#   Aside, FatalContext, Input, Lexer, PResult, Scan,
 #     problem::{MissingSeparator, UnexpectedSeparator},
-#   },
 #   punct::{CloseBracket, CloseParen, Comma, OpenBracket, OpenParen, Semicolon},
 #   token::PunctuatorToken,
 # };
@@ -176,7 +174,7 @@ punct::<Comma, _>().opt()    // Option of it: declines instead
 # type Ctx<'a> = FatalContext<'a, CharLexer, Error>;
 # type In<'a> = Input<'a, Ctx<'a>>;
 use tokora::{
-  next::{ParseAttempt, ParseInput, TryParseInput, combinator::{opt, punct}, parse::parse},
+  ParseAttempt, ParseInput, TryParseInput, combinator::{opt, punct}, parse::parse,
   punct::Paren,
 };
 
@@ -201,7 +199,7 @@ fn a_semi<'a>(inp: &mut In<'a>) -> PResult<'a, Semicolon<SimpleSpan, ()>, Ctx<'a
 assert!(parse::<Ctx<'_>, _>(a_semi, ";").is_ok());
 
 // `Paren` is a `Pair` of `OpenParen` and `CloseParen`.
-use tokora::next::punct::{Pair, Punct};
+use tokora::punct::{Pair, Punct};
 type Open = <Paren as Pair<'static, Tok>>::Open;
 type Close = <Paren as Pair<'static, Tok>>::Close;
 assert_eq!(<Open as Punct<'static, Tok>>::kind(), Kind::LParen);
@@ -223,47 +221,36 @@ the open/close punctuators:
 | [`Bracket`](crate::punct::Bracket) | `OpenBracket` / `CloseBracket` | `[ ]` |
 | [`Angle`](crate::punct::Angle) | `OpenAngle` / `CloseAngle` | `< >` |
 
-<!-- api-digest: Delimiter; complete; names-only -->
+<!-- api-digest: Pair; complete; names-only -->
 ```text
-trait Delimiter<'inp, L, Lang: ?Sized = ()> {
-    type Open:  Punctuator<'inp, L, Lang>;
-    type Close: Punctuator<'inp, L, Lang>;
-    const KIND: DelimiterKind;        // machine identity — REQUIRED, no default
-    fn name() -> CowStr;              // display string — NOT an identity
-    fn is_open(&Kind) -> bool;
-    fn is_close(&Kind) -> bool;
-    fn unexpected_open_token(tok) -> UnexpectedToken;
-    fn unexpected_close_token(tok) -> …;
+trait Pair<'inp, T: Token<'inp>> {
+    type Open:  Punct<'inp, T>;
+    type Close: Punct<'inp, T>;
+    const KIND: DelimiterKind;        // which pair it is: a program asks this
+    fn name() -> CowStr;              // how it is called: a person reads this
+    fn is_open(&T::Kind) -> bool;
+    fn is_close(&T::Kind) -> bool;
+    fn unexpected_open_token(token) -> UnexpectedToken;
+    fn unexpected_close_token(token) -> UnexpectedToken;
 }
 ```
 
-The two identity members are not interchangeable, and this is the distinction to get right.
-[`KIND`](crate::delimiter::Delimiter::KIND) is a
-[`DelimiterKind`](crate::delimiter::DelimiterKind) — the pair's *machine* identity, and what
-[`Unclosed::kind`](crate::error::Unclosed::kind) reports and an
-[`UnclosedEmitter`](crate::emitter::UnclosedEmitter) conversion should discriminate on.
-[`name`](crate::delimiter::Delimiter::name) is a display string with no uniqueness contract —
-`"[]"` is correct for *any* bracket-shaped pair, so
-[`Unclosed::name_ref`](crate::error::Unclosed::name_ref) is for rendering and never for
-routing. A pair of your own that is written with the marks of one of tokora's says so,
+[`KIND`](crate::punct::Pair::KIND) and [`name`](crate::punct::Pair::name) are not interchangeable.
+[`DelimiterKind`](crate::delimiter::DelimiterKind) is what [`Unclosed::kind`](crate::error::Unclosed::kind)
+gives, and what an error of yours tells pairs apart by. A name is shown, and two pairs may have the same
+one. A pair of your own that is written with the marks of one of tokora's says so,
 `const KIND: DelimiterKind = DelimiterKind::Brace`; any other one has a key of its own,
-`DelimiterKind::Custom("my_crate::DocComment")`. There is deliberately **no default** — a defaulted
-`KIND` would let a pair ship with an identity its author never chose.
+`DelimiterKind::Custom("my_crate::DocComment")`. There is no default, so that no pair has a kind that its
+author did not choose.
 
-One more thing to know: the language brand *is* the context language. `Paren<(), (),
-LangA>` is not a `Delimiter<'_, L, LangB>`, so a pair copy-pasted out of a sibling dialect
-fails to compile instead of type-checking and then driving on the wrong dialect's marker.
+A pair of your own is one for the tokens that it is implemented for: a grammar over other tokens does not
+compile with it. The ready ones are pairs in each language whose kinds can be made of their marks.
 
-`Delimiter` is a **classifier/error helper**, not a combinator: it recognizes the boundary kinds
-and builds the boundary errors. To parse a delimited body, sequence the punctuators (as taught in
-[chapter 3](super::ch03_combinators)) — `punct::<OpenParen, _>()` then the body then `punct::<CloseParen, _>()`,
-or `open.ignore_then(body).then_ignore(close)` — or reach for the ready-made
-[`delimited`](crate::next::combinator::delimited)/[`parens`](crate::next::combinator::parens)/[`braces`](crate::next::combinator::braces)/[`brackets`](crate::next::combinator::brackets)/[`angles`](crate::next::combinator::angles)
-shapes, the consumption side of these pairs, which materialize each pair's typed values through
-[`TypedDelimiter`](crate::delimiter::TypedDelimiter). The `is_open`/`is_close` classification is
-exercised over `Paren` in the built-in-punctuator doctest above. Balanced recovery
-([chapter 8](super::ch08_recovery)) uses the same delimiter notion through
-[`DelimClass`](crate::input::DelimClass).
+A pair is no parser. [`delimited::<Paren, _>(body)`](crate::combinator::delimited()) and its short forms
+[`parens`](crate::combinator::parens), [`braces`](crate::combinator::braces),
+[`brackets`](crate::combinator::brackets) and [`angles`](crate::combinator::angles) are, and so is a list
+with [`.delimited::<Paren>()`](crate::repetition::Repetition::delimited). A recovery that passes over
+whole pairs ([chapter 8](super::ch08_recovery)) asks a [`DelimClass`](crate::input::DelimClass) of kinds.
 
 ---
 
@@ -271,7 +258,7 @@ exercised over `Paren` in the built-in-punctuator doctest above. Balanced recove
 
 [`keyword!`](crate::keyword) generates keyword types from `(TypeName, "SYNTAX_TREE_LABEL",
 "spelling")`. The generated type names the keyword: it has its span, its label and its spelling.
-To parse the keyword, use [`keyword_exact(spelling)`](crate::next::combinator::keyword_exact),
+To parse the keyword, use [`keyword_exact(spelling)`](crate::combinator::keyword_exact),
 which matches when the token reports that spelling through
 [`KeywordToken::keyword`](crate::token::KeywordToken::keyword), and gives the token:
 
@@ -294,10 +281,8 @@ one-character keyword, so the spelling is `"i"`; a real lexer reports the full w
 # use tokora::{
 #   SimpleSpan, Token,
 #   error::{FullContainer, MissingSyntax, TooFew, TooMany, Unclosed, UnexpectedEot, UnexpectedToken},
-#   next::{
-#     Aside, FatalContext, Input, Lexer, PResult, Scan,
+#   Aside, FatalContext, Input, Lexer, PResult, Scan,
 #     problem::{MissingSeparator, UnexpectedSeparator},
-#   },
 #   punct::{CloseBracket, CloseParen, Comma, OpenBracket, OpenParen, Semicolon},
 #   token::PunctuatorToken,
 # };
@@ -372,7 +357,7 @@ one-character keyword, so the spelling is `"i"`; a real lexer reports the full w
 # type In<'a> = Input<'a, Ctx<'a>>;
 use tokora::{
   keyword,
-  next::{ParseInput, combinator::{keyword_exact, opt}, parse::parse},
+  ParseInput, combinator::{keyword_exact, opt}, parse::parse,
   token::KeywordToken,
   types::Keyword,
 };
@@ -408,7 +393,7 @@ assert!(parse::<Ctx<'_>, _>(maybe_if, "x").unwrap().is_none());
 
 ## `Expected`, `OneOf` & the `Set` parameter
 
-Token classifiers (the closure [`expect`](crate::next::combinator::expect) takes) return an
+Token classifiers (the closure [`expect`](crate::combinator::expect) takes) return an
 [`Expected<Kind>`](crate::utils::Expected) describing what would have satisfied them; the token
 errors carry it so `expected …, found …` diagnostics come for free.
 
@@ -442,7 +427,7 @@ combinators.
 
 | Trait | Method(s) | Purpose |
 |-------|-----------|---------|
-| [`Check<T, O = bool>`](crate::parse::Check) | `check(&self, &T) -> O` | parser-side predicate; **any** `Fn(&T) -> O` is a `Check` (keywords implement it too). Distinct from a lexer's own limit ([`Scan::Halt`](crate::next::Scan)) / [`State::check`](crate::state::State::check). |
+| [`Check<T, O = bool>`](crate::parse::Check) | `check(&self, &T) -> O` | parser-side predicate; **any** `Fn(&T) -> O` is a `Check` (keywords implement it too). Distinct from a lexer's own limit ([`Scan::Halt`](crate::Scan)) / [`State::check`](crate::state::State::check). |
 | [`Require<O>`](crate::parse::Require) | `matched(&self) -> bool`, `require(self) -> Result<O, Self::Err>` | `try_into`-style extraction of a specific shape without consuming the stream. |
 
 ```rust
@@ -537,7 +522,7 @@ currently-supported versioned feature (`bytes_1`), which pulls the optional depe
 | Feature | Enables | Implies (per `Cargo.toml`) | no_std posture |
 |---------|---------|----------------------------|----------------|
 | `std` *(default)* | the `std` library and the `default` features of every active dependency | `hybrid-arraydeque/default`, `thiserror/default`, `mayber/default`, and `<dep>?/default` for each active backend/logos version | requires `std` |
-| `alloc` | `Vec`/`String`-backed containers and drivers without `std`, and the heap [`Memory`](crate::next::Memory) for what the input has looked at | — | no_std with alloc |
+| `alloc` | `Vec`/`String`-backed containers and drivers without `std`, and the heap [`Memory`](crate::Memory) for what the input has looked at | — | no_std with alloc |
 | *(neither)* | core-only parsing with bounded (array) containers and a memory in place | — | no_std, **no alloc** |
 | `default` | what a plain dependency line gets | `std`, `combinators` | requires `std` |
 
@@ -552,7 +537,7 @@ each gate to the section that documents it.
 | Feature | Enables | Implies | no_std posture |
 |---------|---------|---------|----------------|
 | `combinators` *(default)* | the umbrella over the thirteen below | the thirteen family gates | no_std-clean |
-| `any` | [`Any`](crate::next::combinator::Any) + its `spanned`/`sliced`/`located` shapes | — | no_std-clean |
+| `any` | [`Any`](crate::combinator::Any) + its `spanned`/`sliced`/`located` shapes | — | no_std-clean |
 | `fail` | `fail` / `fail_with` | — | no_std-clean |
 | `filter` | `filter`, `filter_with`, `filter_map`, `filter_map_with` | — | no_std-clean |
 | `fold` | the fold drivers (`fold_while`, `try_fold*`, `rfold*`) | **`many`** — they reuse its absence-gate error construction | no_std-clean |
@@ -570,7 +555,7 @@ each gate to the section that documents it.
 
 | Feature | Enables | Implies | no_std posture |
 |---------|---------|---------|----------------|
-| `logos` | the [`LogosLexer`](crate::next::lexer::logos::LogosLexer) adapter for logos 0.16 | `logos_0_16` | as the dep allows |
+| `logos` | the [`LogosLexer`](crate::lexer::LogosLexer) adapter for logos 0.16 | `logos_0_16` | as the dep allows |
 | `logos_0_16` | version-pinned adapter, the only supported major | `dep:logos_0_16` | as the dep allows |
 
 ### Source backends ([`Slice`](crate::Slice) / [`Source`](crate::Source))
@@ -611,7 +596,7 @@ CAS-free fallback.
 |---------|---------|---------|----------------|
 | `rowan` / `rowan_0_17` | the recording CST sink + typed lossless tree (the Rowan chapter), and the `tokora::rowan` / `tokora::rowan_0_17` re-exports | `rowan_0_17` → `dep:rowan_0_17`, **`std`** | requires `std` |
 | `unstable-raw` | the raw `save`/`restore`/`commit` triple | — | no_std-clean |
-| `trace` | `traced`, and a line for each step of an input: see [`trace`](crate::next::trace) | **`std`** | requires `std`; zero-cost when off |
+| `trace` | `traced`, and a line for each step of an input: see [`trace`](crate::combinator::traced) | **`std`** | requires `std`; zero-cost when off |
 | `conformance` | the `conformance` lexer test kit | **`alloc`** | requires `alloc` |
 | `fuzz` | the `fuzz` operation-script harness | **`std`** | requires `std` |
 | `stacker` | runs each **Pratt frame prologue** on a fresh heap stack segment when the native stack is nearly exhausted. It does not raise the recursion budget — see [Recursion limits](super::ref_pratt#recursion-limits) | `dep:stacker`, **`std`**, `pratt` | requires `std` |

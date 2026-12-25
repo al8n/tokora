@@ -9,32 +9,32 @@ backtracking, and its expected set is exact.
 
 Three forms, one rule of decision:
 
-- [`peek_then_choice`](crate::next::parse::ParseChoice::peek_then_choice) — you write the decision
+- [`peek_then_choice`](crate::parse::ParseChoice::peek_then_choice) — you write the decision
   yourself as a function of a look ahead (any number of kinds to a branch, your own error);
-- [`dispatch_on_kind`](crate::next::parse::ParseChoice::dispatch_on_kind) — the decision **is a
+- [`dispatch_on_kind`](crate::parse::ParseChoice::dispatch_on_kind) — the decision **is a
   static table**: `table[i]` is the first-token kind of branch `i`. On a miss, the
   [`UnexpectedToken`](crate::error::UnexpectedToken) carries the whole table as an
   `expected one of …` set ([`Expected::OneOf`](crate::utils::Expected)); at the end of the source
   it is [`UnexpectedEnd`](crate::error::UnexpectedEnd) instead. Use `peek_then_choice` when
   several kinds lead to one branch; the table is one kind per branch;
-- [`next_select!`](crate::next_select) — the table is written **beside the patterns**, one arm per
+- [`select!`](crate::select) — the table is written **beside the patterns**, one arm per
   kind, and the token moves into its arm *by value*. It runs
-  [`dispatch_take`](crate::next::combinator::dispatch_take), and the declining form
-  [`next_try_select!`](crate::next_try_select) /
-  [`try_dispatch_take`](crate::next::combinator::try_dispatch_take) returns
-  [`Decline`](crate::next::ParseAttempt::Decline) for a token outside the table instead of
+  [`dispatch_take`](crate::combinator::dispatch_take), and the declining form
+  [`try_select!`](crate::try_select) /
+  [`try_dispatch_take`](crate::combinator::try_dispatch_take) returns
+  [`Decline`](crate::ParseAttempt::Decline) for a token outside the table instead of
   failing.
 
 ## Who takes the token
 
-[`dispatch_on_kind`](crate::next::parse::ParseChoice::dispatch_on_kind) looks at the token and
-leaves it: the chosen branch is any [`ParseInput`](crate::next::ParseInput) and takes the token
-itself. [`fused_dispatch_on_kind`](crate::next::parse::ParseTokenChoice::fused_dispatch_on_kind)
+[`dispatch_on_kind`](crate::parse::ParseChoice::dispatch_on_kind) looks at the token and
+leaves it: the chosen branch is any [`ParseInput`](crate::ParseInput) and takes the token
+itself. [`fused_dispatch_on_kind`](crate::parse::ParseTokenChoice::fused_dispatch_on_kind)
 takes the token and hands it to the chosen arm, a function of the token and the input. Both fail in
 the same way. Use the fused form where the arm wants the token it was chosen by, and the other one
 where the branches are parsers of their own, used elsewhere too.
 
-[`next_select!`](crate::next_select) is the fused form with the table moved next to the patterns.
+[`select!`](crate::select) is the fused form with the table moved next to the patterns.
 Each arm is `kind => (span, pattern) => value`: the kinds *are* the table, so it is written once
 instead of twice and cannot drift out of step with the arms; the token is taken and handed to the
 arm **moved**, so an arm binds its payload (`Tok::Int(n)`) instead of matching it again. An arm
@@ -104,10 +104,10 @@ All three appear below, and the loop at the end asserts that they agree.
 #   }
 #   fn is_trivia(&self) -> bool { false }
 # }
-# type CalcLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
+# type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
 # use tokora::{
 #   error::{Unclosed, UnexpectedEot, UnexpectedToken},
-#   next::{Context, Fatal, FatalContext, Input, PResult},
+#   Context, Fatal, FatalContext, Input, PResult,
 # };
 # #[derive(Debug, Clone, PartialEq)]
 # enum CalcError { Lex, Unexpected, UnexpectedEnd }
@@ -126,7 +126,7 @@ All three appear below, and the loop at the end asserts that they agree.
 # type Cx<'inp> = FatalContext<'inp, CalcLexer<'inp>, CalcError>;
 use tokora::{
   SimpleSpan,
-  next::{ParseInput, parse::{ParseChoice, ParseTokenChoice, parse}},
+  ParseInput, parse::{ParseChoice, ParseTokenChoice, parse},
   span::Spanned,
 };
 
@@ -265,7 +265,7 @@ fn parse_stmt_select<'inp, C: Calc<'inp>>(
 ) -> PResult<'inp, Stmt<'inp>, C> {
   // No `static TABLE` beside this one: the three kinds in the first column *are* the
   // table, so it cannot fall out of step with the arms.
-  let head = tokora::next_select!(inp, {
+  let head = tokora::select!(inp, {
     TokKind::Let => (span, Tok::Let) => Head::Let(span),
     TokKind::Print => (span, Tok::Print) => Head::Print(span),
     TokKind::Int => (span, Tok::Int(n)) => Head::Int(span, n),

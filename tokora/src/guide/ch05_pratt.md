@@ -13,16 +13,16 @@ is a new table row rather than new code.
 
 tokora has three Pratt drivers:
 
-- **token-level** — [`Input::pratt`](crate::next::Input::pratt), used first in this chapter.
+- **token-level** — [`Input::pratt`](crate::Input::pratt), used first in this chapter.
   The *token type itself* says what each token is, via [`PrattToken`](crate::token::PrattToken),
   and the folds turn tokens into tokens. This is the one to reach for when the expression's value
   is itself expressible as a token — a calculator that folds `1 + 2` into `Int(3)`.
-- **AST-level** — the [`pratt`](crate::next::pratt::pratt) combinator. You give the parsers of the
+- **AST-level** — the [`pratt`](crate::pratt::pratt) combinator. You give the parsers of the
   two sides and folds over *your own node type*, so the result is a tree. That is what a full
   Calc — whose expressions include variables, and so cannot fold to a number during the parse —
   would use.
-- **flat** — [`flat`](crate::next::pratt::flat), in *The flat driver* below. One loop over the
-  precedence machine, [`PrattResolver`](crate::next::pratt::PrattResolver), with operands from an
+- **flat** — [`flat`](crate::pratt::flat), in *The flat driver* below. One loop over the
+  precedence machine, [`PrattResolver`](crate::pratt::PrattResolver), with operands from an
   operand parser of yours.
 
 The first two recurse once for each pending operator, and differ only in what their folds are
@@ -45,9 +45,9 @@ operator's own, so an equal-power operator to the right does *not* clear the inn
 folds into the outer call instead — `10 / 2 / 5` groups as `(10 / 2) / 5`. A right-associative
 operator recurses with a floor that admits its own power too, so the equal-power operator
 *does* clear it and is consumed by the inner call: `2 ^ 3 ^ 2` groups as `2 ^ (3 ^ 2)` = 512.
-You write [`PrattInfix::Left`](crate::next::pratt::PrattInfix) or `PrattInfix::Right`; picking the
+You write [`PrattInfix::Left`](crate::pratt::PrattInfix) or `PrattInfix::Right`; picking the
 strictness is the engine's job. Note what it never does: step to a neighbouring level. A
-[`PrattPower`](crate::next::pratt::PrattPower) is only ever compared, so the rule holds at the ends
+[`PrattPower`](crate::pratt::PrattPower) is only ever compared, so the rule holds at the ends
 of the ladder, where `power ± 1` would have run out of room and silently swapped the two
 behaviours.
 
@@ -61,7 +61,7 @@ static floor cannot say that a frame ends at its `)`, so the frame `(` opened go
 
 ## Binding powers are plain integers
 
-`Power` defaults to `i64`, and tokora implements [`PrattPower`](crate::next::pratt::PrattPower) for
+`Power` defaults to `i64`, and tokora implements [`PrattPower`](crate::pratt::PrattPower) for
 every standard integer type. Write `1`, `2`, `-1` and move on. A newtype is still welcome when
 you want *named* levels and a type-checked ladder — the trait is public, and it asks for
 nothing beyond `Default + Clone + Ord` — but nothing forces one on you.
@@ -140,12 +140,12 @@ fn fold_postfix(operand,  operator,                 inp) -> PResult<Spanned<Tok,
 #   }
 #   fn is_trivia(&self) -> bool { false }
 # }
-# type CalcLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
+# type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
 # #[derive(Debug, Clone, PartialEq)]
 # enum CalcError { Lex, Unexpected, UnexpectedEnd }
 # use tokora::{
 #   error::{NonAssociativeChain, UnexpectedEoLhs, UnexpectedEoRhs, UnexpectedEot, UnexpectedToken},
-#   next::{Context, Failure, FatalContext, Input, PResult},
+#   Context, Failure, FatalContext, Input, PResult,
 # };
 # impl From<LexError> for CalcError { fn from(_: LexError) -> Self { CalcError::Lex } }
 # impl<'a, T, K: Clone, S, G: ?Sized> From<UnexpectedToken<'a, T, K, S, G>> for CalcError {
@@ -165,10 +165,8 @@ fn fold_postfix(operand,  operator,                 inp) -> PResult<Spanned<Tok,
 # }
 use tokora::{
   SimpleSpan,
-  next::{
-    parse::parse,
+  parse::parse,
     pratt::{PrattInfix, PrattLHS, PrattRHS, PrattTable, Precedenced},
-  },
   span::Spanned,
   token::PrattToken,
 };
@@ -317,22 +315,22 @@ assert_eq!(binding, ("x", 13));
 
 ## The flat driver
 
-[`flat`](crate::next::pratt::flat) takes a [`PrattTable`](crate::next::pratt::PrattTable), which
+[`flat`](crate::pratt::flat) takes a [`PrattTable`](crate::pratt::PrattTable), which
 reads the token's own [`PrattToken`](crate::token::PrattToken) rows, and an operand parser, any
-[`TryParseInput`](crate::next::TryParseInput). The operand parser is asked first at every term, so
+[`TryParseInput`](crate::TryParseInput). The operand parser is asked first at every term, so
 the table's left-hand rows need only the prefix operators. The driver is one loop over the machine,
 so it takes no level of the nesting budget. With an allocator it recurses nowhere; with none,
 `folding` over its default storage recurses on the native stack once for each four pending
 operators. A grammar whose operand parser re-enters an expression bounds that itself, with
-[`descend`](crate::next::Input::descend).
+[`descend`](crate::Input::descend).
 
 It has two adapters, and the rule for choosing between them is the one thing to know first:
 
-- **[`parse_into`](crate::next::pratt::Flat::parse_into) to collect, and resolve later.** It tells a
-  [`PrattHandler`](crate::next::pratt::PrattHandler) each operand and operator in written order and
+- **[`parse_into`](crate::pratt::Flat::parse_into) to collect, and resolve later.** It tells a
+  [`PrattHandler`](crate::pratt::PrattHandler) each operand and operator in written order and
   resolves nothing, so the expression is kept as it is written. A later pass, with the machine
   driven by hand, gives it its tree, and errors of meaning wait for that pass.
-- **[`folding`](crate::next::pratt::Flat::folding) to evaluate as you parse.** Its reductions arrive
+- **[`folding`](crate::pratt::Flat::folding) to evaluate as you parse.** Its reductions arrive
   in precedence order while the input is still being read, and a fold's `Err` ends the parse there.
   An evaluator fails early, at the operator, with no second pass, and nothing is stored to be
   walked again.
@@ -402,12 +400,12 @@ at its operator:
 #   }
 #   fn is_trivia(&self) -> bool { false }
 # }
-# type CalcLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
+# type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
 # #[derive(Debug, Clone, PartialEq)]
 # enum CalcError { Lex, Unexpected, UnexpectedEnd, Overflow(tokora::SimpleSpan) }
 # use tokora::{
 #   error::{NonAssociativeChain, UnexpectedEoLhs, UnexpectedEoRhs, UnexpectedEot, UnexpectedToken},
-#   next::{Context, Failure, FatalContext, Input, PResult},
+#   Context, Failure, FatalContext, Input, PResult,
 # };
 # impl From<LexError> for CalcError { fn from(_: LexError) -> Self { CalcError::Lex } }
 # impl<'a, T, K: Clone, S, G: ?Sized> From<UnexpectedToken<'a, T, K, S, G>> for CalcError {
@@ -427,11 +425,9 @@ at its operator:
 # }
 use tokora::{
   SimpleSpan,
-  next::{
-    ParseAttempt, ParseInput as _,
+  ParseAttempt, ParseInput as _,
     parse::parse,
     pratt::{PrattInfix, PrattLHS, PrattRHS, PrattTable, Precedenced, flat},
-  },
   span::Spanned,
   token::PrattToken,
 };
@@ -545,7 +541,7 @@ assert_eq!(
 A group is an operand. The operand parser takes the `(`, parses one expression, and takes the `)`
 that closes it, so each group closes exactly its own. The driver recurses nowhere, so the operand
 parser bounds the nesting itself, one level of the budget for each group, with
-[`descend`](crate::next::Input::descend).
+[`descend`](crate::Input::descend).
 
 ```rust
 # use tokora::{Token as TokenT, logos::{self, Logos}};
@@ -607,12 +603,12 @@ parser bounds the nesting itself, one level of the budget for each group, with
 #   }
 #   fn is_trivia(&self) -> bool { false }
 # }
-# type CalcLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
+# type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
 # #[derive(Debug, Clone, PartialEq)]
 # enum CalcError { Lex, Unexpected, UnexpectedEnd }
 # use tokora::{
 #   error::{NonAssociativeChain, UnexpectedEoLhs, UnexpectedEoRhs, UnexpectedEot, UnexpectedToken},
-#   next::{Context, Failure, FatalContext, Input, PResult},
+#   Context, Failure, FatalContext, Input, PResult,
 # };
 # impl From<LexError> for CalcError { fn from(_: LexError) -> Self { CalcError::Lex } }
 # impl<'a, T, K: Clone, S, G: ?Sized> From<UnexpectedToken<'a, T, K, S, G>> for CalcError {
@@ -630,14 +626,12 @@ parser bounds the nesting itself, one level of the budget for each group, with
 # impl<O, G: ?Sized> From<NonAssociativeChain<O, G>> for CalcError {
 #   fn from(_: NonAssociativeChain<O, G>) -> Self { CalcError::Unexpected }
 # }
-# impl From<tokora::next::Halt> for CalcError { fn from(_: tokora::next::Halt) -> Self { CalcError::Unexpected } }
+# impl From<tokora::Halt> for CalcError { fn from(_: tokora::Halt) -> Self { CalcError::Unexpected } }
 use tokora::{
   SimpleSpan,
-  next::{
-    ParseAttempt, ParseInput as _,
+  ParseAttempt, ParseInput as _,
     parse::parse,
     pratt::{PrattInfix, PrattLHS, PrattRHS, PrattTable, Precedenced, flat},
-  },
   span::Spanned,
   token::PrattToken,
 };
@@ -736,17 +730,17 @@ assert_eq!(eval("(1"), wrong);
 - **Each token is lexed once**, as far as the context's memory holds what was looked at: a token
   that the driver does not take is the next one that is read.
 - **A stop ends the expression.** A budget, a lexer's own limit, a source that may go on, or a
-  refused level comes back as [`Failure::Halt`](crate::next::Failure), never as a shorter
+  refused level comes back as [`Failure::Halt`](crate::Failure), never as a shorter
   expression.
 - **More pending operators than there is room for is a stop too**,
-  [`Halt::Operators`](crate::next::Halt), not an error of the grammar.
-- **[`with_cst_kind`](crate::next::pratt::Flat::with_cst_kind) wraps each expression in one node.**
+  [`Halt::Operators`](crate::Halt), not an error of the grammar.
+- **[`with_cst_kind`](crate::pratt::Flat::with_cst_kind) wraps each expression in one node.**
 - **Each parse has a new stack for its pending operators.** Four lie on it without an allocation, and
   the memory for more comes from the context.
-  [`with_stack`](crate::next::pratt::Flat::with_stack) gives the driver a storage of yours to keep,
-  [`stack_in`](crate::next::pratt::Flat::stack_in) another allocator, and
-  [`max_depth`](crate::next::pratt::Flat::max_depth) caps the pending operators.
-  [`bare`](crate::next::pratt::Flat::bare) gives the machine up: `parse_into` then takes every
+  [`with_stack`](crate::pratt::Flat::with_stack) gives the driver a storage of yours to keep,
+  [`stack_in`](crate::pratt::Flat::stack_in) another allocator, and
+  [`max_depth`](crate::pratt::Flat::max_depth) caps the pending operators.
+  [`bare`](crate::pratt::Flat::bare) gives the machine up: `parse_into` then takes every
   operator the table names, with no floor, no refusal of a non-associative chain and no cap.
 - **With an allocator, `folding` has no bound on depth of its own.** A caller whose value is dropped
   or walked by recursion sets one with `max_depth`.
@@ -758,10 +752,10 @@ Everything above stops at the first bad token. An editor cannot: it needs a tree
 produces one is rust-analyzer's, and the typed driver supports it.
 
 The rule that makes it work is a rule about the parser of the left side: **only a
-[`Prefix`](crate::next::pratt::PrattLHS::Prefix) has to take what it names.** A prefix makes the
+[`Prefix`](crate::pratt::PrattLHS::Prefix) has to take what it names.** A prefix makes the
 driver enter the expression again at the same place, so one that takes nothing would descend for
-ever, and the driver stops it ([`Halt::Stuck`](crate::next::Halt)). An
-[`Operand`](crate::next::pratt::PrattLHS::Operand) causes no recursion and no fold, so an operand
+ever, and the driver stops it ([`Halt::Stuck`](crate::Halt)). An
+[`Operand`](crate::pratt::PrattLHS::Operand) causes no recursion and no fold, so an operand
 of no width costs nothing — and *that* is the licence an error node needs. Name an operand you did
 not take, and the driver folds it like any other.
 
@@ -791,7 +785,7 @@ zero-width and the enclosing frame is handed the token it was waiting for. Anyth
 swallowed into a one-token error node, which is what guarantees the parse moves.
 
 Deciding that by a look is safe because of the right side's own rule:
-[`End`](crate::next::pratt::PrattRHS::End) gives back what the deciding read took, so a token this
+[`End`](crate::pratt::PrattRHS::End) gives back what the deciding read took, so a token this
 expression declines is handed back untouched.
 
 The same licence covers a case that has nothing to do with a *missing* operand. A token your
@@ -814,45 +808,45 @@ The rest follows from the driver:
   This is where r-a and rustc part company: rustc propagates a `PResult` upward and abandons
   the enclosing production instead.
 - **several diagnostics survive one parse.** Under a collecting emitter (`Verbose`),
-  [`emit`](crate::next::Input::emit) answers `Ok` and the grammar keeps going; and when a
+  [`emit`](crate::Input::emit) answers `Ok` and the grammar keeps going; and when a
   production does have to give up, the ordinary `Err` that it returns leaves every diagnostic the
   expression had already made where it is.
 
 That last point is what lets the two halves of the posture coexist. Recover in the parser of the
 side that knows what to do; return `Err` where it does not — an unclosed group, say, whose extent
 an operand parser cannot guess — and catch it at the nearest enclosing recovery point with
-[`inplace_recover`](crate::next::ParseInput::inplace_recover), which goes on where the failed
+[`inplace_recover`](crate::ParseInput::inplace_recover), which goes on where the failed
 parser stopped, not at the place where it began as
-[`recover`](crate::next::ParseInput::recover) does.
+[`recover`](crate::ParseInput::recover) does.
 
 ### Where this posture stops
 
 One class of failure stays outside it, and a grammar that recovers should know where the line is.
 A **grammar** error becomes a hole and the parse goes on. A **stop** —
-[`Failure::Halt`](crate::next::Failure): a budget, the depth of nesting, a lexer's limit, a source
+[`Failure::Halt`](crate::Failure): a budget, the depth of nesting, a lexer's limit, a source
 that may go on — ends it. No recovery takes a stop, because a recovery takes errors, and a stop is
 not one; a budget that a recovery point could swallow would not bound anything. A stop stays: every
 read from then on gives it again, also behind a branch that went back over the place. Only a parser
-that knows of it, and [lifts](crate::next::Input::lift_stop) it, goes on.
+that knows of it, and [lifts](crate::Input::lift_stop) it, goes on.
 
 What a recovering entry point owes there is therefore not recovery but **not panicking**: hand
 back what it has, and let the caller tell "this is your program" from "this is how far we got". The
 result of the parse says which. If you build a tree alongside, a stopped parse leaves its tail
 uncovered, so the tree has to come out through
-[`finish_partial`](crate::next::cst::Cst::finish_partial), which covers that tail;
-[`finish`](crate::next::cst::Cst::finish) refuses it, since for a parse that ran to the end an
+[`finish_partial`](crate::cst::Cst::finish_partial), which covers that tail;
+[`finish`](crate::cst::Cst::finish) refuses it, since for a parse that ran to the end an
 uncovered gap is a bug in the grammar.
 
 The whole grammar — with a lossless tree whose holes are real, sometimes zero-width, error
 nodes — is
 [`examples/expr_recovery.rs`](https://github.com/al8n/tokora/blob/main/tokora/examples/expr_recovery.rs),
-pinned input by input in `tokora/tests/next/pratt_recovery.rs`. For recovery *between* constructs —
+pinned input by input in `tokora/tests/parsers/pratt_recovery.rs`. For recovery *between* constructs —
 skipping to a sync point, counting holes — see [chapter 8](super::ch08_recovery).
 
 ## A floor of your own
 
-[`pratt`](crate::next::Input::pratt) starts at `Power::default()`.
-[`pratt_with_min_precedence`](crate::next::Input::pratt_with_min_precedence) lets you name the
+[`pratt`](crate::Input::pratt) starts at `Power::default()`.
+[`pratt_with_min_precedence`](crate::Input::pratt_with_min_precedence) lets you name the
 floor instead — parse only what binds at least as tightly as some level and leave the rest to the
 caller's loop.
 

@@ -1,6 +1,6 @@
 # The parsing engine: parse while lexing
 
-Every parser you wrote in Part II — the plain functions over an [`Input`](crate::next::Input) from
+Every parser you wrote in Part II — the plain functions over an [`Input`](crate::Input) from
 [chapter 2](super::ch02_parsers), the speculative guards of
 [chapter 6](super::ch06_backtracking), the partial sources of
 [chapter 9](super::ch09_streaming) — ran on one small engine, and never had to name it. This
@@ -48,7 +48,7 @@ a place and come back to it, which is [chapter 6](super::ch06_backtracking) and 
 A lexer holds nothing. Where a parse is, and in which mode, is the input's to know, and it hands
 both to each scan:
 
-<!-- api-digest: Lexer @ next/lexer/mod.rs -->
+<!-- api-digest: Lexer @ lexer/mod.rs -->
 ```rust,ignore
 fn scan(
     src: &'inp Self::Source,
@@ -60,18 +60,18 @@ fn scan(
 fn token(kind: KindOf<'inp, Self>, text: SliceOf<'inp, Self>) -> Self::Token;
 ```
 
-The answer, a [`Scan`](crate::next::Scan), is small: a kind and two borders, or the end of the
+The answer, a [`Scan`](crate::Scan), is small: a kind and two borders, or the end of the
 source. What is more than that — a parsed value, the lexer's error — the scan leaves in the
-[`Aside`](crate::next::Aside). A look compares kinds only, so a token is made (from its kind and
+[`Aside`](crate::Aside). A look compares kinds only, so a token is made (from its kind and
 its text, or moved out of the aside) only when somebody takes it or asks to see it.
 
 Nothing is built anew for a scan, and so nothing is forgotten by building it: a limit of the
-lexer's own is an answer ([`Scan::Halt`](crate::next::Scan)), and the state from before it is kept,
+lexer's own is an answer ([`Scan::Halt`](crate::Scan)), and the state from before it is kept,
 so the same place stops again.
 
 ## The input is one value
 
-[`Input`](crate::next::Input) owns everything that a parse changes: the place, the lexer's state,
+[`Input`](crate::Input) owns everything that a parse changes: the place, the lexer's state,
 the emitter, the budgets. It borrows nothing but the source, so a parse that is kept open is an
 input that is kept. Every parser is handed `&mut Input`. Abbreviated:
 
@@ -100,11 +100,11 @@ zero, a read is a scan and nothing else. When it is zero the read takes the long
 at each of those in turn. So a parse that needs none of them pays for none.
 
 **The window.** While a checkpoint is open, and when a parser looks further than the head
-([`ahead`](crate::next::Input::ahead), [`kinds`](crate::next::Input::kinds)), the input keeps what
-it lexes in a queue: the context's [`Memory`](crate::next::Memory). After a rollback the items
+([`ahead`](crate::Input::ahead), [`kinds`](crate::Input::kinds)), the input keeps what
+it lexes in a queue: the context's [`Memory`](crate::Memory). After a rollback the items
 come from there, so nothing is lexed twice while the memory holds it. What it does not hold is
 lexed again: a memory changes how often a place is read, never an answer. `()` holds nothing,
-[`Ring<T, N>`](crate::next::Ring) holds `N` items in place, and the default with a heap holds up to
+[`Ring<T, N>`](crate::Ring) holds `N` items in place, and the default with a heap holds up to
 4,096.
 
 **`before`.** The input keeps the state from in front of the head. So the state can be asked for and
@@ -114,7 +114,7 @@ as it was.
 
 ## A failure has two shapes
 
-A read answers [`PResult`](crate::next::PResult): `Ok(None)` is the end of the source and nothing
+A read answers [`PResult`](crate::PResult): `Ok(None)` is the end of the source and nothing
 else. A stop — a budget, a depth, a lexer's limit, a source that may go on — is
 `Err(Failure::Halt(..))`, and it stays: every read from then on gives it, so that no loop and no
 look can take it for the text not being there. A lexer's error is told to the emitter when it
@@ -124,7 +124,7 @@ reaches the head; if the emitter goes on, the stream goes on behind it.
 
 There is one trait that every combinator implements, and it has one method to speak of:
 
-<!-- api-digest: ParseInput @ next/parse/mod.rs -->
+<!-- api-digest: ParseInput @ parse/mod.rs -->
 ```rust,ignore
 pub trait ParseInput<'inp, C: Context<'inp>> {
     type Output;
@@ -136,16 +136,16 @@ A function of this shape is a parser. Composition is threading the same `&mut In
 in turn: `then` runs one parser and then the next; `repeated` runs its inner parser until it
 declines; a function written by hand calls `next` and `try_expect`. The output is a type of the
 parser's own, so a parser cannot be ambiguous. Its sibling
-[`TryParseInput`](crate::next::TryParseInput) is for parsers that may decline.
+[`TryParseInput`](crate::TryParseInput) is for parsers that may decline.
 
-[`Context`](crate::next::Context) names the rest: the lexer, the error, the emitter, the language
+[`Context`](crate::Context) names the rest: the lexer, the error, the emitter, the language
 and the memory. A dialect says them once, as a trait over `Context`, and every production has one
 bound.
 
 ## Emission goes with the takes
 
-The emitter is a part of the input. What a parser tells ([`emit`](crate::next::Input::emit)), what
-the lexer refuses, and every token that is taken ([`Emitter::token`](crate::next::Emitter::token))
+The emitter is a part of the input. What a parser tells ([`emit`](crate::Input::emit)), what
+the lexer refuses, and every token that is taken ([`Emitter::token`](crate::Emitter::token))
 go to the same object, in the order in which they happen. A recorder of trees is such an emitter:
 it writes down the tokens it is told, so every parser that takes tokens builds a tree without a
 line of its own ([the event-stream chapter](super::arch_event_stream_cst)).
@@ -168,10 +168,8 @@ one-character tokens.
 use tokora::{
   SimpleSpan, Token,
   error::{UnexpectedEot, UnexpectedToken},
-  next::{
-    Aside, Failure, FatalContext, Input, Lexer, PResult, ParseInput, Scan, combinator::expect,
+  Aside, Failure, FatalContext, Input, Lexer, PResult, ParseInput, Scan, combinator::expect,
     parse::parse,
-  },
   utils::Expected,
 };
 

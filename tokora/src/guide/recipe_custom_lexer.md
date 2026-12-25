@@ -1,7 +1,7 @@
 # Recipe: writing a custom lexer
 
 Every parser in this guide runs over a **token stream**, and that stream comes from a
-[`Lexer`](crate::next::Lexer). [Chapter 1](super::ch01_tokens) took Calc's lexer as given; this recipe
+[`Lexer`](crate::Lexer). [Chapter 1](super::ch01_tokens) took Calc's lexer as given; this recipe
 turns the seam around and builds one from scratch for a small language — a mini **config** dialect
 of `key = value` entries with `#` comments:
 
@@ -14,9 +14,9 @@ debug = true
 By the end you will have: a token vocabulary, a working lexer over it, a parser driven by that
 lexer, the token *capabilities* that unlock the vocabulary layer, and a clear rule for the one
 lexer decision that a lossless CST depends on. The primary path is **logos-backed** — the
-[`LogosLexer`](crate::next::lexer::logos::LogosLexer) adapter turns a `#[derive(Logos)]` enum into
+[`LogosLexer`](crate::lexer::LogosLexer) adapter turns a `#[derive(Logos)]` enum into
 a lexer, so you write scanning *rules*, not a scanner. A brief detour covers writing the
-[`Lexer`](crate::next::Lexer) trait by hand, for the cases logos cannot express.
+[`Lexer`](crate::Lexer) trait by hand, for the cases logos cannot express.
 
 We build it in two passes. Steps 1–4 grow a **syntactic** lexer that *skips* trivia — the right
 choice for an AST or evaluator — starting with whitespace. Step 5 then makes it **lossless** by
@@ -36,7 +36,7 @@ use tokora::{
   Token,
   lexer::Lexed,
   logos::{self, Logos},
-  next::{Tokens, lexer::logos::LogosLexer},
+  Tokens, lexer::LogosLexer,
 };
 
 // The lexer-level error: what lexing yields for bytes that are no token at all.
@@ -132,20 +132,20 @@ assert_eq!(
 );
 ```
 
-That is the whole lexer. [`Tokens`](crate::next::Tokens) is the iterator for code that only lexes:
+That is the whole lexer. [`Tokens`](crate::Tokens) is the iterator for code that only lexes:
 each item has its span, and is a token or the lexer's error.
 
 ## Step 2 — drive a parse
 
-A tokora parser is a plain function over an [`Input`](crate::next::Input): it takes tokens with
-[`next`](crate::next::Input::next) and looks-or-takes with
-[`try_expect`](crate::next::Input::try_expect), as [chapter 2](super::ch02_parsers) shows. It is
+A tokora parser is a plain function over an [`Input`](crate::Input): it takes tokens with
+[`next`](crate::Input::next) and looks-or-takes with
+[`try_expect`](crate::Input::try_expect), as [chapter 2](super::ch02_parsers) shows. It is
 generic over its context `C` (lexer, error, emitter and the rest — see
 [chapter 2](super::ch02_parsers) and the
 [errors & context reference](super::ref_errors_emitters_context)), asking only for the lexer and
-the error. [`parse`](crate::next::parse::parse) runs it over a source.
+the error. [`parse`](crate::parse::parse) runs it over a source.
 
-[`parse`](crate::next::parse::parse) does **not** ask for the end of the source, so a parser of a
+[`parse`](crate::parse::parse) does **not** ask for the end of the source, so a parser of a
 whole document loops until the tokens run out itself:
 
 ```rust
@@ -222,10 +222,10 @@ whole document loops until the tokens run out itself:
 # }
 #
 # // The whole lexer: one type alias over the logos adapter.
-# type ConfigLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
+# type ConfigLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
 use tokora::{
   error::{UnexpectedEot, UnexpectedToken},
-  next::{Context, Failure, FatalContext, Input, PResult, parse::parse},
+  Context, Failure, FatalContext, Input, PResult, parse::parse,
 };
 
 // A parsed value, and the parser's error. The `From` impls are what let tokora's own errors
@@ -312,11 +312,11 @@ the token opts into the matching capability trait. Each capability is a subtrait
 
 - [`PunctuatorToken`](crate::token::PunctuatorToken) — map ASCII punctuation to kinds
   (`equal() -> Some(TokKind::Eq)`); gives the token-level predicates like `is_equal()`. The ~80
-  marks of [`punct`](crate::punct) are parsers, [`punct::<Comma, _>()`](crate::next::combinator::punct),
+  marks of [`punct`](crate::punct) are parsers, [`punct::<Comma, _>()`](crate::combinator::punct),
   for a kind type that can be made of them (`From<Comma> for Kind`).
 - [`KeywordToken`](crate::token::KeywordToken) — report a token's canonical spelling; unlocks
-  [`keyword()`](crate::next::combinator::keyword) and
-  [`keyword_exact(word)`](crate::next::combinator::keyword_exact).
+  [`keyword()`](crate::combinator::keyword) and
+  [`keyword_exact(word)`](crate::combinator::keyword_exact).
 - [`IdentifierToken`](crate::token::IdentifierToken) — flag identifier tokens.
 - [`LitToken`](crate::token::LitToken) and [`PrattToken`](crate::token::PrattToken) round out the
   set for literals and Pratt expressions.
@@ -399,10 +399,10 @@ opt-in and one parse of each kind:
 # }
 #
 # // The whole lexer: one type alias over the logos adapter.
-# type ConfigLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
+# type ConfigLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
 # use tokora::{
 #   error::{UnexpectedEot, UnexpectedToken},
-#   next::{Context, Failure, FatalContext, Input, PResult, parse::parse},
+#   Context, Failure, FatalContext, Input, PResult, parse::parse,
 # };
 # #[derive(Debug)]
 # enum ConfigError {
@@ -437,7 +437,7 @@ opt-in and one parse of each kind:
 # type Cx<'inp> = FatalContext<'inp, ConfigLexer<'inp>, ConfigError>;
 use tokora::{
   keyword,
-  next::{ParseInput, combinator::{keyword_exact, punct}},
+  ParseInput, combinator::{keyword_exact, punct},
   punct::Equal,
   token::{IdentifierToken, KeywordToken, PunctuatorToken, PunctuatorTokenExt},
 };
@@ -495,18 +495,18 @@ assert!(parse::<Cx<'_>, _>(a_true, "false").is_err());
 The two parsers needed no new `From` impls beyond
 [`UnexpectedToken`](crate::error::UnexpectedToken) and
 [`UnexpectedEot`](crate::error::UnexpectedEot) — the same two the hand-written parser already
-had. A mark of your own implements [`Punct`](crate::next::punct::Punct). See the
+had. A mark of your own implements [`Punct`](crate::punct::Punct). See the
 [vocabulary reference](super::ref_vocabulary_macros_features) for the
 [`punctuator!`](crate::punctuator)/[`keyword!`](crate::keyword) macros and the delimiter types.
 
 ## Step 4 — the hand-written path
 
-[`Lexer`](crate::next::Lexer) is a plain trait with one function to speak of. When logos does not
+[`Lexer`](crate::Lexer) is a plain trait with one function to speak of. When logos does not
 fit — a layout by indentation, a mode that follows the nesting, a source of your own — implement it
 directly. A lexer is a type without a value: where a parse is, and in which mode, is handed to each
 scan.
 
-<!-- api-digest: Lexer @ next/lexer/mod.rs; complete -->
+<!-- api-digest: Lexer @ lexer/mod.rs; complete -->
 ```text
 trait Lexer<'inp> {
     type Offset: …;                               // usize for str / [u8]; Default is the beginning
@@ -532,21 +532,21 @@ trait Lexer<'inp> {
 }
 ```
 
-A scan answers [`Scan`](crate::next::Scan): a kind and two borders, the end of the source, or what
-[`Aside::error`](crate::next::Aside::error) (a text that is no token) and
-[`Aside::halt`](crate::next::Aside::halt) (a limit of the lexer's own) give. A token that a kind
+A scan answers [`Scan`](crate::Scan): a kind and two borders, the end of the source, or what
+[`Aside::error`](crate::Aside::error) (a text that is no token) and
+[`Aside::halt`](crate::Aside::halt) (a limit of the lexer's own) give. A token that a kind
 and a text do not make, such as a parsed number, is left with
-[`Aside::token`](crate::next::Aside::token).
+[`Aside::token`](crate::Aside::token).
 
 The [combinator reference](super::ref_combinators) carries a compiling lexer written by hand, and
 [`examples/tokens_first.rs`](https://github.com/al8n/tokora/blob/main/tokora/examples/tokens_first.rs)
 one over tokens that were lexed before.
 
-What makes it *correct* is [the contract](crate::next::Lexer#contract), because the input may scan a
+What makes it *correct* is [the contract](crate::Lexer#contract), because the input may scan a
 place again. In brief: what a scan answers follows from the source, the place and the
-[`State`](crate::next::Lexer::State) alone; a scan does not go back; an item may take nothing, but
+[`State`](crate::Lexer::State) alone; a scan does not go back; an item may take nothing, but
 not for ever; a token is decided within its own end, or the scan says how far it looked
-([`Scan::looked`](crate::next::Scan::looked), which partial input needs,
+([`Scan::looked`](crate::Scan::looked), which partial input needs,
 [chapter 9](super::ch09_streaming)); and a **composite token owns its contents** — a string literal
 or a block comment is one token whose span holds every bracket inside it, so a `{` in a string never
 disturbs balanced recovery. `LogosLexer` keeps all of it for you.
@@ -565,8 +565,8 @@ comments) at the lexer level, or **surface** it as real tokens?
   promise**: every source byte is covered by an emitted token (trivia included) or a reported lexer
   error, none silently discarded.
 
-A **lossless CST** (see [`crate::next::cst`] and the lossless-CST chapter) needs the surfacing lexer: its
-gap-filling [`Sink`](crate::next::cst::Sink) tiles the whole source, and a skipped-trivia gap is
+A **lossless CST** (see [`crate::cst`] and the lossless-CST chapter) needs the surfacing lexer: its
+gap-filling [`Sink`](crate::cst::Sink) tiles the whole source, and a skipped-trivia gap is
 indistinguishable at the event level from a *dropped token*. So the lossless
 (`gap_kind`) sink **refuses at compile time** to be built over a lexer
 that does not declare `SURFACES_TRIVIA` — the guarantee is enforced, not hoped for. (Declaring
@@ -580,7 +580,7 @@ use tokora::{
   Token,
   lexer::Lexed,
   logos::{self, Logos},
-  next::{Tokens, lexer::logos::LogosLexer},
+  Tokens, lexer::LogosLexer,
 };
 
 #[derive(Clone, Debug, Default, PartialEq)]

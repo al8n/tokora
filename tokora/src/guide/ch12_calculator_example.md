@@ -86,7 +86,7 @@ impl TokenT<'_> for Token {
   fn is_trivia(&self) -> bool { false }
 }
 
-type CalcLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Token>;
+type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Token>;
 
 #[derive(Debug)]
 enum CalcError { Lex(LexError), UnexpectedToken, UnexpectedEot }
@@ -106,24 +106,24 @@ assert_eq!(Token::Num(1.5).kind(), TokenKind::Num);
 ```
 
 The relevant public APIs are `Token`, [`token::PrattToken`](crate::token::PrattToken),
-[`PrattPower`](crate::next::pratt::PrattPower),
-[`PrattLHS`](crate::next::pratt::PrattLHS),
-[`PrattRHS`](crate::next::pratt::PrattRHS),
-[`Precedenced`](crate::next::pratt::Precedenced),
-[`PrattInfix`](crate::next::pratt::PrattInfix), [`PrattTable`](crate::next::pratt::PrattTable),
-[`Input::pratt`](crate::next::Input::pratt), `Spanned` and [`parse`](crate::next::parse::parse).
+[`PrattPower`](crate::pratt::PrattPower),
+[`PrattLHS`](crate::pratt::PrattLHS),
+[`PrattRHS`](crate::pratt::PrattRHS),
+[`Precedenced`](crate::pratt::Precedenced),
+[`PrattInfix`](crate::pratt::PrattInfix), [`PrattTable`](crate::pratt::PrattTable),
+[`Input::pratt`](crate::Input::pratt), `Spanned` and [`parse`](crate::parse::parse).
 
 ## Define the precedence constants
 
 `Power(i32)` names this language's ladder. It is useful for making the domain explicit, not for
-orphan-rule reasons: Tokora implements [`PrattPower`](crate::next::pratt::PrattPower) for the standard
+orphan-rule reasons: Tokora implements [`PrattPower`](crate::pratt::PrattPower) for the standard
 integer types too, so a bare `i64` (chapter 5's choice) would also work. The ladder has no row
 for parentheses: the token-level surface has no grouping idiom, as
 [chapter 5](super::ch05_pratt) explains, and the flat driver there takes brackets in an operand
 parser instead. The lexer still knows `(` and `)`; the engine leaves them on the input.
 
 ```rust
-use tokora::next::pratt::PrattPower;
+use tokora::pratt::PrattPower;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Power(i32);
@@ -152,7 +152,7 @@ classifier: the token type describes *itself* at each position. `try_pratt_lhs` 
 (an operand) or a prefix minus; `try_pratt_rhs` accepts the infix operators. Returning `None`
 tells the engine that the
 token is not part of this expression here, so it is left on the input and the loop stops. `^` is
-the one [`Right`](crate::next::pratt::PrattInfix)-associative row.
+the one [`Right`](crate::pratt::PrattInfix)-associative row.
 
 ```rust
 # use tokora::{Token as TokenT, logos::{self, Logos}};
@@ -210,7 +210,7 @@ the one [`Right`](crate::next::pratt::PrattInfix)-associative row.
 #   fn is_trivia(&self) -> bool { false }
 # }
 #
-# type CalcLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Token>;
+# type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Token>;
 #
 # #[derive(Debug)]
 # enum CalcError { Lex(LexError), UnexpectedToken, UnexpectedEot }
@@ -225,7 +225,7 @@ the one [`Right`](crate::next::pratt::PrattInfix)-associative row.
 # impl From<tokora::error::UnexpectedEoRhs> for CalcError { fn from(_: tokora::error::UnexpectedEoRhs) -> Self { Self::UnexpectedEot } }
 # impl<O, Lang: ?Sized> From<tokora::error::NonAssociativeChain<O, Lang>> for CalcError { fn from(_: tokora::error::NonAssociativeChain<O, Lang>) -> Self { Self::UnexpectedEot } }
 #
-# use tokora::next::pratt::PrattPower;
+# use tokora::pratt::PrattPower;
 #
 # #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 # struct Power(i32);
@@ -237,7 +237,7 @@ the one [`Right`](crate::next::pratt::PrattInfix)-associative row.
 # const PREC_PROD: Power = Power(2);   // * /
 # const PREC_NEG: Power = Power(3);    // unary -
 # const PREC_EXP: Power = Power(4);    // ^
-use tokora::next::pratt::{PrattInfix, PrattLHS, PrattRHS, Precedenced};
+use tokora::pratt::{PrattInfix, PrattLHS, PrattRHS, Precedenced};
 use tokora::token::PrattToken;
 
 impl PrattToken<'_, f64, Power> for Token {
@@ -276,7 +276,7 @@ assert!(Token::Num(1.0).try_pratt_rhs().is_none());
 ## Implement the named prefix, infix, and postfix folds
 
 A fold is handed what it folds and the input. `fold_prefix` negates a number; `fold_infix` takes
-the operator out of [`PrattInfix`](crate::next::pratt::PrattInfix) and computes the next `f64`
+the operator out of [`PrattInfix`](crate::pratt::PrattInfix) and computes the next `f64`
 (here `^` is `powf`); `fold_postfix` returns its operand, and never runs, since the table has no
 postfix row. Each fold trades in [`Spanned`](crate::span::Spanned)`<Token>`, so the evaluated value
 goes back in as a `Token::Num`. The folds do not touch the input here, so they can be called
@@ -338,7 +338,7 @@ directly over an empty one:
 #   fn is_trivia(&self) -> bool { false }
 # }
 #
-# type CalcLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Token>;
+# type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Token>;
 #
 # #[derive(Debug)]
 # enum CalcError { Lex(LexError), UnexpectedToken, UnexpectedEot }
@@ -353,7 +353,7 @@ directly over an empty one:
 # impl From<tokora::error::UnexpectedEoRhs> for CalcError { fn from(_: tokora::error::UnexpectedEoRhs) -> Self { Self::UnexpectedEot } }
 # impl<O, Lang: ?Sized> From<tokora::error::NonAssociativeChain<O, Lang>> for CalcError { fn from(_: tokora::error::NonAssociativeChain<O, Lang>) -> Self { Self::UnexpectedEot } }
 #
-# use tokora::next::pratt::PrattPower;
+# use tokora::pratt::PrattPower;
 #
 # #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 # struct Power(i32);
@@ -366,7 +366,7 @@ directly over an empty one:
 # const PREC_NEG: Power = Power(3);    // unary -
 # const PREC_EXP: Power = Power(4);    // ^
 #
-# use tokora::next::pratt::{PrattInfix, PrattLHS, PrattRHS, Precedenced};
+# use tokora::pratt::{PrattInfix, PrattLHS, PrattRHS, Precedenced};
 # use tokora::token::PrattToken;
 #
 # impl PrattToken<'_, f64, Power> for Token {
@@ -392,7 +392,7 @@ directly over an empty one:
 # }
 use tokora::{
   SimpleSpan,
-  next::{FatalContext, Input, PResult},
+  FatalContext, Input, PResult,
   span::Spanned,
 };
 
@@ -436,7 +436,7 @@ fn fold_postfix<'inp>(operand: Item, _close: Item, _: &mut Ir<'inp>) -> PResult<
 }
 
 // The folds are arithmetic over `Spanned<Token>`: an input over nothing is enough to call them.
-let mut inp = Ir::new("", tokora::next::Fatal);
+let mut inp = Ir::new("", tokora::Fatal);
 let span = SimpleSpan::new(0, 0);
 let sum = fold_infix(
   Spanned::new(span, Token::Num(2.0)),
@@ -456,7 +456,7 @@ assert!(matches!(neg.data, Token::Num(n) if n == -2.0));
 
 ## Build `calc_expr`
 
-`calc_expr` calls [`Input::pratt`](crate::next::Input::pratt) with a table and the three folds,
+`calc_expr` calls [`Input::pratt`](crate::Input::pratt) with a table and the three folds,
 then unwraps the final `Token::Num`. The table's type says the two things the engine cannot infer:
 `f64`, which `PrattToken` rows are meant, and `Power`, how tightly things bind. The assertions
 below are the maintained evaluator's behavior contract:
@@ -517,7 +517,7 @@ below are the maintained evaluator's behavior contract:
 #   fn is_trivia(&self) -> bool { false }
 # }
 #
-# type CalcLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Token>;
+# type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Token>;
 #
 # #[derive(Debug)]
 # enum CalcError { Lex(LexError), UnexpectedToken, UnexpectedEot }
@@ -532,7 +532,7 @@ below are the maintained evaluator's behavior contract:
 # impl From<tokora::error::UnexpectedEoRhs> for CalcError { fn from(_: tokora::error::UnexpectedEoRhs) -> Self { Self::UnexpectedEot } }
 # impl<O, Lang: ?Sized> From<tokora::error::NonAssociativeChain<O, Lang>> for CalcError { fn from(_: tokora::error::NonAssociativeChain<O, Lang>) -> Self { Self::UnexpectedEot } }
 #
-# use tokora::next::pratt::PrattPower;
+# use tokora::pratt::PrattPower;
 #
 # #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 # struct Power(i32);
@@ -545,7 +545,7 @@ below are the maintained evaluator's behavior contract:
 # const PREC_NEG: Power = Power(3);    // unary -
 # const PREC_EXP: Power = Power(4);    // ^
 #
-# use tokora::next::pratt::{PrattInfix, PrattLHS, PrattRHS, Precedenced};
+# use tokora::pratt::{PrattInfix, PrattLHS, PrattRHS, Precedenced};
 # use tokora::token::PrattToken;
 #
 # impl PrattToken<'_, f64, Power> for Token {
@@ -572,7 +572,7 @@ below are the maintained evaluator's behavior contract:
 #
 # use tokora::{
 #   SimpleSpan,
-#   next::{FatalContext, Input, PResult},
+#   FatalContext, Input, PResult,
 #   span::Spanned,
 # };
 #
@@ -614,7 +614,7 @@ below are the maintained evaluator's behavior contract:
 # fn fold_postfix<'inp>(operand: Item, _close: Item, _: &mut Ir<'inp>) -> PResult<'inp, Item, Cx<'inp>> {
 #   Ok(operand) // the table has no postfix row, so this fold never runs
 # }
-use tokora::next::{parse::parse, pratt::PrattTable};
+use tokora::{parse::parse, pratt::PrattTable};
 
 fn calc_expr<'inp>(inp: &mut Ir<'inp>) -> PResult<'inp, f64, Cx<'inp>> {
   // The table's `f64` says which `PrattToken` rows are meant; `Power` how tightly they bind.

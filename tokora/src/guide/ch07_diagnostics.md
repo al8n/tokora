@@ -6,21 +6,21 @@ run is a compiler nobody wants to use. But "report everything" is not a property
 grammar — it is a property of *what you do with a diagnostic once you have one*. So tokora puts
 that decision in one replaceable object, the **emitter**, and leaves the parser alone.
 
-A parser that can go on says what is wrong with [`emit`](crate::next::Input::emit) and carries on
+A parser that can go on says what is wrong with [`emit`](crate::Input::emit) and carries on
 with `?`. What happens next is the emitter's business:
 
-- [`Fatal`](crate::next::Fatal) — `emit` *returns* the error, so the `?` at the call ends the
+- [`Fatal`](crate::Fatal) — `emit` *returns* the error, so the `?` at the call ends the
   parse. Nothing is stored, nothing is allocated; the diagnostic is the `Err` that the caller gets
-  anyway. This is what [`FatalContext`](crate::next::FatalContext) uses, and every chapter so far
+  anyway. This is what [`FatalContext`](crate::FatalContext) uses, and every chapter so far
   has used it.
-- [`Verbose`](crate::next::Verbose) — the same call *records* the error and returns `Ok`, so the
+- [`Verbose`](crate::Verbose) — the same call *records* the error and returns `Ok`, so the
   `?` does nothing and the parser goes on. At the end you read the whole harvest off the emitter.
 
 Same parser code, same `?`s, opposite behaviour. That is the whole point of the design: you do not
 write a "collecting parser" and a "fail-fast parser" — you write *a* parser and hand it an emitter.
 
 An error that a parser *returns* has not been told to anyone. It goes up as
-[`Failure::Error`](crate::next::Failure) until something handles it: the caller of the parse, or a
+[`Failure::Error`](crate::Failure) until something handles it: the caller of the parse, or a
 recovery (chapter 8), which tells the emitter and goes on. A stop (`Failure::Halt`) is never told
 as an error and never recovered from.
 
@@ -28,13 +28,13 @@ as an error and never recovered from.
 
 [`Severity`](crate::emitter::Severity) has exactly two rungs — `Error` and `Warning` — and the
 tier is a *classification*, not a control-flow decision. A warning is never fatal:
-[`Fatal`](crate::next::Fatal) has no place for warnings and drops it;
-[`Verbose`](crate::next::Verbose) keeps it beside the errors. Note that both tiers carry the *same*
+[`Fatal`](crate::Fatal) has no place for warnings and drops it;
+[`Verbose`](crate::Verbose) keeps it beside the errors. Note that both tiers carry the *same*
 payload type — your error enum — so a warning is a value of it too.
 
 ## Labels: "while parsing X"
 
-[`labelled(name, parser)`](crate::next::combinator::labelled) puts a `&'static str` on the
+[`labelled(name, parser)`](crate::combinator::labelled) puts a `&'static str` on the
 emitter's stack of labels while the parser inside runs. Every diagnostic recorded inside is stamped
 with the labels that are open **when it is told** — a copy, not a pointer — so going back over a
 diagnostic (chapter 6) takes its labels with it, and a second telling on the path that stays takes
@@ -42,21 +42,21 @@ the labels of then. An emitter that collects nothing does nothing with them.
 
 ## Reading the harvest
 
-[`Verbose`](crate::next::Verbose) has one iterator for each question:
+[`Verbose`](crate::Verbose) has one iterator for each question:
 
-- [`errors()`](crate::next::Verbose::errors), [`warnings()`](crate::next::Verbose::warnings) and
-  [`skipped()`](crate::next::Verbose::skipped) (chapter 8's recovery holes) give each with its span,
+- [`errors()`](crate::Verbose::errors), [`warnings()`](crate::Verbose::warnings) and
+  [`skipped()`](crate::Verbose::skipped) (chapter 8's recovery holes) give each with its span,
   in the order of the **places** in the text. What stands at one place comes as it was told.
-- [`by_place()`](crate::next::Verbose::by_place) gives all three kinds together in that order: what a
+- [`by_place()`](crate::Verbose::by_place) gives all three kinds together in that order: what a
   compiler prints.
-- [`diagnostics()`](crate::next::Verbose::diagnostics) gives all of them in the order in which they
+- [`diagnostics()`](crate::Verbose::diagnostics) gives all of them in the order in which they
   were **told**: what the parse went through.
 
-The last two give [`Diagnostic`](crate::next::emitter::Diagnostic)s, which carry the span, the labels
-of that moment, and the [`DiagnosticKind`](crate::next::emitter::DiagnosticKind). That is the view a
+The last two give [`Diagnostic`](crate::emitter::Diagnostic)s, which carry the span, the labels
+of that moment, and the [`DiagnosticKind`](crate::emitter::DiagnosticKind). That is the view a
 renderer wants; tokora ships the data and takes on no dependency on ariadne, miette, or anything else.
-[`has_errors()`](crate::next::Verbose::has_errors) says whether anything was wrong at all, and
-[`into_errors()`](crate::next::Verbose::into_errors) gives the errors by value.
+[`has_errors()`](crate::Verbose::has_errors) says whether anything was wrong at all, and
+[`into_errors()`](crate::Verbose::into_errors) gives the errors by value.
 
 ```rust
 # use tokora::{Token as TokenT, logos::{self, Logos}};
@@ -118,12 +118,12 @@ renderer wants; tokora ships the data and takes on no dependency on ariadne, mie
 #   }
 #   fn is_trivia(&self) -> bool { false }
 # }
-# type CalcLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
+# type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
 # #[derive(Debug, Clone, PartialEq)]
 # enum CalcError { Lex, Unexpected, UnexpectedEnd }
 # use tokora::{
 #   error::{Unclosed, UnexpectedEot, UnexpectedToken},
-#   next::{Context, Fatal, FatalContext, Input, PResult},
+#   Context, Fatal, FatalContext, Input, PResult,
 # };
 # impl From<LexError> for CalcError { fn from(_: LexError) -> Self { CalcError::Lex } }
 # impl<'a, T, K: Clone, S, G: ?Sized> From<UnexpectedToken<'a, T, K, S, G>> for CalcError {
@@ -141,11 +141,9 @@ renderer wants; tokora ships the data and takes on no dependency on ariadne, mie
 use tokora::{
   SimpleSpan,
   emitter::Severity,
-  next::{
-    Failure, Limits, ParseInput, ParserContext, Verbose,
+  Failure, Limits, ParseInput, ParserContext, Verbose,
     combinator::labelled,
     parse::{parse, parse_with},
-  },
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -290,17 +288,17 @@ Not every error is one you write. The combinators build structured ones themselv
 end of the source, [`TooFew`](crate::error::TooFew) from a bounded repetition. Where the parse can
 go on — a list that is one element short, an operator without its operand — they tell the emitter;
 where it cannot, they return the error. Chapter 4's
-[`dispatch_on_kind`](crate::next::parse::ParseChoice::dispatch_on_kind) is the clearest case: on a
+[`dispatch_on_kind`](crate::parse::ParseChoice::dispatch_on_kind) is the clearest case: on a
 miss it reports the *whole table* as `expected one of …`, which it can only do because the decision
 is committed and never taken back. Your error enum takes each of these through a `From` impl — that
 is what the `From` impls on `CalcError` have been for since chapter 2.
 
 ## Choosing
 
-Reach for [`Fatal`](crate::next::Fatal) when the first error ends the job anyway (a config
+Reach for [`Fatal`](crate::Fatal) when the first error ends the job anyway (a config
 file, a query, a protocol frame): it stores nothing, allocates nothing, and the diagnostic is
-the `Err` you already handle. Reach for [`Verbose`](crate::next::Verbose) when a human is
-going to read the output. [`Silent`](crate::next::Silent) and
+the `Err` you already handle. Reach for [`Verbose`](crate::Verbose) when a human is
+going to read the output. [`Silent`](crate::Silent) and
 [`Ignored`](crate::emitter::Ignored) round out the set for the cases where you want the parse
 and not the diagnostics.
 

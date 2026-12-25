@@ -54,7 +54,7 @@ binding parser below shows the complete plumbing without becoming a second full 
 #   }
 #   fn is_trivia(&self) -> bool { false }
 # }
-# type BindingLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
+# type BindingLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
 # #[derive(Debug, PartialEq)]
 # enum ParseError { Lex, Unexpected, End }
 # impl From<LexError> for ParseError { fn from(_: LexError) -> Self { Self::Lex } }
@@ -64,7 +64,7 @@ binding parser below shows the complete plumbing without becoming a second full 
 # impl<'a, T, K: Clone, S, G: ?Sized> From<tokora::error::UnexpectedToken<'a, T, K, S, G>> for ParseError {
 #   fn from(_: tokora::error::UnexpectedToken<'a, T, K, S, G>) -> Self { Self::Unexpected }
 # }
-use tokora::next::{Context, FatalContext, Input, PResult, parse::parse};
+use tokora::{Context, FatalContext, Input, PResult, parse::parse};
 
 /// What the grammar asks of its context: its lexer and its error, said once.
 trait Binding<'inp>: Context<'inp, Lexer = BindingLexer<'inp>, Error = ParseError> {}
@@ -107,11 +107,11 @@ assert_eq!(
 );
 ```
 
-The public surface used here is `Token`, `next::Lexer`, `next::lexer::logos::LogosLexer`,
-[`Input`](crate::next::Input), [`Input::next`](crate::next::Input::next),
-[`Input::try_expect`](crate::next::Input::try_expect),
-[`Input::text`](crate::next::Input::text), [`Context`](crate::next::Context),
-[`parse`](crate::next::parse::parse), `ParseInput` and `TryParseInput`. Values that the input gives
+The public surface used here is `Token`, `tokora::Lexer`, `tokora::lexer::LogosLexer`,
+[`Input`](crate::Input), [`Input::next`](crate::Input::next),
+[`Input::try_expect`](crate::Input::try_expect),
+[`Input::text`](crate::Input::text), [`Context`](crate::Context),
+[`parse`](crate::parse::parse), `ParseInput` and `TryParseInput`. Values that the input gives
 come with their spans, so a real parser can keep places in the source as well as data.
 
 ## Build the lexical layer

@@ -4,10 +4,10 @@ Chapter 2 composed parsers with ordinary function calls. That scales surprisingl
 three shapes recur in every grammar — *A then B*, *zero or more A*, *A separated by commas*
 — and the combinator layer says them in one line. tokora has two kinds of parser:
 
-- [`ParseInput`](crate::next::ParseInput) — a parser that must give a value or fail. Every
+- [`ParseInput`](crate::ParseInput) — a parser that must give a value or fail. Every
   `fn(&mut Input<'inp, C>) -> PResult<'inp, O, C>` is one.
-- [`TryParseInput`](crate::next::TryParseInput) — a parser that may also **decline**: its
-  [`ParseAttempt`](crate::next::ParseAttempt) is either `Accept(value)` or `Decline`, and a
+- [`TryParseInput`](crate::TryParseInput) — a parser that may also **decline**: its
+  [`ParseAttempt`](crate::ParseAttempt) is either `Accept(value)` or `Decline`, and a
   parser that declines has taken nothing. Declining elements are what let a repetition stop
   without looking far ahead.
 
@@ -16,35 +16,35 @@ a decline.
 
 ## Sequencing
 
-[`then`](crate::next::ParseInput::then) keeps both outputs as a tuple;
-[`ignore_then`](crate::next::ParseInput::ignore_then) and
-[`then_ignore`](crate::next::ParseInput::then_ignore) keep one side;
-[`map`](crate::next::ParseInput::map) transforms the output, and
-[`spanned`](crate::next::ParseInput::spanned) / [`sliced`](crate::next::ParseInput::sliced) /
-[`located`](crate::next::ParseInput::located) say where it came from: from the first token taken
+[`then`](crate::ParseInput::then) keeps both outputs as a tuple;
+[`ignore_then`](crate::ParseInput::ignore_then) and
+[`then_ignore`](crate::ParseInput::then_ignore) keep one side;
+[`map`](crate::ParseInput::map) transforms the output, and
+[`spanned`](crate::ParseInput::spanned) / [`sliced`](crate::ParseInput::sliced) /
+[`located`](crate::ParseInput::located) say where it came from: from the first token taken
 to the last. A **delimited** shape is just sequencing with the brackets ignored —
 `open.ignore_then(body).then_ignore(close)` — which is how the argument-list example below wraps
 its comma list in parentheses. That is the lesson here; the combinator reference has it ready-made
-as [`parens`](crate::next::combinator::parens) (with
-[`braces`](crate::next::combinator::braces), [`brackets`](crate::next::combinator::brackets),
-[`angles`](crate::next::combinator::angles) and the generic
-[`delimited`](crate::next::combinator::delimited)).
+as [`parens`](crate::combinator::parens) (with
+[`braces`](crate::combinator::braces), [`brackets`](crate::combinator::brackets),
+[`angles`](crate::combinator::angles) and the generic
+[`delimited`](crate::combinator::delimited)).
 
 ## Repetition
 
-[`repeated`](crate::next::TryParseInput::repeated) runs a `TryParseInput` element until it
+[`repeated`](crate::TryParseInput::repeated) runs a `TryParseInput` element until it
 declines, and `collect` gathers the values into any
 [`Container`](crate::container::Container) (a `Vec` here; arrays and bounded containers
 work too). If your element is a plain `ParseInput` and you would rather say when to stop,
-[`repeated_while`](crate::next::ParseInput::repeated_while) takes a look ahead as its condition —
-[`while_head`](crate::next::combinator::while_head) and
-[`while_kind`](crate::next::combinator::while_kind) say the common ones ("go on while the next
+[`repeated_while`](crate::ParseInput::repeated_while) takes a look ahead as its condition —
+[`while_head`](crate::combinator::while_head) and
+[`while_kind`](crate::combinator::while_kind) say the common ones ("go on while the next
 token is like this", "… while its kind is that"). For "repeat until a closing token, and leave it
-in place" there is [`list_until(until)`](crate::next::ParseInput::list_until): it collects into a
+in place" there is [`list_until(until)`](crate::ParseInput::list_until): it collects into a
 `Vec` and stops before the token that `until` says yes to, so the caller's next step still sees it.
 
-A list takes its memory from where the [context](crate::next::Context) says: the heap of the program,
-unless somebody names another [allocator](crate::next::alloc). A production over *any* context does not
+A list takes its memory from where the [context](crate::Context) says: the heap of the program,
+unless somebody names another [allocator](crate::alloc). A production over *any* context does not
 know which, and the compiler refuses a plain `Vec` there. Calc wants the heap and nothing else, and says
 so once, in its dialect:
 
@@ -113,10 +113,10 @@ trait Calc<'inp>:
 #   }
 #   fn is_trivia(&self) -> bool { false }
 # }
-# type CalcLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
+# type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
 # use tokora::{
 #   error::{Unclosed, UnexpectedEot, UnexpectedToken},
-#   next::{Context, Fatal, FatalContext, Input, PResult, alloc::DefaultAlloc},
+#   Context, Fatal, FatalContext, Input, PResult, alloc::DefaultAlloc,
 # };
 # #[derive(Debug, Clone, PartialEq)]
 # enum CalcError { Lex, Unexpected, UnexpectedEnd }
@@ -133,7 +133,7 @@ trait Calc<'inp>:
 # trait Calc<'inp>: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError, Alloc = DefaultAlloc> {}
 # impl<'inp, C> Calc<'inp> for C where C: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError, Alloc = DefaultAlloc> {}
 # type Cx<'inp> = FatalContext<'inp, CalcLexer<'inp>, CalcError>;
-use tokora::next::{ParseAttempt, ParseInput, TryParseInput, parse::parse};
+use tokora::{ParseAttempt, ParseInput, TryParseInput, parse::parse};
 
 /// A `let` binding as a *try*-shaped element: decline unless the next token is
 /// `let`, and only then commit to the rest of the statement.
@@ -185,7 +185,7 @@ assert!(parse_all("").unwrap().is_empty());
 
 Comma-separated lists could be written by hand with `try_expect`, but separators are where edge
 cases breed: a leading one, a trailing one, two in a row, a minimum and a maximum number of
-elements. [`separated`](crate::next::TryParseInput::separated) — and its ready-made spellings like
+elements. [`separated`](crate::TryParseInput::separated) — and its ready-made spellings like
 `separated_by_comma` — puts the rules in one place. Two small impls tell tokora which of your
 tokens is a separator, from the vocabulary in [`punct`](crate::punct):
 
@@ -195,15 +195,15 @@ tokens is a separator, from the vocabulary in [`punct`](crate::punct):
   [`Comma`](crate::punct::Comma) name itself in diagnostics.
 
 A list can be wrong in ways of its own, each a type, and your error has a `From` for each:
-[`MissingSeparator`](crate::next::problem::MissingSeparator),
-[`UnexpectedSeparator`](crate::next::problem::UnexpectedSeparator) and
+[`MissingSeparator`](crate::problem::MissingSeparator),
+[`UnexpectedSeparator`](crate::problem::UnexpectedSeparator) and
 [`MissingSyntax`](crate::error::MissingSyntax) (an element is missing). The builder's
 rules (bounds on the number, leading and trailing separators) are methods on
-[`Repetition`](crate::next::combinator::repetition::Repetition), and a rule asks for its `From`
+[`Repetition`](crate::repetition::Repetition), and a rule asks for its `From`
 only when you use it. There are also
-[`separated_while`](crate::next::ParseInput::separated_while) for elements that cannot decline,
+[`separated_while`](crate::ParseInput::separated_while) for elements that cannot decline,
 where you give the look that decides, and
-[`separated1_by`](crate::next::ParseInput::separated1_by): one element or more, an optional
+[`separated1_by`](crate::ParseInput::separated1_by): one element or more, an optional
 leading separator, no trailing one, collected into a `Vec`.
 
 ```rust
@@ -266,10 +266,10 @@ leading separator, no trailing one, collected into a `Vec`.
 #   }
 #   fn is_trivia(&self) -> bool { false }
 # }
-# type CalcLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
+# type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
 # use tokora::{
 #   error::{Unclosed, UnexpectedEot, UnexpectedToken},
-#   next::{Context, Fatal, FatalContext, Input, PResult, alloc::DefaultAlloc},
+#   Context, Fatal, FatalContext, Input, PResult, alloc::DefaultAlloc,
 # };
 # #[derive(Debug, Clone, PartialEq)]
 # enum CalcError { Lex, Unexpected, UnexpectedEnd }
@@ -288,12 +288,10 @@ leading separator, no trailing one, collected into a `Vec`.
 # type Cx<'inp> = FatalContext<'inp, CalcLexer<'inp>, CalcError>;
 use tokora::{
   error::MissingSyntax,
-  next::{
-    ParseAttempt, ParseInput, TryParseInput,
+  ParseAttempt, ParseInput, TryParseInput,
     combinator::expect,
     parse::parse,
     problem::{MissingSeparator, UnexpectedSeparator},
-  },
   punct::Comma,
   token::PunctuatorToken,
   utils::Expected,

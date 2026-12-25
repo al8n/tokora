@@ -5,13 +5,13 @@ the lexer's state and the emitter together. This chapter makes it precise. It ke
 register: less *how to call it*, more *why it is shaped this way*.
 
 [Chapter 6](super::ch06_backtracking) walked the whole public vocabulary —
-[`attempt`](crate::next::Input::attempt) / `try_attempt`, the
-[`Transaction`](crate::next::Transaction) guard, savepoints, session points. All of it is one
+[`attempt`](crate::Input::attempt) / `try_attempt`, the
+[`Transaction`](crate::Transaction) guard, savepoints, session points. All of it is one
 mechanism: keep a place, and maybe come back to it.
 
 ## What a checkpoint is
 
-A [`Checkpoint`](crate::next::Checkpoint) is a value: what the input needs to stand again where it
+A [`Checkpoint`](crate::Checkpoint) is a value: what the input needs to stand again where it
 stood. Abbreviated:
 
 ```text
@@ -31,8 +31,8 @@ journal to come back to.
 
 ## Going back
 
-[`restore`](crate::next::Input::restore) puts the place back from the value, and then hands the
-emitter its own mark ([`Emitter::rewind`](crate::next::Emitter::rewind)), which takes back what it
+[`restore`](crate::Input::restore) puts the place back from the value, and then hands the
+emitter its own mark ([`Emitter::rewind`](crate::Emitter::rewind)), which takes back what it
 was told since. The order matters where a caller's code can fail: the input's place is installed
 first, so when a `rewind`, or the `Drop` of something that falls out, panics, the input stands at
 the place where the operation began, or where it was going, and nothing is left half done.
@@ -48,9 +48,9 @@ place. What a record of the parse makes of a mark that is no longer good is the 
 | what the emitter was told | taken back, by its mark |
 | items that were lexed | kept in the window, and given again from there |
 | the budget of items that is spent | **not** given back |
-| the depth of descent | not a matter of a place: [`descend`](crate::next::Input::descend) puts it back on the way out |
-| that the source is whole ([`seal`](crate::next::Input::seal)) | not undone: a stream does not un-end |
-| a stop | **kept**, however the parse goes back; [`lift_stop`](crate::next::Input::lift_stop) takes it back |
+| the depth of descent | not a matter of a place: [`descend`](crate::Input::descend) puts it back on the way out |
+| that the source is whole ([`seal`](crate::Input::seal)) | not undone: a stream does not un-end |
+| a stop | **kept**, however the parse goes back; [`lift_stop`](crate::Input::lift_stop) takes it back |
 
 **The budget** counts items. A rollback does not give it back, for that would make a loop of attempts
 free. But an item is paid for once: it is given again from the window, also when the budget is spent.
@@ -60,36 +60,36 @@ of the lexer.
 **A stop** is no part of a place. A speculative closure that meets a spent budget, and makes nothing
 of it, has not learned that the text is not there. So whoever goes back keeps the stop, and the next
 read gives it. A parser that knows what it met, and goes on all the same, says so with
-[`lift_stop`](crate::next::Input::lift_stop) before it goes back. One stop does go with its branch:
+[`lift_stop`](crate::Input::lift_stop) before it goes back. One stop does go with its branch:
 the emitter's own, since what was told there goes, too.
 
 **The items** are kept by number. A new lexer state set by
-[`set_state`](crate::next::Input::set_state) starts another course: a checkpoint of another course
+[`set_state`](crate::Input::set_state) starts another course: a checkpoint of another course
 drops what was kept and lexes again from its place. A token that was given away, and is wanted
 again after a rollback, is scanned again from the place in front of it; all others are replayed.
 
 ## The guards are the surface
 
-Beneath the guards sit [`save`](crate::next::Input::save),
-[`restore`](crate::next::Input::restore) and [`commit`](crate::next::Input::commit). The guards are
+Beneath the guards sit [`save`](crate::Input::save),
+[`restore`](crate::Input::restore) and [`commit`](crate::Input::commit). The guards are
 the way to use them: each settles its own checkpoint exactly once.
 
-- [`Transaction`](crate::next::Transaction), from [`begin`](crate::next::Input::begin). Parse
-  *through* it, then [`commit`](crate::next::Transaction::commit) or
-  [`rollback`](crate::next::Transaction::rollback). Say nothing and the drop decides; the default
+- [`Transaction`](crate::Transaction), from [`begin`](crate::Input::begin). Parse
+  *through* it, then [`commit`](crate::Transaction::commit) or
+  [`rollback`](crate::Transaction::rollback). Say nothing and the drop decides; the default
   is to go back, so every early exit — a `break`, a `?`, a return — goes back on the way out.
-  [`begin_with::<Commit>`](crate::next::Input::begin_with) flips the
-  [policy](crate::next::input::DropPolicy) for loops whose common path is success — except when a
+  [`begin_with::<Commit>`](crate::Input::begin_with) flips the
+  [policy](crate::input::DropPolicy) for loops whose common path is success — except when a
   panic drops the guard, which goes back whatever the policy says (with `std`), since what the
   branch did was not finished. A guard that is nested borrows its parent, so deciding the parent
   while the child is open does not compile.
-- [`StackedTransaction`](crate::next::input::StackedTransaction), from
-  [`begin_stacked`](crate::next::Input::begin_stacked), for several places to fall back to.
-  [`rollback_to`](crate::next::input::StackedTransaction::rollback_to) an older savepoint destroys
+- [`StackedTransaction`](crate::input::StackedTransaction), from
+  [`begin_stacked`](crate::Input::begin_stacked), for several places to fall back to.
+  [`rollback_to`](crate::input::StackedTransaction::rollback_to) an older savepoint destroys
   every younger one and keeps the target;
-  [`release`](crate::next::input::StackedTransaction::release) forgets savepoints and keeps the
+  [`release`](crate::input::StackedTransaction::release) forgets savepoints and keeps the
   progress.
-- [Session points](crate::next::Input::begin_point), for a driver whose steps are separate calls:
+- [Session points](crate::Input::begin_point), for a driver whose steps are separate calls:
   the input keeps the checkpoint, and the caller holds a name. Points settle newest first. Going
   back to a point is refused while a guard that was begun after it is not over.
 
@@ -97,7 +97,7 @@ the way to use them: each settles its own checkpoint exactly once.
 
 ## A recorder of trees goes back too
 
-A [`Sink`](crate::next::cst::Sink) keeps a record of its own besides what its inner emitter keeps,
+A [`Sink`](crate::cst::Sink) keeps a record of its own besides what its inner emitter keeps,
 and its mark holds both: the length of its events and the inner emitter's mark. On `rewind` it cuts
 its events to that length, undoes the links that were written into older events, and hands the inner
 emitter its mark, so the two go back to one moment. A commit-heavy loop leaves nothing behind.
@@ -111,7 +111,7 @@ one: it remembers that its record is wrong, and no tree is made of it
 ## The rewind, end to end
 
 A speculative branch takes a token **and** tells a diagnostic, then declines — and both go back
-together. The emitter is [`Verbose`](crate::next::Verbose), so that the diagnostic that was
+together. The emitter is [`Verbose`](crate::Verbose), so that the diagnostic that was
 taken back can be counted; the lexer is the one-character lexer of the
 [engine chapter](super::arch_parsing_engine).
 
@@ -119,7 +119,7 @@ taken back can be counted; the lexer is the one-character lexer of the
 # use tokora::{
 #   SimpleSpan, Token,
 #   error::{UnexpectedEot, UnexpectedToken},
-#   next::{Aside, Lexer, Scan},
+#   Aside, Lexer, Scan,
 # };
 # #[derive(Debug, PartialEq)]
 # struct Error;
@@ -185,7 +185,7 @@ taken back can be counted; the lexer is the one-character lexer of the
 #   fn token(_: Kind, _: &'a str) -> Tok { Tok::Plus }
 # }
 #
-use tokora::next::{Input, PResult, ParserContext, Verbose};
+use tokora::{Input, PResult, ParserContext, Verbose};
 
 type Cx<'a> = ParserContext<'a, CharLexer, Error, Verbose<Error>>;
 

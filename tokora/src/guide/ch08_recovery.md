@@ -14,7 +14,7 @@ for one typo is worse than useless.
 
 ## `sync_balanced`: the skip that can count
 
-[`sync_balanced`](crate::next::Input::sync_balanced) passes over tokens up to a sync point **at
+[`sync_balanced`](crate::Input::sync_balanced) passes over tokens up to a sync point **at
 nesting depth zero**. You give it two things:
 
 - a **classifier** — which token kinds open and close a pair. Any
@@ -27,7 +27,7 @@ nesting depth zero**. You give it two things:
 It answers `Ok(hole)` with the region it passed over — a [`Hole`](crate::input::Hole):
 [`span()`](crate::input::Hole::span) and [`skipped()`](crate::input::Hole::skipped), the token
 count — and stops *before* the sync token, leaving it for the parse that goes on. If the source
-ends first, it answers `Err` with a [`Missed`](crate::next::input::Missed), which says how far it
+ends first, it answers `Err` with a [`Missed`](crate::input::Missed), which says how far it
 searched, and it takes nothing.
 
 Two properties are worth naming because they are what make it safe. Depth counting is
@@ -40,10 +40,10 @@ inside garbage the mismatched pairs are part of what is being thrown away.
 
 A skip does not report the tokens it dropped one by one — that would be the cascade again, in a
 different costume. A sync that passed over at least one token tells the emitter about the whole
-region **once**, through [`skipped`](crate::next::Emitter::skipped) (which does nothing unless an
-emitter says otherwise; [`Verbose`](crate::next::Verbose) records it, and you read it back with
-[`skipped()`](crate::next::Verbose::skipped) or among
-[`diagnostics()`](crate::next::Verbose::diagnostics)). A sync that finds nothing tells nothing and
+region **once**, through [`skipped`](crate::Emitter::skipped) (which does nothing unless an
+emitter says otherwise; [`Verbose`](crate::Verbose) records it, and you read it back with
+[`skipped()`](crate::Verbose::skipped) or among
+[`diagnostics()`](crate::Verbose::diagnostics)). A sync that finds nothing tells nothing and
 leaves no trace: **no diagnostic for a failed hole**.
 
 ```rust
@@ -106,12 +106,12 @@ leaves no trace: **no diagnostic for a failed hole**.
 #   }
 #   fn is_trivia(&self) -> bool { false }
 # }
-# type CalcLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
+# type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
 # #[derive(Debug, Clone, PartialEq)]
 # enum CalcError { Lex, Unexpected, UnexpectedEnd }
 # use tokora::{
 #   error::{Unclosed, UnexpectedEot, UnexpectedToken},
-#   next::{Context, Fatal, FatalContext, Input, PResult},
+#   Context, Fatal, FatalContext, Input, PResult,
 # };
 # impl From<LexError> for CalcError { fn from(_: LexError) -> Self { CalcError::Lex } }
 # impl<'a, T, K: Clone, S, G: ?Sized> From<UnexpectedToken<'a, T, K, S, G>> for CalcError {
@@ -126,10 +126,10 @@ leaves no trace: **no diagnostic for a failed hole**.
 # trait Calc<'inp>: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
 # impl<'inp, C> Calc<'inp> for C where C: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
 # type Cx<'inp> = FatalContext<'inp, CalcLexer<'inp>, CalcError>;
-use tokora::next::Failure;
+use tokora::Failure;
 use tokora::{
   input::{Balance, DelimClass},
-  next::{Limits, ParserContext, Verbose, parse::parse_with},
+  Limits, ParserContext, Verbose, parse::parse_with,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -267,14 +267,14 @@ assert_eq!(emitter.skipped().count(), 2);
 ## `skip_then_retry`: recovery as a combinator
 
 Writing the loop by hand is fine, but the common shape — *try the parser; if it fails, pass on to
-a sync point and try again* — is [`skip_then_retry`](crate::next::ParseInput::skip_then_retry). It
+a sync point and try again* — is [`skip_then_retry`](crate::ParseInput::skip_then_retry). It
 takes the same classifier and predicate, and it carries two things that a loop written by hand
 usually forgets. **It goes forward**: when the parser fails at the sync token, that token is passed
 too, so the loop ends, with a statement or with the last error. **It stays linear**: a parser that
 fails far behind its beginning would read the rest of the text once from each place in it, so all
 tries together may read
-[so many items](crate::next::combinator::RETRY_READS_PER_TOKEN) for each token that was passed over,
-and [so many](crate::next::combinator::RETRY_READS_AT_FIRST) besides. Where they have, a place is
+[so many items](crate::combinator::RETRY_READS_PER_TOKEN) for each token that was passed over,
+and [so many](crate::combinator::RETRY_READS_AT_FIRST) besides. Where they have, a place is
 passed over untried.
 
 Note that the sync predicate here is *where a statement may begin*, not `;`. Sync to what you are
@@ -340,12 +340,12 @@ about to try again.
 #   }
 #   fn is_trivia(&self) -> bool { false }
 # }
-# type CalcLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
+# type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
 # #[derive(Debug, Clone, PartialEq)]
 # enum CalcError { Lex, Unexpected, UnexpectedEnd }
 # use tokora::{
 #   error::{Unclosed, UnexpectedEot, UnexpectedToken},
-#   next::{Context, Fatal, FatalContext, Input, PResult},
+#   Context, Fatal, FatalContext, Input, PResult,
 # };
 # impl From<LexError> for CalcError { fn from(_: LexError) -> Self { CalcError::Lex } }
 # impl<'a, T, K: Clone, S, G: ?Sized> From<UnexpectedToken<'a, T, K, S, G>> for CalcError {
@@ -362,7 +362,7 @@ about to try again.
 # type Cx<'inp> = FatalContext<'inp, CalcLexer<'inp>, CalcError>;
 use tokora::{
   input::Balance,
-  next::{Limits, ParseInput, ParserContext, Verbose, parse::parse_with},
+  Limits, ParseInput, ParserContext, Verbose, parse::parse_with,
 };
 
 # #[derive(Debug, Clone, PartialEq)]
@@ -452,22 +452,22 @@ about to type.
 
 The Pratt driver's answer is the rust-analyzer one: report the missing operand, hand the driver an
 *error node* as the operand, and let the fold and the loop go on over it. It works because an
-[`Operand`](crate::next::pratt::PrattLHS::Operand) — unlike a
-[`Prefix`](crate::next::pratt::PrattLHS::Prefix) — does not have to take what it names, so an
+[`Operand`](crate::pratt::PrattLHS::Operand) — unlike a
+[`Prefix`](crate::pratt::PrattLHS::Prefix) — does not have to take what it names, so an
 operand of **zero width** is legal. The full argument, the recovery-set rule that keeps such a
 parse ending, and how the two kinds of recovery meet at an
-[`inplace_recover`](crate::next::ParseInput::inplace_recover) are in
+[`inplace_recover`](crate::ParseInput::inplace_recover) are in
 [chapter 5](super::ch05_pratt); the worked grammar is
 [`examples/expr_recovery.rs`](https://github.com/al8n/tokora/blob/main/tokora/examples/expr_recovery.rs).
 
 ## The law, once more
 
-Recovery takes errors. A stop — [`Failure::Halt`](crate::next::Failure) — is not an error: a
+Recovery takes errors. A stop — [`Failure::Halt`](crate::Failure) — is not an error: a
 budget, a refused level, a lexer's limit, and above all a source that may still go on. Passing over
 input to get beyond the end of what has arrived would throw away bytes that are still to come.
-[`recover`](crate::next::ParseInput::recover),
-[`inplace_recover`](crate::next::ParseInput::inplace_recover) and
-[`skip_then_retry`](crate::next::ParseInput::skip_then_retry) hand a stop on untouched, and so
+[`recover`](crate::ParseInput::recover),
+[`inplace_recover`](crate::ParseInput::inplace_recover) and
+[`skip_then_retry`](crate::ParseInput::skip_then_retry) hand a stop on untouched, and so
 does a loop of your own that matches on the two, as `recover_program` above does. Recovery is for
 the malformed, never for the unfinished.
 

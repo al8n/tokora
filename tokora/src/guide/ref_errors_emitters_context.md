@@ -40,10 +40,10 @@ enum Halt<O = usize> {
 }
 ```
 
-`?` turns your error into a [`Failure`](crate::next::Failure). A [stop](crate::next::Halt) is no
+`?` turns your error into a [`Failure`](crate::Failure). A [stop](crate::Halt) is no
 error: no recovery takes it, no look or choice reads it as "not here", and it stays — every read
 from then on gives it again, until a parser that knows of it lifts it with
-[`Input::lift_stop`](crate::next::Input::lift_stop). A stop may come to say more, so a pattern ends
+[`Input::lift_stop`](crate::Input::lift_stop). A stop may come to say more, so a pattern ends
 with `..`, as in `Halt::Depth { at, .. }`; one to compare with is made by a function of its name,
 `Halt::depth(3, 128)`. Where one type has to hold both,
 `Failure::into_error` turns a stop into your error, which then needs `From<Halt>`.
@@ -62,8 +62,8 @@ checks that: a missing `From` is an error at the call that needs it.
 | a token in the wrong place | [`UnexpectedToken`](crate::error::UnexpectedToken) | `expect`, punctuation, names, dispatch, lists |
 | the source ends too early | [`UnexpectedEot`](crate::error::UnexpectedEot) | the same |
 | an opener without its closer | [`Unclosed`](crate::error::Unclosed) | `delimited`, `parens`, lists between a pair |
-| two items with nothing between them | [`MissingSeparator`](crate::next::problem::MissingSeparator) | separated lists |
-| a separator that may not stand there | [`UnexpectedSeparator`](crate::next::problem::UnexpectedSeparator) | separated lists |
+| two items with nothing between them | [`MissingSeparator`](crate::problem::MissingSeparator) | separated lists |
+| a separator that may not stand there | [`UnexpectedSeparator`](crate::problem::UnexpectedSeparator) | separated lists |
 | a separator with no item beside it | [`MissingSyntax`](crate::error::MissingSyntax) | separated lists |
 | too few, too many items | [`TooFew`](crate::error::TooFew), [`TooMany`](crate::error::TooMany) | a list with `at_least`, `at_most`, `bounded` |
 | a container out of room | [`FullContainer`](crate::error::FullContainer) | a list into a bounded container |
@@ -73,16 +73,16 @@ checks that: a missing `From` is an error at the call that needs it.
 A rule of a list asks only when it is used: a list without a maximum does not ask for
 `From<TooMany>`, and a list into a `Vec` does not ask for `FullContainer`.
 
-Each problem type has the small trait [`Problem`](crate::next::Problem), with a constant
-[`KIND`](crate::next::ProblemKind) that an emitter can look at. The separator problems carry their
-position as a type ([`Between`](crate::next::problem::Between),
-[`Leading`](crate::next::problem::Leading), [`Trailing`](crate::next::problem::Trailing)); an error
+Each problem type has the small trait [`Problem`](crate::Problem), with a constant
+[`KIND`](crate::ProblemKind) that an emitter can look at. The separator problems carry their
+position as a type ([`Between`](crate::problem::Between),
+[`Leading`](crate::problem::Leading), [`Trailing`](crate::problem::Trailing)); an error
 that does not care is generic over it.
 
 - **The expected set.** A mismatch says what was wanted:
   [`UnexpectedToken`](crate::error::UnexpectedToken) carries an
   [`Expected<Kind>`](crate::utils::Expected) (`One(kind)` or `OneOf(set)`), and
-  [`dispatch_on_kind`](crate::next::parse::ParseChoice::dispatch_on_kind) gives its whole table on
+  [`dispatch_on_kind`](crate::parse::ParseChoice::dispatch_on_kind) gives its whole table on
   a miss. The end-of-source errors are generic over the set's type, so write their `From` for each
   `Set: Clone + 'static`.
 
@@ -96,7 +96,7 @@ The example wires an error enum for two of these and drives both:
 # use core::{convert::Infallible, fmt};
 # use tokora::{
 #   SimpleSpan, Token,
-#   next::{Aside, Lexer, Scan},
+#   Aside, Lexer, Scan,
 #   punct::{CloseBracket, CloseParen, Comma, OpenBracket, OpenParen, Semicolon},
 #   token::PunctuatorToken,
 # };
@@ -157,7 +157,7 @@ The example wires an error enum for two of these and drives both:
 # }
 use tokora::{
   error::{UnexpectedEot, UnexpectedToken},
-  next::{Failure, FatalContext, Input, PResult, ParseInput, combinator::expect, parse::parse},
+  Failure, FatalContext, Input, PResult, ParseInput, combinator::expect, parse::parse,
   utils::Expected,
 };
 
@@ -195,13 +195,13 @@ assert_eq!(parse::<Ctx<'_>, _>(a_plus, ""), Err(Failure::Error(Error::Eot)));
 ## Emitters
 
 The emitter decides *what happens to a diagnostic*. A parser calls
-[`emit`](crate::next::Input::emit) (or [`warn`](crate::next::Input::warn), or a combinator does so
+[`emit`](crate::Input::emit) (or [`warn`](crate::Input::warn), or a combinator does so
 for it) and carries on with `?`; the emitter's answer is what the `?` sees. Same parser code,
 opposite behavior, chosen by the context.
 
 ### The trait
 
-<!-- api-digest: Emitter @ next/emitter/mod.rs; complete; names-only -->
+<!-- api-digest: Emitter @ emitter/mod.rs; complete; names-only -->
 ```text
 trait Emitter<'inp, L, E> {
     type Mark;                                  // what you need to go back
@@ -219,42 +219,42 @@ trait Emitter<'inp, L, E> {
 }
 ```
 
-An [`Answer`](crate::next::Answer) is `Result<(), `[`Ending<E>`](crate::next::Ending)`>`. `Ok(())` means that the parse goes on,
+An [`Answer`](crate::Answer) is `Result<(), `[`Ending<E>`](crate::Ending)`>`. `Ok(())` means that the parse goes on,
 `Err(error.into())` that it ends with an error of the grammar, and `Err(Ending::Stopped(reason))` or
 `Err(Ending::Memory)` that it stops, whoever would recover. `mark` and `rewind` have no body: an
 emitter that records must say how its record goes back. An emitter that wraps another one forwards
 each method.
 
-A grammar that builds a tree asks for [`CstEmitter`](crate::next::CstEmitter) as well; the built-in
+A grammar that builds a tree asks for [`CstEmitter`](crate::CstEmitter) as well; the built-in
 diagnostics emitters are `CstEmitter`s that build nothing.
 
 ### Built-in emitters
 
 | Emitter | Behavior | Reach for it when |
 |---------|----------|-------------------|
-| [`Fatal`](crate::next::Fatal) | returns the error, so `?` ends the parse; stores nothing | the first error ends the job (config, query, protocol frame) |
-| [`Verbose<E, S = SimpleSpan, A = DefaultAlloc>`](crate::next::Verbose) | records every diagnostic, and goes on; `with_max_diagnostics(n)` keeps the first `n` and counts the errors past them | a person reads the output (compiler, IDE) — needs `std`/`alloc` |
-| [`Silent`](crate::next::Silent) | drops every diagnostic, and never converts one | a best-effort parse |
+| [`Fatal`](crate::Fatal) | returns the error, so `?` ends the parse; stores nothing | the first error ends the job (config, query, protocol frame) |
+| [`Verbose<E, S = SimpleSpan, A = DefaultAlloc>`](crate::Verbose) | records every diagnostic, and goes on; `with_max_diagnostics(n)` keeps the first `n` and counts the errors past them | a person reads the output (compiler, IDE) — needs `std`/`alloc` |
+| [`Silent`](crate::Silent) | drops every diagnostic, and never converts one | a best-effort parse |
 | [`Ignored`](crate::emitter::Ignored) | the same | |
-| [`Sink`](crate::next::cst::Sink) (`rowan`) | writes down tokens and nodes, and forwards to the emitter inside | a lossless tree |
+| [`Sink`](crate::cst::Sink) (`rowan`) | writes down tokens and nodes, and forwards to the emitter inside | a lossless tree |
 
 A policy of your own — say, one that only counts missing separators — overrides
-[`problem`](crate::next::Emitter::problem) and looks at `P::KIND`.
+[`problem`](crate::Emitter::problem) and looks at `P::KIND`.
 
 ### Reading a collected harvest
 
-[`Verbose`](crate::next::Verbose) gives `errors()`, `warnings()` and `skipped()` with their spans, in
-the order of the places in the text; [`by_place()`](crate::next::Verbose::by_place), all of them in
-that order, and [`diagnostics()`](crate::next::Verbose::diagnostics), all of them in the order in which
-they were told, as [`Diagnostic`](crate::next::emitter::Diagnostic) values; `into_errors()` by value;
+[`Verbose`](crate::Verbose) gives `errors()`, `warnings()` and `skipped()` with their spans, in
+the order of the places in the text; [`by_place()`](crate::Verbose::by_place), all of them in
+that order, and [`diagnostics()`](crate::Verbose::diagnostics), all of them in the order in which
+they were told, as [`Diagnostic`](crate::emitter::Diagnostic) values; `into_errors()` by value;
 and `has_errors()`.
 
 | Read-side type | What it is |
 |----------------|-----------|
 | [`Severity`](crate::emitter::Severity) | the two tiers — `Error` / `Warning`; a classification, not a decision |
-| [`Diagnostic<'a, S, E>`](crate::next::emitter::Diagnostic) | one borrowed record: `.span()`, `.labels()`, `.kind()`, `.severity()`, `.payload()` |
-| [`DiagnosticKind<'a, E>`](crate::next::emitter::DiagnosticKind) | `Error(&E)` / `Warning(&E)` / `SkippedRegion(usize)` |
-| [`Diagnostics<'a, E, S>`](crate::next::emitter::Diagnostics) | the iterator, from `diagnostics()` and `by_place()` |
+| [`Diagnostic<'a, S, E>`](crate::emitter::Diagnostic) | one borrowed record: `.span()`, `.labels()`, `.kind()`, `.severity()`, `.payload()` |
+| [`DiagnosticKind<'a, E>`](crate::emitter::DiagnosticKind) | `Error(&E)` / `Warning(&E)` / `SkippedRegion(usize)` |
+| [`Diagnostics<'a, E, S>`](crate::emitter::Diagnostics) | the iterator, from `diagnostics()` and `by_place()` |
 
 One parser under two emitters:
 
@@ -262,7 +262,7 @@ One parser under two emitters:
 # use core::{convert::Infallible, fmt};
 # use tokora::{
 #   SimpleSpan, Token,
-#   next::{Aside, Lexer, Scan},
+#   Aside, Lexer, Scan,
 #   punct::{CloseBracket, CloseParen, Comma, OpenBracket, OpenParen, Semicolon},
 #   token::PunctuatorToken,
 # };
@@ -323,7 +323,7 @@ One parser under two emitters:
 # }
 use tokora::{
   emitter::Severity,
-  next::{Context, Failure, FatalContext, Input, PResult, ParserContext, Verbose, parse::parse},
+  Context, Failure, FatalContext, Input, PResult, ParserContext, Verbose, parse::parse,
 };
 
 #[derive(Debug, PartialEq)]
@@ -366,10 +366,10 @@ assert_eq!(tiers, [Severity::Error]);
 
 ## The context
 
-A **context** ([`Context`](crate::next::Context)) names everything that a parse needs besides the
+A **context** ([`Context`](crate::Context)) names everything that a parse needs besides the
 source. Signatures are generic over it, so one parser runs under any choice.
 
-<!-- api-digest: Context @ next/context/mod.rs; complete; names-only -->
+<!-- api-digest: Context @ context/mod.rs; complete; names-only -->
 ```text
 trait Context<'inp> {
     type Lexer:   Lexer<'inp>;
@@ -386,7 +386,7 @@ struct ParserContext<'inp, L, E, M = Fatal, Lang = (), A = DefaultAlloc, W = Def
 type FatalContext<'inp, L, E, Lang = (), A = DefaultAlloc> = ParserContext<'inp, L, E, Fatal, Lang, A>;
 ```
 
-The budgets are not part of it: they are [`Limits`](crate::next::Limits), given where the input is
+The budgets are not part of it: they are [`Limits`](crate::Limits), given where the input is
 made (`items`, `levels`, `is_final`).
 
 ### Where the memory comes from
@@ -406,23 +406,23 @@ let document = document(&mut inp)?;
 
 - The grammar is the same. `collect()` makes its list with the context's allocator, so what a
   production gives is a `Vec<Item, C::Alloc>` there. A parser that builds something of its own has
-  [`inp.alloc()`](crate::next::Input::alloc) for it, and
-  [`inp.push_into(&mut list, item)?`](crate::next::Input::push_into).
+  [`inp.alloc()`](crate::Input::alloc) for it, and
+  [`inp.push_into(&mut list, item)?`](crate::Input::push_into).
 - A list that is long enough from the beginning is made with
-  [`inp.list_with_capacity(n)?`](crate::next::Input::list_with_capacity):
+  [`inp.list_with_capacity(n)?`](crate::Input::list_with_capacity):
   `row.repeated().collect_with(|inp| inp.list_with_capacity(8))`. `Vec::with_capacity_in` would end the
   program when there is no memory.
-- A tree that holds itself needs a box: `expr.boxed()`, or [`inp.boxed(expr)?`](crate::next::Input::boxed)
+- A tree that holds itself needs a box: `expr.boxed()`, or [`inp.boxed(expr)?`](crate::Input::boxed)
   in a parser that is a function, gives a `Box<Expr, C::Alloc>`. `Box::new_in` would end the program
   when there is no memory; this one stops the parse.
 - One list may lie elsewhere: `collect_in(&scratch)`, or `collect_with(|inp| ..)` for any container.
-  So may the operators of one expression, with [`stack_in`](crate::next::pratt::Flat::stack_in).
-- **Memory that runs out stops the parse** with [`Halt::Memory`](crate::next::Halt). It does not end
+  So may the operators of one expression, with [`stack_in`](crate::pratt::Flat::stack_in).
+- **Memory that runs out stops the parse** with [`Halt::Memory`](crate::Halt). It does not end
   the program, and no recovery takes it for an error of the text.
 - The window alone does without. An item that it cannot keep is lexed again if it is wanted again, so
   the answer is the same and comes later. Under a budget of items it is paid for again, too, and the
-  parse may be stopped sooner. [`inp.refused_items()`](crate::next::Input::refused_items), and the
-  [`Parts`](crate::next::Parts) that [`parse_in`](crate::next::parse::parse_in) gives back, say how often that
+  parse may be stopped sooner. [`inp.refused_items()`](crate::Input::refused_items), and the
+  [`Parts`](crate::Parts) that [`parse_in`](crate::parse::parse_in) gives back, say how often that
   was.
 
 ### A dialect is one trait
@@ -434,7 +434,7 @@ not at a production:
 ```rust
 use tokora::{
   error::{UnexpectedEot, UnexpectedToken},
-  next::{Context, Lexer},
+  Context, Lexer,
 };
 
 trait Grammar<'inp>:

@@ -4,7 +4,7 @@ The [checkpoint chapter](super::arch_checkpoint_rewind) closed on a composition 
 recording sink that buffers a second log — the CST event stream — under the very same mark the input
 already uses to rewind position and diagnostics, so a declined branch drops its tree exactly as it
 drops its tokens. The [atomic-emitter chapter](super::arch_atomic_emitter) one-lined the sink itself:
-[`Sink`](crate::next::cst::Sink), the recording [`CstEmitter`](crate::next::CstEmitter) that wraps
+[`Sink`](crate::cst::Sink), the recording [`CstEmitter`](crate::CstEmitter) that wraps
 an inner diagnostics emitter, forwards its diagnostics, and *also* records structure. This chapter
 owns the sink's internals — the deepest seam in Part III. It keeps the part's register: less *how to
 call it* (that is [chapter 16](super::ch16_lossless_cst), the tutorial, which deliberately treats the
@@ -52,7 +52,7 @@ every build, because the *recording* half of the CST design (the marks, the `nod
 unconditional; only the *materializing* half is gated on `rowan`. The log itself is a `Vec` of one
 crate-internal `Event` enum, and the governing law is stated up front: **the parse-time event buffer
 changes in exactly two ways** — *append* (the `cst_*` emission methods) and *suffix-truncate* (a
-[`rewind`](crate::next::Emitter::rewind)). No emission ever rewrites the *kind* of an interior slot: both
+[`rewind`](crate::Emitter::rewind)). No emission ever rewrites the *kind* of an interior slot: both
 directions of that rewrite — completing a tombstone into a real node, and un-opening a real node
 back into a tombstone — are encoded as **appended events naming the earlier slot** (`StartAt` and
 `Demote` below), and the kind writes they stand for land at materialization, on a buffer the
@@ -70,13 +70,13 @@ because* it is reversed on rewind, so the law holds observationally.)
   The `forward_parent` field is the journaled acceleration; ignore it until the sink.
 - **`Token { kind, span }`** is one taken token: the lexer's kind of it and its source span,
   appended exactly once for each token that is taken. Looks and declines append nothing — only a
-  take records a token (the [`token`](crate::next::Emitter::token) method of the emitter). The
+  take records a token (the [`token`](crate::Emitter::token) method of the emitter). The
   dialect's kind of it is asked of the profile's mapper when the tree is made, from this kind and
   the token's text.
 - **`FinishNode { kind }`** closes the innermost open node — plain stack discipline. The `kind` is
   the one the emitter *intended* to close, and it is the leaked-finish detector: materialization
   compares it against the frame the finish actually lands on and refuses a mismatch
-  ([`MismatchedFinish`](crate::next::cst::FinishError::MismatchedFinish)), which is the one signal that
+  ([`MismatchedFinish`](crate::cst::FinishError::MismatchedFinish)), which is the one signal that
   separates a legal cross-checkpoint close from a finish whose start was rolled back out from under
   it — two histories that otherwise leave byte-identical buffers.
 - **`StartAt { kind, target, prev }`** retro-opens a node of `kind` at the buffer position of the
@@ -91,7 +91,7 @@ because* it is reversed on rewind, so the law holds observationally.)
   that made it.
 - **`Demote { target }`** un-opens the node the `StartNode` at `target` opened — the **failing exit**
   of an up-front bracket, and the exact mirror of `StartAt`: an appended event naming an earlier
-  slot, never an in-place rewrite of it. It is what a [`node`](crate::next::combinator::node()) bracket emits
+  slot, never an in-place rewrite of it. It is what a [`node`](crate::combinator::node()) bracket emits
   when its sub-parser unwinds with an error (see [the combinator surface](#the-combinator-surface)),
   so a stream carries one per failing bracket and a parse with no failing bracket carries none.
   Appending rather than rewriting is what gives the bracket's two exits **one** rollback law: a
@@ -153,40 +153,40 @@ detection from "hope" to "panics at the spend, at the cause."
 
 ## The rewindable sink
 
-[`Sink`](crate::next::cst::Sink) is where the vocabulary meets the emitter contract. It wraps an
+[`Sink`](crate::cst::Sink) is where the vocabulary meets the emitter contract. It wraps an
 inner emitter, forwards to it everything that it is told, and buffers the event stream — one
 timeline for tree and diagnostics alike.
 
 A sink is **made by the parse, never beside it**:
-[`parse_lossless`](crate::next::cst::parse_lossless) takes the source once and uses that one
+[`parse_lossless`](crate::cst::parse_lossless) takes the source once and uses that one
 argument for the input that it drives, and the input hands its source to the sink
-([`bind`](crate::next::Emitter::bind)), so the buffer that the tree's text is cut out of and the
-buffer that the parse reads cannot be two. What comes back is a [`Cst`](crate::next::cst::Cst) — the
+([`bind`](crate::Emitter::bind)), so the buffer that the tree's text is cut out of and the
+buffer that the parse reads cannot be two. What comes back is a [`Cst`](crate::cst::Cst) — the
 spent sink, holding the one door to the tree, and no emitter, so it cannot be aimed at a second
 parse.
 
 ### One timeline: events beside diagnostics
 
-The sink's [`mark`](crate::next::Emitter::mark) captures the event-log length: one positional mark
+The sink's [`mark`](crate::Emitter::mark) captures the event-log length: one positional mark
 over one log. Every diagnostic that is forwarded to the inner emitter takes a `Diag` slot *inside*
 the event buffer, whether the inner emitter says `Ok` or `Err` (record, then hand on: an ending
 that skipped the slot would lose a span that a later `finish` needs). So the whole of
-[`rewind`](crate::next::Emitter::rewind) is: cut the buffer to the mark, undo what was written into
+[`rewind`](crate::Emitter::rewind) is: cut the buffer to the mark, undo what was written into
 older events, and rewind the inner emitter to the mark that it gave at the same moment. One mark
 governs both, because both *are* the one log.
 
 There is deliberately **no** `&mut` accessor to the inner emitter, only a shared
-[`inner_ref`](crate::next::cst::Sink::inner_ref). A caller who could drive the inner emitter's `rewind`
+[`inner_ref`](crate::cst::Sink::inner_ref). A caller who could drive the inner emitter's `rewind`
 directly would shear the event log from the diagnostic log with no witness — the exact desync the
 one-timeline law forbids. Ownership of the inner comes back only from materialization, which consumes
-the [`Cst`](crate::next::cst::Cst) handle.
+the [`Cst`](crate::cst::Cst) handle.
 
 ### The mark, the journal, and the era ledger
 
 Three things carry the rewind machinery, and each has a *distinct* restore rule — the reason the
 census matters.
 
-The **mark** ([`SinkMark`](crate::next::cst::SinkMark)) is a value, and the sink keeps no table of the ones
+The **mark** ([`SinkMark`](crate::cst::SinkMark)) is a value, and the sink keeps no table of the ones
 it gave. It holds facts about the prefix it names: the event-log length, the open-node `depth` and the
 start of the trailing `Diag` run at capture time, and the **inner emitter's own mark**. A rewind
 restores each by a copy. It is neither `Copy` nor `Clone`, so a capture is spent once at most.
@@ -198,7 +198,7 @@ the commit stands. A rewind brings the mark's floor back, which undoes the captu
 branch it abandons and no others, whatever the order in which they were committed.
 
 The **undo journal** exists for the one law-breaking write the design permits. When
-[`cst_start_at`](crate::next::CstEmitter::cst_start_at) appends a `StartAt`, it also writes back
+[`cst_start_at`](crate::CstEmitter::cst_start_at) appends a `StartAt`, it also writes back
 onto its *target tombstone* a `forward_parent`: the relative offset to the newest `StartAt` naming
 that tombstone. This is an in-place mutation of an interior slot — otherwise banned outright — and it
 is legal *only because every write is journaled*. The journal records `(at_len, index,
@@ -207,7 +207,7 @@ overwritten value newest-first. The pointer is never required for correctness �
 recovers every wrap from the `StartAt` events themselves — but it is both an acceleration and an
 integrity canary: `finish` checks that a set `forward_parent` still names a live `StartAt` of its
 target, and the **dangling pointer of an abandoned branch** (a
-[`DanglingForwardParent`](crate::next::cst::FinishError)) is exactly the silent corruption the journal
+[`DanglingForwardParent`](crate::cst::FinishError)) is exactly the silent corruption the journal
 exists to kill. In-place mutation plus a reverse-replay journal is the pure-copy discipline of the
 checkpoint chapter, lifted to events.
 
@@ -263,8 +263,8 @@ is exact.)
 The one exception is a panic already unwinding, where raising a second one aborts the process rather
 than reporting anything: there the rewind degrades to a **total no-op** — both logs left describing
 the same history, rather than one of them rewound — and **latches**, so
-[`finish`](crate::next::cst::Cst::finish) and [`finish_partial`](crate::next::cst::Cst::finish_partial) refuse
-afterwards with [`UnpairedSettle`](crate::next::cst::FinishError::UnpairedSettle). Silence there is
+[`finish`](crate::cst::Cst::finish) and [`finish_partial`](crate::cst::Cst::finish_partial) refuse
+afterwards with [`UnpairedSettle`](crate::cst::FinishError::UnpairedSettle). Silence there is
 permissible only because it is recorded.
 
 One more append-shaped write deserves a note, because it is the single censused exception to
@@ -279,18 +279,18 @@ violation of it.
 
 ## Materialization: one walk that builds and validates
 
-[`finish`](crate::next::cst::Cst::finish) consumes the sink and turns the surviving events into a rowan
+[`finish`](crate::cst::Cst::finish) consumes the sink and turns the surviving events into a rowan
 green tree in a single forward walk — driving the builder only with operations it has *already*
 checked, so rowan can never panic under it, and returning a typed
-[`FinishError`](crate::next::cst::FinishError) on the first violation instead. It **never panics**. The one
+[`FinishError`](crate::cst::FinishError) on the first violation instead. It **never panics**. The one
 walk enforces, together: balance (an orphan finish or a leftover open is a typed error — rowan's
 silent one-level absorb under a root wrapper is unreachable, because the walk refuses first);
 retro-wrap integrity (a `StartAt` whose target is not a live tombstone is a
-[`StaleStartAt`](crate::next::cst::FinishError); a dangling `forward_parent` is the journal's finish-time
+[`StaleStartAt`](crate::cst::FinishError); a dangling `forward_parent` is the journal's finish-time
 canary); kind hygiene (the reserved tombstone band); span discipline (monotone, non-overlapping,
 in-bounds, `u32`-fitting); and the two losslessness laws below. One refusal precedes the walk instead
 of arising from it: a sink that had to degrade a rewind it could not perform refuses here
-([`UnpairedSettle`](crate::next::cst::FinishError::UnpairedSettle)) rather than materialize a log that
+([`UnpairedSettle`](crate::cst::FinishError::UnpairedSettle)) rather than materialize a log that
 describes a rollback that never happened.
 
 Two pre-passes run ahead of that walk, and both are legal for one reason: `finish` has consumed the
@@ -312,7 +312,7 @@ buffer left behind.
 Same-target wraps are resolved in the second pre-pass, which groups the `StartAt`s by target and
 validates every `forward_parent` canary; the main walk then opens each target's wraps *latest-first*
 at the tombstone's position (so the last-declared wrap is the outermost node), and a hoisted wrap
-that would close *before* its own declaration is an [`ImproperWrap`](crate::next::cst::FinishError) — a
+that would close *before* its own declaration is an [`ImproperWrap`](crate::cst::FinishError) — a
 wrap crossing a node boundary instead of enclosing whole subtrees.
 
 ### Gap-tiling and the coverage law
@@ -333,7 +333,7 @@ and the node widens over the tail. The one clause left over is a run that **no t
 source that begins with bytes no token claims — which has no such moment and so tiles where the walk
 first sees it: at the first committed token, or, with no committed token anywhere, at the end of the
 walk, in whatever node is open there. A wholly unlexable source consequently keeps its run beside the
-document node rather than inside it, and [`finish_partial`](crate::next::cst::Cst::finish_partial) tiles
+document node rather than inside it, and [`finish_partial`](crate::cst::Cst::finish_partial) tiles
 before it closes the frames an unbalanced stream left open, so there the fallback lands in the
 innermost **open** node.
 
@@ -355,7 +355,7 @@ tree. At `finish`, though, a tiled byte must be *explained*: `finish` tiles a ga
 **lexer-error** diagnostic covers it (the lexer saw bytes it could not tokenize, said so, and
 committed no token there). A gap with no covering error and no covering token is a **dropped committed
 token** — the partial-forwarding-wrapper signature — and is refused as an
-[`UncoveredGap`](crate::next::cst::FinishError::UncoveredGap) rather than dressed up as a plausible-but-lossy
+[`UncoveredGap`](crate::cst::FinishError::UncoveredGap) rather than dressed up as a plausible-but-lossy
 tree. This is why the lexer-error span rides *in the event log* (the `error_span` of a `Diag` slot):
 so it rewinds with its branch, and so its *span* is available to license its gap at exactly the one
 moment the channels are allowed to cross.
@@ -363,14 +363,14 @@ moment the channels are allowed to cross.
 **"Recorded" is narrower than "reported", and the narrowing is the whole guarantee.** A licence has
 to be earned by the same thing that a token span is earned by — the input lexing those bytes and
 refusing them. Only the input's own report reaches the sink through
-[`lexer_error`](crate::next::Emitter::lexer_error), and only that one carries an `error_span`. What
-a parser tells with [`emit`](crate::next::Input::emit) takes its `Diag` slot, reaches the inner
+[`lexer_error`](crate::Emitter::lexer_error), and only that one carries an `error_span`. What
+a parser tells with [`emit`](crate::Input::emit) takes its `Diag` slot, reaches the inner
 emitter, and records **no span**: a parser has no door that would license a gap over a range of its
 own choosing.
 
 Two more walls guard the same seam. A balanced stream that builds structure but carries **no committed
 token at all** over a nonempty source *no lexer error explains* is a
-[`StructureWithoutTokens`](crate::next::cst::FinishError): the signature of a wrapper emitter that forwarded
+[`StructureWithoutTokens`](crate::cst::FinishError): the signature of a wrapper emitter that forwarded
 the `CstEmitter` methods but left `token` to its body that does nothing, so every token silently
 vanished. It is refused ahead of the gap-coverage law so the all-dropped case earns that precise
 message rather than an uncovered-gap report over the whole source. The qualifier is what keeps the wall
@@ -379,8 +379,8 @@ coverage law does, and a **lossless** grammar opens its root node before it can 
 follows — so a buffer holding nothing lexable (an unterminated string mid-edit) reaches `finish` as one
 error span, one open-then-closed node, and zero tokens. Every byte is explained there, so that tree
 tiles rather than being refused.
-And [`finish_partial`](crate::next::cst::Cst::finish_partial) is the tooling door for an *incomplete*
-parse: it **closes** open nodes rather than reporting [`UnclosedNodes`](crate::next::cst::FinishError), and
+And [`finish_partial`](crate::cst::Cst::finish_partial) is the tooling door for an *incomplete*
+parse: it **closes** open nodes rather than reporting [`UnclosedNodes`](crate::cst::FinishError), and
 **tiles** every gap rather than refusing an uncovered one — the two ways an incomplete parse
 legitimately differs from a complete one (a fatal abort leaves nodes open; a fail-fast lexer error
 leaves an un-diagnosed tail). Every other law is enforced identically; the exemptions are exactly the
@@ -391,13 +391,13 @@ incompleteness signals, nothing more.
 The coverage law only closes if *every source byte reaches the sink* as a token or a reported lexer
 error. A lexer that silently skips whitespace breaks that premise: a skipped-whitespace gap would be
 **indistinguishable** from a dropped committed token, and the sink could not tell the lossless case
-from the corrupt one. So [`parse_lossless`](crate::next::cst::parse_lossless) refuses a skipping lexer at **compile
+from the corrupt one. So [`parse_lossless`](crate::cst::parse_lossless) refuses a skipping lexer at **compile
 time**: an inline-`const` assertion on `L::SURFACES_TRIVIA` fires a post-monomorphization error at the
 offending call site (at build/test/doc time — *not* under `cargo check`, which never monomorphizes the
 call). A lossless sink structurally requires a trivia-surfacing lexer; the wall makes that a
 type-level fact rather than a runtime hope.
 
-One materialization-time policy remains configurable: [`TriviaPolicy`](crate::next::cst::TriviaPolicy). Its
+One materialization-time policy remains configurable: [`TriviaPolicy`](crate::cst::TriviaPolicy). Its
 only variant today is the provable one, `AsEmitted` — a committed trivia token materializes into
 whichever node was open when it settled (call-site placement), which is deterministic, cache-
 transparent, and origin-blind. This is deliberately *not* the Roslyn/Swift "leading trivia attaches
@@ -406,20 +406,20 @@ reason the enum exists at all.
 
 ## The combinator surface
 
-You rarely emit events by hand. The [`node`](crate::next::combinator::node()) family is the blessed bracketing
+You rarely emit events by hand. The [`node`](crate::combinator::node()) family is the blessed bracketing
 over the sink, and its encoding is worth one architectural note because it explains why backtracking
 stays clean: every combinator in the family is a **both-exits bracket whose exits are all appends**.
 They differ only in *when* the node's kind is named, and that split is measured rather than
 stylistic.
 
-**Up front.** [`node`](crate::next::combinator::node()) driven as a plain parser cannot decline, so its kind is
+**Up front.** [`node`](crate::combinator::node()) driven as a plain parser cannot decline, so its kind is
 known at entry: it appends a `StartNode` immediately (`cst_start`, which hands back the mark naming
 that slot) and closes on both exits — `cst_finish` on success, `cst_demote` on an error-path unwind.
 Two events per successful node instead of three, no tombstone whose only purpose is to be named
 later, and an open node that exists *only* inside the frame.
 
 **Retro.** Every other shape — `node` over a declining parser,
-[`node_opt`](crate::next::combinator::node_opt()), and [`node_at`](crate::next::combinator::node_at()) — mints an inert
+[`node_opt`](crate::combinator::node_opt()), and [`node_at`](crate::combinator::node_at()) — mints an inert
 tombstone at entry and spends it as a retro-wrap (`cst_start_at` + `cst_finish`) only on a
 *successful* exit, so no node is ever open between entry and exit. That is not a leftover: a
 declining parser's kind is not knowable at entry, and `node_at`'s whole purpose is a kind decided
@@ -431,10 +431,10 @@ identically** — the retro bracket by never spending its mark, the up-front bra
 `Demote` that canonicalization applies to its own start — so the buffers differ and the trees do
 not. The `labelled` finish-on-both-exits discipline, made structural rather than dutiful.
 
-[`node_at`](crate::next::combinator::node_at()) spends a *caller-held* mark — the retro-wrap shape: mark, parse a
+[`node_at`](crate::combinator::node_at()) spends a *caller-held* mark — the retro-wrap shape: mark, parse a
 prefix, then decide it was the start of something bigger. For the common single-wrap decision,
-[`Marker`](crate::next::cst::Marker) wraps a raw mark in a compile-time single-use typestate:
-`complete` spends it into a node and yields a [`CompletedMarker`](crate::next::cst::CompletedMarker),
+[`Marker`](crate::cst::Marker) wraps a raw mark in a compile-time single-use typestate:
+`complete` spends it into a node and yields a [`CompletedMarker`](crate::cst::CompletedMarker),
 `abandon` consumes it leaving the tombstone inert, and `precede` — a further *outer* wrap — exists
 *only* on `CompletedMarker`, so wrapping an abandoned or still-open intent is unrepresentable rather
 than merely checked. The raw `EventMark` stays `Copy` and multi-spend for the pratt shape that needs
@@ -445,7 +445,7 @@ only that every one of these lowers to the append-only vocabulary above.
 
 The headline claim compiles: a speculative branch builds a *whole node* — tokens and structure, all
 recorded — then declines, and its events truncate as if they never happened; the real parse then
-builds the tree for keeps, and [`finish`](crate::next::cst::Cst::finish) materializes a lossless tree. The
+builds the tree for keeps, and [`finish`](crate::cst::Cst::finish) materializes a lossless tree. The
 proof is an equivalence: the same source, parsed straight and parsed through the declined speculation,
 materializes **byte-identical green trees**. That equivalence is a tested law of the sink, not an
 accident of the example. The lexer is a tiny hand-written lossless `CharLexer` — every byte surfaces
@@ -455,7 +455,7 @@ as a token, so `SURFACES_TRIVIA` is honestly `true` — and nothing but core tok
 # use tokora::{
 #   SimpleSpan, Token,
 #   error::{UnexpectedEot, UnexpectedToken},
-#   next::{Aside, Lexer, Scan},
+#   Aside, Lexer, Scan,
 # };
 # #[derive(Debug, PartialEq)]
 # struct Error;
@@ -523,7 +523,7 @@ as a token, so `SURFACES_TRIVIA` is honestly `true` — and nothing but core tok
 # }
 #
 use tokora::rowan::Language;
-use tokora::next::{
+use tokora::{
   Context, CstEmitter, Fatal, Input, Limits, PResult, ParseInput,
   combinator::node,
   cst::{CstProfile, KindValidator, LosslessContext, parse_lossless},

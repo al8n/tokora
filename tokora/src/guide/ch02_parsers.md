@@ -1,22 +1,22 @@
 # 2. First parsers
 
-A tokora parser is a **plain function** over an [`Input`](crate::next::Input): take a token,
+A tokora parser is a **plain function** over an [`Input`](crate::Input): take a token,
 decide, take the next. Nothing lexes the whole source first. The input asks the lexer for a token
 when the parser asks for one, and keeps what may be asked for again. That is why every signature in
 this guide carries the input's lifetime `'inp`.
 
 The two calls this chapter leans on:
 
-- [`next`](crate::next::Input::next) — take the next token, whatever it is (`Ok(None)` at the end
+- [`next`](crate::Input::next) — take the next token, whatever it is (`Ok(None)` at the end
   of the source);
-- [`try_expect`](crate::next::Input::try_expect) — show the next token to a test and **take** it if
+- [`try_expect`](crate::Input::try_expect) — show the next token to a test and **take** it if
   the test says yes (you get the token), or leave it (`Ok(None)`). This one-token look-or-take is
   the workhorse of hand-written parsers.
 
 ## A typed error and the two ways to fail
 
-A parser returns [`PResult`](crate::next::PResult): its output, or a
-[`Failure`](crate::next::Failure). There are two:
+A parser returns [`PResult`](crate::PResult): its output, or a
+[`Failure`](crate::Failure). There are two:
 
 - `Failure::Error(e)` — the text is wrong. `e` is *your* error type.
 - `Failure::Halt(h)` — the parse **stopped**: a budget is spent, the nesting is too deep, or the
@@ -91,10 +91,10 @@ type needs a `From` for each one your grammar can meet. The compiler checks exac
 #   }
 #   fn is_trivia(&self) -> bool { false }
 # }
-# type CalcLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
+# type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
 use tokora::{
   error::{Unclosed, UnexpectedEot, UnexpectedToken},
-  next::{Context, Failure, FatalContext, Input, PResult, parse::parse},
+  Context, Failure, FatalContext, Input, PResult, parse::parse,
 };
 
 // Calc's parse error. One variant per failure family; the `From` impls are
@@ -174,7 +174,7 @@ assert_eq!(missing_eq, Err(Failure::Error(CalcError::Unexpected)));
 ## The context
 
 `parse_let` is generic over one type, `C`. It is the **context** of a parse
-([`Context`](crate::next::Context)): everything a parse needs besides the source.
+([`Context`](crate::Context)): everything a parse needs besides the source.
 
 | part | what it is |
 |---|---|
@@ -188,17 +188,17 @@ A production asks of `C` what its body depends on — here the lexer and the err
 the rest open. Say it once as a trait, as `Calc` above does, and every production has one bound.
 The same function then runs under any emitter and any memory.
 
-[`FatalContext`](crate::next::FatalContext) is the context to begin with: the
-[`Fatal`](crate::next::Fatal) emitter, which ends the parse at the first error it is told.
-[`ParserContext`](crate::next::ParserContext) names each part.
+[`FatalContext`](crate::FatalContext) is the context to begin with: the
+[`Fatal`](crate::Fatal) emitter, which ends the parse at the first error it is told.
+[`ParserContext`](crate::ParserContext) names each part.
 
 ## Three ways to run a parser
 
-- [`parse`](crate::next::parse::parse)`(parser, src)` — the context says which emitter, and it
+- [`parse`](crate::parse::parse)`(parser, src)` — the context says which emitter, and it
   starts with a new one.
-- [`parse_with`](crate::next::parse::parse_with)`(parser, src, state, emitter, limits)` — you give
-  the lexer's state, the emitter and the [`Limits`](crate::next::Limits), and get the emitter back.
-- [`Input::new`](crate::next::Input::new)`(src, emitter)` — make the input yourself and call the
+- [`parse_with`](crate::parse::parse_with)`(parser, src, state, emitter, limits)` — you give
+  the lexer's state, the emitter and the [`Limits`](crate::Limits), and get the emitter back.
+- [`Input::new`](crate::Input::new)`(src, emitter)` — make the input yourself and call the
   parser on it. An input lives as long as its source, so a parse that is kept open is a value.
 
 ```rust
@@ -261,10 +261,10 @@ The same function then runs under any emitter and any memory.
 #   }
 #   fn is_trivia(&self) -> bool { false }
 # }
-# type CalcLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
+# type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
 # use tokora::{
 #   error::{Unclosed, UnexpectedEot, UnexpectedToken},
-#   next::{Context, Fatal, FatalContext, Input, PResult},
+#   Context, Fatal, FatalContext, Input, PResult,
 # };
 # #[derive(Debug, Clone, PartialEq)]
 # enum CalcError { Lex, Unexpected, UnexpectedEnd }
@@ -304,7 +304,7 @@ catalog is the [errors, emitters & context reference](super::ref_errors_emitters
 ## `expect`: mismatches with a name
 
 The manual `try_expect`-then-`Err` above works, but the error says nothing about *what* was
-expected. The [`expect`](crate::next::combinator::expect) parser takes one token and, when it is
+expected. The [`expect`](crate::combinator::expect) parser takes one token and, when it is
 the wrong one, fails with an [`UnexpectedToken`](crate::error::UnexpectedToken) that carries an
 [`Expected`](crate::utils::Expected) — the machine-readable "expected integer, found `;`" half of a
 diagnostic (chapter 7 renders it). At the end of the source it fails with
@@ -370,10 +370,10 @@ diagnostic (chapter 7 renders it). At the end of the source it fails with
 #   }
 #   fn is_trivia(&self) -> bool { false }
 # }
-# type CalcLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Tok>;
+# type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
 # use tokora::{
 #   error::{Unclosed, UnexpectedEot, UnexpectedToken},
-#   next::{Context, Fatal, FatalContext, Input, PResult},
+#   Context, Fatal, FatalContext, Input, PResult,
 # };
 # #[derive(Debug, Clone, PartialEq)]
 # enum CalcError { Lex, Unexpected, UnexpectedEnd }
@@ -391,7 +391,7 @@ diagnostic (chapter 7 renders it). At the end of the source it fails with
 # impl<'inp, C> Calc<'inp> for C where C: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
 # type Cx<'inp> = FatalContext<'inp, CalcLexer<'inp>, CalcError>;
 use tokora::{
-  next::{Failure, ParseInput, combinator::expect, parse::parse},
+  Failure, ParseInput, combinator::expect, parse::parse,
   utils::Expected,
 };
 
@@ -420,8 +420,8 @@ assert_eq!(int(""), Err(Failure::Error(CalcError::UnexpectedEnd)));
 ```
 
 Where a kind says all you need, the input has it without a test:
-[`eat`](crate::next::Input::eat)`(kind)` takes a token of that kind if it is next, and
-[`expect`](crate::next::Input::expect)`(kind)` asks for it.
+[`eat`](crate::Input::eat)`(kind)` takes a token of that kind if it is next, and
+[`expect`](crate::Input::expect)`(kind)` asks for it.
 
 `parse_let` and `parse_int` compose by ordinary function calls — that is most of tokora's
 composition story already. The next chapter adds the combinator layer for the repetitive

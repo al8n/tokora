@@ -16,27 +16,27 @@ The split matters later: dispatch tables (chapter 4) and "expected one of …" d
 exactly what a kind is. [`Token::is_trivia`](crate::Token::is_trivia) marks tokens (like
 whitespace or comments) that carry no syntax; Calc has none because the lexer skips
 whitespace outright — languages that keep trivia tokens instead skip them with
-[`padded`](crate::next::ParseInput::padded) at the parser level.
+[`padded`](crate::ParseInput::padded) at the parser level.
 
 ## The lexer
 
-A lexer is one function. [`Lexer::scan`](crate::next::Lexer::scan) gets the source, a place in it
+A lexer is one function. [`Lexer::scan`](crate::Lexer::scan) gets the source, a place in it
 and the lexer's state, and answers with the next item. The lexer is a type without a value: where a
 parse is, the parser's input knows.
 
 Calc does not write that function by hand. The
-[`LogosLexer`](crate::next::lexer::logos::LogosLexer) adapter turns any
+[`LogosLexer`](crate::lexer::LogosLexer) adapter turns any
 [`logos`](crate::logos)-derived token enum into a lexer, so the whole lexer is the
 `#[derive(Logos)]` block below. Keywords are plain `#[token]` patterns — logos resolves the
 `let`-versus-identifier overlap by longest match, then pattern priority.
-[`Tokens`](crate::next::Tokens) is the iterator for code that only lexes.
+[`Tokens`](crate::Tokens) is the iterator for code that only lexes.
 
 ```rust
 use tokora::{
   SimpleSpan, Token as TokenT,
   lexer::Lexed,
   logos::{self, Logos},
-  next::{Tokens, lexer::logos::LogosLexer},
+  Tokens, lexer::LogosLexer,
 };
 
 // The lexer-level error: what lexing yields for bytes that are no token at all.
@@ -193,7 +193,7 @@ Parsers do more than run a lexer forward. They look ahead, keep a place, go back
 ask for a token that was lexed before. All of that is right only if the lexer keeps four rules:
 
 - **The state is all of it.** What a scan answers follows from the source, the place and the state,
-  and from nothing else. A lexer's [`Scratch`](crate::next::Lexer::Scratch) may hold what makes the
+  and from nothing else. A lexer's [`Scratch`](crate::Lexer::Scratch) may hold what makes the
   next scan faster, and nothing that changes an answer.
 - **A scan does not go back.** An item ends at or behind the place where its scan began. It may take
   nothing, so a layout can close three blocks at one place.
@@ -201,7 +201,7 @@ ask for a token that was lexed before. All of that is right only if the lexer ke
   more says how far it looked.
 - **The end is the lexer's to find**: behind the last item it answers that the source has ended.
 
-The full statement is [the `Lexer` contract](crate::next::Lexer#contract). `LogosLexer` keeps it
+The full statement is [the `Lexer` contract](crate::Lexer#contract). `LogosLexer` keeps it
 for you.
 
 Because the source does not change and a place is a value, **going back is cheap**. That is what

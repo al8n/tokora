@@ -203,8 +203,8 @@ assert!(Ident::<&str, SimpleSpan, MyLang>::from_components(parts).is_error());
 Both also have real combinator entry points, not just bare constructors. Once the token type opts
 in by implementing [`IdentifierToken`](crate::token::IdentifierToken) /
 [`KeywordToken`](crate::token::KeywordToken) — the [custom-lexer recipe](super::recipe_custom_lexer)
-implements both — [`ident`](crate::next::combinator::ident) and
-[`keyword`](crate::next::combinator::keyword) are parsers that read the next token and wrap it:
+implements both — [`ident`](crate::combinator::ident) and
+[`keyword`](crate::combinator::keyword) are parsers that read the next token and wrap it:
 
 ```text
 ident()                 // Ident<Slice, Span, Lang>: a token that says it is an identifier
@@ -231,7 +231,7 @@ assert!(!list.is_valid()); // false as soon as one element is
 assert!(list.is_error());
 ```
 
-Built by [`try_ident_list`](crate::next::combinator::repetition::try_ident_list) in the
+Built by [`try_ident_list`](crate::combinator::try_ident_list) in the
 [combinator reference](super::ref_combinators) when every token is an `IdentifierToken`.
 
 ## Literals
