@@ -6,8 +6,9 @@ use std::vec::Vec;
 use crate::{
   Source, Token,
   next::{
+    alloc::DefaultAlloc,
     context::ParserContext,
-    emitter::Emitter,
+    emitter::{Answer, Emitter},
     failure::{Failure, Halt},
     input::{Input, Limits, Resume},
     lexer::{Aside, KindOf, LexErrorOf, Lexer, OffsetOf, Scan},
@@ -149,7 +150,7 @@ impl<'inp, L: Lexer<'inp>> Emitter<'inp, L, Refused<LexErrorOf<'inp, L>>> for Ke
     &mut self,
     _: L::Span,
     _: Refused<LexErrorOf<'inp, L>>,
-  ) -> Result<(), Refused<LexErrorOf<'inp, L>>> {
+  ) -> Answer<'inp, L, Refused<LexErrorOf<'inp, L>>> {
     Ok(())
   }
 
@@ -157,15 +158,22 @@ impl<'inp, L: Lexer<'inp>> Emitter<'inp, L, Refused<LexErrorOf<'inp, L>>> for Ke
     &mut self,
     span: L::Span,
     error: LexErrorOf<'inp, L>,
-  ) -> Result<(), Refused<LexErrorOf<'inp, L>>> {
+  ) -> Answer<'inp, L, Refused<LexErrorOf<'inp, L>>> {
     let (start, end) = (span.start(), span.end());
     self.0.push(Item::Error(error, start, end));
     Ok(())
   }
 }
 
-type Cx<'inp, L> =
-  ParserContext<'inp, L, Refused<LexErrorOf<'inp, L>>, Keep<'inp, L>, (), Heap<Slot<'inp, L>>>;
+type Cx<'inp, L> = ParserContext<
+  'inp,
+  L,
+  Refused<LexErrorOf<'inp, L>>,
+  Keep<'inp, L>,
+  (),
+  DefaultAlloc,
+  Heap<Slot<'inp, L>>,
+>;
 
 /// So many items in a row may take nothing from the source.
 const EMPTY: usize = 1 << 16;

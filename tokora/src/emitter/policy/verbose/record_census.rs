@@ -19,9 +19,8 @@
 //!
 //! # The census (what must stay true)
 //!
-//! - **Seventeen emit channels, seventeen routes**, and four of each in `next.rs`, whose
-//!   channels are not named `emit_*`. Per *method*, not merely per file: each body contains
-//!   exactly one `self.record(` / `self.record_warning(` /
+//! - **Seventeen emit channels, seventeen routes.** Per *method*, not merely per file: each
+//!   `fn emit_*` body contains exactly one `self.record(` / `self.record_warning(` /
 //!   `self.record_hole(` call, and the one its family names. File totals alone would let a
 //!   double-recording method cancel out a non-recording neighbour in the same file.
 //! - **The ten specialized channel files never name the storage.** No `.errs`, `.warns`,
@@ -68,7 +67,6 @@ const SOURCES: &[(&str, &str)] = &[
     "missing_trailing_separator.rs",
     include_str!("missing_trailing_separator.rs"),
   ),
-  ("next.rs", include_str!("next.rs")),
   ("pratt.rs", include_str!("pratt.rs")),
   ("separator.rs", include_str!("separator.rs")),
   ("too_few.rs", include_str!("too_few.rs")),
@@ -192,10 +190,6 @@ const CHANNELS: &[(&str, &str, &str)] = &[
   ("pratt.rs", "emit_unexpected_end_of_lhs", "self.record("),
   ("pratt.rs", "emit_unexpected_end_of_rhs", "self.record("),
   ("unclosed.rs", "emit_unclosed", "self.record("),
-  ("next.rs", "error", "self.record("),
-  ("next.rs", "lexer_error", "self.record("),
-  ("next.rs", "warning", "self.record_warning("),
-  ("next.rs", "skipped", "self.record_hole("),
 ];
 
 /// RECORD_CENSUS — every emit channel routes through the chokepoint, once, on the right
@@ -224,37 +218,32 @@ fn record_census_every_emit_channel_routes_through_the_chokepoint() {
 }
 
 /// RECORD_CENSUS — the cheap outer net: the number of declared channels and the number of
-/// routes must both be 17, beside the four of `next.rs`, and must move together. A new `fn emit_`
-/// anywhere in the censused files fails this until it is routed and registered in [`CHANNELS`]
-/// above.
+/// routes must both be 17 and must move together. A new `fn emit_` anywhere in the censused
+/// files fails this until it is routed and registered in [`CHANNELS`] above.
 #[test]
 #[cfg_attr(
   miri,
   ignore = "reads crate source and string-matches: no UB surface, and miri interprets every byte"
 )]
 fn record_census_channel_count_matches_route_count() {
-  // The four of `next.rs` have names of their own, which the per-method table lists.
-  let next = CHANNELS.iter().filter(|(file, ..)| *file == "next.rs");
-  let next = next.count();
   let declared: usize = SOURCES.iter().map(|(_, src)| count(src, "fn emit_")).sum();
   let routed: usize = SOURCES
     .iter()
     .map(|(_, src)| ROUTES.iter().map(|r| count(src, r)).sum::<usize>())
     .sum();
   assert!(
-    declared == 17 && next == 4 && routed == declared + next,
-    "RECORD_CENSUS drift: {declared} declared emit channel(s) and {next} of `next.rs` against \
-     {routed} route call(s), expected 17, 4 and 21. A Verbose emit channel that does not route \
-     through record/record_warning/record_hole voids checkpoint/rewind/diagnostics for exactly \
-     that channel — add the route AND its conformance row, then update this census in the same \
+    declared == 17 && routed == 17 && declared == routed,
+    "RECORD_CENSUS drift: {declared} declared emit channel(s) against {routed} route call(s), \
+     expected 17 of each. A Verbose emit channel that does not route through \
+     record/record_warning/record_hole voids checkpoint/rewind/diagnostics for exactly that \
+     channel — add the route AND its conformance row, then update this census in the same \
      commit (grep RECORD_CENSUS)."
   );
   assert!(
-    CHANNELS.len() == declared + next,
-    "RECORD_CENSUS drift: the per-method table lists {} channel(s), expected {} \
+    CHANNELS.len() == 17,
+    "RECORD_CENSUS drift: the per-method table lists {} channel(s), expected 17 \
      (grep RECORD_CENSUS).",
-    CHANNELS.len(),
-    declared + next
+    CHANNELS.len()
   );
 }
 
@@ -375,8 +364,8 @@ fn record_census_chokepoint_is_singular() {
 fn record_census_module_list_is_registered() {
   let got = count(source("mod.rs"), "mod ");
   assert!(
-    got == 15,
-    "RECORD_CENSUS drift: `verbose/mod.rs` declares {got} module(s), expected 15. A new \
+    got == 14,
+    "RECORD_CENSUS drift: `verbose/mod.rs` declares {got} module(s), expected 14. A new \
      `verbose/` module must be registered in RECORD_CENSUS `SOURCES` and in the conformance \
      suite's CONFORMANCE_CENSUS include list in the same commit, or a channel inside it is \
      invisible to both (grep RECORD_CENSUS)."

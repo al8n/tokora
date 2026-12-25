@@ -89,10 +89,10 @@ macro_rules! builds_no_tree {
 builds_no_tree!(Fatal Silent Ignored<()>);
 
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl<'inp, L, E, Error, S, Lang> CstEmitter<'inp, L, E> for crate::emitter::Verbose<Error, S, Lang>
+impl<'inp, L, E, Error, S, A> CstEmitter<'inp, L, E> for super::Verbose<Error, S, A>
 where
   L: Lexer<'inp>,
-  Lang: ?Sized,
+  A: crate::next::alloc::Alloc,
   Self: Emitter<'inp, L, E>,
 {
   #[inline(always)]

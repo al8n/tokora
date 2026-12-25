@@ -9,12 +9,11 @@ use std::{
 use super::*;
 use crate::{
   ScanLookahead, SimpleSpan, Token,
-  emitter::Verbose,
   error::TooFew,
   lexer::ReadFrontier,
   next::{
     cst::EventMark,
-    emitter::{CstEmitter, Emitter, Fatal, Silent},
+    emitter::{Answer, CstEmitter, Emitter, Fatal, Silent, Verbose},
     lexer::{Aside, KindOf, LexErrorOf, Lexer, Scan},
     memory::{Heap, Memory, Ring},
   },
@@ -331,12 +330,12 @@ impl Emitter<'_, Good, Wrong> for Forgetful {
     self.0.truncate(mark + 1);
   }
 
-  fn error(&mut self, span: SimpleSpan, _: Wrong) -> Result<(), Wrong> {
+  fn error(&mut self, span: SimpleSpan, _: Wrong) -> Answer<'_, Good, Wrong> {
     self.0.push(span);
     Ok(())
   }
 
-  fn lexer_error(&mut self, span: SimpleSpan, _: Bad) -> Result<(), Wrong> {
+  fn lexer_error(&mut self, span: SimpleSpan, _: Bad) -> Answer<'_, Good, Wrong> {
     self.0.push(span);
     Ok(())
   }
@@ -443,7 +442,7 @@ fn a_sink_passes_everything_on() {
   wrapper_forwards::<Good, Wrong, _, _>(
     TEXT,
     few,
-    |inner| Sink::new(TEXT, inner, profile),
+    |inner| Sink::new(inner, profile),
     Sink::inner_ref,
   );
 }
@@ -462,11 +461,11 @@ impl<'inp, L: Lexer<'inp>, E: From<LexErrorOf<'inp, L>>> Emitter<'inp, L, E> for
     Emitter::<L, E>::rewind(&mut self.0, to, ());
   }
 
-  fn error(&mut self, span: L::Span, error: E) -> Result<(), E> {
+  fn error(&mut self, span: L::Span, error: E) -> Answer<'inp, L, E> {
     Emitter::<L, E>::error(&mut self.0, span, error)
   }
 
-  fn lexer_error(&mut self, span: L::Span, error: LexErrorOf<'inp, L>) -> Result<(), E> {
+  fn lexer_error(&mut self, span: L::Span, error: LexErrorOf<'inp, L>) -> Answer<'inp, L, E> {
     Emitter::<L, E>::lexer_error(&mut self.0, span, error)
   }
 

@@ -6,7 +6,8 @@ use std::{vec, vec::Vec};
 use super::Chance;
 use crate::cst::EventMark;
 use crate::next::{
-  emitter::{CstEmitter, Emitter},
+  emitter::{Answer, CstEmitter, Emitter},
+  failure::{Failure, Halt},
   lexer::{Aside, KindOf, LexErrorOf, Lexer, Scan},
   problem::Problem,
 };
@@ -50,11 +51,30 @@ pub enum Heard {
 }
 
 /// An emitter that keeps which of its methods were called, in their order. It takes every error, or
-/// none.
+/// none, or stops the parse at each.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Recorder {
   heard: Vec<Heard>,
-  refuses: bool,
+  says: Says,
+}
+
+/// What a [`Recorder`] answers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Says {
+  #[default]
+  GoOn,
+  Error,
+  Stop,
+}
+
+impl Says {
+  fn of<E, O>(answer: &Result<(), Failure<E, O>>) -> Self {
+    match answer {
+      Ok(()) => Self::GoOn,
+      Err(Failure::Error(_)) => Self::Error,
+      Err(Failure::Halt(_)) => Self::Stop,
+    }
+  }
 }
 
 impl Recorder {
@@ -64,9 +84,17 @@ impl Recorder {
     &self.heard
   }
 
-  fn hears<E>(&mut self, what: Heard, error: impl FnOnce() -> E) -> Result<(), E> {
+  fn hears<E, O: Default>(
+    &mut self,
+    what: Heard,
+    error: impl FnOnce() -> E,
+  ) -> Result<(), Failure<E, O>> {
     self.heard.push(what);
-    if self.refuses { Err(error()) } else { Ok(()) }
+    match self.says {
+      Says::GoOn => Ok(()),
+      Says::Error => Err(Failure::Error(error())),
+      Says::Stop => Err(Failure::Halt(Halt::Stopped { at: O::default() })),
+    }
   }
 }
 
@@ -85,26 +113,26 @@ where
     self.heard.push(Heard::Rewind);
   }
 
-  fn error(&mut self, _: L::Span, error: E) -> Result<(), E> {
+  fn error(&mut self, _: L::Span, error: E) -> Answer<'inp, L, E> {
     self.hears(Heard::Error, || error)
   }
 
-  fn lexer_error(&mut self, _: L::Span, error: LexErrorOf<'inp, L>) -> Result<(), E> {
+  fn lexer_error(&mut self, _: L::Span, error: LexErrorOf<'inp, L>) -> Answer<'inp, L, E> {
     self.hears(Heard::LexerError, || E::from(error))
   }
 
-  fn problem<P: Problem<'inp, L>>(&mut self, _: L::Span, problem: P) -> Result<(), E>
+  fn problem<P: Problem<'inp, L>>(&mut self, _: L::Span, problem: P) -> Answer<'inp, L, E>
   where
     E: From<P>,
   {
     self.hears(Heard::Problem, || E::from(problem))
   }
 
-  fn warning(&mut self, _: L::Span, warning: E) -> Result<(), E> {
+  fn warning(&mut self, _: L::Span, warning: E) -> Answer<'inp, L, E> {
     self.hears(Heard::Warning, || warning)
   }
 
-  fn skipped(&mut self, _: L::Span, _: usize) -> Result<(), E> {
+  fn skipped(&mut self, _: L::Span, _: usize) -> Answer<'inp, L, E> {
     self.heard.push(Heard::Skipped);
     Ok(())
   }
@@ -235,14 +263,14 @@ pub fn wrapper_forwards<'inp, L, E, P, W>(
   W: Emitter<'inp, L, E>,
 {
   let text = Text::<L>::of(src);
-  for refuses in [false, true] {
+  for says in [Says::GoOn, Says::Error, Says::Stop] {
     let recorder = Recorder {
       heard: Vec::new(),
-      refuses,
+      says,
     };
     let mut wrapper = wrap(recorder);
     let mut told = inner(&wrapper).heard.clone();
-    let mut check = |wrapper: &W, what: Heard, answer: Option<bool>| {
+    let mut check = |wrapper: &W, what: Heard, answer: Option<Says>| {
       told.push(what);
       let heard = &inner(wrapper).heard;
       assert!(
@@ -250,11 +278,11 @@ pub fn wrapper_forwards<'inp, L, E, P, W>(
         "emitter kit: the wrapper was told {what:?}, and its inner emitter did not hear just that. It \
          heard {heard:?}, and should have heard {told:?}"
       );
-      if let Some(goes_on) = answer {
+      if let Some(answer) = answer {
         assert!(
-          goes_on != refuses,
-          "emitter kit: the inner emitter {} {what:?}, and the wrapper answers otherwise",
-          if refuses { "refuses" } else { "takes" }
+          answer == says,
+          "emitter kit: the inner emitter answers {what:?} with {says:?}, and the wrapper with \
+           {answer:?}"
         );
       }
     };
@@ -267,13 +295,13 @@ pub fn wrapper_forwards<'inp, L, E, P, W>(
     check(&wrapper, Heard::Mark, None);
     wrapper.token(*kind, start, end);
     check(&wrapper, Heard::Token, None);
-    let out = wrapper.error(text.span(0), error()).is_ok();
+    let out = Says::of(&wrapper.error(text.span(0), error()));
     check(&wrapper, Heard::Error, Some(out));
-    let out = wrapper.lexer_error(text.span(0), text.refused.clone());
-    check(&wrapper, Heard::LexerError, Some(out.is_ok()));
-    let out = wrapper.problem(text.span(0), problem()).is_ok();
+    let out = Says::of(&wrapper.lexer_error(text.span(0), text.refused.clone()));
+    check(&wrapper, Heard::LexerError, Some(out));
+    let out = Says::of(&wrapper.problem(text.span(0), problem()));
     check(&wrapper, Heard::Problem, Some(out));
-    let out = wrapper.warning(text.span(0), error()).is_ok();
+    let out = Says::of(&wrapper.warning(text.span(0), error()));
     check(&wrapper, Heard::Warning, Some(out));
     let _ = wrapper.skipped(text.span(0), 1);
     check(&wrapper, Heard::Skipped, None);

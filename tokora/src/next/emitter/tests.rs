@@ -3,8 +3,10 @@ use std::{vec, vec::Vec};
 use super::*;
 use crate::{
   ScanLookahead, SimpleSpan, Token,
-  emitter::Verbose,
-  next::lexer::{Aside, Scan},
+  next::{
+    emitter::Verbose,
+    lexer::{Aside, Scan},
+  },
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -90,7 +92,7 @@ fn at(start: usize) -> SimpleSpan {
 }
 
 /// What each of the three ways to tell something answers.
-fn tell<M: for<'a> Emitter<'a, Lex, Wrong>>(emitter: &mut M) -> [Result<(), Wrong>; 3] {
+fn tell<M: for<'a> Emitter<'a, Lex, Wrong>>(emitter: &mut M) -> [Result<(), Failure<Wrong>>; 3] {
   [
     emitter.error(at(1), Wrong::Own(1)),
     emitter.lexer_error(at(2), Refused),
@@ -100,7 +102,7 @@ fn tell<M: for<'a> Emitter<'a, Lex, Wrong>>(emitter: &mut M) -> [Result<(), Wron
 
 #[test]
 fn fatal_ends_with_the_first() {
-  let told = [Err(Wrong::Own(1)), Err(Wrong::Lexer), Err(Wrong::Found(3))];
+  let told = [Wrong::Own(1), Wrong::Lexer, Wrong::Found(3)].map(|error| Err(error.into()));
   assert_eq!(tell(&mut Fatal), told);
   assert_eq!(tell(&mut &mut Fatal), told, "and so does a borrowed one");
 }
@@ -114,11 +116,10 @@ fn silent_goes_on() {
   );
 }
 
-fn errors(verbose: &Verbose<Wrong>) -> Vec<(usize, Vec<Wrong>)> {
-  verbose
-    .errors()
-    .iter()
-    .map(|(span, errors)| (span.start(), errors.clone()))
+fn errors(verbose: &Verbose<Wrong>) -> Vec<(usize, Wrong)> {
+  let errors = verbose.errors();
+  errors
+    .map(|(span, error)| (span.start(), error.clone()))
     .collect()
 }
 
@@ -127,11 +128,7 @@ fn verbose_keeps_what_was_told_and_forgets_what_came_after_a_mark() {
   type E = Wrong;
   let mut verbose = Verbose::<Wrong>::new();
   assert_eq!(tell(&mut verbose), [Ok(()), Ok(()), Ok(())]);
-  let all = vec![
-    (1, vec![Wrong::Own(1)]),
-    (2, vec![Wrong::Lexer]),
-    (3, vec![Wrong::Found(3)]),
-  ];
+  let all = vec![(1, Wrong::Own(1)), (2, Wrong::Lexer), (3, Wrong::Found(3))];
   assert_eq!(errors(&verbose), all);
 
   let mark = Emitter::<Lex, E>::mark(&mut verbose);
@@ -146,10 +143,14 @@ fn verbose_keeps_what_was_told_and_forgets_what_came_after_a_mark() {
     Ok(())
   );
   assert_eq!(Emitter::<Lex, E>::skipped(&mut verbose, at(5), 2), Ok(()));
-  assert_eq!(errors(&verbose)[0], (1, vec![Wrong::Own(1), Wrong::Own(9)]));
-  assert_eq!(verbose.labels()[&at(1)], vec![vec![], vec!["a list"]]);
   assert_eq!(
-    (verbose.warnings().len(), verbose.skipped_regions().len()),
+    errors(&verbose)[..2],
+    [(1, Wrong::Own(1)), (1, Wrong::Own(9))]
+  );
+  let labels: Vec<_> = verbose.by_place().map(|told| told.labels()).collect();
+  assert_eq!(labels, [&[][..], &["a list"], &[], &[], &[], &[]]);
+  assert_eq!(
+    (verbose.warnings().count(), verbose.skipped().count()),
     (1, 1)
   );
 
@@ -160,7 +161,7 @@ fn verbose_keeps_what_was_told_and_forgets_what_came_after_a_mark() {
     "the one at the same place that is older stays"
   );
   assert_eq!(
-    (verbose.warnings().len(), verbose.skipped_regions().len()),
+    (verbose.warnings().count(), verbose.skipped().count()),
     (0, 0)
   );
 }
@@ -181,17 +182,17 @@ impl<'inp, L: Lexer<'inp>, E> Emitter<'inp, L, E> for Hears {
     self.0.push("rewind");
   }
 
-  fn error(&mut self, _: L::Span, _: E) -> Result<(), E> {
+  fn error(&mut self, _: L::Span, _: E) -> Answer<'inp, L, E> {
     self.0.push("error");
     Ok(())
   }
 
-  fn lexer_error(&mut self, _: L::Span, _: LexErrorOf<'inp, L>) -> Result<(), E> {
+  fn lexer_error(&mut self, _: L::Span, _: LexErrorOf<'inp, L>) -> Answer<'inp, L, E> {
     self.0.push("lexer_error");
     Ok(())
   }
 
-  fn problem<P: Problem<'inp, L>>(&mut self, _: L::Span, _: P) -> Result<(), E>
+  fn problem<P: Problem<'inp, L>>(&mut self, _: L::Span, _: P) -> Answer<'inp, L, E>
   where
     E: From<P>,
   {
@@ -199,12 +200,12 @@ impl<'inp, L: Lexer<'inp>, E> Emitter<'inp, L, E> for Hears {
     Ok(())
   }
 
-  fn warning(&mut self, _: L::Span, _: E) -> Result<(), E> {
+  fn warning(&mut self, _: L::Span, _: E) -> Answer<'inp, L, E> {
     self.0.push("warning");
     Ok(())
   }
 
-  fn skipped(&mut self, _: L::Span, _: usize) -> Result<(), E> {
+  fn skipped(&mut self, _: L::Span, _: usize) -> Answer<'inp, L, E> {
     self.0.push("skipped");
     Ok(())
   }
