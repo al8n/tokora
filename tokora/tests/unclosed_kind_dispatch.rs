@@ -71,19 +71,13 @@ impl<'inp> TypedDelimiter<'inp, TestLexer<'inp>, PLang> for CollidingMarker {
   }
 }
 
-/// The built-in bracket kind, obtained **from outside tokora** without naming the variant.
-///
-/// `DelimiterKind::Bracket` written here is `E0603`. This is not that: it projects the value
-/// off the public associated const of tokora's own pair, which is an ordinary
-/// `Copy` `DelimiterKind`. The line compiling at all is the residue
-/// [`DelimiterKind`](tokora::delimiter::DelimiterKind) documents under *Not guaranteed*.
+/// The bracket kind as tokora's own pair has it.
 const PROJECTED_BRACKET: DelimiterKind =
   <Bracket<(), (), PLang> as Delimiter<'static, TestLexer<'static>, PLang>>::KIND;
 
 /// A pair over `<` `>` that claims tokora's bracket identity by projection.
 ///
-/// Its `name()` is honest — `"<>"` — so nothing but the kind can route it. That is the point:
-/// the display-name fix does not reach this, and neither does the `#[non_exhaustive]` fence.
+/// Its `name()` is honest — `"<>"` — so nothing but the kind can route it.
 #[derive(Debug)]
 struct ProjectingMarker;
 
@@ -160,8 +154,6 @@ where
     let kind = err.kind();
     let (span, _name) = err.into_components();
     match kind {
-      // The braces are the fence showing through: the built-in variants are
-      // `#[non_exhaustive]`, so this crate can match one but cannot write one.
       DelimiterKind::Paren { .. } => Self::UnclosedParen(span),
       DelimiterKind::Angle { .. } => Self::UnclosedAngle(span),
       DelimiterKind::Bracket { .. } => Self::UnclosedBracket(span),
@@ -345,12 +337,6 @@ fn the_kind_decides_and_the_display_name_does_not() {
   let span = SimpleSpan::new(3, 4);
 
   // A real `Bracket` carrying a name that says otherwise still routes to the bracket arm.
-  //
-  // This crate cannot *write* `DelimiterKind::Bracket` — the variant is `#[non_exhaustive]`,
-  // which is the point — so the contradicting pair is assembled from a kind copied off an
-  // `Unclosed` tokora itself built. That copy is the residue `DelimiterKind`'s docs name:
-  // unwritable is not uncopyable. Should a later change close it too, this line stops
-  // compiling and the trade-off is re-decided rather than quietly lost.
   let from_tokoras_own_pair = Unclosed::<Bracket<(), (), PLang>, _, PLang>::bracket_of(span).kind();
   let via = <PErr as FromUnclosed<'_, TestLexer<'_>, PLang>>::from_unclosed(Unclosed::<
     Bracket<(), (), PLang>,
@@ -384,25 +370,8 @@ fn the_kind_decides_and_the_display_name_does_not() {
   );
 }
 
-/// **Accepted residue, pinned green: the associated-const projection.**
-///
-/// A pair defined outside tokora, over `<` `>`, with the honest name `"<>"`, reports as
-/// tokora's built-in bracket — because its `KIND` was projected off
-/// `<tokora::punct::Bracket<…> as Delimiter<…>>::KIND` rather than spelled. The
-/// `#[non_exhaustive]` fence stops the *spelling*; it does not make the value unreachable, and
-/// this test is the standing record of that.
-///
-/// **What this establishes:** the projection is live in the published API, from a crate that
-/// is not tokora, and it lands in the consumer's built-in arm — so a `Bracket { .. }` arm
-/// firing is not proof of provenance.
-///
-/// **What it does not establish:** that the route is harmless. It is a deliberate act that has
-/// to name `tokora::punct::Bracket` in the author's own source; what the fence removed was the
-/// accident, and that removal is what the other tests here hold.
-///
-/// **If it ever fails,** the route was closed. Read `DelimiterKind`'s *Not guaranteed* section
-/// and the CHANGELOG before deleting this test: both state the residue as accepted, and both
-/// become wrong the moment this line stops compiling.
+/// A pair of one's own over `<` `>`, with the name `"<>"`, whose `KIND` is the bracket's, is a bracket
+/// for whoever asks the kind.
 #[test]
 fn a_projected_builtin_kind_reaches_the_builtin_arm() {
   let at0 = SimpleSpan::new(0, 1);

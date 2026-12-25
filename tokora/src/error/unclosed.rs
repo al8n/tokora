@@ -360,15 +360,9 @@ impl<Delimiter, S> Unclosed<Delimiter, S> {
   ///
   /// The span should point to the position of the opening delimiter.
   ///
-  /// Outside tokora, `kind` cannot be *written* as a built-in: the four built-in variants are
-  /// `#[non_exhaustive]`, so `DelimiterKind::Bracket` here is `E0603`. Reach a built-in pair
-  /// through its own constructor — [`paren`](Self::paren), [`bracket`](Self::bracket),
-  /// [`brace`](Self::brace) or [`angle`](Self::angle) — which pairs the kind with tokora's
-  /// name for it.
-  ///
-  /// Those constructors are public, so this argument is not a provenance fence: a built-in
-  /// kind obtained from one of them, or from [`kind`](Self::kind), can be passed straight back
-  /// in here. See [`DelimiterKind`] for the routes and why they are open.
+  /// The pairs of tokora have constructors of their own, which know the name too:
+  /// [`paren`](Self::paren), [`bracket`](Self::bracket), [`brace`](Self::brace) and
+  /// [`angle`](Self::angle).
   ///
   /// # Examples
   ///
@@ -391,15 +385,9 @@ impl<Delimiter, S, Lang: ?Sized> Unclosed<Delimiter, S, Lang> {
   ///
   /// The span should point to the position of the opening delimiter.
   ///
-  /// Outside tokora, `kind` cannot be *written* as a built-in: the four built-in variants are
-  /// `#[non_exhaustive]`, so `DelimiterKind::Bracket` here is `E0603`. Reach a built-in pair
-  /// through its own constructor — [`paren_of`](Self::paren_of),
-  /// [`bracket_of`](Self::bracket_of), [`brace_of`](Self::brace_of) or
-  /// [`angle_of`](Self::angle_of) — which pairs the kind with tokora's name for it.
-  ///
-  /// Those constructors are public, so this argument is not a provenance fence: a built-in
-  /// kind obtained from one of them, or from [`kind`](Self::kind), can be passed straight back
-  /// in here. See [`DelimiterKind`] for the routes and why they are open.
+  /// The pairs of tokora have constructors of their own, which know the name too:
+  /// [`paren_of`](Self::paren_of), [`bracket_of`](Self::bracket_of), [`brace_of`](Self::brace_of) and
+  /// [`angle_of`](Self::angle_of).
   ///
   /// # Examples
   ///

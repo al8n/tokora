@@ -245,13 +245,12 @@ The two identity members are not interchangeable, and this is the distinction to
 [`name`](crate::delimiter::Delimiter::name) is a display string with no uniqueness contract —
 `"[]"` is correct for *any* bracket-shaped pair, so
 [`Unclosed::name_ref`](crate::error::Unclosed::name_ref) is for rendering and never for
-routing. A pair defined outside tokora declares
-`const KIND: DelimiterKind = DelimiterKind::Custom("my_crate::DocComment")`, which is the only
-variant it can *name*: the four built-ins are `#[non_exhaustive]`, matchable from outside as
-`DelimiterKind::Paren { .. }` and siblings but not writable. There is deliberately **no
-default** — a defaulted `KIND` would let a pair ship with an identity its author never chose.
+routing. A pair of your own that is written with the marks of one of tokora's says so,
+`const KIND: DelimiterKind = DelimiterKind::Brace`; any other one has a key of its own,
+`DelimiterKind::Custom("my_crate::DocComment")`. There is deliberately **no default** — a defaulted
+`KIND` would let a pair ship with an identity its author never chose.
 
-One more fence to know about: the language brand *is* the context language. `Paren<(), (),
+One more thing to know: the language brand *is* the context language. `Paren<(), (),
 LangA>` is not a `Delimiter<'_, L, LangB>`, so a pair copy-pasted out of a sibling dialect
 fails to compile instead of type-checking and then driving on the wrong dialect's marker.
 

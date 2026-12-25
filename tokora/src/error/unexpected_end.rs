@@ -1055,12 +1055,30 @@ impl<O, Lang: ?Sized, Set> UnexpectedEnd<TokenHint, O, Lang, Set>
 where
   Set: Clone + 'static,
 {
-  /// Creates an unexpected **end of token stream** (EOT) carrying the full **expected set** — the
-  /// "…, expected one of X, Y, Z" table a committed dispatch failure attaches at end of input.
+  /// The end of the tokens at `offset`, where `expected` has to stand: the sibling of
+  /// [`UnexpectedToken::expected_one`](crate::error::UnexpectedToken::expected_one), with the name and
+  /// the [`TokenHint`] of [`eot`](Self::eot).
   ///
-  /// This is the end-of-input sibling of
-  /// [`UnexpectedToken::expected_one_of`](crate::error::UnexpectedToken::expected_one_of):
-  /// same "token stream" name and [`TokenHint`] as [`eot`](Self::eot), plus the expected set.
+  /// ## Example
+  ///
+  /// ```rust
+  /// use tokora::{error::{TokenHint, UnexpectedEnd}, utils::Expected};
+  ///
+  /// let error: UnexpectedEnd<TokenHint, usize, (), char> = UnexpectedEnd::eot_expected_one(50, ';');
+  /// assert_eq!((error.offset(), error.name()), (50, Some("token stream")));
+  /// assert_eq!(error.expected(), Some(&Expected::One(';')));
+  /// ```
+  #[inline]
+  pub const fn eot_expected_one(offset: O, expected: Set) -> Self {
+    Self::maybe_expected_of(
+      offset,
+      Some(CowStr::from_static("token stream")),
+      TokenHint,
+      Some(Expected::one(expected)),
+    )
+  }
+
+  /// [`eot_expected_one`](Self::eot_expected_one) for a set of which any one will do.
   ///
   /// ## Example
   ///
@@ -1069,8 +1087,6 @@ where
   ///
   /// let error: UnexpectedEnd<TokenHint, usize, ()> =
   ///     UnexpectedEnd::eot_expected_one_of(50, &["if", "while", "for"]);
-  /// assert_eq!(error.offset(), 50);
-  /// assert_eq!(error.name(), Some("token stream"));
   /// if let Some(Expected::OneOf(set)) = error.expected() {
   ///     assert_eq!(set.as_slice(), &["if", "while", "for"]);
   /// }
