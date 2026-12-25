@@ -55,6 +55,30 @@ fn a_wrap_stops_at_the_newest_checkpoint() {
   ));
 }
 
+/// A branch that found no memory leaves a whole log when it goes back over the place. One that began
+/// behind it does not.
+#[cfg(feature = "std")]
+#[test]
+fn a_full_log_is_whole_again_before_the_place() {
+  use crate::next::alloc::few::Few;
+  let pieces = core::cell::Cell::new(2);
+  let mut log = Log::<SimpleSpan, u8, _>::new_in(Few(&pieces));
+  log.token(0, SimpleSpan::new(0, 1));
+  let before = log.checkpoint();
+  while !log.is_full() {
+    log.start(1);
+  }
+  let behind = log.checkpoint();
+  log.start(2);
+  assert!(log.rewind(behind) && log.is_full());
+  // To remember what was cut away takes memory, too.
+  pieces.set(1);
+  assert!(log.rewind(before) && !log.is_full());
+  assert_eq!((log.len(), log.depth), (1, 0));
+  log.token(0, SimpleSpan::new(1, 2));
+  assert_eq!((log.len(), log.is_full()), (2, false));
+}
+
 /// What a test of the sink reads of its log, and writes into it.
 impl<S: Span, K> Log<S, K> {
   pub(in crate::next::cst) fn seen(&self) -> &[Event<S, K>] {

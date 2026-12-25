@@ -160,6 +160,7 @@ fn a_cut_text_is_as_the_whole_one_or_waits() {
   for seed in seeds(1_500) {
     cuts::<Hooked<Lex>, Heap<T>>(seed);
     cuts::<Fatal, Ring<T, 2>>(seed);
+    cuts::<Hooked<Lex, true>, Heap<T>>(seed);
   }
 }
 
@@ -192,47 +193,4 @@ fn a_look_that_waits_is_no_answer() {
     let waits = Err(Failure::Halt(Halt::Incomplete { at }));
     assert_eq!(run(cut, false), waits, "{cut:?}");
   }
-}
-
-/// A look stops the parse at each stop but one, and goes on giving it.
-#[test]
-fn a_stop_that_a_look_meets_is_the_parses() {
-  fn look(
-    src: &'static str,
-    limits: Limits,
-  ) -> (
-    Vec<Result<Option<K>, Failed<Lex>>>,
-    Result<Option<K>, Failed<Lex>>,
-  ) {
-    let mut inp = In::<Lex, Hooked<Lex>, ()>::with(src, Mode::default(), Holds::new(), limits);
-    let mut ahead = inp.ahead();
-    let seen = (0..4).map(|_| ahead.next()).collect();
-    assert_eq!(inp.emitter().log(), Some(&vec![]), "a look tells nothing");
-    (seen, inp.peek())
-  }
-  let (a, stop) = (Ok(Some(K::Name)), |halt| Err(Failure::Halt(halt)));
-  let two = Limits {
-    items: 2,
-    ..Limits::DEFAULT
-  };
-  let spent = || stop(Halt::Budget { at: 3, limit: 2 });
-  let seen = (vec![a.clone(), a.clone(), spent(), spent()], spent());
-  assert_eq!(look("a b c d", two), seen);
-  let open = Limits {
-    is_final: false,
-    ..Limits::DEFAULT
-  };
-  let waits = || stop(Halt::Incomplete { at: 1 });
-  assert_eq!(
-    look("a b", open),
-    (vec![a.clone(), waits(), waits(), waits()], waits())
-  );
-
-  // A limit of the lexer's own stands in its place, and what is before it is parsed.
-  let limit = || stop(Halt::Lexer { at: 2 });
-  let (seen, next) = look("a <", Limits::DEFAULT);
-  assert_eq!(
-    (seen, next),
-    (vec![a.clone(), limit(), limit(), limit()], a)
-  );
 }

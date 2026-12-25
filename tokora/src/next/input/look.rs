@@ -624,7 +624,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   #[inline(always)]
   fn heed(&mut self, answer: PResult<'inp, (), C>) -> PResult<'inp, (), C> {
     match answer {
-      Err(Failure::Halt(halt)) => Err(self.stop_with(halt)),
+      Err(Failure::Halt(halt)) => Err(self.raise(halt)),
       answer => answer,
     }
   }

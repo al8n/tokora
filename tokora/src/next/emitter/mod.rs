@@ -27,7 +27,8 @@ pub use {
 /// - `Err(Failure::Halt(halt))` stops it: every read from then on gives the
 ///   [stop](super::Halt), and no recovery passes over it. `Verbose` says so when there is no memory for
 ///   what it is told, and one of your own may say
-///   [`Halt::Stopped`](super::Halt::Stopped) after a hundred errors.
+///   [`Halt::Stopped`](super::Halt::Stopped) after a hundred errors. A branch that goes back takes this
+///   stop with it, together with what was told in it: say it again when it is so again.
 pub type Answer<'inp, L, E> = Result<(), Failure<E, OffsetOf<'inp, L>>>;
 
 /// Where the errors of a parse go, and whether it goes on after one.

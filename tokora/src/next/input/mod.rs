@@ -234,6 +234,11 @@ struct Cold<'inp, C: Context<'inp>> {
   failure: Option<FailureOf<'inp, C>>,
   /// The stop that stays once `failure`, the error that told of it, was handed out.
   stop: Option<Halt<Offset<'inp, C>>>,
+  /// The failure is a stop, and it is the emitter that raised it.
+  raised: bool,
+  /// The last limit of the lexer's own that was met. If a branch goes back, the emitter loses the
+  /// error with it, and the stop stays: then the error is told again.
+  limit: Option<Limit<'inp, C>>,
 
   /// `fuel`, parked while every read has to pass the cold path.
   hold: usize,
@@ -290,6 +295,13 @@ struct Cold<'inp, C: Context<'inp>> {
   /// How many traced parsers are running.
   #[cfg(feature = "trace")]
   depth: usize,
+}
+
+/// Which limit the lexer has met, and with what text.
+struct Limit<'inp, C: Context<'inp>> {
+  error: LexError<'inp, C>,
+  start: Offset<'inp, C>,
+  end: Offset<'inp, C>,
 }
 
 impl<'inp, C: Context<'inp>> Input<'inp, C> {
@@ -356,6 +368,8 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       cold: Cold {
         failure: None,
         stop: None,
+        raised: false,
+        limit: None,
         hold: limits.items,
         items: limits.items,
         levels: limits.levels,
@@ -638,16 +652,10 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       Scan::Halt { start, end } => {
         // The place stays: the same scan stops again, whoever asks.
         (self.end, self.state) = self.before.clone();
-        let halt = Halt::Lexer { at: start.clone() };
-        self.halt(halt.clone());
-        if let Aside::Error(error) = self.aside.take()
-          && let Err(failure) = self.report(error, start, end)
-        {
-          // An error is given once, and the stop stands behind it.
-          if let Failure::Error(_) = failure {
-            self.cold.stop = Some(halt);
-          }
-          self.fail_with(failure);
+        self.halt(Halt::Lexer { at: start.clone() });
+        if let Aside::Error(error) = self.aside.take() {
+          self.cold.limit = Some(Limit { error, start, end });
+          self.tell_the_limit();
         }
         return;
       }
@@ -732,9 +740,30 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         if let Aside::Error(error) = self.aside.take()
           && let Err(failure) = self.report(error, self.start.clone(), self.end.clone())
         {
+          let raised = matches!(failure, Failure::Halt(_));
           self.fail_with(failure);
+          self.cold.raised = raised;
         }
       }
+    }
+  }
+
+  /// The parse is stopped at a limit of the lexer's: tells which one, if that is the last that was met.
+  /// If the emitter ends the parse with the error, that is given once, and the stop stands behind it.
+  #[cold]
+  fn tell_the_limit(&mut self) {
+    let Some(Limit { error, start, end }) = &self.cold.limit else {
+      return;
+    };
+    let halt = Halt::Lexer { at: start.clone() };
+    if !matches!(&self.cold.failure, Some(Failure::Halt(met)) if *met == halt) {
+      return;
+    }
+    let (error, start, end) = (error.clone(), start.clone(), end.clone());
+    // A stop that the emitter raises changes nothing: the parse is stopped.
+    if let Err(Failure::Error(error)) = self.report(error, start, end) {
+      self.cold.failure = Some(Failure::Error(error));
+      self.cold.stop = Some(halt);
     }
   }
 
@@ -768,6 +797,24 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   fn fail_with(&mut self, failure: FailureOf<'inp, C>) {
     self.head = Head::Broken;
     self.cold.failure = Some(failure);
+    self.cold.raised = false;
+  }
+
+  /// Stops the parse because the emitter says so. A parse that is stopped already keeps its stop.
+  ///
+  /// The emitter says it again when it is so again. So this stop goes with the branch in which it was
+  /// raised, as what was told there does.
+  #[cold]
+  #[inline(never)]
+  fn raise(&mut self, halt: Halt<Offset<'inp, C>>) -> FailureOf<'inp, C> {
+    if self.head == Head::Broken
+      && let Some(met) = self.stopped()
+    {
+      return Failure::Halt(met);
+    }
+    let failure = self.stop_with(halt);
+    self.cold.raised = true;
+    failure
   }
 
   // ── the budget ──────────────────────────────────────────────────────────────────────────────

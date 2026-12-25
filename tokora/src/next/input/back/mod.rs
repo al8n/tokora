@@ -47,8 +47,7 @@ pub struct Checkpoint<'inp, C: Context<'inp>> {
   taken: Offset<'inp, C>,
   state: State<'inp, C>,
   before: (Offset<'inp, C>, State<'inp, C>),
-  /// The head's scan left something aside.
-  had_aside: bool,
+  beside: Beside,
   /// The parse was stopped already, and the emitter had heard of it.
   halt: Option<Halt<Offset<'inp, C>>>,
   /// The number of the next item, and the course of states that it belongs to.
@@ -58,6 +57,19 @@ pub struct Checkpoint<'inp, C: Context<'inp>> {
   /// What was open with this one.
   open: Level,
   mark: Mark<'inp, C>,
+}
+
+/// What goes with the head that a checkpoint has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Beside {
+  Nothing,
+  /// Its scan left something aside.
+  Aside,
+  /// It is broken: the parse was stopped at a limit of the lexer's, and the error that says so was not
+  /// handed out yet.
+  Error,
+  /// It is broken by a stop that the emitter raised.
+  Raised,
 }
 
 #[cfg(feature = "unstable-raw")]
@@ -108,6 +120,13 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     trace!(self, "begin at {:?}", self.taken);
     self.cool();
     self.cold.open = self.cold.open.and(one);
+    let (halt, beside) = if self.head == Head::Broken {
+      self.broken()
+    } else if !self.aside.is_empty() || self.cold.lost {
+      (None, Beside::Aside)
+    } else {
+      (None, Beside::Nothing)
+    };
     Checkpoint {
       head: self.head,
       start: self.start.clone(),
@@ -116,12 +135,8 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       taken: self.taken.clone(),
       state: self.state.clone(),
       before: self.before.clone(),
-      had_aside: !self.aside.is_empty() || self.cold.lost,
-      halt: if self.head == Head::Broken {
-        self.stopped()
-      } else {
-        None
-      },
+      beside,
+      halt,
       number: self.cold.next,
       branch: self.cold.branch,
       empties: self.cold.empties,
@@ -135,6 +150,27 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   pub(super) fn stopped(&self) -> Option<Halt<Offset<'inp, C>>> {
     let told = self.cold.failure.as_ref().and_then(Failure::halt);
     told.or(self.cold.stop.as_ref()).cloned()
+  }
+
+  /// The stop that broke the head, if it was one, and what goes with it.
+  #[cold]
+  fn broken(&self) -> (Option<Halt<Offset<'inp, C>>>, Beside) {
+    let beside = match &self.cold.failure {
+      Some(Failure::Error(_)) => Beside::Error,
+      _ if self.cold.raised => Beside::Raised,
+      _ => Beside::Nothing,
+    };
+    (self.stopped(), beside)
+  }
+
+  /// The stop that a branch leaves when it goes back: whatever was met in it. One that the emitter
+  /// raised goes back with what was told.
+  fn stop_that_stays(&self) -> Option<Halt<Offset<'inp, C>>> {
+    if self.cold.raised {
+      None
+    } else {
+      self.stopped()
+    }
   }
 
   /// The checkpoint is over, with all that was begun after it, and the input stays here.
@@ -214,7 +250,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
 
   #[inline(always)]
   fn install<G>(&mut self, to: Checkpoint<'inp, C>, gone: G) {
-    self.cold.lost = to.had_aside && self.aside.is_empty();
+    self.cold.lost = to.beside == Beside::Aside && self.aside.is_empty();
     self.cold.empties = to.empties;
     self.head = to.head;
     self.start = to.start;
@@ -232,12 +268,15 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   #[cold]
   #[inline(never)]
   fn go_back_far(&mut self, mut to: Checkpoint<'inp, C>, stays: bool) {
-    let stop = if stays { self.stopped() } else { None };
+    let stop = if stays { self.stop_that_stays() } else { None };
     let c = &mut self.cold;
     if c.is_final && to.halt.as_ref().is_some_and(Halt::is_incomplete) {
       // The rest of the source came in the meantime.
       (to.halt, to.head) = (None, Head::Unread);
     }
+    // The emitter does not know of it once that has gone back.
+    let is_new = stop.is_some() && stop != to.halt;
+    let beside = to.beside;
     let same = c.branch == to.branch;
     match c.away {
       // Back before the change of the state: the window is as it was.
@@ -259,6 +298,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     c.branch = to.branch;
     let mut aside = self.aside.take();
     let failure = mem::replace(&mut c.failure, to.halt.take().map(Failure::Halt));
+    c.raised = beside == Beside::Raised;
     let untold = c.stop.take();
     if same && last == to.number {
       self.aside = aside.take();
@@ -268,6 +308,21 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     self.install(to, (aside, failure, untold));
     if let Some(stop) = stop {
       self.stop_with(stop);
+    }
+    self.tell_again(is_new, beside);
+  }
+
+  /// The input went back, and is stopped. If that is a limit of the lexer's, its error was forgotten
+  /// with the branch, if it `is_new` there, or was handed out in it.
+  #[inline]
+  fn tell_again(&mut self, is_new: bool, beside: Beside) {
+    if is_new {
+      self.tell_the_limit();
+    } else if beside == Beside::Error {
+      // The emitter may hold it from before the branch. It is told once more for its answer alone.
+      let mark = self.emitter.mark();
+      self.tell_the_limit();
+      self.emitter.rewind(&self.taken, mark);
     }
   }
 }
@@ -281,6 +336,7 @@ struct Began<'inp, C: Context<'inp>> {
   taken: Offset<'inp, C>,
   empties: Empties,
   halt: Option<Halt<Offset<'inp, C>>>,
+  beside: Beside,
   open: Level,
   #[cfg(any(feature = "std", feature = "alloc"))]
   older: u64,
@@ -316,10 +372,10 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       }
       Head::Unread | Head::Broken => (self.end.clone(), self.state.clone(), empties),
     };
-    let halt = if self.head == Head::Broken {
-      self.stopped()
+    let (halt, beside) = if self.head == Head::Broken {
+      self.broken()
     } else {
-      None
+      (None, Beside::Nothing)
     };
     let began = Began {
       at,
@@ -328,6 +384,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       taken: self.taken.clone(),
       empties,
       halt,
+      beside,
       open: self.cold.open,
       mark: self.emitter.mark(),
       #[cfg(any(feature = "std", feature = "alloc"))]
@@ -353,7 +410,10 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   #[inline(never)]
   fn abandon(&mut self, began: Began<'inp, C>) {
     let is_final = self.cold.is_final;
-    let stop = self.stopped().or(began.halt);
+    let met = self.stop_that_stays();
+    let is_new = met.is_some() && met != began.halt;
+    let raised = met.is_none() && began.beside == Beside::Raised;
+    let stop = met.or(began.halt);
     let stop = stop.filter(|stop| !(is_final && stop.is_incomplete()));
     self.cool();
     self.cold.open = self.cold.open.min(began.open);
@@ -383,9 +443,11 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     (self.end, self.last, self.taken) = (began.at, began.last, began.taken);
     if let Some(stop) = stop {
       self.halt(stop);
+      self.cold.raised = raised;
     }
     self.heat();
     self.emitter.rewind(&self.taken, began.mark);
+    self.tell_again(is_new, began.beside);
     drop(gone);
     #[cfg(any(feature = "std", feature = "alloc"))]
     self.let_go(left);
@@ -609,7 +671,8 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
 /// `P`'s to say; without a word it goes back. A panic that passes through goes back with either.
 ///
 /// A [stop](Halt) that was met in the branch outlives a drop: the next read gives it. Only
-/// [`rollback`](Self::rollback) takes it back, for a parser that knows of it and goes on.
+/// [`rollback`](Self::rollback) takes it back, for a parser that knows of it and goes on. One that the
+/// emitter raised goes back with what was told: the emitter raises it again when it is so again.
 ///
 /// A branch inside of another one borrows it, so they settle from the inside out:
 ///

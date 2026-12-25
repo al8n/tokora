@@ -41,14 +41,17 @@ pub(super) struct Log<S, K, A: Alloc = DefaultAlloc> {
   floor: u64,
   /// Which places were cut away, to know a dead mark.
   ledger: TruncationLedger<A>,
-  /// There was no memory for something, so there is no tree. What is told from then on may be written
-  /// or not. Only `depth` is still right.
-  is_full: bool,
+  /// How long the log was when there was no memory for something, or [`NOT_FULL`]. There is no tree
+  /// then, and what is told from then on may be written or not; only `depth` is still right. Going back
+  /// to a place before that makes the log whole again.
+  full_at: u64,
   /// A rewind that could not be done while a panic was on its way: there is no right tree any more.
   refused: Option<(u64, u64)>,
   /// Which log this is: a mark of another one is refused.
   witness: usize,
 }
+
+const NOT_FULL: u64 = u64::MAX;
 
 /// A moment of a [`Log`].
 #[derive(Debug)]
@@ -71,7 +74,7 @@ impl<S: Span, K, A: Alloc> Log<S, K, A> {
       diag_tail: 0,
       floor: 0,
       ledger: TruncationLedger::new_in(alloc),
-      is_full: false,
+      full_at: NOT_FULL,
       refused: None,
       witness: next_sink_witness(),
     }
@@ -91,14 +94,16 @@ impl<S: Span, K, A: Alloc> Log<S, K, A> {
   }
 
   pub(super) const fn is_full(&self) -> bool {
-    self.is_full
+    self.full_at != NOT_FULL
   }
 
   #[cold]
   #[inline(never)]
   fn has_grown(&mut self) -> bool {
-    self.is_full |= self.events.try_reserve(1).is_err();
-    !self.is_full
+    if self.events.try_reserve(1).is_err() {
+      self.full_at = self.full_at.min(self.events.len() as u64);
+    }
+    !self.is_full()
   }
 
   #[inline]
@@ -161,7 +166,7 @@ impl<S: Span, K, A: Alloc> Log<S, K, A> {
   /// The node that began at `mark` was none.
   pub(super) fn demote(&mut self, mark: EventMark, kind: u16) {
     self.check_owner(&mark);
-    if self.is_full {
+    if self.is_full() {
       self.depth -= 1;
       return;
     }
@@ -258,8 +263,11 @@ impl<S: Span, K, A: Alloc> Log<S, K, A> {
     };
     // All behind it moves by one. There are only tokens and diagnostics, so no link names one of
     // them; a mark that does is dead.
-    self.is_full |= !self.ledger.record_truncation(at as u64);
-    if self.is_full || (self.events.len() == self.events.capacity() && !self.has_grown()) {
+    if !self.ledger.record_truncation(at as u64) {
+      self.full_at = self.full_at.min(at as u64 + 1);
+    }
+    let has_room = self.events.len() < self.events.capacity() || self.has_grown();
+    if self.is_full() || !has_room {
       return;
     }
     let start = Event::StartNode {
@@ -306,7 +314,16 @@ impl<S: Span, K, A: Alloc> Log<S, K, A> {
       self.unlink(mark.len);
       self.events.truncate(mark.len as usize);
       (self.depth, self.diag_tail) = (mark.depth, mark.diag_tail);
-      self.is_full |= !self.ledger.record_truncation(mark.len);
+      if mark.len < self.full_at {
+        // All that was not written lay behind it.
+        self.full_at = NOT_FULL;
+      }
+      if !self.ledger.record_truncation(mark.len) {
+        self.full_at = self.full_at.min(mark.len);
+      }
+    } else if self.is_full() {
+      // Nothing was written, and nodes may have begun or ended.
+      (self.depth, self.diag_tail) = (mark.depth, mark.diag_tail);
     }
     true
   }
@@ -345,7 +362,7 @@ impl<S: Span, K, A: Alloc> Log<S, K, A> {
     if is_current && slot.is_some_and(Event::is_tombstone) {
       return true;
     }
-    if self.is_full {
+    if self.is_full() {
       return false;
     }
     let why = match slot {
@@ -403,7 +420,7 @@ impl<S: Span, K, A: Alloc> Log<S, K, A> {
   where
     S::Offset: TryInto<u32>,
   {
-    if self.is_full {
+    if self.is_full() {
       return Err(FinishError::OutOfMemory);
     }
     if let Some((mark, len)) = self.refused {
