@@ -62,25 +62,26 @@ where
     let item = logos.next();
     let span = logos.span();
     let probe = logos.extras.take_probe();
-    if item.is_some()
+    let scan = if item.is_some()
       && let Err(limit) = logos.extras.check()
     {
-      return out.halt(limit.into(), span.start, span.end);
-    }
-    *state = logos.extras;
-    let scan = match item {
-      None => return Scan::End { at: span.end },
-      Some(Ok(token)) => {
-        let token = T::from_logos(token);
-        let kind = token.kind();
-        out.token(token);
-        Scan::Token {
-          kind,
-          start: span.start,
-          end: span.end,
+      out.halt(limit.into(), span.start, span.end)
+    } else {
+      *state = logos.extras;
+      match item {
+        None => return Scan::End { at: span.end },
+        Some(Ok(token)) => {
+          let token = T::from_logos(token);
+          let kind = token.kind();
+          out.token(token);
+          Scan::Token {
+            kind,
+            start: span.start,
+            end: span.end,
+          }
         }
+        Some(Err(error)) => out.error(error.into(), span.start, span.end),
       }
-      Some(Err(error)) => out.error(error.into(), span.start, span.end),
     };
     match probe {
       // Logos itself looks at the byte behind the item, which no callback records.

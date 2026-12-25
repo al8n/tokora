@@ -615,9 +615,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         continue;
       }
       if !self.pay() {
-        if !self.may_probe() || !self.ends_here() {
-          self.halt(self.spent_at(self.end.clone()));
-        }
+        self.read_beyond();
         break;
       }
       self.aside.clear();
@@ -639,32 +637,31 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// Installs what a scan found, if it is not a plain token on the hot path.
   #[inline(never)]
   fn settle(&mut self, scan: Scan<Kind<'inp, C>, Offset<'inp, C>>) {
-    let (what, start, end, read) = match scan {
-      Scan::Token { kind, start, end } => (What::Token(kind), start, end, ReadFrontier::SpanEnd),
-      Scan::Looked {
-        kind,
-        start,
-        end,
-        read,
-      } => (What::Token(kind), start, end, read),
-      Scan::Error { start, end, read } => (What::Error, start, end, read),
-      Scan::End { at } => (What::End, at.clone(), at, ReadFrontier::Unbounded),
-      Scan::Halt { start, end } => {
-        // The place stays: the same scan stops again, whoever asks.
-        (self.end, self.state) = self.before.clone();
-        self.halt(Halt::Lexer { at: start.clone() });
-        let aside = self.aside.take();
-        return self.meet_the_limit(aside, start, end);
-      }
-    };
-    if !self.cold.is_final && self.may_change(&end, &read) {
-      // It was not read, and what it left aside is nobody's.
+    if self.waits(&scan) {
+      // It is not read, so nobody pays for it, and what it left aside is nobody's.
+      self.cold.hold += 1;
       (self.end, self.state) = self.before.clone();
       self.halt(Halt::Incomplete {
         at: self.end.clone(),
       });
       return self.aside.clear();
     }
+    let (what, start, end) = match scan {
+      Scan::Token { kind, start, end }
+      | Scan::Looked {
+        kind, start, end, ..
+      } => (What::Token(kind), start, end),
+      Scan::Error { start, end, .. } => (What::Error, start, end),
+      Scan::End { at } => (What::End, at.clone(), at),
+      Scan::Halt { start, end, .. } => {
+        // The place stays: the same scan stops again, whoever asks. It is not read, either.
+        self.cold.hold += 1;
+        (self.end, self.state) = self.before.clone();
+        self.halt(Halt::Lexer { at: start.clone() });
+        let aside = self.aside.take();
+        return self.meet_the_limit(aside, start, end);
+      }
+    };
     self.cold.empties = match what {
       What::End => Empties::NONE,
       _ => self.cold.empties.then(&self.before.0, &end),
@@ -687,9 +684,19 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     self.place(what);
   }
 
-  /// Would more text behind the source change the item that ends at `end`?
+  /// More may come behind the source, and could change what this scan has found.
   #[inline]
-  fn may_change(&self, end: &Offset<'inp, C>, read: &ReadFrontier<Offset<'inp, C>>) -> bool {
+  fn waits(&self, scan: &Scan<Kind<'inp, C>, Offset<'inp, C>>) -> bool {
+    if self.cold.is_final {
+      return false;
+    }
+    let (end, read) = match scan {
+      Scan::End { .. } => return true,
+      Scan::Token { end, .. } => (end, &ReadFrontier::SpanEnd),
+      Scan::Looked { end, read, .. }
+      | Scan::Error { end, read, .. }
+      | Scan::Halt { end, read, .. } => (end, read),
+    };
     match read {
       ReadFrontier::SpanEnd => *end >= self.src.len(),
       ReadFrontier::ReadTo(at) => *at >= self.src.len(),
@@ -876,24 +883,32 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     self.stop_with(self.spent_at(at))
   }
 
-  /// A spent budget at the very end of the source is no stop. One scan may ask, once a parse.
-  #[inline]
+  /// The budget is spent, so nothing more is read. But the end of the source is no item, and where more
+  /// may come nobody knows yet what the last one is: so one scan may ask what stands here, once a
+  /// parse.
   fn may_probe(&mut self) -> bool {
-    self.cold.is_final && !mem::replace(&mut self.cold.probed, true)
+    !mem::replace(&mut self.cold.probed, true)
   }
 
-  fn ends_here(&mut self) -> bool {
-    self.aside.clear();
-    let scan = self.scan();
-    let ends = matches!(scan, Scan::End { .. });
-    if ends {
-      self.cold.probed = false;
-      self.settle(scan);
-    } else {
+  #[cold]
+  fn read_beyond(&mut self) {
+    let at = self.end.clone();
+    let mut halt = self.spent_at(at.clone());
+    if self.may_probe() {
+      self.aside.clear();
+      let scan = self.scan();
+      let waits = self.waits(&scan);
+      if waits {
+        halt = Halt::Incomplete { at };
+      }
+      self.cold.probed = !waits && !matches!(scan, Scan::End { .. });
+      if !waits && !self.cold.probed {
+        return self.settle(scan);
+      }
       self.state = self.before.1.clone();
       self.aside.clear();
     }
-    ends
+    self.halt(halt);
   }
 
   /// The end is no item: finding it costs nothing.

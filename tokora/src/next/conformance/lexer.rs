@@ -339,7 +339,7 @@ where
         Scan::Token { start, end, .. }
         | Scan::Looked { start, end, .. }
         | Scan::Error { start, end, .. }
-        | Scan::Halt { start, end } => (start.clone(), end.clone()),
+        | Scan::Halt { start, end, .. } => (start.clone(), end.clone()),
         Scan::End { at } => (at.clone(), at.clone()),
       };
       assert!(

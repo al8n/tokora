@@ -25,9 +25,10 @@ pub enum K {
   OtherHalf,
   Dedent,
   Raw,
+  Le,
 }
 
-pub const KINDS: [K; 11] = [
+pub const KINDS: [K; 12] = [
   K::Name,
   K::Int,
   K::Float,
@@ -39,6 +40,7 @@ pub const KINDS: [K; 11] = [
   K::OtherHalf,
   K::Dedent,
   K::Raw,
+  K::Le,
 ];
 
 impl fmt::Display for K {
@@ -169,7 +171,7 @@ impl Subject for Lex {
   fn source(rng: &mut Rng) -> &'static str {
     let parts = [
       "ab", "c", "12", "1.5", "7.", ".", "(", ")", "{", "}", "\"s t\"", "\"", "%", "~", "!", "?!",
-      " ", "  ", "x", "<",
+      " ", "  ", "x", "<=", "<=", "<",
     ];
     let source: String = (0..rng.below(24)).map(|_| rng.pick(&parts)).collect();
     source.leak()
@@ -267,7 +269,8 @@ impl<'inp> Lexer<'inp> for Lex {
         state.dedents = 2;
         token(K::Dedent, at, at + 1)
       }
-      // A limit, where another would be an error.
+      b'<' if b.get(at + 1) == Some(&b'=') => token(K::Le, at, at + 2),
+      // No token by itself, and a limit instead of an error.
       b'<' => out.halt(Bad(at), at, at + 1),
       _ => out.error(Bad(at), at, at + 1),
     }

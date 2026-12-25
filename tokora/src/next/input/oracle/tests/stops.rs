@@ -170,3 +170,61 @@ fn a_stop_that_the_emitter_raises_goes_with_the_branch() {
     assert_eq!(inp.peek(), stop());
   }
 }
+
+/// On a source that may go on, nothing that more text could lift ends the parse for good: neither the
+/// budget at the end of what is there, nor a limit of the lexer's at the last item. And what is held
+/// back is not paid for.
+#[test]
+fn a_source_that_may_go_on_waits_before_any_other_stop() {
+  let kinds = |inp: &mut In<Lex, Fatal, ()>| {
+    let mut kinds = vec![];
+    loop {
+      match inp.next() {
+        Ok(Some(token)) => kinds.push(token.data.kind()),
+        end => return (kinds.len(), end.map(drop)),
+      }
+    }
+  };
+  let run = |src, items, is_final| {
+    let limits = Limits {
+      items,
+      is_final,
+      ..Limits::DEFAULT
+    };
+    In::<Lex, Fatal, ()>::with(src, Mode::default(), Fatal, limits)
+  };
+  let stop = |halt| Err(Failure::Halt(halt));
+  let waits = |at| stop(Halt::Incomplete { at });
+  let spent = |at| stop(Halt::Budget { at, limit: 2 });
+
+  for (src, whole, open) in [
+    ("a b ", (2, Ok(())), (2, waits(3))),
+    ("a b", (2, Ok(())), (1, waits(1))),
+    // The third word may be a longer one, and is one too many in any case. Nobody asks for that.
+    ("a b c", (2, spent(3)), (2, waits(3))),
+    ("a b c ", (2, spent(3)), (2, spent(3))),
+  ] {
+    assert_eq!(kinds(&mut run(src, 2, true)), whole, "{src:?}");
+    let mut inp = run(src, 2, false);
+    let first = kinds(&mut inp);
+    assert_eq!(first, open, "{src:?}, and more may come");
+    for _ in 0..3 {
+      // Asked again, the held-back item is lexed again, and costs nothing.
+      inp.lift_stop();
+      assert_eq!(
+        kinds(&mut inp),
+        (0, first.1.clone()),
+        "{src:?}, asked again"
+      );
+    }
+    assert_eq!(inp.spent(), first.0, "{src:?}");
+    let rest = kinds(&mut inp.seal());
+    assert_eq!((first.0 + rest.0, rest.1), whole, "{src:?}, sealed");
+  }
+
+  let limit = || Err(Failure::Error(Oops::Lexer(2)));
+  assert_eq!(kinds(&mut run("a <", 9, true)), (1, limit()));
+  assert_eq!(kinds(&mut run("a <", 9, false)), (1, waits(1)));
+  assert_eq!(kinds(&mut run("a < ", 9, false)), (1, limit()));
+  assert_eq!(kinds(&mut run("a <= ", 9, false)), (2, waits(4)));
+}

@@ -275,35 +275,31 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       &mut aside,
       &mut self.scratch,
     );
-    if !is_paid {
-      // There only the end is no stop.
-      if !matches!(scan, Scan::End { .. }) {
-        return Err(self.over_budget(at));
-      }
-      self.cold.probed = false;
-    } else if let Scan::End { .. } = scan {
-      // The end is no item.
-      self.cold.hold += 1;
+    let waits = self.waits(&scan);
+    if waits || matches!(scan, Scan::End { .. }) {
+      // Neither is read, and beyond the budget neither is a stop of the budget.
+      self.cold.hold += usize::from(is_paid);
+      self.cold.probed &= is_paid;
+    } else if !is_paid {
+      return Err(self.over_budget(at));
     }
-    let (what, start, end, read) = match scan {
-      Scan::Token { kind, start, end } => (What::Token(kind), start, end, ReadFrontier::SpanEnd),
-      Scan::Looked {
-        kind,
-        start,
-        end,
-        read,
-      } => (What::Token(kind), start, end, read),
-      Scan::Error { start, end, read } => (What::Error, start, end, read),
-      Scan::End { at } => (What::End, at.clone(), at, ReadFrontier::Unbounded),
-      Scan::Halt { start, end } => {
+    if waits {
+      return Err(self.stop_with(Halt::Incomplete { at }));
+    }
+    let (what, start, end) = match scan {
+      Scan::Token { kind, start, end }
+      | Scan::Looked {
+        kind, start, end, ..
+      } => (What::Token(kind), start, end),
+      Scan::Error { start, end, .. } => (What::Error, start, end),
+      Scan::End { at } => (What::End, at.clone(), at),
+      Scan::Halt { start, end, .. } => {
+        self.cold.hold += 1;
         self.stop_with(Halt::Lexer { at: start.clone() });
         self.meet_the_limit(aside, start, end);
         return Err(self.fail());
       }
     };
-    if !self.cold.is_final && self.may_change(&end, &read) {
-      return Err(self.stop_with(Halt::Incomplete { at }));
-    }
     let left = if aside.is_empty() {
       Left::Nothing
     } else {

@@ -20,13 +20,14 @@ enum Rule {
   Many(Box<Rule>),
 }
 
-const COMMON: [K; 7] = [
+const COMMON: [K; 8] = [
   K::Name,
   K::Int,
   K::Dot,
   K::Open,
   K::Close,
   K::Str,
+  K::Le,
   K::Dedent,
 ];
 

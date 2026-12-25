@@ -230,6 +230,14 @@ impl<S: Subject> Oracle<S> {
     loop {
       let (mut mode, mut out, mut scratch) = (self.mode, Aside::Empty, S::Scratch::default());
       let scan = S::scan(self.src, self.at.clone(), &mut mode, &mut out, &mut scratch);
+      let held_back = |end: &Off<S>, read: ReadFrontier<Off<S>>| {
+        !self.whole
+          && match read {
+            ReadFrontier::SpanEnd => *end >= len,
+            ReadFrontier::ReadTo(at) => at >= len,
+            ReadFrontier::Unbounded => true,
+          }
+      };
       let (kind, start, end, read) = match scan {
         Scan::Token { kind, start, end } => (Some(kind), start, end, ReadFrontier::SpanEnd),
         Scan::Looked {
@@ -245,7 +253,12 @@ impl<S: Subject> Oracle<S> {
             at: self.at.clone(),
           });
         }
-        Scan::Halt { start, end } => {
+        Scan::Halt { end, read, .. } if held_back(&end, read.clone()) => {
+          return self.halt(Halt::Incomplete {
+            at: self.at.clone(),
+          });
+        }
+        Scan::Halt { start, end, .. } => {
           let Aside::Error(bad) = out else {
             unreachable!()
           };
@@ -256,12 +269,7 @@ impl<S: Subject> Oracle<S> {
           return self.read();
         }
       };
-      let open_end = match read {
-        ReadFrontier::SpanEnd => end >= len,
-        ReadFrontier::ReadTo(at) => at >= len,
-        ReadFrontier::Unbounded => true,
-      };
-      if !self.whole && open_end {
+      if held_back(&end, read) {
         return self.halt(Halt::Incomplete {
           at: self.at.clone(),
         });
