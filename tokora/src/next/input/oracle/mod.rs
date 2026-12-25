@@ -1166,6 +1166,20 @@ impl<S: Subject> Model<S> {
         there.verbose = true;
         there.read()
       };
+      // What stops the look stops the parse, but for a limit of the lexer's: that one waits in its
+      // place.
+      let stop = match &seen {
+        Seen::Fail(Failure::Halt(halt)) if i != 0 && !matches!(halt, Halt::Lexer { .. }) => {
+          Some(halt.clone())
+        }
+        _ => None,
+      };
+      if stop.is_some() {
+        self.places.push(Oracle {
+          stopped: stop.clone(),
+          ..self.oracle.clone()
+        });
+      }
       // Now and then the token is looked at first, which changes nothing.
       let looks = rng.below(4);
       if looks < 2 {
@@ -1184,22 +1198,22 @@ impl<S: Subject> Model<S> {
           shown.map(drop)
         };
         if self.budget && matches!(shown, Err(Failure::Halt(Halt::Budget { .. }))) {
-          return Err(Spent { stopped: false });
+          return Err(Spent { stopped: true });
         }
         if let Seen::Fail(failure) = &seen {
           assert_eq!(shown.as_ref(), Err(failure));
-          return Ok(());
+          return self.is_stopped(stop);
         }
         assert_eq!(shown, Ok(()));
       }
       let mine = real(|| ahead.next());
       if self.budget && matches!(mine, Err(Failure::Halt(Halt::Budget { .. }))) {
-        return Err(Spent { stopped: false });
+        return Err(Spent { stopped: true });
       }
       match seen {
         Seen::Fail(failure) => {
           assert_eq!(mine, Err(failure));
-          return Ok(());
+          return self.is_stopped(stop);
         }
         seen => assert_eq!(mine, Ok(seen.kind())),
       }
@@ -1231,6 +1245,15 @@ impl<S: Subject> Model<S> {
     }
     let theirs = theirs.map(|()| self.oracle.taken.clone());
     self.agree(mine, theirs)
+  }
+
+  /// A look has ended with a failure, and `stop` is what stays of it.
+  fn is_stopped(&mut self, stop: Option<Halt<Off<S>>>) -> Step {
+    if let Some(halt) = stop {
+      self.places.pop();
+      self.stop(halt);
+    }
+    Ok(())
   }
 
   /// Takes at most `most` tokens of these kinds.

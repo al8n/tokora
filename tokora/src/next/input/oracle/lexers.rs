@@ -169,7 +169,7 @@ impl Subject for Lex {
   fn source(rng: &mut Rng) -> &'static str {
     let parts = [
       "ab", "c", "12", "1.5", "7.", ".", "(", ")", "{", "}", "\"s t\"", "\"", "%", "~", "!", "?!",
-      " ", "  ", "x",
+      " ", "  ", "x", "<",
     ];
     let source: String = (0..rng.below(24)).map(|_| rng.pick(&parts)).collect();
     source.leak()
@@ -267,6 +267,8 @@ impl<'inp> Lexer<'inp> for Lex {
         state.dedents = 2;
         token(K::Dedent, at, at + 1)
       }
+      // A limit, where another would be an error.
+      b'<' => out.halt(Bad(at), at, at + 1),
       _ => out.error(Bad(at), at, at + 1),
     }
   }

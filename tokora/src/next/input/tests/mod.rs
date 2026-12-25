@@ -308,10 +308,8 @@ fn a_lexer_that_stands_still_is_stopped() {
     let mut ahead = inp.ahead();
     let seen = (0..2 * MOST).take_while(|_| ahead.next().is_ok()).count();
     assert_eq!(seen, MOST, "a look ahead, {}", std::any::type_name::<W>());
-    assert!(
-      inp.next().is_ok(),
-      "a look does not stop the parser before it comes there"
-    );
+    let stuck = Err(Failure::Halt(Halt::Stuck { at: 0 }));
+    assert_eq!(inp.peek(), stuck, "the stop is the parse's");
   }
 
   each::<()>();

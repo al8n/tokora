@@ -600,9 +600,9 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       if self.replay() {
         continue;
       }
-      if let Err(halt) = self.charge() {
-        if !self.ends_here(&halt) {
-          self.halt(halt);
+      if !self.pay() {
+        if !self.may_probe() || !self.ends_here() {
+          self.halt(self.spent_at(self.end.clone()));
         }
         break;
       }
@@ -792,34 +792,38 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     }
   }
 
-  /// Pays for one scan on the cold path.
-  fn charge(&mut self) -> Result<(), Halt<Offset<'inp, C>>> {
+  /// Pays for one scan on the cold path. `false`: the budget is spent.
+  fn pay(&mut self) -> bool {
     self.cool();
     if self.cold.hold == 0 {
       if self.cold.items != usize::MAX {
-        return Err(Halt::Budget {
-          at: self.end.clone(),
-          limit: shown(self.cold.items as u64),
-        });
+        return false;
       }
       // No limit, and more scans than a `usize` counts.
       self.cold.hold = usize::MAX;
     }
     self.cold.hold -= 1;
-    Ok(())
+    true
+  }
+
+  fn spent_at(&self, at: Offset<'inp, C>) -> Halt<Offset<'inp, C>> {
+    let limit = shown(self.cold.items as u64);
+    Halt::Budget { at, limit }
+  }
+
+  /// Stops the parse: nobody can pay for the scan at `at`.
+  #[cold]
+  fn over_budget(&mut self, at: Offset<'inp, C>) -> FailureOf<'inp, C> {
+    self.stop_with(self.spent_at(at))
   }
 
   /// A spent budget at the very end of the source is no stop. One scan may ask, once a parse.
   #[inline]
-  fn may_probe(&mut self, halt: &Halt<Offset<'inp, C>>) -> bool {
-    let spent = matches!(halt, Halt::Budget { .. });
-    spent && self.cold.is_final && !mem::replace(&mut self.cold.probed, true)
+  fn may_probe(&mut self) -> bool {
+    self.cold.is_final && !mem::replace(&mut self.cold.probed, true)
   }
 
-  fn ends_here(&mut self, halt: &Halt<Offset<'inp, C>>) -> bool {
-    if !self.may_probe(halt) {
-      return false;
-    }
+  fn ends_here(&mut self) -> bool {
     self.aside.clear();
     let scan = self.scan();
     let ends = matches!(scan, Scan::End { .. });
@@ -1025,7 +1029,9 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       self.cold.looked -= usize::from(is_taken_over);
       return Ok(());
     }
-    self.charge()?;
+    if !self.pay() {
+      return Err(self.spent_at(self.end.clone()));
+    }
     let (at, mut state) = self.before.clone();
     self.cold.lost = false;
     let _ = LexerOf::<'inp, C>::scan(self.src, at, &mut state, &mut self.aside, &mut self.scratch);
