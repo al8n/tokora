@@ -17,7 +17,7 @@
 //!     of `input_scan.rs`'s 8-kind fixture; the CANONICAL dispatch benches (peek vs
 //!     fused, light vs heavy lexer state) live there. These two exist so a parser-level
 //!     regression in the dispatch drivers shows up in this group too.
-//!   * `pratt_expr`        — `InputRef::pratt` over arithmetic expressions, with plain
+//!   * `pratt_expr`        — `Input::pratt` over arithmetic expressions, with plain
 //!     `i64` binding powers.
 //!   * `skip_then_retry`   — the recovery driver over a source with periodic garbage:
 //!     every eighth statement is preceded by a parenthesised lump the parser must skip.
@@ -41,25 +41,22 @@ use core::{fmt::Write as _, time::Duration};
 use std::hint::black_box;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use hybrid_arraydeque::typenum::U1;
 
 use tokora::{
-  Accumulator, Emitter, EmitterView, InputRef, Parse, ParseAttempt, ParseChoice, ParseContext,
-  ParseInput, ParseTokenChoice, Parser, SimpleSpan, Token, TryParseInput,
-  cache::{Peeked, PeekedTokenExt},
-  combinator::{Any, expect},
-  emitter::{
-    FullContainerEmitter, PrattEmitter, SeparatedEmitter, TooManyEmitter,
-    UnexpectedLeadingSeparatorEmitter, UnexpectedTrailingSeparatorEmitter,
-  },
+  SimpleSpan, Token,
   error::{
-    FullContainer, MaybeIncomplete, MaybeTerminal, MissingSyntax, MissingToken, SeparatedError,
-    TooFew, TooMany, UnexpectedEnd, UnexpectedToken,
+    FullContainer, MissingSyntax, TooFew, TooMany, Unclosed, UnexpectedEnd, UnexpectedToken,
   },
   input::Balance,
-  lexer::LogosLexer,
   logos::{self, Logos},
-  parse::Action,
+  next::{
+    Ahead, FatalContext, Input, PResult, ParseAttempt, ParseInput, Parser, TryParseInput,
+    combinator::{Action, any, expect},
+    lexer::logos::LogosLexer,
+    parse::{ParseChoice, ParseTokenChoice},
+    pratt::{PrattTable, SpelledSides},
+    problem::{Edge, MissingSeparator, Position, UnexpectedSeparator},
+  },
   pratt::{PrattInfix, PrattLHS, PrattRHS, Precedenced},
   punct::Comma,
   span::Spanned,
@@ -189,9 +186,8 @@ type BenchLexer<'a> = LogosLexer<'a, BenchTok>;
 
 // ── The error absorber ────────────────────────────────────────────────────────
 //
-// Every source below is well-formed except the recovery fixture's deliberate garbage,
-// so most of these `From`s are never constructed at runtime — they exist to satisfy
-// the `FromEmitterError` bound the combinator drivers require.
+// Every source below is well-formed except the recovery fixture's deliberate garbage, so most of
+// these `From`s are never constructed at runtime: they say what the grammars can meet.
 
 #[derive(Debug, Default, Clone, PartialEq)]
 struct BenchError;
@@ -218,24 +214,14 @@ impl<H, O, Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEnd<H, O, Lang, Se
 
 // The two the pratt engines RETURN rather than emit: a frame-budget trip and a second same-power
 // non-associative operator. Neither is an `UnexpectedEnd` alias, so neither rides the impl above.
-impl<O, Lang: ?Sized> From<tokora::error::RecursionLimitReached<O, Lang>> for BenchError {
-  fn from(_: tokora::error::RecursionLimitReached<O, Lang>) -> Self {
-    BenchError
-  }
-}
-
 impl<O, Lang: ?Sized> From<tokora::error::NonAssociativeChain<O, Lang>> for BenchError {
   fn from(_: tokora::error::NonAssociativeChain<O, Lang>) -> Self {
     BenchError
   }
 }
 
-// The bundle's delimiter half: one generic impl for every pair.
-impl<'inp, L, Lang: ?Sized> tokora::emitter::FromUnclosed<'inp, L, Lang> for BenchError
-where
-  L: tokora::Lexer<'inp>,
-{
-  fn from_unclosed<D>(_: tokora::error::Unclosed<D, L::Span, Lang>) -> Self {
+impl<D, S, Lang: ?Sized> From<Unclosed<D, S, Lang>> for BenchError {
+  fn from(_: Unclosed<D, S, Lang>) -> Self {
     BenchError
   }
 }
@@ -264,35 +250,31 @@ impl<O, Lang: ?Sized> From<MissingSyntax<O, Lang>> for BenchError {
   }
 }
 
-impl<'a, K: Clone, O, Lang: ?Sized> From<MissingToken<'a, K, O, Lang>> for BenchError {
-  fn from(_: MissingToken<'a, K, O, Lang>) -> Self {
+impl<'a, K: Clone, O, At: Position, Lang: ?Sized> From<MissingSeparator<'a, K, O, At, Lang>>
+  for BenchError
+{
+  fn from(_: MissingSeparator<'a, K, O, At, Lang>) -> Self {
     BenchError
   }
 }
 
-impl<'a, T, K: Clone, S, Lang: ?Sized> From<SeparatedError<'a, T, K, S, Lang>> for BenchError {
-  fn from(_: SeparatedError<'a, T, K, S, Lang>) -> Self {
+impl<'a, T, K: Clone, S, At: Edge, Lang: ?Sized> From<UnexpectedSeparator<'a, T, K, S, At, Lang>>
+  for BenchError
+{
+  fn from(_: UnexpectedSeparator<'a, T, K, S, At, Lang>) -> Self {
     BenchError
   }
 }
 
-// `skip_then_retry` consults these before it skips: an `Incomplete` and a terminal scanner stop
-// are never recovered. A `Complete`-mode parse with no resource limit can produce neither, so the
-// traits' default answers are right.
-impl MaybeIncomplete for BenchError {}
-impl MaybeTerminal for BenchError {}
+type Cx<'a> = FatalContext<'a, BenchLexer<'a>, BenchError>;
+type In<'a> = Input<'a, Cx<'a>>;
+type Out<'a, T> = PResult<'a, T, Cx<'a>>;
 
 // ── Elements ──────────────────────────────────────────────────────────────────
 
 /// The try-shaped integer element every repetition driver below is built on: a
 /// non-integer is put back and the element declines, which is how the drivers stop.
-fn try_int<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, BenchLexer<'inp>, Ctx>,
-) -> Result<ParseAttempt<i64>, BenchError>
-where
-  Ctx: ParseContext<'inp, BenchLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, BenchLexer<'inp>, Error = BenchError>,
-{
+fn try_int<'a>(inp: &mut In<'a>) -> Out<'a, ParseAttempt<i64>> {
   Ok(
     match inp.try_expect(|t| matches!(t.data(), BenchTok::Int(_)))? {
       Some(tok) => match tok.into_data() {
@@ -306,31 +288,14 @@ where
 
 // ── 1. repeated + collect ─────────────────────────────────────────────────────
 
-fn repeated_collect<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, BenchLexer<'inp>, Ctx>,
-) -> Result<usize, BenchError>
-where
-  Ctx: ParseContext<'inp, BenchLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, BenchLexer<'inp>, Error = BenchError>
-    + FullContainerEmitter<'inp, BenchLexer<'inp>>,
-{
+fn repeated_collect<'a>(inp: &mut In<'a>) -> Out<'a, usize> {
   let items: Vec<i64> = try_int.repeated().collect().parse_input(inp)?;
   Ok(black_box(items).len())
 }
 
 // ── 2. separated + collect ────────────────────────────────────────────────────
 
-fn separated_collect<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, BenchLexer<'inp>, Ctx>,
-) -> Result<usize, BenchError>
-where
-  Ctx: ParseContext<'inp, BenchLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, BenchLexer<'inp>, Error = BenchError>
-    + SeparatedEmitter<'inp, BenchLexer<'inp>>
-    + FullContainerEmitter<'inp, BenchLexer<'inp>>
-    + UnexpectedLeadingSeparatorEmitter<'inp, BenchLexer<'inp>>
-    + UnexpectedTrailingSeparatorEmitter<'inp, BenchLexer<'inp>>,
-{
+fn separated_collect<'a>(inp: &mut In<'a>) -> Out<'a, usize> {
   let items: Vec<i64> = try_int.separated_by_comma().collect().parse_input(inp)?;
   Ok(black_box(items).len())
 }
@@ -339,17 +304,7 @@ where
 
 /// `( int , int , … )` as a *try*-shaped element, so a run of them can be repeated:
 /// sequencing for the parentheses, the separated driver for the elements.
-fn try_paren_list<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, BenchLexer<'inp>, Ctx>,
-) -> Result<ParseAttempt<Vec<i64>>, BenchError>
-where
-  Ctx: ParseContext<'inp, BenchLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, BenchLexer<'inp>, Error = BenchError>
-    + SeparatedEmitter<'inp, BenchLexer<'inp>>
-    + FullContainerEmitter<'inp, BenchLexer<'inp>>
-    + UnexpectedLeadingSeparatorEmitter<'inp, BenchLexer<'inp>>
-    + UnexpectedTrailingSeparatorEmitter<'inp, BenchLexer<'inp>>,
-{
+fn try_paren_list<'a>(inp: &mut In<'a>) -> Out<'a, ParseAttempt<Vec<i64>>> {
   if inp
     .try_expect(|t| matches!(t.data(), BenchTok::LParen))?
     .is_none()
@@ -371,17 +326,7 @@ where
   Ok(ParseAttempt::Accept(items))
 }
 
-fn delimited_list<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, BenchLexer<'inp>, Ctx>,
-) -> Result<usize, BenchError>
-where
-  Ctx: ParseContext<'inp, BenchLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, BenchLexer<'inp>, Error = BenchError>
-    + SeparatedEmitter<'inp, BenchLexer<'inp>>
-    + FullContainerEmitter<'inp, BenchLexer<'inp>>
-    + UnexpectedLeadingSeparatorEmitter<'inp, BenchLexer<'inp>>
-    + UnexpectedTrailingSeparatorEmitter<'inp, BenchLexer<'inp>>,
-{
+fn delimited_list<'a>(inp: &mut In<'a>) -> Out<'a, usize> {
   let lists: Vec<Vec<i64>> = try_paren_list.repeated().collect().parse_input(inp)?;
   Ok(black_box(lists).len())
 }
@@ -394,7 +339,7 @@ where
 
 /// `table[i]` is the viable first-token kind for branch `i`. Eight arms, eight kinds,
 /// and the recovery source is the only fixture that contains a kind outside it.
-const DISPATCH_TABLE: &[BenchKind] = &[
+const DISPATCH_TABLE: &[BenchKind; 8] = &[
   BenchKind::Ident,
   BenchKind::Int,
   BenchKind::Plus,
@@ -405,25 +350,10 @@ const DISPATCH_TABLE: &[BenchKind] = &[
   BenchKind::Semi,
 ];
 
-fn dispatch_peek<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, BenchLexer<'inp>, Ctx>,
-) -> Result<usize, BenchError>
-where
-  Ctx: ParseContext<'inp, BenchLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, BenchLexer<'inp>, Error = BenchError>,
-{
+fn dispatch_peek<'a>(inp: &mut In<'a>) -> Out<'a, usize> {
   let mut n = 0usize;
-  let mut parser = (
-    Any::<BenchLexer<'inp>, Ctx>::new(),
-    Any::<BenchLexer<'inp>, Ctx>::new(),
-    Any::<BenchLexer<'inp>, Ctx>::new(),
-    Any::<BenchLexer<'inp>, Ctx>::new(),
-    Any::<BenchLexer<'inp>, Ctx>::new(),
-    Any::<BenchLexer<'inp>, Ctx>::new(),
-    Any::<BenchLexer<'inp>, Ctx>::new(),
-    Any::<BenchLexer<'inp>, Ctx>::new(),
-  )
-    .dispatch_on_kind(DISPATCH_TABLE);
+  let mut parser =
+    (any(), any(), any(), any(), any(), any(), any(), any()).dispatch_on_kind(DISPATCH_TABLE);
   // Well-formed source + complete table: the only `Err` is the final end of input.
   while let Ok(tok) = parser.parse_input(inp) {
     black_box(&tok);
@@ -434,25 +364,12 @@ where
 
 /// A no-op fused arm: it receives the head token the dispatcher already consumed to
 /// classify it — there is no cache round trip to pay for.
-fn head_arm<'inp, Ctx>(
-  head: Spanned<BenchTok, SimpleSpan>,
-  _inp: &mut InputRef<'inp, '_, BenchLexer<'inp>, Ctx>,
-) -> Result<(), BenchError>
-where
-  Ctx: ParseContext<'inp, BenchLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, BenchLexer<'inp>, Error = BenchError>,
-{
+fn head_arm<'a>(head: Spanned<BenchTok, SimpleSpan>, _inp: &mut In<'a>) -> Out<'a, ()> {
   black_box(&head);
   Ok(())
 }
 
-fn dispatch_fused<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, BenchLexer<'inp>, Ctx>,
-) -> Result<usize, BenchError>
-where
-  Ctx: ParseContext<'inp, BenchLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, BenchLexer<'inp>, Error = BenchError>,
-{
+fn dispatch_fused<'a>(inp: &mut In<'a>) -> Out<'a, usize> {
   let mut n = 0usize;
   let mut parser = (
     head_arm, head_arm, head_arm, head_arm, head_arm, head_arm, head_arm, head_arm,
@@ -477,7 +394,10 @@ const PREC_PROD: i64 = 2;
 const PREC_NEG: i64 = 3;
 const PREC_EXP: i64 = 4;
 
-impl PrattToken<'_, i64> for BenchTok {
+/// The one family of expressions that the tokens are classified for.
+struct Sums;
+
+impl PrattToken<'_, Sums> for BenchTok {
   fn try_pratt_lhs(&self) -> Option<PrattLHS<(), (), i64>> {
     Some(match self {
       BenchTok::Int(_) => PrattLHS::Operand(()),
@@ -503,11 +423,11 @@ impl PrattToken<'_, i64> for BenchTok {
 /// Named `fn`s, not closures: the fold bounds are higher-ranked over the emitter borrow,
 /// which a closure cannot satisfy. Values are wrapped back into `Int`, and every operator
 /// is wrapping/saturating so the fixture can never trip an overflow.
-fn fold_prefix<'inp, E>(
+fn fold_prefix<'a>(
   op: Spanned<BenchTok, SimpleSpan>,
   operand: Spanned<BenchTok, SimpleSpan>,
-  _: EmitterView<'_, 'inp, BenchLexer<'inp>, E>,
-) -> Result<Spanned<BenchTok, SimpleSpan>, BenchError> {
+  _: &mut In<'a>,
+) -> Out<'a, Spanned<BenchTok, SimpleSpan>> {
   let (span, op) = op.into_components();
   match op {
     BenchTok::Minus => Ok(Spanned::new(
@@ -519,12 +439,12 @@ fn fold_prefix<'inp, E>(
   }
 }
 
-fn fold_infix<'inp, E>(
+fn fold_infix<'a>(
   left: Spanned<BenchTok, SimpleSpan>,
   right: Spanned<BenchTok, SimpleSpan>,
-  infix: Spanned<PrattInfix<BenchTok, BenchTok, BenchTok>, SimpleSpan>,
-  _: EmitterView<'_, 'inp, BenchLexer<'inp>, E>,
-) -> Result<Spanned<BenchTok, SimpleSpan>, BenchError> {
+  infix: SpelledSides<'a, Cx<'a>>,
+  _: &mut In<'a>,
+) -> Out<'a, Spanned<BenchTok, SimpleSpan>> {
   let span = left.span();
   let (l, r) = (int_of(&left), int_of(&right));
   let (PrattInfix::Left(op) | PrattInfix::Right(op) | PrattInfix::Neither(op)) = infix.into_data();
@@ -541,11 +461,11 @@ fn fold_infix<'inp, E>(
   Ok(Spanned::new(span, BenchTok::Int(value)))
 }
 
-fn fold_postfix<'inp, E>(
+fn fold_postfix<'a>(
   operand: Spanned<BenchTok, SimpleSpan>,
   _close: Spanned<BenchTok, SimpleSpan>,
-  _: EmitterView<'_, 'inp, BenchLexer<'inp>, E>,
-) -> Result<Spanned<BenchTok, SimpleSpan>, BenchError> {
+  _: &mut In<'a>,
+) -> Out<'a, Spanned<BenchTok, SimpleSpan>> {
   Ok(operand)
 }
 
@@ -557,29 +477,20 @@ fn int_of(tok: &Spanned<BenchTok, SimpleSpan>) -> i64 {
 }
 
 /// One `pratt` call per `;`-terminated expression, to end of input.
-fn pratt_expr<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, BenchLexer<'inp>, Ctx>,
-) -> Result<usize, BenchError>
-where
-  Ctx: ParseContext<'inp, BenchLexer<'inp>>,
-  Ctx::Emitter:
-    Emitter<'inp, BenchLexer<'inp>, Error = BenchError> + PrattEmitter<'inp, BenchLexer<'inp>>,
-{
+fn pratt_expr<'a>(inp: &mut In<'a>) -> Out<'a, usize> {
   let mut n = 0usize;
   loop {
     // Scope the peek borrow: an empty input ends the drain before `pratt` is asked for
     // an expression that is not there.
-    let done = {
-      let peeked = inp.peek_one()?;
-      peeked.is_none()
-    };
+    let done = inp.peek()?.is_none();
     if done {
       break;
     }
-    match inp.pratt::<_, _, _, i64, i64>(
-      fold_prefix::<Ctx::Emitter>,
-      fold_infix::<Ctx::Emitter>,
-      fold_postfix::<Ctx::Emitter>,
+    match inp.pratt(
+      PrattTable::<Sums>::new(),
+      fold_prefix,
+      fold_infix,
+      fold_postfix,
     )? {
       Some(tok) => {
         black_box(&tok);
@@ -611,42 +522,29 @@ fn parens(kind: &BenchKind) -> Balance<()> {
 
 /// A statement is `int ;`. Anything else is a hard failure — which is what gives the
 /// recovery driver something to do.
-fn stmt<'inp, Ctx>(inp: &mut InputRef<'inp, '_, BenchLexer<'inp>, Ctx>) -> Result<i64, BenchError>
-where
-  Ctx: ParseContext<'inp, BenchLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, BenchLexer<'inp>, Error = BenchError>,
-{
+fn stmt<'a>(inp: &mut In<'a>) -> Out<'a, i64> {
   let value = match inp.try_expect(|t| matches!(t.data(), BenchTok::Int(_)))? {
     Some(tok) => match tok.into_data() {
       BenchTok::Int(n) => n,
       _ => unreachable!("the predicate admits only integers"),
     },
-    None => return Err(BenchError),
+    None => return Err(BenchError.into()),
   };
   if inp
     .try_expect(|t| matches!(t.data(), BenchTok::Semi))?
     .is_none()
   {
-    return Err(BenchError);
+    return Err(BenchError.into());
   }
   Ok(value)
 }
 
 /// Parse statements, recovering over the garbage: on failure, skip (nesting-aware) to
 /// the next depth-0 statement start and retry there.
-fn skip_then_retry_drain<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, BenchLexer<'inp>, Ctx>,
-) -> Result<usize, BenchError>
-where
-  Ctx: ParseContext<'inp, BenchLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, BenchLexer<'inp>, Error = BenchError>,
-{
+fn skip_then_retry_drain<'a>(inp: &mut In<'a>) -> Out<'a, usize> {
   let mut n = 0usize;
   loop {
-    let done = {
-      let peeked = inp.peek_one()?;
-      peeked.is_none()
-    };
+    let done = inp.peek()?.is_none();
     if done {
       break;
     }
@@ -681,27 +579,16 @@ where
 
 const REPEATED_AT_MOST_BOUND: usize = 8;
 
-fn repeated_at_most<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, BenchLexer<'inp>, Ctx>,
-) -> Result<usize, BenchError>
-where
-  Ctx: ParseContext<'inp, BenchLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, BenchLexer<'inp>, Error = BenchError>
-    + FullContainerEmitter<'inp, BenchLexer<'inp>>
-    + TooManyEmitter<'inp, BenchLexer<'inp>>,
-{
+fn repeated_at_most<'a>(inp: &mut In<'a>) -> Out<'a, usize> {
   let mut n = 0usize;
   loop {
     // Scope the peek borrow: an empty input ends the drain before a group is attempted
     // that is not there — same idiom as `pratt_expr` and `skip_then_retry_drain` above.
-    let done = {
-      let peeked = inp.peek_one()?;
-      peeked.is_none()
-    };
+    let done = inp.peek()?.is_none();
     if done {
       break;
     }
-    let result: Result<Vec<i64>, BenchError> = try_int
+    let result: Out<'a, Vec<i64>> = try_int
       .repeated()
       .at_most(REPEATED_AT_MOST_BOUND)
       .collect()
@@ -750,62 +637,36 @@ const SEP_WHILE_BOUND: usize = 6;
 /// `separated_while`'s element: `ParseInput`, not `TryParseInput`, is the bound that
 /// combinator's element parser needs — unlike `try_int`, a missing integer is a hard
 /// failure rather than a decline.
-fn int_elem<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, BenchLexer<'inp>, Ctx>,
-) -> Result<i64, BenchError>
-where
-  Ctx: ParseContext<'inp, BenchLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, BenchLexer<'inp>, Error = BenchError>,
-{
+fn int_elem<'a>(inp: &mut In<'a>) -> Out<'a, i64> {
   match inp.try_expect(|t| matches!(t.data(), BenchTok::Int(_)))? {
     Some(tok) => match tok.into_data() {
       BenchTok::Int(n) => Ok(n),
       _ => unreachable!("the predicate admits only integers"),
     },
-    None => Err(BenchError),
+    None => Err(BenchError.into()),
   }
 }
 
 /// Continue while the upcoming element-position token is an integer; stop at anything else
 /// (the group's trailing `;`, in every fixture group). Mirrors
 /// `sep_while_parse.rs::decide`'s own `Token::Num` check.
-fn decide_on_int<'inp, Ctx>(
-  mut peeked: Peeked<'_, 'inp, BenchLexer<'inp>, U1>,
-  _emitter: EmitterView<'_, 'inp, BenchLexer<'inp>, Ctx::Emitter>,
-) -> Result<Action, BenchError>
-where
-  Ctx: ParseContext<'inp, BenchLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, BenchLexer<'inp>, Error = BenchError>,
-{
-  Ok(match peeked.pop_front() {
-    Some(t) if matches!(t.token(), BenchTok::Int(_)) => Action::Continue,
-    _ => Action::Stop,
+fn decide_on_int<'a>(ahead: &mut Ahead<'_, 'a, Cx<'a>>) -> Out<'a, Action> {
+  Ok(if ahead.next()? == Some(BenchKind::Int) {
+    Action::Continue
+  } else {
+    Action::Stop
   })
 }
 
-fn separated_while_collect<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, BenchLexer<'inp>, Ctx>,
-) -> Result<usize, BenchError>
-where
-  Ctx: ParseContext<'inp, BenchLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, BenchLexer<'inp>, Error = BenchError>
-    + SeparatedEmitter<'inp, BenchLexer<'inp>>
-    + FullContainerEmitter<'inp, BenchLexer<'inp>>
-    + UnexpectedLeadingSeparatorEmitter<'inp, BenchLexer<'inp>>
-    + UnexpectedTrailingSeparatorEmitter<'inp, BenchLexer<'inp>>
-    + TooManyEmitter<'inp, BenchLexer<'inp>>,
-{
+fn separated_while_collect<'a>(inp: &mut In<'a>) -> Out<'a, usize> {
   let mut n = 0usize;
   loop {
-    let done = {
-      let peeked = inp.peek_one()?;
-      peeked.is_none()
-    };
+    let done = inp.peek()?.is_none();
     if done {
       break;
     }
-    let result: Result<Vec<i64>, BenchError> = int_elem
-      .separated_by_comma_while::<_, U1>(decide_on_int::<Ctx>)
+    let result: Out<'a, Vec<i64>> = int_elem
+      .separated_by_comma_while(decide_on_int)
       .at_most(SEP_WHILE_BOUND)
       .collect()
       .parse_input(inp);
@@ -981,10 +842,7 @@ macro_rules! bench_parser {
     $group.throughput(Throughput::Bytes(src.len() as u64));
     $group.bench_function($name, |b| {
       b.iter(|| {
-        let n = Parser::new()
-          .apply($driver)
-          .parse_str(black_box(src))
-          .unwrap();
+        let n = Parser::new($driver).parse_str(black_box(src)).unwrap();
         black_box(n)
       })
     });
