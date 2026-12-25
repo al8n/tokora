@@ -4,17 +4,20 @@ use core::marker::PhantomData;
 
 use super::{
   cst::{FlatCst, NoCst, WithCstKind},
-  fold::{FlatFold, Fresh},
+  fold::FlatFold,
+  mode::{Bare, Bounded, Checked, FlatMode, Open, Run},
+  stack::{Fresh, Kept},
   table::PrattTable,
   *,
 };
 use crate::{
   error::{NonAssociativeChain, UnexpectedEoLhs, UnexpectedEoRhs},
-  next::problem::{NonAssociativeChainOf, UnexpectedEndOfLhsOf, UnexpectedEndOfRhsOf},
-  pratt::flat::mode::{ModeSteps, RunSteps},
+  next::{
+    alloc::Alloc,
+    combinator::repetition::FromAlloc,
+    problem::{NonAssociativeChainOf, UnexpectedEndOfLhsOf, UnexpectedEndOfRhsOf},
+  },
 };
-
-pub use crate::pratt::flat::mode::{Bare, Bounded, Checked, FlatMode, Open};
 
 #[cfg(all(test, feature = "std"))]
 mod tests;
@@ -146,6 +149,12 @@ pub struct Flat<Expr: ?Sized, Power, Operand, Mode = Checked<Power>, Cst = NoCst
 ///   [`NonAssociativeChain`].
 /// - More pending operators than there is room for stop the parse with
 ///   [`Halt::Operators`](crate::next::Halt::Operators).
+///
+/// # Its stack
+///
+/// Each parse has a new one, which allocates nothing for four pending operators, and takes the memory
+/// for more from the [context](Context::Alloc). A driver that is kept, and meets deeper texts again and
+/// again, can be given one to keep with [`with_stack`](Flat::with_stack).
 #[inline]
 pub fn flat<Expr, Power, Operand>(
   table: PrattTable<Expr, Power>,
@@ -164,14 +173,16 @@ where
   }
 }
 
-impl<Expr: ?Sized, Power, Operand, B, Cst> Flat<Expr, Power, Operand, Checked<Power, B>, Cst> {
+impl<Expr: ?Sized, Power, Operand, B, S, Cst>
+  Flat<Expr, Power, Operand, Checked<Power, B, S>, Cst>
+{
   /// An operator that binds more weakly ends the expression, and stays.
   #[inline]
   #[must_use]
   pub fn min_precedence(
     self,
     min_precedence: Power,
-  ) -> Flat<Expr, Power, Operand, Checked<Power, Bounded>, Cst> {
+  ) -> Flat<Expr, Power, Operand, Checked<Power, Bounded, S>, Cst> {
     self.mode(|mode| mode.with_floor(min_precedence))
   }
 
@@ -181,28 +192,63 @@ impl<Expr: ?Sized, Power, Operand, B, Cst> Flat<Expr, Power, Operand, Checked<Po
   pub fn max_depth(
     self,
     max_depth: usize,
-  ) -> Flat<Expr, Power, Operand, Checked<Power, Bounded>, Cst> {
+  ) -> Flat<Expr, Power, Operand, Checked<Power, Bounded, S>, Cst> {
     self.mode(|mode| mode.with_cap(max_depth))
   }
 
-  /// A parser that makes one expression of the whole, by the folds of [`pratt()`].
+  /// Keeps the pending operators in `stack`, and the stack from parse to parse: a
+  /// [`Stack`](crate::container::Stack) of [`PrattFrame`]s. An operator that finds no room there stops
+  /// the parse with [`Halt::Operators`](crate::next::Halt::Operators), or with
+  /// [`Halt::Memory`](crate::next::Halt::Memory) if the stack may be larger and there was no memory for
+  /// it.
   ///
-  /// Each parse has a stack of its own, which allocates nothing for four pending operators. A parser
-  /// that is kept, and meets deeper texts again and again, can be given one to keep, with
-  /// [`with_stack`](FlatFold::with_stack).
+  /// What the stack holds is dropped by the first parse. [`folding`](Self::folding) keeps the
+  /// [`Frame`](super::Frame)s of its values there, and [`parse_into`](Self::parse_into) bare ones.
+  #[inline]
+  #[must_use]
+  pub fn with_stack<S2>(
+    self,
+    stack: S2,
+  ) -> Flat<Expr, Power, Operand, Checked<Power, B, Kept<S2>>, Cst> {
+    self.over(Kept(stack))
+  }
+
+  /// Takes the memory for the pending operators from `alloc`, and not from the
+  /// [context](Context::Alloc). Only an expression that keeps more than four of them needs any.
+  #[inline]
+  #[must_use]
+  #[allow(clippy::type_complexity)]
+  pub fn stack_in<A: Alloc>(
+    self,
+    alloc: A,
+  ) -> Flat<Expr, Power, Operand, Checked<Power, B, Fresh<FromAlloc<A>>>, Cst> {
+    self.over(Fresh(FromAlloc(alloc)))
+  }
+
+  #[inline]
+  pub(super) fn over<S2>(
+    self,
+    stack: S2,
+  ) -> Flat<Expr, Power, Operand, Checked<Power, B, S2>, Cst> {
+    self.mode(|mode| mode.with_stack(stack))
+  }
+
+  /// A parser that makes one expression of the whole, by the folds of [`pratt()`].
   #[inline]
   pub fn folding<Prefix, Infix, Postfix>(
     self,
     prefix: Prefix,
     infix: Infix,
     postfix: Postfix,
-  ) -> FlatFold<Expr, Power, Operand, (Prefix, Infix, Postfix), Fresh, Cst> {
-    let bounds = self.mode.into_bounds();
-    FlatFold::new(self.operand, (prefix, infix, postfix), bounds, self.cst)
+  ) -> FlatFold<Expr, Power, Operand, (Prefix, Infix, Postfix), S, Cst> {
+    let folds = (prefix, infix, postfix);
+    FlatFold::new(self.operand, folds, self.mode.into_parts(), self.cst)
   }
 }
 
-impl<Expr: ?Sized, Power, Operand, Cst> Flat<Expr, Power, Operand, Checked<Power, Open>, Cst> {
+impl<Expr: ?Sized, Power, Operand, S, Cst>
+  Flat<Expr, Power, Operand, Checked<Power, Open, S>, Cst>
+{
   /// Without a look at precedences: the handler hears each operator that the table names, and what
   /// binds to what is the handler's to say. For a handler that has a stack of its own.
   #[inline]
@@ -253,11 +299,11 @@ impl<Expr: ?Sized, Power, Operand, Mode, Cst> Flat<Expr, Power, Operand, Mode, C
     Power: PrattPower,
     Operand: TryParseInput<'inp, C>,
     H: PrattHandler<'inp, Power, Operand::Output, C> + ?Sized,
-    Mode: FlatMode<Power>,
+    Mode: FlatMode<Power, C::Alloc>,
     Cst: FlatCst<'inp, C>,
   {
     let node = self.cst.open(inp)?;
-    let mut run = <Mode as ModeSteps<Power>>::begin(&mut self.mode);
+    let mut run = self.mode.begin(inp.alloc());
     let out = Self::items(&mut self.operand, &mut run, inp, handler);
     run.end();
     self.cst.close(node, out.is_ok(), inp);
@@ -280,7 +326,7 @@ impl<Expr: ?Sized, Power, Operand, Mode, Cst> Flat<Expr, Power, Operand, Mode, C
     Power: PrattPower,
     Operand: TryParseInput<'inp, C>,
     H: PrattHandler<'inp, Power, Operand::Output, C> + ?Sized,
-    R: RunSteps<Power>,
+    R: Run<Power>,
   {
     loop {
       match operand.try_parse_input(inp)? {
@@ -310,7 +356,7 @@ impl<Expr: ?Sized, Power, Operand, Mode, Cst> Flat<Expr, Power, Operand, Mode, C
     Power: PrattPower,
     Operand: TryParseInput<'inp, C>,
     H: PrattHandler<'inp, Power, Operand::Output, C> + ?Sized,
-    R: RunSteps<Power>,
+    R: Run<Power>,
   {
     let Some(kind) = inp.peek()? else {
       return Err(missing_operand(inp, run.missing()));
@@ -322,8 +368,8 @@ impl<Expr: ?Sized, Power, Operand, Mode, Cst> Flat<Expr, Power, Operand, Mode, C
       }
       (Term::Prefix, power) => {
         let operator = inp.take_token(kind)?;
-        if let Err(limit) = run.prefix(&power) {
-          return Err(inp.too_many_operators(limit));
+        if let Err(why) = run.prefix(&power) {
+          return Err(why.stop(inp));
         }
         handler.on_prefix(inp, Precedenced::new(operator, power))
       }
@@ -346,7 +392,7 @@ impl<Expr: ?Sized, Power, Operand, Mode, Cst> Flat<Expr, Power, Operand, Mode, C
     Power: PrattPower,
     Operand: TryParseInput<'inp, C>,
     H: PrattHandler<'inp, Power, Operand::Output, C> + ?Sized,
-    R: RunSteps<Power>,
+    R: Run<Power>,
   {
     loop {
       let Some(kind) = inp.peek()? else {
@@ -372,8 +418,8 @@ impl<Expr: ?Sized, Power, Operand, Mode, Cst> Flat<Expr, Power, Operand, Mode, C
         PrattRHS::Infix(infix) => {
           let (how, power) = infix.into_components();
           let operator = inp.take_token(kind)?;
-          if let Err(limit) = run.infix(&how, &power) {
-            return Err(inp.too_many_operators(limit));
+          if let Err(why) = run.infix(&how, &power) {
+            return Err(why.stop(inp));
           }
           handler.on_infix(inp, Precedenced::new(sign.infix(operator), power))?;
           return Ok(false);

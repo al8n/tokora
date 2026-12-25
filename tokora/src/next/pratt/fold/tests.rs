@@ -24,7 +24,9 @@ use crate::{
   next::{
     Aside, Failure, FatalContext, Halt, Input, Lexer, ParseAttempt, ParseInput, Scan,
     emitter::Fatal,
-    pratt::{PrattFrame, PrattInfix, PrattLHS, PrattRHS, PrattTable, Precedenced, flat},
+    pratt::{
+      PrattFrame, PrattInfix, PrattLHS, PrattRHS, PrattTable, Precedenced, flat, stack::Grown,
+    },
   },
   span::Spanned,
   token::PrattToken,
@@ -331,8 +333,8 @@ fn a_storage_given_by_with_stack_refuses_when_it_is_full() {
   static PAST: [u8; 19] = prefixed();
   let mut driver = flat(TABLE, digit)
     .max_depth(100)
-    .folding(count_prefix, sum_infix, keep_postfix)
-    .with_stack(ArrayDeque::<CountFrame, U16>::new());
+    .with_stack(ArrayDeque::<CountFrame, U16>::new())
+    .folding(count_prefix, sum_infix, keep_postfix);
   assert_eq!(fold(&mut driver, text(&SIXTEEN)), Ok(17));
   assert_eq!(
     fold(&mut driver, text(&PAST)),
@@ -353,9 +355,8 @@ fn a_chain_that_crosses_a_boundary_again_and_again_holds_ceil_depth_over_four_se
   // After the first, each `1^1^1^1^1^1` keeps five `^` pending over a `+`: six, in two segments.
   const CHAIN: &str = "1^1^1^1^1^1+1^1^1^1^1^1+1^1^1^1^1^1+1^1^1^1^1^1+1^1^1^1^1^1;";
   let mut driver = flat(TABLE, digit)
-    .folding(count_prefix, sum_infix, keep_postfix)
-    .with_stack(ArrayDeque::<CountFrame, U4>::new());
-  driver.grows = true;
+    .over(Grown(ArrayDeque::<CountFrame, U4>::new()))
+    .folding(count_prefix, sum_infix, keep_postfix);
   assert_eq!(
     over::<true, _>(CHAIN, |inp| driver.parse_at::<U4, _>(inp)),
     Ok(30)
@@ -369,9 +370,8 @@ fn a_chain_that_crosses_a_boundary_again_and_again_holds_ceil_depth_over_four_se
 #[test]
 fn a_parse_that_grows_and_fails_leaves_the_driver_s_storage_empty() {
   let mut driver = flat(TABLE, digit)
-    .folding(count_prefix, sum_infix, keep_postfix)
-    .with_stack(ArrayDeque::<CountFrame, U4>::new());
-  driver.grows = true;
+    .over(Grown(ArrayDeque::<CountFrame, U4>::new()))
+    .folding(count_prefix, sum_infix, keep_postfix);
   // Six prefix operators and no operand: the fifth grows a segment.
   assert_eq!(
     over::<true, _>("------;", |inp| driver.parse_at::<U4, _>(inp)),
@@ -736,18 +736,15 @@ mod against_the_heap_loop {
         Some(cap) => driver.max_depth(cap),
         None => driver,
       };
-      let mut driver = driver.folding(
-        fold_prefix::<SKIP>,
-        fold_infix::<SKIP>,
-        fold_postfix::<SKIP>,
-      );
       take_trace();
+      let (prefix, infix) = (fold_prefix::<SKIP>, fold_infix::<SKIP>);
       let (result, growth) = if grows {
-        let mut driver = driver.with_stack(ArrayDeque::<TreeFrame, K>::new());
-        driver.grows = true;
+        let driver = driver.over(Grown(ArrayDeque::<TreeFrame, K>::new()));
+        let mut driver = driver.folding(prefix, infix, fold_postfix::<SKIP>);
         let result = driver.parse_at::<K, _>(input);
         (result, driver.growth)
       } else {
+        let mut driver = driver.folding(prefix, infix, fold_postfix::<SKIP>);
         (driver.parse_input(input), driver.growth)
       };
       let result = result.map_err(Failure::into_error);
@@ -898,7 +895,15 @@ mod a_parked_head_across_look_aheads {
     }
   }
 
-  type Parked<'inp> = ParserContext<'inp, ByteLexer<'inp, true>, Fail, Fatal, (), ()>;
+  type Parked<'inp> = ParserContext<
+    'inp,
+    ByteLexer<'inp, true>,
+    Fail,
+    Fatal,
+    (),
+    crate::next::alloc::DefaultAlloc,
+    (),
+  >;
   type ParkedIr<'inp> = Input<'inp, Parked<'inp>>;
 
   /// A digit, as its value.

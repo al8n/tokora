@@ -13,7 +13,7 @@ use crate::{
   next::{
     Fatal, FatalContext, Halt,
     lexer::{Aside, Lexer, Scan},
-    pratt::{PrattTable, flat},
+    pratt::{PrattTable, flat, stack::Grown},
   },
 };
 
@@ -205,9 +205,8 @@ macro_rules! over {
 macro_rules! grown {
   ($text:expr, $n:ty) => {{
     let mut driver = flat(TABLE, one)
-      .folding(on_prefix, on_infix, on_postfix)
-      .with_stack(ArrayDeque::<Frame1<'_>, $n>::new());
-    driver.grows = true;
+      .over(Grown(ArrayDeque::<Frame1<'_>, $n>::new()))
+      .folding(on_prefix, on_infix, on_postfix);
     let came = over!($text, inp => driver.parse_at::<$n, _>(inp));
     assert_eq!(
       crate::container::Container::len(&driver.stack.0),
@@ -268,8 +267,8 @@ fn a_stack_of_the_caller_is_not_grown() {
     let bytes = prefixed::<40>();
     let mut driver = flat(TABLE, one)
       .max_depth(100)
-      .folding(on_prefix, on_infix, on_postfix)
-      .with_stack(ArrayDeque::<Frame1<'_>, U16>::new());
+      .with_stack(ArrayDeque::<Frame1<'_>, U16>::new())
+      .folding(on_prefix, on_infix, on_postfix);
     let out = over!(text(&bytes[38 - n..]), inp => driver.parse_input(inp));
     assert_eq!(out.0.err(), came);
     assert_eq!(driver.growth.grown, 0);
@@ -283,9 +282,8 @@ fn a_long_chain_lays_one_segment_at_a_time() {
   // Each `1^1^1^1^1^1` waits with five `^` over one `-`.
   const CHAIN: &str = "1^1^1^1^1^1-1^1^1^1^1^1-1^1^1^1^1^1-1^1^1^1^1^1-1^1^1^1^1^1;";
   let mut driver = flat(TABLE, one)
-    .folding(on_prefix, on_infix, on_postfix)
-    .with_stack(ArrayDeque::<Frame1<'_>, U4>::new());
-  driver.grows = true;
+    .over(Grown(ArrayDeque::<Frame1<'_>, U4>::new()))
+    .folding(on_prefix, on_infix, on_postfix);
   let (out, at) = over!(CHAIN, inp => driver.parse_at::<U4, _>(inp));
   assert!(out.is_ok());
   assert_eq!(at, CHAIN.len() - 1);

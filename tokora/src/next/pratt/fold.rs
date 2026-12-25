@@ -7,6 +7,7 @@ use hybrid_arraydeque::{ArraySize, typenum::U4};
 use super::{
   cst::{FlatCst, NoCst},
   flat::{chain, missing_operand, missing_operator},
+  stack::{Fresh, NoRoom, PrattStorage},
   *,
 };
 #[cfg(any(test, not(any(feature = "std", feature = "alloc"))))]
@@ -60,59 +61,6 @@ type State<'inp, C, O, Power> = ResolverState<
   Power,
 >;
 
-/// Where the pending operators of an expression wait: on a [`Fresh`] stack, or on one that is
-/// [`Kept`].
-pub trait PrattStorage<T>: Sealed<T> {
-  /// The stack of one parse.
-  #[doc(hidden)]
-  type Held<'a>: Stack<T>
-  where
-    Self: 'a;
-
-  /// The stack for the parse that begins.
-  #[doc(hidden)]
-  fn hold(&mut self) -> Self::Held<'_>;
-}
-
-mod sealed {
-  pub trait Sealed<T> {}
-}
-use sealed::Sealed;
-
-/// A new stack for each parse. The first operators of it lie in the parser's own frame, and only a
-/// text that nests more of them allocates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Fresh;
-
-impl<T> Sealed<T> for Fresh {}
-
-impl<T> PrattStorage<T> for Fresh {
-  type Held<'a> = DefaultPrattStack<T>;
-
-  #[inline(always)]
-  fn hold(&mut self) -> DefaultPrattStack<T> {
-    PrattStack::new()
-  }
-}
-
-/// A [`Stack`] of the caller's, which is kept from parse to parse.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Kept<S>(S);
-
-impl<T, S: Stack<T>> Sealed<T> for Kept<S> {}
-
-impl<T, S: Stack<T>> PrattStorage<T> for Kept<S> {
-  type Held<'a>
-    = &'a mut S
-  where
-    S: 'a;
-
-  #[inline(always)]
-  fn hold(&mut self) -> &mut S {
-    &mut self.0
-  }
-}
-
 /// A parser that folds an expression without the call stack. See [`Flat::folding`](super::Flat::folding).
 pub struct FlatFold<Expr: ?Sized, Power, Operand, Folds, S = Fresh, Cst = NoCst> {
   operand: Operand,
@@ -121,20 +69,17 @@ pub struct FlatFold<Expr: ?Sized, Power, Operand, Folds, S = Fresh, Cst = NoCst>
   floor: Power,
   cap: Option<usize>,
   stack: S,
-  /// Do operators without room in `stack` go onto the call stack? Only if the stack is ours.
-  #[cfg(any(test, not(any(feature = "std", feature = "alloc"))))]
-  grows: bool,
   #[cfg(test)]
   growth: Growth,
   _table: PhantomData<fn() -> *const Expr>,
 }
 
-impl<Expr: ?Sized, Power, Operand, Folds, Cst> FlatFold<Expr, Power, Operand, Folds, Fresh, Cst> {
+impl<Expr: ?Sized, Power, Operand, Folds, S, Cst> FlatFold<Expr, Power, Operand, Folds, S, Cst> {
   #[inline]
   pub(super) fn new(
     operand: Operand,
     folds: Folds,
-    (floor, cap): (Power, Option<usize>),
+    (floor, cap, stack): (Power, Option<usize>, S),
     cst: Cst,
   ) -> Self {
     Self {
@@ -143,35 +88,9 @@ impl<Expr: ?Sized, Power, Operand, Folds, Cst> FlatFold<Expr, Power, Operand, Fo
       cst,
       floor,
       cap,
-      stack: Fresh,
-      #[cfg(any(test, not(any(feature = "std", feature = "alloc"))))]
-      grows: true,
+      stack,
       #[cfg(test)]
       growth: Growth::default(),
-      _table: PhantomData,
-    }
-  }
-}
-
-impl<Expr: ?Sized, Power, Operand, Folds, S, Cst> FlatFold<Expr, Power, Operand, Folds, S, Cst> {
-  /// Keeps the pending operators in `stack`, and the stack from parse to parse. An operator that finds
-  /// no room there stops the parse with [`Halt::Operators`](crate::next::Halt::Operators).
-  ///
-  /// What the stack holds is dropped by the first parse.
-  #[must_use]
-  #[inline]
-  pub fn with_stack<S2>(self, stack: S2) -> FlatFold<Expr, Power, Operand, Folds, Kept<S2>, Cst> {
-    FlatFold {
-      operand: self.operand,
-      folds: self.folds,
-      cst: self.cst,
-      floor: self.floor,
-      cap: self.cap,
-      stack: Kept(stack),
-      #[cfg(any(test, not(any(feature = "std", feature = "alloc"))))]
-      grows: false,
-      #[cfg(test)]
-      growth: self.growth,
       _table: PhantomData,
     }
   }
@@ -199,7 +118,7 @@ where
       C,
     >,
   Postfix: PrattFoldPostfix<'inp, Power, Spelled<'inp, C>, Operand::Output, C>,
-  S: PrattStorage<Frame<'inp, C, Operand::Output, Power>>,
+  S: PrattStorage<Frame<'inp, C, Operand::Output, Power>, C::Alloc, U4>,
   Cst: FlatCst<'inp, C>,
 {
   type Output = Operand::Output;
@@ -293,7 +212,6 @@ enum Refused<T, Power> {
 struct Steps<'r, Operand, Folds, K> {
   operand: &'r mut Operand,
   folds: &'r mut Folds,
-  #[cfg(any(test, not(any(feature = "std", feature = "alloc"))))]
   cap: usize,
   #[cfg(any(test, not(any(feature = "std", feature = "alloc"))))]
   grows: bool,
@@ -340,15 +258,15 @@ where
         C,
       >,
     Postfix: PrattFoldPostfix<'inp, Power, Spelled<'inp, C>, Operand::Output, C>,
-    S: PrattStorage<Frame<'inp, C, Operand::Output, Power>>,
+    S: PrattStorage<Frame<'inp, C, Operand::Output, Power>, C::Alloc, U4>,
   {
-    let mut held = self.stack.hold();
+    let mut held = self.stack.hold(inp.alloc());
     let stack = Emptied {
       stack: &mut held,
       _frames: PhantomData,
     };
     #[cfg(not(any(feature = "std", feature = "alloc")))]
-    let unset = if self.grows { GROWN_CAP } else { usize::MAX };
+    let unset = if S::GROWS { GROWN_CAP } else { usize::MAX };
     #[cfg(any(feature = "std", feature = "alloc"))]
     let unset = usize::MAX;
     let cap = self.cap.unwrap_or(unset);
@@ -359,10 +277,9 @@ where
     let mut steps = Steps {
       operand: &mut self.operand,
       folds: &mut self.folds,
-      #[cfg(any(test, not(any(feature = "std", feature = "alloc"))))]
       cap,
       #[cfg(any(test, not(any(feature = "std", feature = "alloc"))))]
-      grows: self.grows,
+      grows: S::GROWS,
       #[cfg(test)]
       growth: &mut self.growth,
       _segment: PhantomData::<fn() -> K>,
@@ -442,7 +359,8 @@ where
                 }
               }
               drop(operator);
-              return Err(inp.too_many_operators(machine.depth()));
+              let why = NoRoom::of(machine.storage(), machine.depth(), steps.cap);
+              return Err(why.stop(inp));
             }
           }
           _ => {
@@ -516,7 +434,8 @@ where
                     }
                   }
                   drop(operator);
-                  return Err(inp.too_many_operators(machine.depth()));
+                  let why = NoRoom::of(machine.storage(), machine.depth(), steps.cap);
+                  return Err(why.stop(inp));
                 }
                 break;
               }

@@ -10,9 +10,11 @@ use std::{
 use super::*;
 use crate::{
   ScanLookahead, SimpleSpan, Token,
+  container::Container as _,
   next::{
     Fatal, FatalContext,
     lexer::{Aside, Lexer, Scan},
+    pratt::mode::Pending,
   },
 };
 
@@ -169,18 +171,30 @@ impl<'a> PrattHandler<'a, Logged, u8, Cx<'a>> for Until {
   }
 }
 
+type OnAStack<P> =
+  Flat<Expr, Logged, P, Checked<Logged, Open, Kept<DefaultPrattStack<Pending<Logged>>>>>;
+
+fn kept() -> OnAStack<impl for<'a> TryParseInput<'a, Cx<'a>, Output = u8>> {
+  flat(TABLE, digit).with_stack(PrattStack::new())
+}
+
+/// How many operators the driver holds.
+fn held<P>(driver: &OnAStack<P>) -> usize {
+  driver.mode.stack().0.len()
+}
+
 /// However a parse ends, the next one finds nothing of it.
 #[test]
 fn a_kept_driver_begins_anew() {
   const NEVER: usize = usize::MAX;
   const CHAIN: &str = "1^2^3^4^5^6^7;";
-  let mut driver = flat(TABLE, digit);
+  let mut driver = kept();
   let mut parse = |text: &str, fails, panics| {
     let mut until = Until::new(fails, panics);
     let went = catch_unwind(AssertUnwindSafe(|| {
       driver.parse_into(&mut Input::new(text, Fatal), &mut until)
     }));
-    (went, until.items, driver.mode.held())
+    (went, until.items, held(&driver))
   };
   let (went, items, held) = parse(CHAIN, 9, NEVER);
   assert_eq!(went.ok(), Some(Err(().into())));
@@ -202,7 +216,7 @@ fn a_kept_driver_begins_anew() {
 /// while one of the last parse is still held.
 #[test]
 fn what_a_panic_left_goes_first() {
-  let mut driver = flat(TABLE, digit);
+  let mut driver = kept();
   let went = catch_unwind(AssertUnwindSafe(|| {
     driver.parse_into(
       &mut Input::new("-1;", Fatal),
@@ -210,7 +224,7 @@ fn what_a_panic_left_goes_first() {
     )
   }));
   assert!(went.is_err());
-  assert_eq!(driver.mode.held(), 1, "the `-`");
+  assert_eq!(held(&driver), 1, "the `-`");
   LOG.with_borrow_mut(Vec::clear);
   assert_eq!(
     driver.parse_into(&mut Input::new("1;", Fatal), &mut ()),

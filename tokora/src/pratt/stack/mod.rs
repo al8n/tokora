@@ -3,7 +3,10 @@
 
 use hybrid_arraydeque::{ArrayDeque, ArraySize, typenum::U4};
 
-use crate::container::{Container, Stack};
+use crate::{
+  container::{Container, Stack},
+  next::alloc::{Alloc, DefaultAlloc},
+};
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 use std::vec::Vec;
@@ -17,11 +20,11 @@ use std::vec::Vec;
 ///
 /// - **With `alloc` or `std`**, a push goes to a `Vec` beside the inline array, allocated the first
 ///   time one is needed, and [`max_capacity`](Container::max_capacity) is `usize::MAX`. A push is
-///   refused only once the stack holds `usize::MAX` items, which only zero-sized items reach: they
-///   take no memory, so nothing else stops them before the length can no longer count them.
-///   Growing the `Vec` may panic before that bound, and an allocation failure goes to the global
-///   allocation error handler, as [`push`](Container::push) documents for every container that
-///   grows. Neither is a refusal.
+///   refused, and the item handed back, when the allocator has no memory for it. Else only once the
+///   stack holds `usize::MAX` items, which only zero-sized items reach: they take no memory, so
+///   nothing else stops them before the length can no longer count them.
+///
+///   `A` is that allocator: [`new_in`](Self::new_in).
 /// - **With neither**, the push is refused and the item handed back, by [`Container`]'s contract,
 ///   and [`max_capacity`](Container::max_capacity) is `N`. Where an expression keeps more pending,
 ///   name a larger `N`: `PrattStack<_, U16>`.
@@ -39,29 +42,28 @@ use std::vec::Vec;
 /// operators and a ladder of rising powers keep one for each operator: in a C-family table, with
 /// `=` right-associative, `a = b = c = d = e = 0` holds five.
 #[derive(Debug, Clone)]
-pub struct PrattStack<T, N: ArraySize = U4> {
+pub struct PrattStack<T, N: ArraySize = U4, A: Alloc = DefaultAlloc> {
   /// The bottom `N` items, bottom first.
   inline: ArrayDeque<T, N>,
   /// The items above the inline ones, bottom first. It holds any only while `inline` is full: a
   /// push goes inline while this is empty and there is room, and a pop takes from here first. So
   /// how the items are split between the two is a function of the items alone.
   #[cfg(any(feature = "std", feature = "alloc"))]
-  spill: Vec<T>,
+  spill: Vec<T, A>,
+  #[cfg(not(any(feature = "std", feature = "alloc")))]
+  _alloc: core::marker::PhantomData<A>,
 }
 
 /// [`PrattStack`] at four items inline, in every tier.
 ///
 /// Past four, a push goes to the heap where the crate can allocate, and is refused where it
 /// cannot. [`PrattStack`] says which expressions keep more than four operators pending.
-pub type DefaultPrattStack<T> = PrattStack<T, U4>;
+pub type DefaultPrattStack<T, A = DefaultAlloc> = PrattStack<T, U4, A>;
 
 // `DefaultPrattStack` holds four inline in every tier: its alias cannot move without this line.
 const _: () = assert!(<DefaultPrattStack<()>>::INLINE == 4);
 
 impl<T, N: ArraySize> PrattStack<T, N> {
-  /// How many items it holds inline: `N`.
-  const INLINE: usize = N::USIZE;
-
   /// An empty stack. It allocates nothing: a push reaches the heap only past `N` items.
   #[inline]
   pub const fn new() -> Self {
@@ -69,7 +71,39 @@ impl<T, N: ArraySize> PrattStack<T, N> {
       inline: ArrayDeque::new(),
       #[cfg(any(feature = "std", feature = "alloc"))]
       spill: Vec::new(),
+      #[cfg(not(any(feature = "std", feature = "alloc")))]
+      _alloc: core::marker::PhantomData,
     }
+  }
+}
+
+impl<T, N: ArraySize, A: Alloc> PrattStack<T, N, A> {
+  /// How many items it holds inline: `N`.
+  const INLINE: usize = N::USIZE;
+
+  /// An empty stack, whose items past `N` lie in memory from `alloc`. Where the crate cannot
+  /// allocate, `alloc` is not used.
+  #[cfg_attr(not(any(feature = "std", feature = "alloc")), allow(unused_variables))]
+  #[inline]
+  pub fn new_in(alloc: A) -> Self {
+    Self {
+      inline: ArrayDeque::new(),
+      #[cfg(any(feature = "std", feature = "alloc"))]
+      spill: Vec::new_in(alloc),
+      #[cfg(not(any(feature = "std", feature = "alloc")))]
+      _alloc: core::marker::PhantomData,
+    }
+  }
+
+  /// More room above the inline items, or `false` if there is no memory for it.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[cold]
+  #[inline(never)]
+  fn has_grown(&mut self) -> bool {
+    // An expression that is deeper than the inline frames is often much deeper: one growth less for
+    // each doubling up to here.
+    let more = if self.spill.capacity() == 0 { 28 } else { 1 };
+    self.spill.try_reserve(more).is_ok()
   }
 
   /// The items above the inline ones, bottom first.
@@ -87,27 +121,28 @@ impl<T, N: ArraySize> PrattStack<T, N> {
   }
 }
 
-impl<T, N: ArraySize> Default for PrattStack<T, N> {
+impl<T, N: ArraySize, A: Alloc + Default> Default for PrattStack<T, N, A> {
   #[inline]
   fn default() -> Self {
-    Self::new()
+    Self::new_in(A::default())
   }
 }
 
 /// Equal items in the same order. How the items are split between the inline array and the heap
 /// is a function of the items, so comparing the two halves compares the stacks.
-impl<T: PartialEq, N: ArraySize> PartialEq for PrattStack<T, N> {
+impl<T: PartialEq, N: ArraySize, A: Alloc> PartialEq for PrattStack<T, N, A> {
   #[inline]
   fn eq(&self, other: &Self) -> bool {
     self.inline == other.inline && self.spilled() == other.spilled()
   }
 }
 
-impl<T: Eq, N: ArraySize> Eq for PrattStack<T, N> {}
+impl<T: Eq, N: ArraySize, A: Alloc> Eq for PrattStack<T, N, A> {}
 
-impl<T, N: ArraySize> Container<T> for PrattStack<T, N> {
+impl<T, N: ArraySize, A: Alloc> Container<T> for PrattStack<T, N, A> {
   /// Inline while nothing has spilled and the array has room, and to the heap after that. Refused
-  /// only once `usize::MAX` items are held, which only zero-sized items reach.
+  /// when there is no memory for it, and once `usize::MAX` items are held, which only zero-sized
+  /// items reach.
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[inline]
   fn push(&mut self, item: T) -> Result<(), T> {
@@ -127,10 +162,8 @@ impl<T, N: ArraySize> Container<T> for PrattStack<T, N> {
     } else {
       item
     };
-    if self.spill.capacity() == 0 {
-      // An expression that is deeper than the inline frames is often much deeper: one growth less for
-      // each doubling up to here.
-      self.spill.reserve(28);
+    if self.spill.len() == self.spill.capacity() && !self.has_grown() {
+      return Err(item);
     }
     self.spill.push(item);
     Ok(())
@@ -170,7 +203,7 @@ impl<T, N: ArraySize> Container<T> for PrattStack<T, N> {
   }
 
   /// `usize::MAX`, the bound a push is refused at where the crate can allocate: only zero-sized
-  /// items reach it.
+  /// items reach it. A push that is refused below it found no memory.
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[inline]
   fn max_capacity(&self) -> usize {
@@ -185,7 +218,7 @@ impl<T, N: ArraySize> Container<T> for PrattStack<T, N> {
   }
 }
 
-impl<T, N: ArraySize> Stack<T> for PrattStack<T, N> {
+impl<T, N: ArraySize, A: Alloc> Stack<T> for PrattStack<T, N, A> {
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[inline]
   fn pop(&mut self) -> Option<T> {

@@ -24,6 +24,8 @@ mod cst;
 mod expr;
 mod flat;
 mod fold;
+mod mode;
+mod stack;
 mod table;
 mod token;
 
@@ -37,8 +39,10 @@ pub use crate::{
 };
 pub use cst::{FlatCst, NoCst, PrattCst, PrattFoldOp, WithCstKind, WithCstKinds};
 pub use expr::{Pratt, pratt};
-pub use flat::{Bare, Bounded, Checked, Flat, FlatMode, Open, PrattHandler, SpelledInfix, flat};
-pub use fold::{FlatFold, Frame, Fresh, Kept, PrattStorage};
+pub use flat::{Flat, PrattHandler, SpelledInfix, flat};
+pub use fold::{FlatFold, Frame};
+pub use mode::{Bare, Bounded, Checked, FlatMode, Open};
+pub use stack::{Fresh, Kept, PrattStorage};
 pub use table::{PrattTable, PrattTableLHS, PrattTableRHS};
 pub use token::{PrattFoldTokens, SpelledSides};
 
