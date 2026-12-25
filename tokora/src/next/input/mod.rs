@@ -618,6 +618,8 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     let len = c.window.len();
     if len == 0 {
       c.first = c.next;
+    } else if c.open == back::Level::NONE && c.first == c.next {
+      return self.replay_short();
     }
     // Nothing to replay, and the last item left nothing aside that its slot wants back.
     let at_the_end = c.next.wrapping_sub(c.first) == len as u64;
@@ -655,6 +657,42 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     if self.cold.open != back::Level::NONE {
       self.keep(What::Token(kind));
     }
+    true
+  }
+
+  /// The usual read behind a look at two tokens: the window has the next item, nobody comes back for it,
+  /// and it is a plain token. It is a call, so that the hot path need not save registers for it.
+  #[inline(never)]
+  fn replay_short(&mut self) -> bool {
+    let c = &mut self.cold;
+    let is_plain = c.next < c.unmet
+      && c.empties == Empties::NONE
+      && c
+        .window
+        .get_mut(0)
+        .is_some_and(|slot| matches!(slot.what, What::Token(_)) && slot.end > self.end);
+    if !is_plain {
+      return false;
+    }
+    self.aside.clear();
+    let c = &mut self.cold;
+    let Some(slot) = c.window.pop_front() else {
+      return false;
+    };
+    let What::Token(kind) = slot.what else {
+      return false;
+    };
+    c.first += 1;
+    c.next += 1;
+    c.lost = slot.had_aside && slot.aside.is_empty();
+    self.before = (
+      mem::replace(&mut self.end, slot.end),
+      mem::replace(&mut self.state, slot.state),
+    );
+    self.start = slot.start;
+    self.aside = slot.aside;
+    self.head = Head::Token(kind);
+    self.heat();
     true
   }
 

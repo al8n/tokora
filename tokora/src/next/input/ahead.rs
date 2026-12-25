@@ -75,11 +75,18 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// The kinds of the next `N` tokens. `None` stands for each one that the source does not have.
   pub fn kinds<const N: usize>(&mut self) -> PResult<'inp, [Option<Kind<'inp, C>>; N], C> {
     let mut out = [None; N];
-    let mut ahead = self.ahead();
-    for slot in &mut out {
-      *slot = ahead.next()?;
-      if slot.is_none() {
-        break;
+    let Some((next, further)) = out.split_first_mut() else {
+      return Ok(out);
+    };
+    *next = self.peek()?;
+    if next.is_some() {
+      let mut ahead = self.ahead();
+      ahead.given = 1;
+      for slot in further {
+        *slot = ahead.next()?;
+        if slot.is_none() {
+          break;
+        }
       }
     }
     Ok(out)
