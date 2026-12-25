@@ -15,6 +15,7 @@
 
 use super::{context::Context, emitter::CstEmitter, input::Input, parse::ParseState};
 
+pub(crate) mod event;
 #[cfg(feature = "rowan_0_17")]
 mod handle;
 #[cfg(feature = "rowan_0_17")]
@@ -25,10 +26,11 @@ pub(super) mod programs;
 #[cfg(feature = "rowan_0_17")]
 mod sink;
 
+pub use crate::cst::KindValidator;
 #[cfg(feature = "rowan_0_17")]
 #[cfg_attr(docsrs, doc(cfg(feature = "rowan_0_17")))]
 pub use crate::cst::{CstText, FinishError, MAX_TREE_DEPTH, MIN_SUPPORTED_STACK, TriviaPolicy};
-pub use crate::cst::{EventMark, KindValidator, TOMBSTONE};
+pub use event::{EventMark, TOMBSTONE};
 #[cfg(feature = "rowan_0_17")]
 #[cfg_attr(docsrs, doc(cfg(feature = "rowan_0_17")))]
 pub use handle::{Cst, LosslessContext, parse_lossless, parse_lossless_in};
