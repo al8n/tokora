@@ -34,6 +34,7 @@ mod delimited_edges;
 mod delimited_errors;
 mod dispatch;
 mod end_state_parity;
+mod entry;
 mod expect;
 mod expect_with_cache;
 #[cfg(feature = "rowan_0_17")]

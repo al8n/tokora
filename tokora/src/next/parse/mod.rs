@@ -7,10 +7,12 @@
 //! ```
 
 mod choice;
+mod parser;
 mod run;
 mod state;
 
 pub use choice::{Branch, ParseChoice, ParseTokenChoice};
+pub use parser::{Begins, FirstState, Given, Parser};
 pub use run::{parse, parse_with};
 pub use state::ParseState;
 
