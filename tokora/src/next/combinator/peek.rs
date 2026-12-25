@@ -1,15 +1,10 @@
 //! Looks that decide: whether a parser runs, whether a loop goes on, and which parser it is.
 
 use super::*;
-use crate::{
-  error::{TokenHint, UnexpectedEot, UnexpectedToken},
-  next::{
-    input::{Ahead, Kind, Tok},
-    parse::{Branch, ParseChoice, ParseTokenChoice},
-    problem::{UnexpectedEndOf, UnexpectedTokenOf},
-  },
-  span::Spanned,
-  utils::Expected,
+use crate::next::{
+  input::{Ahead, Kind, Tok},
+  parse::{Branch, ParseChoice, ParseTokenChoice},
+  problem::{UnexpectedEndOf, UnexpectedTokenOf},
 };
 
 pub use crate::parse::Action;
@@ -223,45 +218,18 @@ pub struct FusedDispatchOnKind<P, K: 'static> {
   pub(in crate::next) table: &'static [K],
 }
 
-/// Which branch the next token's kind picks. The token stays.
+/// Which branch the next token's kind picks. The token stays. The table has as many kinds as there are
+/// branches, `N + 1`: that was seen to where it was made.
 #[inline(always)]
 fn branch<'inp, C: Context<'inp>, const N: usize>(
   inp: &mut Input<'inp, C>,
   table: &[Kind<'inp, C>],
 ) -> PResult<'inp, Option<(Branch<N>, Kind<'inp, C>)>, C> {
-  debug_assert!(
-    table.len() <= N + 1,
-    "a table with more kinds than there are parsers"
-  );
   let Some(kind) = inp.peek()? else {
     return Ok(None);
   };
   let place = table.iter().position(|wanted| *wanted == kind);
-  let place = place.filter(|place| *place <= N);
   Ok(place.map(|place| (Branch::from_index(place), kind)))
-}
-
-/// The error for a head that no kind of the table is.
-#[cold]
-#[inline(never)]
-fn missed<'inp, C>(inp: &mut Input<'inp, C>, table: &'static [Kind<'inp, C>]) -> FailureOf<'inp, C>
-where
-  C: Context<'inp>,
-  C::Error: From<UnexpectedTokenOf<'inp, C>> + From<UnexpectedEndOf<'inp, C>>,
-{
-  let found = inp.peek_head_map(|token| Spanned::new(token.span.clone(), token.data.clone()));
-  match found {
-    Ok(Some(found)) => {
-      let token = UnexpectedToken::expected_one_of(found.span, table).with_found(found.data);
-      Failure::new::<UnexpectedTokenOf<'inp, C>>(token)
-    }
-    Ok(None) => {
-      let (at, expected) = (inp.end_of_source(), Expected::one_of(table));
-      let end = UnexpectedEot::maybe_expected_of(at, None, TokenHint, Some(expected));
-      Failure::new::<UnexpectedEndOf<'inp, C>>(end)
-    }
-    Err(failure) => failure,
-  }
 }
 
 impl<'inp, C, P, const N: usize> ParseInput<'inp, C> for DispatchOnKind<P, Kind<'inp, C>>
@@ -276,7 +244,7 @@ where
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, P::Output, C> {
     match branch(inp, self.table)? {
       Some((id, _)) => self.choices.parse_choice(inp, &id),
-      None => Err(missed(inp, self.table)),
+      None => Err(inp.unexpected(self.table)),
     }
   }
 }
@@ -313,7 +281,7 @@ where
         let head = inp.take_token(kind);
         self.choices.parse_token_choice(inp, &id, head)
       }
-      None => Err(missed(inp, self.table)),
+      None => Err(inp.unexpected(self.table)),
     }
   }
 }
