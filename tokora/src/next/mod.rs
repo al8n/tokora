@@ -17,11 +17,15 @@
 //! | [`combinator`] | parsers made of others |
 //! | [`cst`] | a tree that holds the source byte for byte |
 //! | [`trace`] | what a parse does, line by line |
+//! | `conformance` | kits that check a lexer, an emitter or a memory of one's own (with the feature) |
 
 #[macro_use]
 pub mod trace;
 
 pub mod combinator;
+#[cfg(feature = "conformance")]
+#[cfg_attr(docsrs, doc(cfg(feature = "conformance")))]
+pub mod conformance;
 pub mod context;
 pub mod cst;
 pub mod emitter;
