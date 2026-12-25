@@ -47,7 +47,9 @@ where
   type Scratch = ();
   type Span = SimpleSpan;
 
-  #[inline]
+  // Always, and a lexer that hands its scan on to this one does well to say the same: where a program has
+  // two loops over one lexer, `#[inline]` leaves the scan a call.
+  #[inline(always)]
   fn scan(
     src: &'inp Self::Source,
     at: usize,

@@ -17,6 +17,7 @@ pub(crate) const NAMES: &[&str] = &[
   "input_attempt_declined_at_head",
   "input_attempt_declined",
   "input_look_two",
+  "input_tokens",
 ];
 
 pub(crate) fn run(name: &str, iters: u64) -> Option<usize> {
@@ -27,6 +28,7 @@ pub(crate) fn run(name: &str, iters: u64) -> Option<usize> {
     "input_attempt_declined_at_head" => loops::attempt_declined_at_head,
     "input_attempt_declined" => loops::attempt_declined,
     "input_look_two" => loops::look_two,
+    "input_tokens" => loops::tokens,
     _ => return None,
   };
   let source = "(12, 345, 6); 78, (9); ".repeat(64);
@@ -39,7 +41,10 @@ pub(crate) fn run(name: &str, iters: u64) -> Option<usize> {
 
 #[cfg(next_input)]
 mod loops {
-  use tokora::next::{Fatal, FatalContext, Input, PResult, lexer::logos::LogosLexer};
+  use tokora::next::{
+    Fatal, FatalContext, Input, PResult,
+    lexer::{Lexed, Tokens, logos::LogosLexer},
+  };
 
   use crate::fixture::{Err0, Kind, Tok};
 
@@ -128,12 +133,19 @@ mod loops {
       }
     })
   }
+
+  /// No parse: the lexer alone.
+  pub(super) fn tokens(source: &str) -> usize {
+    Tokens::<LogosLexer<'_, Tok>>::new(source)
+      .filter(|item| matches!(item.data, Lexed::Token(Tok::Int(_))))
+      .count()
+  }
 }
 
 #[cfg(not(next_input))]
 mod loops {
   use tokora::{
-    InputRef, Parse, ParseContext, Parser, Token, cache::PeekedTokenExt, emitter::Emitter,
+    InputRef, Lexer, Parse, ParseContext, Parser, Token, cache::PeekedTokenExt, emitter::Emitter,
     utils::typenum::U2,
   };
 
@@ -218,5 +230,15 @@ mod loops {
         }
       }
     }
+  }
+
+  /// No parse: the lexer alone.
+  pub(super) fn tokens(source: &str) -> usize {
+    let mut lexer = Lex::new(source);
+    let mut n = 0;
+    while let Some(token) = lexer.lex() {
+      n += usize::from(matches!(token, Ok(Tok::Int(_))));
+    }
+    n
   }
 }

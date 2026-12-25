@@ -1,6 +1,6 @@
 //! A lexer: a function of source, offset and state.
 
-use core::{cmp::Ordering, fmt, hash::Hash};
+use core::{cmp::Ordering, fmt, hash::Hash, mem::ManuallyDrop};
 
 use crate::{Source, Span, Token, next::Halt, span::Spanned};
 
@@ -373,7 +373,7 @@ impl<'inp, L: Lexer<'inp>> Tokens<'inp, L> {
     self.halt.as_ref()
   }
 
-  #[cold]
+  #[inline(always)]
   fn stop(&mut self, halt: Halt<L::Offset>) {
     self.halt = Some(halt);
     self.done = true;
@@ -392,21 +392,17 @@ impl<'inp, L: Lexer<'inp>> fmt::Debug for Tokens<'inp, L> {
 impl<'inp, L: Lexer<'inp>> Iterator for Tokens<'inp, L> {
   type Item = Spanned<Lexed<'inp, L::Token>, L::Span>;
 
-  // In the caller's loop the fields of the iterator are registers, and what of an item nobody asks for
-  // is not made.
-  #[inline]
+  // In a loop over it the fields of the iterator are registers. So nothing here is a call that is
+  // handed the iterator, and what nearly every item is, a token that takes something, comes first.
+  #[inline(always)]
   fn next(&mut self) -> Option<Self::Item> {
     if self.done {
       return None;
     }
-    if self.empties.too_many() {
-      self.stop(Halt::Stuck {
-        at: self.at.clone(),
-      });
-      return None;
-    }
     let mut state = self.state.clone();
-    let mut out = Aside::Empty;
+    // Each arm says what becomes of it. It would be asked at every item whether there is something to
+    // drop, and there never is.
+    let mut out = ManuallyDrop::new(Aside::Empty);
     let scan = L::scan(
       self.src,
       self.at.clone(),
@@ -419,20 +415,39 @@ impl<'inp, L: Lexer<'inp>> Iterator for Tokens<'inp, L> {
       | Scan::Looked {
         kind, start, end, ..
       } => {
-        let token = match out {
-          Aside::Token(token) => token,
-          _ => L::token(kind, text(self.src, &start, &end)),
+        let token = if out.is_empty() {
+          L::token(kind, text(self.src, &start, &end))
+        } else {
+          match ManuallyDrop::into_inner(out) {
+            Aside::Token(token) => token,
+            left => {
+              nobodys(left);
+              L::token(kind, text(self.src, &start, &end))
+            }
+          }
         };
+        if end > self.at {
+          self.empties = Empties::NONE;
+          self.at = end.clone();
+          self.state = state;
+          let span = L::span(self.src, start, end);
+          return Some(Spanned::new(span, Lexed::Token(token)));
+        }
         (start, end, Lexed::Token(token))
       }
-      Scan::Error { start, end, .. } => (start, end, Lexed::Error(refusal(out))),
+      Scan::Error { start, end, .. } => {
+        let error = refusal(ManuallyDrop::into_inner(out));
+        (start, end, Lexed::Error(error))
+      }
       Scan::Halt { start, end, .. } => {
         // The state from before stays: the same place stops again.
         self.stop(Halt::Lexer { at: start.clone() });
         let span = L::span(self.src, start, end);
-        return Some(Spanned::new(span, Lexed::Error(refusal(out))));
+        let error = refusal(ManuallyDrop::into_inner(out));
+        return Some(Spanned::new(span, Lexed::Error(error)));
       }
       Scan::End { at } => {
+        nobodys(ManuallyDrop::into_inner(out));
         self.done = true;
         self.at = at;
         self.state = state;
@@ -442,8 +457,20 @@ impl<'inp, L: Lexer<'inp>> Iterator for Tokens<'inp, L> {
     self.empties = self.empties.then(&self.at, &end);
     self.at = end.clone();
     self.state = state;
+    if self.empties.too_many() {
+      // This was the last one: the lexer stands still.
+      self.stop(Halt::Stuck { at: end.clone() });
+    }
     Some(Spanned::new(L::span(self.src, start, end), data))
   }
+}
+
+/// What a lexer left beside an item that does not want it. Out of line, since it is dropped, and never
+/// comes.
+#[cold]
+#[inline(never)]
+fn nobodys<T, E>(left: Aside<T, E>) {
+  drop(left);
 }
 
 /// How many items in a row took nothing from the source.
