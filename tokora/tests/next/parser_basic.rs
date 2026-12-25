@@ -419,3 +419,11 @@ fn trivial_parse_drives_through_the_bundle() {
   let out = drive(|inp| Ok(inp.next()?.is_some()), "query");
   assert!(matches!(out, Ok(true)));
 }
+
+#[test]
+fn a_parser_gives_its_parser_back() {
+  let mut parser = tokora::next::Parser::<u8, FatalContext<'_, TestLexer<'_>, E>>::new(1);
+  assert_eq!(*parser.get_ref(), 1);
+  *parser.get_mut() = 2;
+  assert_eq!(parser.into_inner(), 2);
+}
