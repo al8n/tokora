@@ -47,6 +47,7 @@ mod flat_fixture;
 #[cfg(feature = "pratt")]
 mod flat_items;
 mod fold;
+mod forwarding_discrimination;
 mod handler;
 mod handler_coverage;
 mod handler_extra;
