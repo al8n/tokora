@@ -36,7 +36,7 @@ pub use back::Checkpoint;
 pub use back::{SavepointId, SessionPointId, StackedTransaction};
 #[cfg(feature = "pratt")]
 pub(in crate::next) use look::Step;
-pub use look::{HeadMark, HeadRef};
+pub use look::{HeadMark, HeadRef, Wanted};
 pub use session::{Budget, PartialSession, Resume};
 pub use skip::Missed;
 
@@ -449,13 +449,13 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       } => (What::Token(kind), start, end, read),
       Scan::Error { start, end, read } => (What::Error, start, end, read),
       Scan::End { at } => (What::End, at.clone(), at, ReadFrontier::Unbounded),
-      Scan::Halt { at: stop } => {
+      Scan::Halt { start, end } => {
         // The place stays: the same scan stops again, whoever asks.
         (self.end, self.state) = self.before.clone();
-        let halt = Halt::Lexer { at: stop.clone() };
+        let halt = Halt::Lexer { at: start.clone() };
         self.halt(halt.clone());
         if let Aside::Error(error) = self.aside.take()
-          && let Err(error) = self.report(error, stop.clone(), stop)
+          && let Err(error) = self.report(error, start, end)
         {
           self.cold.stop = Some(halt);
           self.fail_with(Failure::Error(error));

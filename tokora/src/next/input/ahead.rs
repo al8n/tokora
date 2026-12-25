@@ -286,7 +286,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       } => (What::Token(kind), start, end, read),
       Scan::Error { start, end, read } => (What::Error, start, end, read),
       Scan::End { at } => (What::End, at.clone(), at, ReadFrontier::Unbounded),
-      Scan::Halt { at } => return Err(Failure::Halt(Halt::Lexer { at })),
+      Scan::Halt { start, .. } => return Err(Failure::Halt(Halt::Lexer { at: start })),
     };
     if !self.cold.is_final && self.may_change(&end, &read) {
       return Err(Failure::Halt(Halt::Incomplete { at }));

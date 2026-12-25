@@ -250,7 +250,7 @@ impl<'inp> Lexer<'inp> for Lex {
         state.depth += 1;
         hook();
         if state.depth > 3 {
-          return out.halt(Bad(at), at);
+          return out.halt(Bad(at), at, at + 1);
         }
         token(K::Open, at, at + 1)
       }
@@ -382,7 +382,7 @@ impl<'inp> Lexer<'inp> for Before {
         state.depth += 1;
         hook();
         if state.depth > 3 {
-          return out.halt(Bad(start.byte), start);
+          return out.halt(Bad(start.byte), start, end);
         }
         kind
       }

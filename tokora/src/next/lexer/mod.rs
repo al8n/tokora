@@ -178,8 +178,10 @@ pub enum Scan<K, O = usize> {
   /// A limit of the lexer's own was met. Made by [`Aside::halt`], which holds the error.
   #[non_exhaustive]
   Halt {
-    /// Where the lexer stopped.
-    at: O,
+    /// Where the text begins that it would not take.
+    start: O,
+    /// Where that ends.
+    end: O,
   },
 }
 
@@ -241,14 +243,15 @@ impl<T, E> Aside<T, E> {
     }
   }
 
-  /// Stops the parse at `at`, because a limit of the lexer's own is met.
+  /// Stops the parse at `start..end`, because a limit of the lexer's own is met there: the emitter is
+  /// told that this text was refused, and the [halt](Halt::Lexer) names its beginning.
   ///
   /// The state may be left as it is: the input keeps the one from before, so the same place stops
   /// again.
   #[inline(always)]
-  pub fn halt<K, O>(&mut self, error: E, at: O) -> Scan<K, O> {
+  pub fn halt<K, O>(&mut self, error: E, start: O, end: O) -> Scan<K, O> {
     *self = Self::Error(error);
-    Scan::Halt { at }
+    Scan::Halt { start, end }
   }
 
   /// Is nothing left here?
@@ -401,10 +404,10 @@ impl<'inp, L: Lexer<'inp>> Iterator for Tokens<'inp, L> {
         (start, end, Lexed::Token(token))
       }
       Scan::Error { start, end, .. } => (start, end, Lexed::Error(refusal(out))),
-      Scan::Halt { at } => {
+      Scan::Halt { start, end } => {
         // The state from before stays: the same place stops again.
-        self.stop(Halt::Lexer { at: at.clone() });
-        let span = L::span(self.src, at.clone(), at);
+        self.stop(Halt::Lexer { at: start.clone() });
+        let span = L::span(self.src, start, end);
         return Some(Spanned::new(span, Lexed::Error(refusal(out))));
       }
       Scan::End { at } => {

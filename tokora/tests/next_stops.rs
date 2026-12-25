@@ -90,7 +90,7 @@ impl<'a> Lexer<'a> for Lex {
       return Scan::End { at };
     };
     if left.0 == 0 {
-      return out.halt(Full, at);
+      return out.halt(Full, at, at + 1);
     }
     left.0 -= 1;
     Scan::Token {

@@ -191,7 +191,7 @@ impl<'inp> Lexer<'inp> for Limited<'inp> {
     };
     state.increase();
     if state.check().is_err() {
-      return out.halt(LexErr, at);
+      return out.halt(LexErr, at, at + 1);
     }
     Scan::Token {
       kind: byte,

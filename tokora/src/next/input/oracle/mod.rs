@@ -168,22 +168,21 @@ impl<S: Subject> Oracle<S> {
             at: self.at.clone(),
           });
         }
-        Scan::Halt { at } => {
+        Scan::Halt { start, end } => {
           let Aside::Error(bad) = out else {
             unreachable!()
           };
           if !self.verbose {
-            self.stopped = Some(Halt::Lexer { at });
+            self.stopped = Some(Halt::Lexer { at: start });
             return (
               Seen::Fail(Failure::Error(bad.into())),
               self.at.clone(),
               self.mode,
             );
           }
-          self
-            .log
-            .push((S::span(self.src, at.clone(), at.clone()), bad.into()));
-          return self.halt(Halt::Lexer { at });
+          let span = S::span(self.src, start.clone(), end);
+          self.log.push((span, bad.into()));
+          return self.halt(Halt::Lexer { at: start });
         }
       };
       let open_end = match read {

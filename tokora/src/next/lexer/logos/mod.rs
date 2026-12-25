@@ -65,7 +65,7 @@ where
     if item.is_some()
       && let Err(limit) = logos.extras.check()
     {
-      return out.halt(limit.into(), span.start);
+      return out.halt(limit.into(), span.start, span.end);
     }
     *state = logos.extras;
     let scan = match item {

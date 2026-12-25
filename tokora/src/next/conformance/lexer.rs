@@ -330,8 +330,9 @@ where
       let (start, end) = match &scan {
         Scan::Token { start, end, .. }
         | Scan::Looked { start, end, .. }
-        | Scan::Error { start, end, .. } => (start.clone(), end.clone()),
-        Scan::End { at } | Scan::Halt { at } => (at.clone(), at.clone()),
+        | Scan::Error { start, end, .. }
+        | Scan::Halt { start, end } => (start.clone(), end.clone()),
+        Scan::End { at } => (at.clone(), at.clone()),
       };
       assert!(
         at <= start && start <= end && end <= len,
@@ -360,7 +361,7 @@ where
           );
           return (items, Ended::AtItsEnd);
         }
-        (Scan::Halt { at }, Aside::Error(_)) => return (items, Ended::Halted(at)),
+        (Scan::Halt { start, .. }, Aside::Error(_)) => return (items, Ended::Halted(start)),
         (Scan::Error { .. }, Aside::Error(error)) => {
           let span = L::span(src, start.clone(), end.clone());
           Item::Error(error, span.start(), span.end())

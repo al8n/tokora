@@ -160,7 +160,7 @@ impl<'inp, const WRONG: u8> Lexer<'inp> for Numbers<WRONG> {
         }
       }
       b'$' => out.error(Bad(byte), at, at + 1),
-      b'%' => out.halt(Bad(byte), at),
+      b'%' => out.halt(Bad(byte), at, at + 1),
       _ => {
         mode.signs += 1;
         let width = src[at..].chars().next().map_or(1, char::len_utf8);

@@ -96,7 +96,7 @@ impl<'inp> Lexer<'inp> for Sum {
         out.token(Tok::Number(src[at..end].parse().expect("digits")));
         plain(Kind::Number, at, end).looked(ReadFrontier::ReadTo(end))
       }
-      Some(b'(') if mode.depth == 2 => out.halt(Bad::Deep, at),
+      Some(b'(') if mode.depth == 2 => out.halt(Bad::Deep, at, at + 1),
       Some(b'(') => {
         mode.depth += 1;
         plain(Kind::Open, at, at + 1)
@@ -148,7 +148,11 @@ fn a_limit_of_the_lexer_is_told_once_and_ends_it() {
   let mut tokens = Tokens::<Sum>::new("((( +");
   let items: Vec<_> = tokens.by_ref().map(seen).collect();
   assert_eq!(items.len(), 3);
-  assert_eq!(items[2], (2, 2, Err(Bad::Deep)));
+  assert_eq!(
+    items[2],
+    (2, 3, Err(Bad::Deep)),
+    "the text that it would not take"
+  );
   assert_eq!(tokens.halt(), Some(&Halt::Lexer { at: 2 }));
   assert!(tokens.next().is_none());
 }
