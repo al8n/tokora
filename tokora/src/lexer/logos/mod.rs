@@ -10,27 +10,6 @@ macro_rules! bail {
 
     use super::super::{IntoLexer, Lexer, ReadFrontier, ScanLookahead, Source, State, Token};
 
-    /// A trait for token types that can be created from `logos::Logos` types.
-    pub trait FromLogos<'inp>: Token<'inp> {
-      /// The type which implements `logos::Logos`.
-      type Logos: Logos<'inp>;
-
-      /// Converts a `logos::Logos` token into this token type.
-      fn from_logos(logos_token: Self::Logos) -> Self;
-    }
-
-    impl<'inp, T> FromLogos<'inp> for T
-    where
-      T: Token<'inp> + Logos<'inp>,
-    {
-      type Logos = T;
-
-      #[inline(always)]
-      fn from_logos(t: Self::Logos) -> Self {
-        t
-      }
-    }
-
     /// A lexer implementation for [`logos`](https://docs.rs/logos)-based lexers.
     ///
     /// # Limit-error latching
@@ -344,12 +323,19 @@ macro_rules! bail {
 }
 
 #[cfg(feature = "logos_0_16")]
-pub use self::logos_0_16::{FromLogos, LogosLexer};
+pub use self::logos_0_16::LogosLexer;
+
+#[cfg(feature = "logos_0_16")]
+#[doc(inline)]
+pub use crate::next::lexer::FromLogos;
 
 /// A module containing integrations with the `logos` lexer library version 0.16.
 #[cfg(feature = "logos_0_16")]
 #[cfg_attr(docsrs, doc(cfg(feature = "logos_0_16")))]
 pub mod logos_0_16 {
+  #[doc(inline)]
+  pub use crate::next::lexer::FromLogos;
+
   bail!(logos_0_16);
 }
 

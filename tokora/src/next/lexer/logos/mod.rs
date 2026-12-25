@@ -7,7 +7,7 @@ use ::logos_0_16::Logos;
 use super::{Aside, KindOf, LexErrorOf, Lexer, Scan, SliceOf};
 use crate::{
   ScanLookahead, SimpleSpan, Source,
-  lexer::{FromLogos, ReadFrontier},
+  next::lexer::{FromLogos, ReadFrontier},
   state::State,
 };
 

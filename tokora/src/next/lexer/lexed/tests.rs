@@ -1,6 +1,23 @@
 use super::*;
 
-// Use DummyToken defined below
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, derive_more::Display)]
+#[display("DummyToken")]
+struct DummyToken;
+
+impl Token<'_> for DummyToken {
+  type Kind = DummyToken;
+  type Error = ();
+
+  const SCAN_LOOKAHEAD: crate::ScanLookahead = crate::ScanLookahead::WithinSpan;
+
+  fn kind(&self) -> DummyToken {
+    *self
+  }
+
+  fn is_trivia(&self) -> bool {
+    false
+  }
+}
 
 #[test]
 fn lexed_from_ok_result() {
