@@ -165,6 +165,8 @@ impl Capacity for Places {
 }
 
 impl<'inp> SeparatorHandler<'inp, Cx<'inp>> for Places {
+  const OBSERVES_SEPARATORS: bool = true;
+
   fn on_separator(&mut self, _: Spanned<Word, SimpleSpan>) {
     panic!("a copy was made");
   }

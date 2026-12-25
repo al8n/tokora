@@ -2,6 +2,9 @@
 //!
 //! What a rule can find wrong stands in the `where` clause of its own impl. So a grammar whose list
 //! has no maximum never has to say how it reports one element too many.
+//!
+//! The rules are those of this page: the loop rests on what each of them does, so their traits are
+//! sealed, and what the loop asks of a rule is not shown in the docs.
 
 use core::marker::PhantomData;
 
@@ -19,15 +22,41 @@ use crate::{
   },
 };
 
+mod sealed {
+  use super::*;
+
+  pub trait Rule {}
+
+  impl Rule for Unbounded {}
+  impl Rule for AtLeast {}
+  impl Rule for AtMost {}
+  impl Rule for Bounded {}
+  impl Rule for Refuse {}
+  impl Rule for Allow {}
+  impl Rule for Require {}
+  impl Rule for Adjacent {}
+  impl<Sep> Rule for By<Sep> {}
+  impl Rule for Declines {}
+  impl<D> Rule for While<D> {}
+  impl Rule for Bare {}
+  impl<D> Rule for Within<D> {}
+  impl Rule for Limited {}
+  impl Rule for Allocated {}
+  impl Rule for Endless {}
+}
+use sealed::Rule;
+
 // ── how many ───────────────────────────────────────────────────────────────────────────────────
 
-/// How many elements there may be: [`Unbounded`], [`AtLeast`], [`AtMost`] or [`Bounded`].
+/// How many elements there may be: [`Unbounded`], [`AtLeast`], [`AtMost`] or [`Bounded`]. The trait is
+/// sealed.
 #[diagnostic::on_unimplemented(
   message = "the error of `{C}` does not cover what `{Self}` finds wrong",
   note = "`AtLeast` needs `From<TooFewOf<'_, C>>`, `AtMost` needs `From<TooManyOf<'_, C>>`, and `Bounded` needs both"
 )]
-pub trait Count<'inp, C: Context<'inp>> {
+pub trait Count<'inp, C: Context<'inp>>: Rule {
   /// Another element was parsed, behind `n` others. It is not in the container yet.
+  #[doc(hidden)]
   #[inline(always)]
   fn element(
     &self,
@@ -40,6 +69,7 @@ pub trait Count<'inp, C: Context<'inp>> {
   }
 
   /// These were all.
+  #[doc(hidden)]
   #[inline(always)]
   fn end(
     &self,
@@ -53,8 +83,8 @@ pub trait Count<'inp, C: Context<'inp>> {
 }
 
 /// How many elements a rule of how many asks for and allows: what a built [`Repetition`] says of
-/// itself.
-pub trait Bounds {
+/// itself. The trait is sealed.
+pub trait Bounds: Rule {
   /// Fewer are an error.
   #[inline(always)]
   fn minimum(&self) -> usize {
@@ -110,7 +140,21 @@ pub struct AtMost(pub(super) usize);
 
 /// At least so many elements, and at most so many.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Bounded(pub(super) AtLeast, pub(super) AtMost);
+pub struct Bounded(AtLeast, AtMost);
+
+impl Bounded {
+  /// # Panics
+  ///
+  /// If no number of elements is right.
+  #[inline(always)]
+  pub(super) const fn new(min: AtLeast, max: AtMost) -> Self {
+    assert!(
+      min.0 <= max.0,
+      "a repetition with a minimum above its maximum: no list is right"
+    );
+    Self(min, max)
+  }
+}
 
 impl<'inp, C: Context<'inp>> Count<'inp, C> for Unbounded {}
 
@@ -206,16 +250,18 @@ where
 }
 
 /// Whether a separator stands at the end `At` of a list, which is [`Leading`](problem::Leading) or
-/// [`Trailing`](problem::Trailing): [`Refuse`], [`Allow`] or [`Require`].
+/// [`Trailing`](problem::Trailing): [`Refuse`], [`Allow`] or [`Require`]. The trait is sealed.
 #[diagnostic::on_unimplemented(
   message = "the error of `{C}` does not cover what `{Self}` finds wrong with a separator",
   note = "`Refuse` needs `From<UnexpectedSeparatorOf<'_, C, {At}>>`, and `Require` needs `From<MissingSeparatorOf<'_, C, {At}>>`"
 )]
-pub trait AtEdge<'inp, C: Context<'inp>, At: Edge> {
+pub trait AtEdge<'inp, C: Context<'inp>, At: Edge>: Rule {
   /// Does it ask for the token of a separator that stands there?
+  #[doc(hidden)]
   const REFUSES: bool = false;
 
   /// A separator stands there.
+  #[doc(hidden)]
   #[inline(always)]
   fn stands(
     called: Called<Kind<'inp, C>>,
@@ -227,6 +273,7 @@ pub trait AtEdge<'inp, C: Context<'inp>, At: Edge> {
   }
 
   /// None stands there, and `at` is where it would.
+  #[doc(hidden)]
   #[inline(always)]
   fn is_missing(
     called: Called<Kind<'inp, C>>,
@@ -312,21 +359,26 @@ where
 /// What stands between two elements: nothing, [`Adjacent`], or a separator, [`By<Sep>`](By).
 ///
 /// `L` and `T` are the rules for a separator before the first element and behind the last, and `K` is
-/// the container, which may want to see separators.
-pub trait Separation<'inp, C: Context<'inp>, L, T, K> {
+/// the container, which may want to see separators. The trait is sealed.
+pub trait Separation<'inp, C: Context<'inp>, L, T, K>: Rule {
   /// Is there a separator at all?
+  #[doc(hidden)]
   const SEPARATES: bool;
 
   /// What stood in front of the next element.
+  #[doc(hidden)]
   type Row;
 
   /// Nothing yet.
+  #[doc(hidden)]
   fn begin() -> Self::Row;
 
   /// Is this the separator's kind?
+  #[doc(hidden)]
   fn is(kind: Kind<'inp, C>) -> bool;
 
   /// Takes the separator at the head.
+  #[doc(hidden)]
   fn separator(
     row: &mut Self::Row,
     kind: Kind<'inp, C>,
@@ -335,6 +387,7 @@ pub trait Separation<'inp, C: Context<'inp>, L, T, K> {
   ) -> PResult<'inp, (), C>;
 
   /// An element begins at `at`.
+  #[doc(hidden)]
   fn element(
     row: &mut Self::Row,
     at: &Offset<'inp, C>,
@@ -342,9 +395,11 @@ pub trait Separation<'inp, C: Context<'inp>, L, T, K> {
   ) -> PResult<'inp, (), C>;
 
   /// An element was there, and it was broken.
+  #[doc(hidden)]
   fn broken(row: &mut Self::Row);
 
   /// Nothing comes any more. The last element or separator ends at `at`.
+  #[doc(hidden)]
   fn end(row: Self::Row, at: Offset<'inp, C>, inp: &mut Input<'inp, C>) -> PResult<'inp, (), C>;
 }
 
@@ -508,8 +563,8 @@ where
 // ── the elements ───────────────────────────────────────────────────────────────────────────────
 
 /// Who says whether another element comes: the element's own parser, [`Declines`], or a look in
-/// front of it, [`While<D>`](While).
-pub trait Elements<'inp, C: Context<'inp>, P> {
+/// front of it, [`While<D>`](While). The trait is sealed.
+pub trait Elements<'inp, C: Context<'inp>, P>: Rule {
   /// What an element is.
   type Output;
 
@@ -519,12 +574,15 @@ pub trait Elements<'inp, C: Context<'inp>, P> {
   /// the repetition. If it is not, that is told once an element was found, and the error of one that
   /// is broken goes to the emitter: if that goes on, so does the repetition, behind what the element
   /// has taken.
+  #[doc(hidden)]
   const DECIDES: bool;
 
   /// Does another element come? Where it is not known before, `true`.
+  #[doc(hidden)]
   fn goes_on(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, bool, C>;
 
   /// The next element.
+  #[doc(hidden)]
   fn element(
     &mut self,
     parser: &mut P,
@@ -592,18 +650,23 @@ where
 
 // ── around the whole ───────────────────────────────────────────────────────────────────────────
 
-/// What encloses a repetition: nothing, [`Bare`], or a pair of marks, [`Within<D>`](Within).
-pub trait Enclosure<'inp, C: Context<'inp>, K> {
+/// What encloses a repetition: nothing, [`Bare`], or a pair of marks, [`Within<D>`](Within). The trait
+/// is sealed.
+pub trait Enclosure<'inp, C: Context<'inp>, K>: Rule {
   /// The opening mark.
+  #[doc(hidden)]
   type Open;
 
   /// Takes the opening mark.
+  #[doc(hidden)]
   fn open(into: &mut K, inp: &mut Input<'inp, C>) -> PResult<'inp, Self::Open, C>;
 
   /// Is this the kind of the closing mark?
+  #[doc(hidden)]
   fn closes(kind: Kind<'inp, C>) -> bool;
 
   /// Takes the closing mark.
+  #[doc(hidden)]
   fn close(open: Self::Open, into: &mut K, inp: &mut Input<'inp, C>) -> PResult<'inp, (), C>;
 }
 
@@ -725,14 +788,13 @@ where
 
 // ── where the elements go ──────────────────────────────────────────────────────────────────────
 
-/// A container that wants to see the separators of a list with separators.
+/// Whether a container wants to see the separators of a list with separators.
 ///
-/// The ready-made ones do not. One of one's own that does not either has an empty
-/// [`on_separator`](Self::on_separator) and says `const OBSERVES_SEPARATORS: bool = false`: then no
-/// token is made for it.
+/// The ready-made ones do not. One of one's own says which: with `OBSERVES_SEPARATORS = false` it is
+/// shown none, no token is made for it, and its [`on_separator`](Self::on_separator) is empty.
 pub trait SeparatorHandler<'inp, C: Context<'inp>> {
   /// Does it look at them?
-  const OBSERVES_SEPARATORS: bool = true;
+  const OBSERVES_SEPARATORS: bool;
 
   /// A separator was taken.
   fn on_separator(&mut self, separator: Spanned<Tok<'inp, C>, Sp<'inp, C>>);
@@ -746,12 +808,12 @@ pub trait SeparatorHandler<'inp, C: Context<'inp>> {
   }
 }
 
-/// A container that wants to see the marks which enclose a repetition.
+/// Whether a container wants to see the marks which enclose a repetition.
 ///
-/// The ready-made ones do not: see [`SeparatorHandler`].
+/// The ready-made ones do not. One of one's own says which, as with a [`SeparatorHandler`].
 pub trait DelimiterHandler<'inp, C: Context<'inp>> {
   /// Does it look at them?
-  const OBSERVES_DELIMITERS: bool = true;
+  const OBSERVES_DELIMITERS: bool;
 
   /// The opening mark was taken.
   fn on_open_delimiter(&mut self, open: Spanned<Tok<'inp, C>, Sp<'inp, C>>);
@@ -786,13 +848,14 @@ pub enum Endless {}
 /// [`Halt::Memory`].
 pub enum Allocated {}
 
-/// What happens when a container has no room for an element.
+/// What happens when a container has no room for an element. The trait is sealed.
 #[diagnostic::on_unimplemented(
   message = "the error of `{C}` does not cover a container that is full",
   note = "it needs `From<FullContainerOf<'_, C>>`, or a container without an end such as `Vec`"
 )]
-pub trait Room<'inp, C: Context<'inp>> {
+pub trait Room<'inp, C: Context<'inp>>: Rule {
   /// The container refused element `n`, counted from one.
+  #[doc(hidden)]
   fn is_full(
     n: usize,
     capacity: usize,
@@ -878,7 +941,7 @@ sees_no_marks! {
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 sees_no_marks! {
-  [O, A: crate::next::alloc::Alloc] std::vec::Vec<O, A>: Allocated;
+  [O, A: core::alloc::Allocator] std::vec::Vec<O, A>: Allocated;
   [O] std::collections::VecDeque<O>: Endless;
 }
 

@@ -54,9 +54,9 @@ pub use list::{IdentLists, try_ident_list};
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use list::{List, Separated1, list, separated1};
 pub use policy::{
-  Adjacent, Allocated, Allow, AtEdge, AtLeast, AtMost, Bare, Bounded, Bounds, By, Called, Capacity,
-  Count, Declines, DelimiterHandler, Elements, Enclosure, Endless, Limited, Refuse, Require, Room,
-  Row, Separation, SeparatorHandler, Unbounded, While, Within,
+  Adjacent, Allocated, Allow, AtEdge, AtLeast, AtMost, Bare, Bounded, Bounds, By, Capacity, Count,
+  Declines, DelimiterHandler, Elements, Enclosure, Endless, Limited, Refuse, Require, Room,
+  Separation, SeparatorHandler, Unbounded, While, Within,
 };
 
 /// Several elements of one kind, with the rules for them.
@@ -183,25 +183,37 @@ impl<P, S, L, T, U, D> Repetition<P, S, Unbounded, L, T, U, D> {
   }
 
   /// [`at_least`](Self::at_least) `min` and [`at_most`](Self::at_most) `max`.
+  ///
+  /// # Panics
+  ///
+  /// If `min` is more than `max`.
   #[inline(always)]
   pub fn bounded(self, min: usize, max: usize) -> Repetition<P, S, Bounded, L, T, U, D> {
-    self.count(|Unbounded| Bounded(AtLeast(min), AtMost(max)))
+    self.count(|Unbounded| Bounded::new(AtLeast(min), AtMost(max)))
   }
 }
 
 impl<P, S, L, T, U, D> Repetition<P, S, AtLeast, L, T, U, D> {
   /// More than `max` elements are an error. It is told once, with the first one too many.
+  ///
+  /// # Panics
+  ///
+  /// If `max` is less than the minimum.
   #[inline(always)]
   pub fn at_most(self, max: usize) -> Repetition<P, S, Bounded, L, T, U, D> {
-    self.count(|min| Bounded(min, AtMost(max)))
+    self.count(|min| Bounded::new(min, AtMost(max)))
   }
 }
 
 impl<P, S, L, T, U, D> Repetition<P, S, AtMost, L, T, U, D> {
   /// Fewer than `min` elements are an error.
+  ///
+  /// # Panics
+  ///
+  /// If `min` is more than the maximum.
   #[inline(always)]
   pub fn at_least(self, min: usize) -> Repetition<P, S, Bounded, L, T, U, D> {
-    self.count(|max| Bounded(AtLeast(min), max))
+    self.count(|max| Bounded::new(AtLeast(min), max))
   }
 }
 
