@@ -863,3 +863,58 @@ mod hipstr_coverage {
     assert!(!IsAsciiChar::is_ascii_digit(&*a));
   }
 }
+
+// ── the doors of a parse: the ones of `Parser` and the free functions ───────
+
+#[test]
+fn parser_new_at_an_explicit_lang() {
+  struct Brand;
+  type Branded<'inp> = FatalContext<'inp, TestLexer<'inp>, (), Brand>;
+  fn any_token<'inp>(inp: &mut Input<'inp, Branded<'inp>>) -> PResult<'inp, bool, Branded<'inp>> {
+    Ok(inp.next()?.is_some())
+  }
+  let p: tokora::next::Parser<_, Branded<'_>> = tokora::next::Parser::new(any_token);
+  assert!(p.parse_str("42").expect("a token"));
+}
+
+#[test]
+fn parser_with_parser_construction() {
+  let r = tokora::next::Parser::<_, Cx<'_>>::new(parse_num).parse_str("42");
+  assert_eq!(r.expect("a number"), 42);
+}
+
+#[test]
+fn parser_apply_at_an_explicit_lang() {
+  type Unbranded<'inp> = FatalContext<'inp, TestLexer<'inp>, (), ()>;
+  let r = tokora::next::Parser::<_, Unbranded<'_>>::new(parse_num).parse_str("99");
+  assert_eq!(r.expect("a number"), 99);
+}
+
+#[test]
+fn parse_trait_default_parse() {
+  let r = tokora::next::Parser::<_, Cx<'_>>::new(parse_num).parse("42");
+  assert_eq!(r.expect("a number"), 42);
+}
+
+#[test]
+fn parse_trait_parse_str_with_state() {
+  let r = tokora::next::Parser::<_, Cx<'_>>::new(parse_num)
+    .with_state(())
+    .parse_str("100");
+  assert_eq!(r.expect("a number"), 100);
+}
+
+#[test]
+fn free_parse_with_state() {
+  let (r, _) =
+    tokora::next::parse::parse_with::<Cx<'_>, _>(parse_num, "100", (), Fatal, Limits::DEFAULT);
+  assert_eq!(r.expect("a number"), 100);
+}
+
+#[test]
+fn free_parse_with_context() {
+  type Deaf<'inp> = ParserContext<'inp, TestLexer<'inp>, (), Silent>;
+  let (r, _) =
+    tokora::next::parse::parse_with::<Deaf<'_>, _>(parse_num, "7", (), Silent, Limits::DEFAULT);
+  assert_eq!(r.expect("a number"), 7);
+}

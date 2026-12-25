@@ -342,3 +342,49 @@ fn parser_with_parser() {
   let r: Result<i64, _> = run(parse_first_num, "42");
   assert_eq!(r.unwrap(), 42);
 }
+
+// ── an emitter of one's own, given to the builder ───────────────────────────
+
+struct TestEmitter;
+
+impl<'inp> Emitter<'inp, TestLexer<'inp>, E> for TestEmitter {
+  type Mark = ();
+
+  fn mark(&mut self) {}
+
+  fn rewind(&mut self, _: &usize, (): ()) {}
+
+  fn error(&mut self, _: SimpleSpan, error: E) -> tokora::next::Answer<'inp, TestLexer<'inp>, E> {
+    Err(Failure::Error(error))
+  }
+
+  fn lexer_error(
+    &mut self,
+    _: SimpleSpan,
+    (): (),
+  ) -> tokora::next::Answer<'inp, TestLexer<'inp>, E> {
+    Err(Failure::Error(E))
+  }
+}
+
+type OwnCx<'inp> = ParserContext<'inp, TestLexer<'inp>, E, TestEmitter>;
+
+#[test]
+fn parser_with_context() {
+  let r = tokora::next::Parser::new(parse_first_num)
+    .with_emitter(TestEmitter)
+    .parse_str("42");
+  assert_eq!(r.expect("a number"), 42);
+}
+
+#[test]
+fn parser_with_parser_and_context() {
+  let (r, _) = tokora::next::parse::parse_with::<OwnCx<'_>, _>(
+    parse_first_num,
+    "42",
+    (),
+    TestEmitter,
+    Limits::DEFAULT,
+  );
+  assert_eq!(r.expect("a number"), 42);
+}
