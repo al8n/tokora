@@ -60,6 +60,7 @@ pub struct Checkpoint<'inp, C: Context<'inp>> {
   mark: Mark<'inp, C>,
 }
 
+#[cfg(feature = "unstable-raw")]
 impl<'inp, C: Context<'inp>> Checkpoint<'inp, C> {
   /// The input's [`offset`](Input::offset) when the checkpoint was made: the end of the last token
   /// taken.
