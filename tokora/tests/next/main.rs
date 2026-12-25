@@ -100,6 +100,8 @@ mod probe_close_no_rescan;
 mod problem_view;
 mod punct;
 mod punct_branded_lang;
+#[cfg(feature = "unstable-raw")]
+mod raw_checkpoints;
 mod recover;
 mod repeated_delim_extra;
 mod repeated_while_max_hook_order;
