@@ -28,19 +28,24 @@ enum Failure<E, O = usize> {
 }
 
 enum Halt<O = usize> {
-    Budget { at },       // the budget of items is spent
-    Depth { at },        // nested too deeply, or more pending operators than there is room for
-    Incomplete { at },   // the source may go on
-    Lexer { at },        // a limit of the lexer's own
-    Stuck { at },        // nothing moves: a lexer or a parser that takes nothing for ever
-    Stopped { at },      // the caller's own: a cancelled editor, a deadline
+    Budget { at, limit },     // the budget of items is spent
+    Depth { at, limit },      // nested too deeply
+    Operators { at, limit },  // more operators wait than may
+    Bytes { at, limit },      // a session has used up its budget
+    Memory { at },            // the allocator has nothing more
+    Incomplete { at },        // the source may go on
+    Lexer { at },             // a limit of the lexer's own
+    Stuck { at },             // nothing moves: a lexer or a parser that takes nothing for ever
+    Stopped { at, reason },   // the caller's own: a cancelled editor, a deadline
 }
 ```
 
 `?` turns your error into a [`Failure`](crate::next::Failure). A [stop](crate::next::Halt) is no
 error: no recovery takes it, no look or choice reads it as "not here", and it stays — every read
-from then on gives it again, until a parser that knows of it goes back by hand or lifts it with
-[`Input::lift_stop`](crate::next::Input::lift_stop). Where one type has to hold both,
+from then on gives it again, until a parser that knows of it lifts it with
+[`Input::lift_stop`](crate::next::Input::lift_stop). A stop may come to say more, so a pattern ends
+with `..`, as in `Halt::Depth { at, .. }`; one to compare with is made by a function of its name,
+`Halt::depth(3, 128)`. Where one type has to hold both,
 `Failure::into_error` turns a stop into your error, which then needs `From<Halt>`.
 
 ---
@@ -214,10 +219,11 @@ trait Emitter<'inp, L, E> {
 }
 ```
 
-An [`Answer`](crate::next::Answer) is `Result<(), Failure<E, Offset>>`. `Ok(())` means that the parse
-goes on, `Err(error.into())` that it ends with an error of the grammar, and `Err(Failure::Halt(..))`
-that it stops, whoever would recover. `mark` and `rewind` have no body: an emitter that records must
-say how its record goes back. An emitter that wraps another one forwards each method.
+An [`Answer`](crate::next::Answer) is `Result<(), `[`Ending<E>`](crate::next::Ending)`>`. `Ok(())` means that the parse goes on,
+`Err(error.into())` that it ends with an error of the grammar, and `Err(Ending::Stopped(reason))` or
+`Err(Ending::Memory)` that it stops, whoever would recover. `mark` and `rewind` have no body: an
+emitter that records must say how its record goes back. An emitter that wraps another one forwards
+each method.
 
 A grammar that builds a tree asks for [`CstEmitter`](crate::next::CstEmitter) as well; the built-in
 diagnostics emitters are `CstEmitter`s that build nothing.

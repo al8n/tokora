@@ -361,13 +361,13 @@ impl<Expr: ?Sized, Power, Operand, Mode, Cst> Flat<Expr, Power, Operand, Mode, C
     let Some(kind) = inp.peek()? else {
       return Err(missing_operand(inp, run.missing()));
     };
-    match inp.show(kind, |token| term_or_trivia::<_, Expr, Power>(token.data))? {
+    match inp.show(kind, |token| term_or_trivia::<_, Expr, Power>(token.data)) {
       (Term::Trivia, _) => {
         inp.take();
         Ok(())
       }
       (Term::Prefix, power) => {
-        let operator = inp.take_token(kind)?;
+        let operator = inp.take_token(kind);
         if let Err(why) = run.prefix(&power) {
           return Err(why.stop(inp));
         }
@@ -398,7 +398,7 @@ impl<Expr: ?Sized, Power, Operand, Mode, Cst> Flat<Expr, Power, Operand, Mode, C
       let Some(kind) = inp.peek()? else {
         return Ok(true);
       };
-      let (sign, power) = inp.show(kind, |token| sign_or_trivia::<_, Expr, Power>(token.data))?;
+      let (sign, power) = inp.show(kind, |token| sign_or_trivia::<_, Expr, Power>(token.data));
       match sign {
         Sign::End => return Ok(true),
         Sign::Trivia => {
@@ -417,7 +417,7 @@ impl<Expr: ?Sized, Power, Operand, Mode, Cst> Flat<Expr, Power, Operand, Mode, C
       match rhs {
         PrattRHS::Infix(infix) => {
           let (how, power) = infix.into_components();
-          let operator = inp.take_token(kind)?;
+          let operator = inp.take_token(kind);
           if let Err(why) = run.infix(&how, &power) {
             return Err(why.stop(inp));
           }
@@ -426,7 +426,7 @@ impl<Expr: ?Sized, Power, Operand, Mode, Cst> Flat<Expr, Power, Operand, Mode, C
         }
         PrattRHS::Postfix(postfix) => {
           let power = postfix.into_precedence();
-          let operator = inp.take_token(kind)?;
+          let operator = inp.take_token(kind);
           run.postfix(&power);
           handler.on_postfix(inp, Precedenced::new(operator, power))?;
         }

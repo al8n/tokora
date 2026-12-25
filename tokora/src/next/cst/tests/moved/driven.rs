@@ -39,19 +39,11 @@ macro_rules! forwards {
       self.0.rewind(to, mark);
     }
 
-    fn error(
-      &mut self,
-      span: SimpleSpan,
-      error: TestErr,
-    ) -> Answer<'inp, MiniLexer<'inp>, TestErr> {
+    fn error(&mut self, span: SimpleSpan, error: TestErr) -> Answer<TestErr> {
       self.0.error(span, error)
     }
 
-    fn lexer_error(
-      &mut self,
-      span: SimpleSpan,
-      error: MiniErr,
-    ) -> Answer<'inp, MiniLexer<'inp>, TestErr> {
+    fn lexer_error(&mut self, span: SimpleSpan, error: MiniErr) -> Answer<TestErr> {
       Emitter::<MiniLexer<'inp>, TestErr>::lexer_error(&mut self.0, span, error)
     }
   };
@@ -365,19 +357,15 @@ impl<'inp> Emitter<'inp, MiniLexer<'inp>, TestErr> for Watch<'inp> {
     self.0.rewind(to, mark);
   }
 
-  fn error(&mut self, span: SimpleSpan, error: TestErr) -> Answer<'inp, MiniLexer<'inp>, TestErr> {
+  fn error(&mut self, span: SimpleSpan, error: TestErr) -> Answer<TestErr> {
     self.0.error(span, error)
   }
 
-  fn lexer_error(
-    &mut self,
-    span: SimpleSpan,
-    error: MiniErr,
-  ) -> Answer<'inp, MiniLexer<'inp>, TestErr> {
+  fn lexer_error(&mut self, span: SimpleSpan, error: MiniErr) -> Answer<TestErr> {
     Emitter::<MiniLexer<'inp>, TestErr>::lexer_error(&mut self.0, span, error)
   }
 
-  fn skipped(&mut self, span: SimpleSpan, tokens: usize) -> Answer<'inp, MiniLexer<'inp>, TestErr> {
+  fn skipped(&mut self, span: SimpleSpan, tokens: usize) -> Answer<TestErr> {
     Emitter::<MiniLexer<'inp>, TestErr>::skipped(&mut self.0, span, tokens)
   }
 
@@ -489,21 +477,17 @@ impl<'inp> Emitter<'inp, MiniLexer<'inp>, TestErr> for Journal {
     self.journal.truncate(mark.min(self.journal.len()));
   }
 
-  fn error(&mut self, _: SimpleSpan, _: TestErr) -> Answer<'inp, MiniLexer<'inp>, TestErr> {
+  fn error(&mut self, _: SimpleSpan, _: TestErr) -> Answer<TestErr> {
     self.journal.push(JEntry::Diag);
     Ok(())
   }
 
-  fn lexer_error(&mut self, _: SimpleSpan, _: MiniErr) -> Answer<'inp, MiniLexer<'inp>, TestErr> {
+  fn lexer_error(&mut self, _: SimpleSpan, _: MiniErr) -> Answer<TestErr> {
     self.journal.push(JEntry::Diag);
     Ok(())
   }
 
-  fn problem<P: Problem<'inp, MiniLexer<'inp>>>(
-    &mut self,
-    _: SimpleSpan,
-    _: P,
-  ) -> Answer<'inp, MiniLexer<'inp>, TestErr>
+  fn problem<P: Problem<'inp, MiniLexer<'inp>>>(&mut self, _: SimpleSpan, _: P) -> Answer<TestErr>
   where
     TestErr: From<P>,
   {
@@ -759,11 +743,7 @@ macro_rules! sink_forwards {
 
     forwards!();
 
-    fn skipped(
-      &mut self,
-      span: SimpleSpan,
-      tokens: usize,
-    ) -> Answer<'inp, MiniLexer<'inp>, TestErr> {
+    fn skipped(&mut self, span: SimpleSpan, tokens: usize) -> Answer<TestErr> {
       Emitter::<MiniLexer<'inp>, TestErr>::skipped(&mut self.0, span, tokens)
     }
   };

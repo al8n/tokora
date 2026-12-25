@@ -369,13 +369,13 @@ fn an_error_of_the_loop_leaves_no_node() {
         driver.parse_into(input, &mut ())
       };
       // The stop stays until somebody who knows of it lifts it.
-      assert_eq!(input.lift_stop(), Some(Halt::Operators { at: 4, limit: 1 }));
+      assert_eq!(input.lift_stop(), Some(Halt::operators(4, 1)));
       drain(input)?;
       Ok(result.map_err(Failure::into_error))
     });
     assert_eq!(
       result,
-      Ok(Err(Fail::Halted(Halt::Operators { at: 4, limit: 1 }))),
+      Ok(Err(Fail::Halted(Halt::operators(4, 1)))),
       "folding: {folding}"
     );
     assert_eq!(

@@ -339,13 +339,13 @@ where
         }
         let kind = inp.peek()?;
         let (term, prefix) = match kind {
-          Some(kind) => inp.show(kind, |token| term_or_trivia::<_, Expr, Power>(token.data))?,
+          Some(kind) => inp.show(kind, |token| term_or_trivia::<_, Expr, Power>(token.data)),
           None => (Term::Other, Power::default()),
         };
         match (term, kind) {
           (Term::Trivia, _) => drop(inp.take()),
           (Term::Prefix, Some(kind)) => {
-            let operator = Precedenced::new(inp.take_token(kind)?, prefix);
+            let operator = Precedenced::new(inp.take_token(kind), prefix);
             if let Err(operator) = machine.push_prefix(operator) {
               #[cfg(any(test, not(any(feature = "std", feature = "alloc"))))]
               {
@@ -387,7 +387,7 @@ where
         let same = matches!(&head, Some(head) if inp.is_same_head(head));
         if !same {
           (seen, power) = match inp.peek()? {
-            Some(kind) => inp.show(kind, |token| sign_or_trivia::<_, Expr, Power>(token.data))?,
+            Some(kind) => inp.show(kind, |token| sign_or_trivia::<_, Expr, Power>(token.data)),
             None => (Sign::End, Power::default()),
           };
         }
@@ -410,7 +410,7 @@ where
               (PrattOffer::Chain, _) => return Err(chain(inp)),
               (PrattOffer::Take, _) if sign == Sign::Adjacent => return Err(missing_operator(inp)),
               (PrattOffer::Take, Some(kind)) => {
-                let token = inp.take_token(kind)?;
+                let token = inp.take_token(kind);
                 let binds = core::mem::take(&mut power);
                 if sign == Sign::Postfix {
                   let (operand, operator) = machine

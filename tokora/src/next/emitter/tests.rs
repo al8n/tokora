@@ -92,7 +92,7 @@ fn at(start: usize) -> SimpleSpan {
 }
 
 /// What each of the three ways to tell something answers.
-fn tell<M: for<'a> Emitter<'a, Lex, Wrong>>(emitter: &mut M) -> [Result<(), Failure<Wrong>>; 3] {
+fn tell<M: for<'a> Emitter<'a, Lex, Wrong>>(emitter: &mut M) -> [Answer<Wrong>; 3] {
   [
     emitter.error(at(1), Wrong::Own(1)),
     emitter.lexer_error(at(2), Refused),
@@ -182,17 +182,17 @@ impl<'inp, L: Lexer<'inp>, E> Emitter<'inp, L, E> for Hears {
     self.0.push("rewind");
   }
 
-  fn error(&mut self, _: L::Span, _: E) -> Answer<'inp, L, E> {
+  fn error(&mut self, _: L::Span, _: E) -> Answer<E> {
     self.0.push("error");
     Ok(())
   }
 
-  fn lexer_error(&mut self, _: L::Span, _: LexErrorOf<'inp, L>) -> Answer<'inp, L, E> {
+  fn lexer_error(&mut self, _: L::Span, _: LexErrorOf<'inp, L>) -> Answer<E> {
     self.0.push("lexer_error");
     Ok(())
   }
 
-  fn problem<P: Problem<'inp, L>>(&mut self, _: L::Span, _: P) -> Answer<'inp, L, E>
+  fn problem<P: Problem<'inp, L>>(&mut self, _: L::Span, _: P) -> Answer<E>
   where
     E: From<P>,
   {
@@ -200,12 +200,12 @@ impl<'inp, L: Lexer<'inp>, E> Emitter<'inp, L, E> for Hears {
     Ok(())
   }
 
-  fn warning(&mut self, _: L::Span, _: E) -> Answer<'inp, L, E> {
+  fn warning(&mut self, _: L::Span, _: E) -> Answer<E> {
     self.0.push("warning");
     Ok(())
   }
 
-  fn skipped(&mut self, _: L::Span, _: usize) -> Answer<'inp, L, E> {
+  fn skipped(&mut self, _: L::Span, _: usize) -> Answer<E> {
     self.0.push("skipped");
     Ok(())
   }

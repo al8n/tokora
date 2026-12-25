@@ -156,7 +156,7 @@ fn a_limit_of_the_lexers_is_told_outside_of_the_branch_too() {
 /// there is gone.
 #[test]
 fn a_stop_that_the_emitter_raises_goes_with_the_branch() {
-  let stop = || Err(Failure::Halt(Halt::Stopped { at: 0 }));
+  let stop = || Err(Failure::Halt(Halt::stopped(7, ENOUGH)));
   for way in ways::<Hooked<Lex, false, 3>>() {
     let mut inp = input("a ! ! b ! c");
     way(&mut inp);

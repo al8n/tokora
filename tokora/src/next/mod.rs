@@ -53,7 +53,7 @@ pub use context::{Context, FatalContext, ParserContext};
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 pub use emitter::Verbose;
-pub use emitter::{Answer, CstEmitter, Emitter, Fatal, Silent};
+pub use emitter::{Answer, CstEmitter, Emitter, Ending, Fatal, Silent};
 pub use failure::{Failure, FailureOf, Halt, PResult};
 pub use input::{Ahead, Input, Limits, Parts, Transaction};
 pub use lexer::{Aside, KindOf, LexErrorOf, Lexer, OffsetOf, Scan, SliceOf, Tokens};

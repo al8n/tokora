@@ -2541,19 +2541,15 @@ impl<'inp> Emitter<'inp, MiniLexer<'inp>, TestErr> for CountingEmitter {
     self.committed = mark.spend();
   }
 
-  fn error(&mut self, _: SimpleSpan, _: TestErr) -> Answer<'inp, MiniLexer<'inp>, TestErr> {
+  fn error(&mut self, _: SimpleSpan, _: TestErr) -> Answer<TestErr> {
     Ok(())
   }
 
-  fn lexer_error(&mut self, _: SimpleSpan, _: MiniErr) -> Answer<'inp, MiniLexer<'inp>, TestErr> {
+  fn lexer_error(&mut self, _: SimpleSpan, _: MiniErr) -> Answer<TestErr> {
     Ok(())
   }
 
-  fn problem<P: Problem<'inp, MiniLexer<'inp>>>(
-    &mut self,
-    _: SimpleSpan,
-    _: P,
-  ) -> Answer<'inp, MiniLexer<'inp>, TestErr>
+  fn problem<P: Problem<'inp, MiniLexer<'inp>>>(&mut self, _: SimpleSpan, _: P) -> Answer<TestErr>
   where
     TestErr: From<P>,
   {
@@ -2587,12 +2583,12 @@ impl<'inp> Emitter<'inp, MiniLexer<'inp>, TestErr> for JournalingEmitter {
     self.journal.truncate(mark.min(self.journal.len()));
   }
 
-  fn error(&mut self, _: SimpleSpan, _: TestErr) -> Answer<'inp, MiniLexer<'inp>, TestErr> {
+  fn error(&mut self, _: SimpleSpan, _: TestErr) -> Answer<TestErr> {
     self.journal.push(JEntry::Diag);
     Ok(())
   }
 
-  fn lexer_error(&mut self, _: SimpleSpan, _: MiniErr) -> Answer<'inp, MiniLexer<'inp>, TestErr> {
+  fn lexer_error(&mut self, _: SimpleSpan, _: MiniErr) -> Answer<TestErr> {
     self.journal.push(JEntry::Diag);
     Ok(())
   }
@@ -2821,11 +2817,11 @@ impl<'inp> Emitter<'inp, MiniLexer<'inp>, TestErr> for Told {
     self.0.truncate(mark);
   }
 
-  fn error(&mut self, _: SimpleSpan, _: TestErr) -> Answer<'inp, MiniLexer<'inp>, TestErr> {
+  fn error(&mut self, _: SimpleSpan, _: TestErr) -> Answer<TestErr> {
     Ok(())
   }
 
-  fn lexer_error(&mut self, _: SimpleSpan, _: MiniErr) -> Answer<'inp, MiniLexer<'inp>, TestErr> {
+  fn lexer_error(&mut self, _: SimpleSpan, _: MiniErr) -> Answer<TestErr> {
     Ok(())
   }
 

@@ -69,8 +69,13 @@ impl<'inp, L: Lexer<'inp>> core::fmt::Debug for Slot<'inp, L> {
 ///
 /// # Contract
 ///
-/// It is a queue: first in, first out, and [`len`](Self::len) counts what is in it. When the `Drop`
-/// of an item panics, the queue has to be right all the same: an item leaves it before it is dropped.
+/// - It is a queue: first in, first out, and [`len`](Self::len) counts what is in it.
+/// - [`len`](Self::len) and [`get_mut`](Self::get_mut) cost next to nothing, wherever the item stands:
+///   both are asked at each read under a checkpoint.
+/// - When the `Drop` of an item panics, the queue is right all the same: an item leaves it before it is
+///   dropped.
+/// - [`push`](Self::push) does not panic. If it does, it has refused the item, and an error of the
+///   lexer's at that place may stay untold.
 pub trait Memory<T> {
   /// Keeps the item that `make` gives, behind all others. `false` is a refusal, and `make` was not
   /// asked.

@@ -154,7 +154,8 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     drop(gone);
   }
 
-  /// Goes back to the point, which is gone then.
+  /// Goes back to the point, which is gone then. A [stop](Halt) that was met since stays, unless
+  /// [`lift_stop`](Self::lift_stop) comes first.
   ///
   /// # Panics
   ///
@@ -243,7 +244,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     if let Holder::Point(mut to) | Holder::Save(mut to) = mem::replace(&mut kept.by, Holder::Nobody)
     {
       to.open = kept.level;
-      self.leave(to, Level::BY_HAND, false);
+      self.leave(to, Level::BY_HAND);
     }
   }
 
@@ -343,9 +344,9 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// A checkpoint is over, and the input goes back to it: what was begun after it goes.
   #[cold]
   #[inline(never)]
-  pub(super) fn leave_with_points(&mut self, to: Checkpoint<'inp, C>, stays: bool) {
+  pub(super) fn leave_with_points(&mut self, to: Checkpoint<'inp, C>) {
     let left = self.leave_younger(u64::MAX);
-    self.go_back(to, stays);
+    self.go_back(to);
     self.let_go(left);
   }
 

@@ -523,13 +523,13 @@ where
 {
   match inp.peek()? {
     Some(kind) if table.contains(&kind) => {
-      let token = inp.take_token(kind)?;
+      let token = inp.take_token(kind);
       project(token).map_err(|token| unexpected::<C>(token, Some(Expected::one_of(table))))
     }
     Some(kind) => {
       let found = inp.show(kind, |token| {
         Spanned::new(token.span.clone(), token.data.clone())
-      })?;
+      });
       Err(unexpected::<C>(found, Some(Expected::one_of(table))))
     }
     None => {
@@ -553,7 +553,7 @@ where
 {
   match inp.peek()? {
     Some(kind) if table.contains(&kind) => {
-      let token = inp.take_token(kind)?;
+      let token = inp.take_token(kind);
       let out = project(token);
       out
         .map(ParseAttempt::Accept)

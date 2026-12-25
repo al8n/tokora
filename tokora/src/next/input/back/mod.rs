@@ -208,23 +208,23 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     }
   }
 
-  /// The checkpoint is over, with all that was begun after it, and the input goes back to it. With
-  /// `stays`, a stop that was met since then is still one: the next read gives it.
+  /// The checkpoint is over, with all that was begun after it, and the input goes back to it. A stop
+  /// that was met since then is still one: the next read gives it.
   #[inline]
-  fn leave(&mut self, to: Checkpoint<'inp, C>, one: Level, stays: bool) {
+  fn leave(&mut self, to: Checkpoint<'inp, C>, one: Level) {
     trace!(self, "back to {:?}", to.taken);
     self.cold.settle(to.open, one);
     #[cfg(any(feature = "std", feature = "alloc"))]
     if self.cold.points.are_met(self.cold.open) {
-      return self.leave_with_points(to, stays);
+      return self.leave_with_points(to);
     }
-    self.go_back(to, stays);
+    self.go_back(to);
   }
 
   /// The input is whole again before any code of the user's runs: the place is installed from the
   /// checkpoint, then the emitter goes back, and what the input let go of is dropped last.
   #[inline]
-  fn go_back(&mut self, to: Checkpoint<'inp, C>, stays: bool) {
+  fn go_back(&mut self, to: Checkpoint<'inp, C>) {
     let c = &mut self.cold;
     if c.branch == to.branch && self.taken == to.taken {
       let read = matches!(self.head, Head::Token(_) | Head::End);
@@ -246,7 +246,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       };
       self.install(to, gone);
     } else {
-      self.go_back_far(to, stays);
+      self.go_back_far(to);
     }
   }
 
@@ -269,14 +269,13 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// Back over a change of the state, over the edge of the memory, or out of a failure.
   #[cold]
   #[inline(never)]
-  fn go_back_far(&mut self, mut to: Checkpoint<'inp, C>, stays: bool) {
-    let stop = if stays { self.stop_that_stays() } else { None };
+  fn go_back_far(&mut self, mut to: Checkpoint<'inp, C>) {
+    let stop = self.stop_that_stays();
     let c = &mut self.cold;
     if c.is_final && to.halt.as_ref().is_some_and(Halt::is_incomplete) {
       // The rest of the source came in the meantime.
       (to.halt, to.head) = (None, Head::Unread);
     }
-    // The emitter does not know of it once that has gone back.
     let is_new = stop.is_some() && stop != to.halt;
     let beside = to.beside;
     let same = c.branch == to.branch;
@@ -308,24 +307,26 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       aside = c.give_to(last, aside);
     }
     self.install(to, (aside, failure, untold));
-    if let Some(stop) = stop {
-      self.stop_with(stop);
+    match stop {
+      Some(stop) if is_new => self.stop_again(stop),
+      _ if beside == Beside::Error => self.wait_again(),
+      _ => {}
     }
-    self.tell_again(is_new, beside);
   }
 
-  /// The input went back, and is stopped. If that is a limit of the lexer's, its error was forgotten
-  /// with the branch, if it `is_new` there, or was handed out in it.
-  #[inline]
-  fn tell_again(&mut self, is_new: bool, beside: Beside) {
-    if is_new {
-      self.tell_the_limit();
-    } else if beside == Beside::Error {
-      // The emitter may hold it from before the branch. It is told once more for its answer alone.
-      let mark = self.emitter.mark();
-      self.tell_the_limit();
-      self.emitter.rewind(&self.taken, mark);
-    }
+  /// The input went back, and what stopped it since then stops it here, too. If that was a limit of the
+  /// lexer's, the emitter has forgotten which, and is told again.
+  fn stop_again(&mut self, stop: Halt<Offset<'inp, C>>) {
+    self.stop_with(stop);
+    self.tell_the_limit();
+  }
+
+  /// The input went back to where an error waited in front of a stop, and it was handed out since. The
+  /// emitter may hold it from before, so it is told once more for its answer alone.
+  fn wait_again(&mut self) {
+    let mark = self.emitter.mark();
+    self.tell_the_limit();
+    self.emitter.rewind(&self.taken, mark);
   }
 }
 
@@ -449,7 +450,11 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     }
     self.heat();
     self.emitter.rewind(&self.taken, began.mark);
-    self.tell_again(is_new, began.beside);
+    if is_new {
+      self.tell_the_limit();
+    } else if began.beside == Beside::Error {
+      self.wait_again();
+    }
     drop(gone);
     #[cfg(any(feature = "std", feature = "alloc"))]
     self.let_go(left);
@@ -673,9 +678,16 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
 /// It is settled with [`commit`](Self::commit) or [`rollback`](Self::rollback). What a drop does is
 /// `P`'s to say; without a word it goes back. A panic that passes through goes back with either.
 ///
-/// A [stop](Halt) that was met in the branch outlives a drop: the next read gives it. Only
-/// [`rollback`](Self::rollback) takes it back, for a parser that knows of it and goes on. One that the
-/// emitter raised goes back with what was told: the emitter raises it again when it is so again.
+/// A [stop](Halt) that was met in the branch outlives it, however the branch goes back: the next read
+/// gives it. A parser that knows of the stop, and goes on, lifts it first:
+///
+/// ```ignore
+/// branch.lift_stop();
+/// branch.rollback();
+/// ```
+///
+/// One that the emitter raised goes back with what was told: the emitter raises it again when it is so
+/// again.
 ///
 /// A branch inside of another one borrows it, so they settle from the inside out:
 ///
@@ -706,20 +718,11 @@ impl<'inp, C: Context<'inp>, P: DropPolicy> Transaction<'_, 'inp, C, P> {
   }
 
   /// Goes back to where the branch began. Points that were begun in it and are still open go with
-  /// it.
+  /// it, and a stop stays: see [above](Self).
   #[inline]
   pub fn rollback(mut self) {
     if let Some(to) = self.to.take() {
-      self.input.leave(to, Level::GUARD, false);
-    }
-  }
-
-  /// [`rollback`](Self::rollback) for a combinator, which cannot know of a stop that somebody made
-  /// nothing of: that stays.
-  #[inline]
-  pub(in crate::next) fn back_out(mut self) {
-    if let Some(to) = self.to.take() {
-      self.input.leave(to, Level::GUARD, true);
+      self.input.leave(to, Level::GUARD);
     }
   }
 }
@@ -729,7 +732,7 @@ impl<'inp, C: Context<'inp>, P: DropPolicy> Drop for Transaction<'_, 'inp, C, P>
   fn drop(&mut self) {
     if let Some(to) = self.to.take() {
       if P::GOES_BACK || policy::unwinding() {
-        self.input.leave(to, Level::GUARD, true);
+        self.input.leave(to, Level::GUARD);
       } else {
         self.input.stay(to, Level::GUARD);
       }

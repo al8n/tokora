@@ -45,7 +45,10 @@ pub type SliceOf<'inp, L> =
 ///   at one place. A lexer that goes back, or that gives 65,536 items in a row that take nothing, is
 ///   stopped with [`Halt::Stuck`].
 /// - **The end is the lexer's to find**: behind the last item it gives [`Scan::End`].
-/// - **Cloning a state or an offset does not panic**, and is cheap: each scan costs some.
+/// - **Cloning a state or an offset does not panic**, and costs the same however long the text is: each
+///   scan clones the state, the window keeps one with each item, and a checkpoint two. A stack of modes
+///   that grows with the nesting is paid for at every token. One of a fixed size is not, nor a list that
+///   shares its tail.
 ///
 /// A lexer that breaks one of these gives a wrong parse. It does not cause undefined behaviour.
 ///

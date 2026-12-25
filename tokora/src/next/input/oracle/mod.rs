@@ -23,7 +23,7 @@ use crate::{
   next::{
     alloc::DefaultAlloc,
     context::ParserContext,
-    emitter::{Answer, Fatal},
+    emitter::{Answer, Ending, Fatal},
     fuzz::{Coverage, Op},
   },
   parse::ParseAttempt,
@@ -110,6 +110,9 @@ impl<O> Seen<O> {
 
 /// What a read found, and the place behind it.
 type Read<S> = (Seen<Off<S>>, Off<S>, Mode);
+
+/// The reason of an emitter that holds enough.
+const ENOUGH: u32 = 100;
 
 /// How an emitter treats what it is told.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,8 +218,7 @@ impl<S: Subject> Oracle<S> {
     if self.log.len() < self.manner.most {
       return Ok(());
     }
-    let at = Off::<S>::default();
-    Err(Failure::Halt(Halt::Stopped { at }))
+    Err(Failure::Halt(Halt::stopped(self.taken.clone(), ENOUGH)))
   }
 
   fn tell(&mut self, span: Span<S>, error: Oops) -> Result<(), Failed<S>> {
@@ -368,17 +370,16 @@ impl<S: Subject> Oracle<S> {
 struct Hooked<S: Subject, const ENDS: bool = false, const MOST: usize = { usize::MAX }>(Log<S>);
 
 impl<S: Subject, const ENDS: bool, const MOST: usize> Hooked<S, ENDS, MOST> {
-  fn note(&mut self, span: Span<S>, what: Oops) -> Answer<'static, S, Oops> {
+  fn note(&mut self, span: Span<S>, what: Oops) -> Answer<Oops> {
     self.0.push((span, what));
     hook();
     if self.0.len() < MOST {
       return Ok(());
     }
-    let at = Off::<S>::default();
-    Err(Failure::Halt(Halt::Stopped { at }))
+    Err(Ending::Stopped(ENOUGH))
   }
 
-  fn tell(&mut self, span: Span<S>, error: Oops) -> Answer<'static, S, Oops> {
+  fn tell(&mut self, span: Span<S>, error: Oops) -> Answer<Oops> {
     self.note(span, error.clone())?;
     if ENDS { Err(error.into()) } else { Ok(()) }
   }
@@ -403,19 +404,19 @@ impl<S: Subject, const ENDS: bool, const MOST: usize> Emitter<'static, S, Oops>
     hook();
   }
 
-  fn error(&mut self, span: Span<S>, error: Oops) -> Answer<'static, S, Oops> {
+  fn error(&mut self, span: Span<S>, error: Oops) -> Answer<Oops> {
     self.tell(span, error)
   }
 
-  fn lexer_error(&mut self, span: Span<S>, error: Bad) -> Answer<'static, S, Oops> {
+  fn lexer_error(&mut self, span: Span<S>, error: Bad) -> Answer<Oops> {
     self.tell(span, error.into())
   }
 
-  fn warning(&mut self, span: Span<S>, warning: Oops) -> Answer<'static, S, Oops> {
+  fn warning(&mut self, span: Span<S>, warning: Oops) -> Answer<Oops> {
     self.note(span, warning)
   }
 
-  fn skipped(&mut self, span: Span<S>, tokens: usize) -> Answer<'static, S, Oops> {
+  fn skipped(&mut self, span: Span<S>, tokens: usize) -> Answer<Oops> {
     self.note(span, Oops::Skipped(tokens))
   }
 }
@@ -627,11 +628,10 @@ impl<S: Subject> Model<S> {
     }
   }
 
-  /// Goes back to `place`. If nobody said so by hand, a stop that was met since then `stays`, unless
-  /// the emitter raised it. A limit of the lexer's is told again: what was told of it is gone.
-  fn go_back(&mut self, place: (Oracle<S>, Option<Read<S>>), stays: bool) {
-    let stays = stays && !self.oracle.raised;
-    let met = if stays { self.met() } else { None };
+  /// Goes back to `place`. A stop that was met since then stays, unless the emitter raised it. A limit
+  /// of the lexer's is told again: what was told of it is gone.
+  fn go_back(&mut self, place: (Oracle<S>, Option<Read<S>>)) {
+    let met = if self.oracle.raised { None } else { self.met() };
     let limit = self.oracle.limit.take();
     (self.oracle, self.read) = place;
     if let Some(met) = met
@@ -858,7 +858,7 @@ impl<S: Subject> Model<S> {
           self.did(Op::Commit);
           real(|| inp.commit(to));
         }
-        self.end(made, back.then_some(place), false);
+        self.end(made, back.then_some(place));
         Ok(())
       }
       20 if !self.raw => {
@@ -1038,8 +1038,9 @@ impl<S: Subject> Model<S> {
       31 if rng.below(8) == 0 => {
         self.did(Op::Stop);
         let at = self.oracle.taken.clone();
-        let theirs = self.stop(Halt::Stopped { at });
-        assert_eq!(inp.stop(), theirs);
+        let reason = rng.below(9) as u32;
+        let theirs = self.stop(Halt::Stopped { at, reason });
+        assert_eq!(inp.stop(reason), theirs);
         Ok(())
       }
       _ => self.log(inp),
@@ -1114,13 +1115,13 @@ impl<S: Subject> Model<S> {
   }
 
   /// What was made as `made` ends, with all that was made later, and goes back to `place`, if there
-  /// is one. Then a stop `stays` if nobody went back by hand.
-  fn end(&mut self, made: u64, place: Option<(Oracle<S>, Option<Read<S>>)>, stays: bool) {
+  /// is one.
+  fn end(&mut self, made: u64, place: Option<(Oracle<S>, Option<Read<S>>)>) {
     self.guards.retain(|open| *open < made);
     self.by_hand.retain(|open| *open < made);
     self.places.pop();
     if let Some(place) = place {
-      self.go_back(place, stays);
+      self.go_back(place);
       self.points.retain(|point| point.made < made);
     }
   }
@@ -1133,7 +1134,6 @@ impl<S: Subject> Model<S> {
     let made = self.begin();
     self.guards.push(made);
     let place = self.place();
-    let mut by_hand = false;
     let back = match rng.below(8) {
       0 => {
         let mut guard = real(|| inp.begin_with::<Commit>());
@@ -1142,7 +1142,6 @@ impl<S: Subject> Model<S> {
           0 => {
             self.did(Op::TransactionRollback);
             real(|| guard.rollback());
-            by_hand = true;
             true
           }
           1 => {
@@ -1217,7 +1216,7 @@ impl<S: Subject> Model<S> {
         back || way == 7
       }
     };
-    self.end(made, back.then_some(place), !by_hand);
+    self.end(made, back.then_some(place));
     Ok(())
   }
 
@@ -1259,7 +1258,7 @@ impl<S: Subject> Model<S> {
             self.is_stale(rng, || guard.release(newer));
           }
           self.by_hand.retain(|open| *open <= made);
-          self.go_back(place, false);
+          self.go_back(place);
           self.points.retain(|point| point.made < made);
         }
         3 if !saves.is_empty() => {
@@ -1305,7 +1304,7 @@ impl<S: Subject> Model<S> {
       (false, false) => guard.commit(),
     });
     self.places.truncate(places);
-    self.end(made, back.then_some(place), !by_hand);
+    self.end(made, back.then_some(place));
     Ok(())
   }
 
@@ -1345,7 +1344,7 @@ impl<S: Subject> Model<S> {
     if let Some(point) = self.points.pop()
       && back
     {
-      self.go_back(point.place, false);
+      self.go_back(point.place);
       self.by_hand.retain(|open| *open < point.made);
     }
   }
@@ -1542,7 +1541,7 @@ impl<S: Subject> Model<S> {
     };
     let nothing_found = way != 0 && matches!(theirs, Ok(Err(_)));
     if nothing_found || matches!(theirs, Err(Failure::Halt(Halt::Incomplete { .. }))) {
-      self.go_back(place, true);
+      self.go_back(place);
     }
     let mine = real(|| match way {
       0 => {

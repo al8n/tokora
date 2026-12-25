@@ -407,7 +407,7 @@ fn the_operator_past_a_cap_of_64_is_a_full_stack() {
       };
       Ok(result.map_err(Failure::into_error))
     });
-    let full = Fail::Halted(Halt::Operators { at: 130, limit: 64 });
+    let full = Fail::Halted(Halt::operators(130, 64));
     assert_eq!(got, Err(full), "folding: {folding}");
   }
 }
@@ -456,7 +456,7 @@ fn recovery_re_raises_a_full_stack_under_a_delegating_error() {
     });
     assert_eq!(
       got,
-      Err(Fail::Halted(Halt::Operators { at: 130, limit: 64 })),
+      Err(Fail::Halted(Halt::operators(130, 64))),
       "folding: {folding}"
     );
   }

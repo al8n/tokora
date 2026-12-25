@@ -1128,11 +1128,12 @@ fn caught_ladder<'inp, Ctx: TestCx<'inp>>(
   out
 }
 
-/// **Grammar code that catches a trip itself and keeps parsing.** It goes back by hand, which takes
-/// the stop back, so everything after it sees exactly the source an untripped parse would.
+/// **Grammar code that catches a trip itself and keeps parsing.** It lifts the stop and goes back, so
+/// everything after it sees exactly the source an untripped parse would.
 fn catch_a_trip<'inp, Ctx: TestCx<'inp>>(inp: &mut Input<'inp, Ctx>) {
   let mut branch = inp.begin();
   let _ = caught_ladder(&mut branch, 32);
+  branch.lift_stop();
   branch.rollback();
 }
 

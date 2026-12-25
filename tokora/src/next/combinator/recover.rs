@@ -98,7 +98,7 @@ where
       Ok(Ok(out))
     }
     Err(Failure::Error(error)) => {
-      branch.back_out();
+      branch.rollback();
       Ok(Err(error))
     }
     Err(halt) => Err(halt),

@@ -218,9 +218,9 @@ fn a_panic_on_the_way_back_to_a_stop_leaves_the_stop() {
   let mut inp = Input::<Cx<'_, ()>>::new("a \"one\" b", Fatal);
   let went = catch_unwind(AssertUnwindSafe(|| {
     inp.whole(|inp| {
-      inp.stop();
+      inp.stop(7);
       let point = inp.begin_point();
-      assert_eq!(inp.lift_stop(), Some(Halt::Stopped { at: 0 }));
+      assert_eq!(inp.lift_stop(), Some(Halt::stopped(0, 7)));
       assert!(matches!(inp.next(), Ok(Some(_))));
       assert_eq!(inp.peek(), Ok(Some(K::Str)));
       arm(1);
@@ -228,8 +228,8 @@ fn a_panic_on_the_way_back_to_a_stop_leaves_the_stop() {
     });
   }));
   assert!(disarm() && went.is_err());
-  assert_eq!(inp.peek(), Err(Failure::Halt(Halt::Stopped { at: 0 })));
-  assert_eq!(inp.lift_stop(), Some(Halt::Stopped { at: 0 }));
+  assert_eq!(inp.peek(), Err(Failure::Halt(Halt::stopped(0, 7))));
+  assert_eq!(inp.lift_stop(), Some(Halt::stopped(0, 7)));
   assert_eq!(inp.kinds(), Ok([K::Name, K::Str, K::Name].map(Some)));
 }
 
@@ -454,6 +454,9 @@ fn what_is_unexpected_names_what_was_wanted() {
   );
   let end = inp.unexpected_end(&[K::Close, K::Dot]);
   assert_eq!(end.expected(), Some(&all));
+  // A set that is worked out where it is wanted.
+  let end = inp.unexpected_end(WANTED.iter().copied().collect::<Vec<_>>());
+  assert_eq!(end.expected(), Some(&all));
 }
 
 /// A level is given back on every way out. A refused one stops the parse, until it goes back by hand.
@@ -478,6 +481,7 @@ fn levels_come_back() {
   let mut branch = inp.begin();
   assert_eq!(deep(&mut branch, 3), Err(too_deep.clone()));
   assert_eq!(branch.kinds::<1>(), Err(too_deep));
+  branch.lift_stop();
   branch.rollback();
   let went = catch_unwind(AssertUnwindSafe(|| {
     let _ = inp.descend::<()>(|_| std::panic::resume_unwind(std::boxed::Box::new("bomb")));
@@ -819,7 +823,7 @@ fn a_session_adds_up_what_its_attempts_read() {
   fn names<'a>(inp: &mut Input<'a, Cx<'a>>) -> PResult<'a, usize, Cx<'a>> {
     let n = inp.skip_while(|token| token.data.kind() == K::Name)?;
     if inp.eat(K::Dot)?.is_some() {
-      Err(inp.stop())
+      Err(inp.stop(7))
     } else {
       Ok(n)
     }
@@ -849,7 +853,7 @@ fn a_session_adds_up_what_its_attempts_read() {
 
   let mut session = PartialSession::new(Mode::default(), Budget::Unbounded);
   let stopped = session.parse::<Cx<'_>, _>("ab cd.", false, Fatal, names);
-  assert_eq!(stopped, Err(Failure::Halt(Halt::Stopped { at: 6 })));
+  assert_eq!(stopped, Err(Failure::Halt(Halt::stopped(6, 7))));
   let again = session.parse::<Cx<'_>, _>("ab cd e", true, Fatal, names);
   assert_eq!(again, stopped, "more text does not lift it");
 }

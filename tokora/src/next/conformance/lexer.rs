@@ -150,7 +150,7 @@ impl<'inp, L: Lexer<'inp>> Emitter<'inp, L, Refused<LexErrorOf<'inp, L>>> for Ke
     &mut self,
     _: L::Span,
     _: Refused<LexErrorOf<'inp, L>>,
-  ) -> Answer<'inp, L, Refused<LexErrorOf<'inp, L>>> {
+  ) -> Answer<Refused<LexErrorOf<'inp, L>>> {
     Ok(())
   }
 
@@ -158,7 +158,7 @@ impl<'inp, L: Lexer<'inp>> Emitter<'inp, L, Refused<LexErrorOf<'inp, L>>> for Ke
     &mut self,
     span: L::Span,
     error: LexErrorOf<'inp, L>,
-  ) -> Answer<'inp, L, Refused<LexErrorOf<'inp, L>>> {
+  ) -> Answer<Refused<LexErrorOf<'inp, L>>> {
     let (start, end) = (span.start(), span.end());
     self.0.push(Item::Error(error, start, end));
     Ok(())
@@ -425,16 +425,18 @@ where
     let ended = loop {
       match way {
         Way::Straight => {}
-        // Both go back by hand, so that a stop that is met on the way goes with the branch.
+        // Both lift a stop that is met on the way: the parse has not come there yet.
         Way::Looking => {
           let mut branch = inp.begin();
           let mut ahead = branch.ahead();
           while ahead.given() < 6 && matches!(ahead.next(), Ok(Some(_))) {}
+          branch.lift_stop();
           branch.rollback();
         }
         Way::GoingBack => {
           let mut branch = inp.begin();
           while branch.next().is_ok_and(|token| token.is_some()) {}
+          branch.lift_stop();
           branch.rollback();
         }
       }

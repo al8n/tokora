@@ -860,7 +860,7 @@ fn a_fold_cannot_go_back_behind_its_operator() {
     on_postfix,
   )
   .parse_input(&mut inp);
-  assert_eq!(out, Err(Failure::Halt(next::Halt::Stuck { at: 0 })));
+  assert_eq!(out, Err(Failure::Halt(next::Halt::stuck(0))));
 }
 
 /// A point that is older than the expression is not settled in it.

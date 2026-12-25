@@ -209,11 +209,11 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         let Some(kind) = inp.peek()? else {
           return Ok(None);
         };
-        let (term, power) = inp.show(kind, |token| term::<_, Expr, Power>(token.data))?;
+        let (term, power) = inp.show(kind, |token| term::<_, Expr, Power>(token.data));
         let mut expression = match term {
-          Term::Operand => inp.take_token(kind)?,
+          Term::Operand => inp.take_token(kind),
           Term::Prefix => {
-            let operator = inp.take_token(kind)?;
+            let operator = inp.take_token(kind);
             let below = PrattFloor::Inclusive(power);
             match inp.pratt_in::<Expr, Power, Folds>(&below, folds)? {
               Some(operand) => folds.fold_prefix(operator, operand, inp)?,
@@ -233,12 +233,12 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
           let Some(kind) = inp.peek()? else {
             return Ok(Some(expression));
           };
-          let (sign, power) = inp.show(kind, |token| sign::<_, Expr, Power>(token.data))?;
+          let (sign, power) = inp.show(kind, |token| sign::<_, Expr, Power>(token.data));
           let below = match sign {
             Sign::End | Sign::Trivia => return Ok(Some(expression)),
             _ if !floor.admits(&power) => return Ok(Some(expression)),
             Sign::Postfix => {
-              let operator = inp.take_token(kind)?;
+              let operator = inp.take_token(kind);
               expression = folds.fold_postfix(expression, operator, inp)?;
               continue;
             }
@@ -250,7 +250,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
             Sign::Right => PrattFloor::Inclusive(power),
             Sign::Left | Sign::Neither => PrattFloor::Exclusive(power),
           };
-          let operator = inp.take_token(kind)?;
+          let operator = inp.take_token(kind);
           let Some(right) = inp.pratt_in::<Expr, Power, Folds>(&below, folds)? else {
             no_right(inp)?;
             return Ok(Some(expression));

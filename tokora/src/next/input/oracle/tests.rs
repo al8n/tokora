@@ -126,7 +126,7 @@ fn raw_checkpoints_in_any_order() {
               1 => drop(to),
               _ => {
                 inp.restore(to);
-                model.go_back(place, false);
+                model.go_back(place);
               }
             }
           }

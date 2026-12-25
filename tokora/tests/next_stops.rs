@@ -141,7 +141,7 @@ thread_local! {
 
 fn call<'a, C: Cx<'a>>(inp: &mut Input<'a, C>) -> PResult<'a, (), C> {
   match CALLS.get() {
-    0 => Err(inp.stop()),
+    0 => Err(inp.stop(1)),
     usize::MAX => Ok(()),
     left => {
       CALLS.set(left - 1);
@@ -595,7 +595,7 @@ macro_rules! holds {
               stops[kind] += 1;
             };
           for n in 0..most {
-            let limits = Limits { items: n, ..free };
+            let limits = free.with_items(n);
             let out = came!(make(), $grammar, way, TEXT, any, limits);
             check(
               "items",
@@ -604,7 +604,7 @@ macro_rules! holds {
               |halt| matches!(halt, Halt::Budget { .. }),
               0,
             );
-            let limits = Limits { levels: n, ..free };
+            let limits = free.with_levels(n);
             let out = came!(make(), $grammar, way, TEXT, any, limits);
             check(
               "levels",
@@ -631,10 +631,7 @@ macro_rules! holds {
               |halt| matches!(halt, Halt::Stopped { .. }),
               3,
             );
-            let limits = Limits {
-              is_final: false,
-              ..free
-            };
+            let limits = free.with_is_final(false);
             let text = &TEXT[..n.min(TEXT.len())];
             let out = came!(make(), $grammar, way, text, any, limits);
             check(

@@ -744,13 +744,7 @@ pub(crate) fn parse(src: &str) -> Parsed {
 }
 
 pub(crate) fn parse_with_depth(src: &str, depth: usize) -> Parsed {
-  parse_in(
-    src,
-    Limits {
-      levels: depth,
-      ..Limits::DEFAULT
-    },
-  )
+  parse_in(src, Limits::DEFAULT.with_levels(depth))
 }
 
 type Recording<'inp> = LosslessContext<'inp, ExprLexer<'inp>, Diag, Verbose<Diag>>;

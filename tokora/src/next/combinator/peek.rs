@@ -310,7 +310,7 @@ where
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, P::Output, C> {
     match branch(inp, self.table)? {
       Some((id, kind)) => {
-        let head = inp.take_token(kind)?;
+        let head = inp.take_token(kind);
         self.choices.parse_token_choice(inp, &id, head)
       }
       None => Err(missed(inp, self.table)),
@@ -332,7 +332,7 @@ where
   ) -> PResult<'inp, ParseAttempt<P::Output>, C> {
     match branch(inp, self.table)? {
       Some((id, kind)) => {
-        let head = inp.take_token(kind)?;
+        let head = inp.take_token(kind);
         let out = self.choices.parse_token_choice(inp, &id, head)?;
         Ok(ParseAttempt::Accept(out))
       }

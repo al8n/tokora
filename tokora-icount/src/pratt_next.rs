@@ -27,10 +27,7 @@ type Sign<T = PTok> = Spanned<T, SimpleSpan>;
 const TABLE: PrattTable<PExpr> = PrattTable::new();
 
 /// More levels than the longest chain on the right needs.
-const LIMITS: Limits = Limits {
-  levels: 256,
-  ..Limits::DEFAULT
-};
+const LIMITS: Limits = Limits::DEFAULT.with_levels(256);
 
 /// One expression after the other, each with its `;`, up to the end of the source.
 macro_rules! drain {

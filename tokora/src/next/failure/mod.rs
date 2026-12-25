@@ -115,8 +115,9 @@ impl<E: core::error::Error, O: fmt::Debug> core::error::Error for Failure<E, O> 
 /// [`Incomplete`](Self::Incomplete).
 ///
 /// A stop stays: every read from then on gives it, so that nobody can take it for the text not being
-/// there. A parser that knows of it goes back by hand, or lifts it with
-/// [`Input::lift_stop`](super::Input::lift_stop) and goes on where it is.
+/// there. It outlives a branch in which it was met, however that goes back. A parser that knows of it
+/// lifts it with [`Input::lift_stop`](super::Input::lift_stop), and goes on where it is, or goes back
+/// then.
 ///
 /// # A limit
 ///
@@ -125,11 +126,17 @@ impl<E: core::error::Error, O: fmt::Debug> core::error::Error for Failure<E, O> 
 /// for each larger one**, and the message leaves the number out then.
 /// [`Input::limits`](super::Input::limits) and
 /// [`PartialSession::budget`](super::input::PartialSession::budget) have them whole.
+///
+/// # To match on one
+///
+/// A stop may come to say more, so a pattern ends with `..`: `Halt::Depth { at, .. }`. One that is
+/// compared, or made for a test, has a function of its name: `Halt::depth(3, 128)`.
 // The limits lie beside the tag, so that a halt of a `usize` is two words. A test holds it there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Halt<O = usize> {
   /// The budget of items is spent.
+  #[non_exhaustive]
   Budget {
     /// Where the next item would have been read.
     at: O,
@@ -137,6 +144,7 @@ pub enum Halt<O = usize> {
     limit: u32,
   },
   /// The budget of levels is spent.
+  #[non_exhaustive]
   Depth {
     /// The end of the last token.
     at: O,
@@ -144,6 +152,7 @@ pub enum Halt<O = usize> {
     limit: u32,
   },
   /// More operators of one expression wait for their operands than there is room for.
+  #[non_exhaustive]
   Operators {
     /// The end of the one too many.
     at: O,
@@ -152,6 +161,7 @@ pub enum Halt<O = usize> {
   },
   /// The attempts of a [`PartialSession`](super::input::PartialSession) would read more than they
   /// may together.
+  #[non_exhaustive]
   Bytes {
     /// How far the session came.
     at: O,
@@ -160,6 +170,7 @@ pub enum Halt<O = usize> {
   },
   /// There was no memory for something that the parse has to keep: an element of a list, a point, an
   /// operator. The [context's allocator](Context::Alloc) says how much there is.
+  #[non_exhaustive]
   Memory {
     /// The end of the last token.
     at: O,
@@ -169,30 +180,91 @@ pub enum Halt<O = usize> {
   /// A parse over a whole source never stops so. The source is whole unless
   /// [`Limits::is_final`](super::Limits::is_final) says otherwise, so a grammar for whole files has
   /// nothing to do about it.
+  #[non_exhaustive]
   Incomplete {
     /// Where that item begins to be read.
     at: O,
   },
   /// A limit of the lexer's own was met. Its error went to the emitter, with the text that the lexer
   /// would not take.
+  #[non_exhaustive]
   Lexer {
     /// Where that text begins.
     at: O,
   },
   /// The parse does not advance: the lexer gives items without end that take nothing from the source,
   /// or a parser says that it took an operator, and took none.
+  #[non_exhaustive]
   Stuck {
     /// Where it stands.
     at: O,
   },
-  /// The caller stopped the parse, for a reason of its own.
+  /// The caller stopped the parse, or its emitter did, for a reason of their own: see
+  /// [`Input::stop`](super::Input::stop) and [`Ending::Stopped`](super::Ending::Stopped).
+  #[non_exhaustive]
   Stopped {
     /// The end of the last token.
     at: O,
+    /// Which one: a number of the caller's own, as for a deadline or an editor that has gone on.
+    reason: u32,
   },
 }
 
 impl<O> Halt<O> {
+  /// [`Halt::Budget`].
+  #[inline]
+  pub const fn budget(at: O, limit: u32) -> Self {
+    Self::Budget { at, limit }
+  }
+
+  /// [`Halt::Depth`].
+  #[inline]
+  pub const fn depth(at: O, limit: u32) -> Self {
+    Self::Depth { at, limit }
+  }
+
+  /// [`Halt::Operators`].
+  #[inline]
+  pub const fn operators(at: O, limit: u32) -> Self {
+    Self::Operators { at, limit }
+  }
+
+  /// [`Halt::Bytes`].
+  #[inline]
+  pub const fn bytes(at: O, limit: u32) -> Self {
+    Self::Bytes { at, limit }
+  }
+
+  /// [`Halt::Memory`].
+  #[inline]
+  pub const fn memory(at: O) -> Self {
+    Self::Memory { at }
+  }
+
+  /// [`Halt::Incomplete`].
+  #[inline]
+  pub const fn incomplete(at: O) -> Self {
+    Self::Incomplete { at }
+  }
+
+  /// [`Halt::Lexer`].
+  #[inline]
+  pub const fn lexer(at: O) -> Self {
+    Self::Lexer { at }
+  }
+
+  /// [`Halt::Stuck`].
+  #[inline]
+  pub const fn stuck(at: O) -> Self {
+    Self::Stuck { at }
+  }
+
+  /// [`Halt::Stopped`].
+  #[inline]
+  pub const fn stopped(at: O, reason: u32) -> Self {
+    Self::Stopped { at, reason }
+  }
+
   /// Where the parse stopped.
   #[inline]
   pub const fn at(&self) -> &O {
@@ -205,7 +277,7 @@ impl<O> Halt<O> {
       | Self::Incomplete { at }
       | Self::Lexer { at }
       | Self::Stuck { at }
-      | Self::Stopped { at } => at,
+      | Self::Stopped { at, .. } => at,
     }
   }
 
@@ -222,6 +294,15 @@ impl<O> Halt<O> {
       {
         Some(*limit)
       }
+      _ => None,
+    }
+  }
+
+  /// The caller's own number, if it was the caller that stopped the parse.
+  #[inline]
+  pub const fn reason(&self) -> Option<u32> {
+    match self {
+      Self::Stopped { reason, .. } => Some(*reason),
       _ => None,
     }
   }
@@ -256,9 +337,10 @@ impl<O: fmt::Debug> fmt::Display for Halt<O> {
       Self::Stopped { .. } => "the parse was stopped",
     })?;
     write!(f, " at {:?}", self.at())?;
-    match self.limit() {
-      Some(limit) => write!(f, " (the limit is {limit})"),
-      None => Ok(()),
+    match (self.limit(), self.reason()) {
+      (Some(limit), _) => write!(f, " (the limit is {limit})"),
+      (_, Some(reason)) => write!(f, " (reason {reason})"),
+      _ => Ok(()),
     }
   }
 }

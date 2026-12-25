@@ -367,10 +367,7 @@ mod tests {
       for len in (step..tokens.len() + step).step_by(step) {
         let tokens = &tokens[..len.min(tokens.len())];
         let source = Tokens { text, tokens };
-        let limits = Limits {
-          is_final: len >= tokens.len() && tokens.len() == 12,
-          ..Limits::DEFAULT
-        };
+        let limits = Limits::DEFAULT.with_is_final(len >= tokens.len() && tokens.len() == 12);
         let mut inp = In::resume_at(&source, from, Fatal, limits);
         loop {
           match statement(&mut inp) {

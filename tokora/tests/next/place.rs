@@ -169,17 +169,14 @@ fn an_error_of_the_lexer_that_is_told_is_told_once() {
 
 #[test]
 fn a_token_that_is_held_back_is_no_start() {
-  let limits = Limits {
-    is_final: false,
-    ..Limits::DEFAULT
-  };
+  let limits = Limits::DEFAULT.with_is_final(false);
   let new = || Input::<Strict<'_, Many<'_>>>::with("  a", (), Fatal, limits);
   fn place<'inp>(
     inp: &mut Input<'inp, Strict<'inp, Many<'inp>>>,
   ) -> Result<SimpleSpan, Failure<Fail>> {
     Ok(nothing.spanned().parse_input(inp)?.span)
   }
-  let stop = Halt::Incomplete { at: 0 };
+  let stop = Halt::incomplete(0);
   assert_eq!(word(&mut new()), Err(Failure::Halt(stop)));
   // Where it stands is not known yet: a place at 0 would be another one than that of the same text
   // in one piece.

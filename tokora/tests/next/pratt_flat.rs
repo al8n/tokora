@@ -343,10 +343,7 @@ fn the_operator_past_the_cap_is_a_full_stack() {
     let outcome = checked(input, Operand::STRICT, 0, 2)?;
     Ok(outcome)
   });
-  assert_eq!(
-    got.result,
-    Err(Fail::Halted(Halt::Operators { at: 6, limit: 2 }))
-  );
+  assert_eq!(got.result, Err(Fail::Halted(Halt::operators(6, 2))));
   assert_eq!(got.landing.handback, 6);
 }
 

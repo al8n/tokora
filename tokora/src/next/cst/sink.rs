@@ -11,8 +11,7 @@ use super::{
 use crate::{
   next::{
     alloc::{Alloc, DefaultAlloc},
-    emitter::{Answer, CstEmitter, Emitter},
-    failure::{Failure, Halt},
+    emitter::{Answer, CstEmitter, Emitter, Ending},
     lexer::{KindOf, LexErrorOf, Lexer, OffsetOf},
     problem::Problem,
   },
@@ -159,15 +158,10 @@ impl<'inp, L: Lexer<'inp>, E, A: Alloc> Sink<'inp, L, E, A> {
   /// Notes that something was told at `at`, and what the inner emitter answered. A log without memory
   /// stops the parse here: there is no tree any more.
   #[inline]
-  fn told<X>(
-    &mut self,
-    at: L::Offset,
-    refused: Option<Borders<'inp, L>>,
-    out: Answer<'inp, L, X>,
-  ) -> Answer<'inp, L, X> {
+  fn told<X>(&mut self, refused: Option<Borders<'inp, L>>, out: Answer<X>) -> Answer<X> {
     self.log.diag(refused);
     match out {
-      Ok(()) if self.log.is_full() => Err(Failure::Halt(Halt::Memory { at })),
+      Ok(()) if self.log.is_full() => Err(Ending::Memory),
       out => out,
     }
   }
@@ -196,47 +190,43 @@ where
   }
 
   #[inline]
-  fn error(&mut self, span: L::Span, error: E) -> Answer<'inp, L, E> {
-    let at = span.start();
+  fn error(&mut self, span: L::Span, error: E) -> Answer<E> {
     let out = self.inner.error(span, error);
-    self.told(at, None, out)
+    self.told(None, out)
   }
 
   /// The text that the lexer refused lies in the tree as a gap, also if the inner emitter ends the
   /// parse there.
   #[inline]
-  fn lexer_error(&mut self, span: L::Span, error: LexErrorOf<'inp, L>) -> Answer<'inp, L, E> {
+  fn lexer_error(&mut self, span: L::Span, error: LexErrorOf<'inp, L>) -> Answer<E> {
     let refused = Borders::<'inp, L>::new(span.start(), span.end());
     let out = self.inner.lexer_error(span, error);
-    self.told(refused.start_ref().clone(), Some(refused), out)
+    self.told(Some(refused), out)
   }
 
   #[inline]
-  fn problem<P: Problem<'inp, L>>(&mut self, span: L::Span, problem: P) -> Answer<'inp, L, E>
+  fn problem<P: Problem<'inp, L>>(&mut self, span: L::Span, problem: P) -> Answer<E>
   where
     E: From<P>,
   {
-    let at = span.start();
     let out = self.inner.problem(span, problem);
-    self.told(at, None, out)
+    self.told(None, out)
   }
 
   #[inline]
-  fn warning(&mut self, span: L::Span, warning: E) -> Answer<'inp, L, E> {
-    let at = span.start();
+  fn warning(&mut self, span: L::Span, warning: E) -> Answer<E> {
     let out = self.inner.warning(span, warning);
-    self.told(at, None, out)
+    self.told(None, out)
   }
 
   /// What was passed over lies in one node of the dialect's error kind.
-  fn skipped(&mut self, span: L::Span, tokens: usize) -> Answer<'inp, L, E> {
+  fn skipped(&mut self, span: L::Span, tokens: usize) -> Answer<E> {
     if tokens > 0 {
       let hole = Borders::<'inp, L>::new(span.start(), span.end());
       self.log.wrap(&hole, self.profile.error_kind());
     }
-    let at = span.start();
     let out = self.inner.skipped(span, tokens);
-    self.told(at, None, out)
+    self.told(None, out)
   }
 
   #[inline]

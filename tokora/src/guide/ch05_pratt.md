@@ -832,8 +832,8 @@ A **grammar** error becomes a hole and the parse goes on. A **stop** —
 [`Failure::Halt`](crate::next::Failure): a budget, the depth of nesting, a lexer's limit, a source
 that may go on — ends it. No recovery takes a stop, because a recovery takes errors, and a stop is
 not one; a budget that a recovery point could swallow would not bound anything. A stop stays: every
-read from then on gives it again, also after an `attempt` or a `look_ahead` that made nothing of
-it. Only a parser that goes back by hand (a rollback, a restore, a session point) takes it back.
+read from then on gives it again, also behind a branch that went back over the place. Only a parser
+that knows of it, and [lifts](crate::next::Input::lift_stop) it, goes on.
 
 What a recovering entry point owes there is therefore not recovery but **not panicking**: hand
 back what it has, and let the caller tell "this is your program" from "this is how far we got". The

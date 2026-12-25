@@ -439,7 +439,7 @@ where
   ) -> PResult<'inp, (), C> {
     let first = matches!(row, Row::Nothing);
     let mark = if T::REFUSES || K::OBSERVES_SEPARATORS || first && L::REFUSES {
-      let token = inp.take_token(kind)?;
+      let token = inp.take_token(kind);
       Spanned::new(token.span, Some(token.data))
     } else {
       Spanned::new(inp.take(), None)
@@ -701,7 +701,7 @@ where
   if !K::OBSERVES_DELIMITERS {
     return Ok(inp.take());
   }
-  let token = inp.take_token(kind)?;
+  let token = inp.take_token(kind);
   let span = token.span.clone();
   show(into, token);
   Ok(span)

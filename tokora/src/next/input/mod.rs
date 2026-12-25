@@ -48,7 +48,7 @@ use std::boxed::Box;
 use super::{
   alloc::NewIn,
   context::Context,
-  emitter::Emitter,
+  emitter::{Answer, Emitter, Ending},
   failure::{Failure, FailureOf, Halt, PResult, shown},
   lexer::{Aside, Empties, KindOf, LexErrorOf, Lexer, Scan, SliceOf, text},
   memory::{Memory, Slot, What},
@@ -84,7 +84,15 @@ type Mark<'inp, C> = <<C as Context<'inp>>::Emitter as Emitter<
 >>::Mark;
 
 /// What a parse may use, and whether its source is whole.
+///
+/// ```
+/// use tokora::next::Limits;
+///
+/// let limits = Limits::DEFAULT.with_items(10_000).with_levels(64);
+/// assert!(limits.is_final);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Limits {
   /// How many items may be read: see [`Input::spent`]. `usize::MAX` is no limit.
   pub items: usize,
@@ -101,6 +109,27 @@ impl Limits {
     levels: crate::state::RecursionLimiter::PARSE_DEFAULT_DEPTH,
     is_final: true,
   };
+
+  /// At most so many [`items`](Self::items).
+  #[inline]
+  #[must_use]
+  pub const fn with_items(self, items: usize) -> Self {
+    Self { items, ..self }
+  }
+
+  /// At most so many [`levels`](Self::levels) at once.
+  #[inline]
+  #[must_use]
+  pub const fn with_levels(self, levels: usize) -> Self {
+    Self { levels, ..self }
+  }
+
+  /// Is the source whole? With `false`, more may come behind its end.
+  #[inline]
+  #[must_use]
+  pub const fn with_is_final(self, is_final: bool) -> Self {
+    Self { is_final, ..self }
+  }
 }
 
 /// All that an input is made of beside its source, by name: see [`Input::from_parts`].
@@ -109,7 +138,7 @@ impl Limits {
 /// // The window lies in a buffer of the caller's, and all else in an arena.
 /// let parts = Parts {
 ///   memory: Lent::new(&mut slots),
-///   limits: Limits { levels: 64, ..Limits::DEFAULT },
+///   limits: Limits::DEFAULT.with_levels(64),
 ///   ..Parts::new_in(emitter, &arena)
 /// };
 /// let mut inp = Input::from_parts(src, parts);
@@ -588,11 +617,12 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     self.start = start;
     self.end = end;
     self.head = Head::Token(kind);
+    // The number first: a memory that panics leaves a head that is counted.
+    self.cold.next += 1;
+    self.cold.lost = false;
     if self.cold.open != back::Level::NONE {
       self.keep(What::Token(kind));
     }
-    self.cold.next += 1;
-    self.cold.lost = false;
     true
   }
 
@@ -671,18 +701,25 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       self.cool();
     }
     (self.start, self.end) = (start, end);
-    let c = &mut self.cold;
-    if c.open != back::Level::NONE {
-      if c.window.len() == 0 {
-        c.first = c.next;
-      }
-      if c.next.wrapping_sub(c.first) == c.window.len() as u64 {
-        self.keep(what);
-      }
+    match what {
+      What::Token(kind) => self.head = Head::Token(kind),
+      What::End => self.head = Head::End,
+      What::Error => {}
     }
-    self.cold.next += 1;
-    self.cold.lost = false;
-    self.place(what);
+    let c = &mut self.cold;
+    if c.window.len() == 0 {
+      c.first = c.next;
+    }
+    let is_next = c.next.wrapping_sub(c.first) == c.window.len() as u64;
+    // The number first: a memory that panics leaves a head that is counted.
+    c.next += 1;
+    c.lost = false;
+    if c.open != back::Level::NONE && is_next {
+      self.keep(what);
+    }
+    if what == What::Error {
+      self.tell_the_refusal();
+    }
   }
 
   /// More may come behind the source, and could change what this scan has found.
@@ -741,15 +778,19 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     match what {
       What::Token(kind) => self.head = Head::Token(kind),
       What::End => self.head = Head::End,
-      What::Error => {
-        if let Aside::Error(error) = self.aside.take()
-          && let Err(failure) = self.report(error, self.start.clone(), self.end.clone())
-        {
-          let raised = matches!(failure, Failure::Halt(_));
-          self.fail_with(failure);
-          self.cold.raised = raised;
-        }
-      }
+      What::Error => self.tell_the_refusal(),
+    }
+  }
+
+  /// The text that was just read is no token, and what the lexer left aside says why.
+  fn tell_the_refusal(&mut self) {
+    if let Aside::Error(error) = self.aside.take()
+      && let Err(ending) = self.report(error, self.start.clone(), self.end.clone())
+    {
+      let failure = ending.into_failure(self.taken.clone());
+      let raised = matches!(failure, Failure::Halt(_));
+      self.fail_with(failure);
+      self.cold.raised = raised;
     }
   }
 
@@ -781,7 +822,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     }
     let (error, start, end) = (error.clone(), start.clone(), end.clone());
     // A stop that the emitter raises changes nothing: the parse is stopped.
-    if let Err(Failure::Error(error)) = self.report(error, start, end) {
+    if let Err(Ending::Error(error)) = self.report(error, start, end) {
       self.cold.failure = Some(Failure::Error(error));
       self.cold.stop = Some(halt);
     }
@@ -792,7 +833,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     error: LexError<'inp, C>,
     start: Offset<'inp, C>,
     end: Offset<'inp, C>,
-  ) -> PResult<'inp, (), C> {
+  ) -> Answer<C::Error> {
     trace!(self, "error {start:?}..{end:?}, of the lexer: {error:?}");
     let span = LexerOf::<'inp, C>::span(self.src, start, end);
     self.emitter.lexer_error(span, error)
