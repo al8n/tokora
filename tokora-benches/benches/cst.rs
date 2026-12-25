@@ -1,9 +1,6 @@
 //! Materialization benchmarks: the wall-clock half of the replay law.
 //!
-//! The in-suite instrument (`W`, on `cst::sink::finish`) counts replay work in a shape that
-//! exists identically before and after a rewrite of the walk. This target is its wall-clock
-//! twin, and the two are meant to be read together: `W` says how much work is done, this
-//! says what that work costs.
+//! What it costs to make the tree from what a lossless parse has written down.
 //!
 //! Benches (group `cst`):
 //!   * `finish_error_dense` — 4 096 alternating (1-byte lexer error, 1-byte token) pairs over
@@ -24,11 +21,9 @@
 //!
 //! # The streams are parsed, not hand-built
 //!
-//! A sink is minted only by `parse_lossless`, and a token event is born only from a settle, so
-//! each shape below is produced by a real drain over a source chosen to make it: `!a!a…` for
-//! the error-dense one (`!` is a lexer error, `a` a token), `aaa…` for the clean one. That is
-//! the same event stream the old hand-built setup pushed, with the reservation, mapping and
-//! validation the real path pays.
+//! A sink hears of a token when the input takes it, so each shape below is produced by a real drain
+//! over a source chosen to make it: `!a!a…` for the error-dense one (`!` is a lexer error, `a` a
+//! token), `aaa…` for the clean one.
 //!
 //! # Do not add `--all-features` to this
 //!
@@ -48,10 +43,12 @@ mod support;
 
 use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
 use tokora::{
-  InputRef, Lexer, SimpleSpan, Token,
-  cache::DefaultCache,
-  cst::{Cst, CstProfile, KindValidator, parse_lossless},
-  emitter::Verbose,
+  SimpleSpan, Token,
+  next::{
+    Aside, Input, Lexer, Limits, PResult, Scan,
+    cst::{Cst, CstProfile, KindValidator, LosslessContext, parse_lossless},
+    emitter::Verbose,
+  },
 };
 
 // ── A byte-per-token lossless lexer, the minimum a Sink will accept ────────────
@@ -80,78 +77,44 @@ impl Token<'_> for BTok {
   }
 }
 
-struct BLexer<'inp> {
-  src: &'inp str,
-  start: usize,
-  pos: usize,
-}
+struct BLexer;
 
-impl<'inp> Lexer<'inp> for BLexer<'inp> {
-  type State = ();
+impl<'inp> Lexer<'inp> for BLexer {
+  type Offset = usize;
   type Source = str;
   type Token = BTok;
+  type State = ();
+  type Scratch = ();
   type Span = SimpleSpan;
-  type Offset = usize;
 
-  fn new(src: &'inp str) -> Self {
-    Self {
-      src,
-      start: 0,
-      pos: 0,
-    }
-  }
-
-  fn with_state(src: &'inp str, _: ()) -> Self {
-    Self::new(src)
-  }
-
-  fn check(&self) -> Result<(), BErr> {
-    Ok(())
-  }
-
-  fn state(&self) -> &() {
-    &()
-  }
-
-  fn state_mut(&mut self) -> &mut () {
-    unreachable!("the bench never mutates a unit state")
-  }
-
-  fn into_state(self) {}
-
-  fn source(&self) -> &'inp str {
-    self.src
-  }
-
-  fn span(&self) -> SimpleSpan {
-    SimpleSpan::new(self.start, self.pos)
-  }
-
-  fn slice(&self) -> &'inp str {
-    &self.src[self.start..self.pos]
-  }
-
-  fn lex(&mut self) -> Option<Result<BTok, BErr>> {
-    let byte = *self.src.as_bytes().get(self.pos)?;
-    self.start = self.pos;
-    self.pos += 1;
+  /// One byte per item, decided from that byte alone.
+  #[inline]
+  fn scan(
+    src: &'inp str,
+    at: usize,
+    (): &mut (),
+    out: &mut Aside<BTok, BErr>,
+    (): &mut (),
+  ) -> Scan<u8> {
+    let Some(&byte) = src.as_bytes().get(at) else {
+      return Scan::End { at };
+    };
     // `!` is the error-dense shape's refused byte: a recorded lexer error whose span licenses
     // exactly one gap tile at materialization.
     if byte == b'!' {
-      Some(Err(BErr))
+      out.error(BErr, at, at + 1)
     } else {
-      Some(Ok(BTok(byte)))
+      out.token(BTok(byte));
+      Scan::Token {
+        kind: byte,
+        start: at,
+        end: at + 1,
+      }
     }
   }
 
-  /// One byte per item, decided from that byte alone — nothing is probed past `span.end`.
-  fn read_frontier(&self) -> tokora::ReadFrontier<usize> {
-    tokora::ReadFrontier::SpanEnd
-  }
-
-  fn bump(&mut self, n: &usize) {
-    self.pos += *n;
-    self.start = self.pos;
+  fn token(kind: u8, _: &'inp str) -> BTok {
+    BTok(kind)
   }
 }
 
@@ -166,15 +129,7 @@ impl From<BErr> for BenchErr {
   }
 }
 
-impl<'a, T, K: Clone, S, Lang: ?Sized> From<tokora::error::UnexpectedToken<'a, T, K, S, Lang>>
-  for BenchErr
-{
-  fn from(_: tokora::error::UnexpectedToken<'a, T, K, S, Lang>) -> Self {
-    Self::Lex
-  }
-}
-
-type BCst<'inp> = Cst<'inp, BLexer<'inp>, Verbose<BenchErr>>;
+type BCst<'inp> = Cst<'inp, BLexer, Verbose<BenchErr>>;
 
 const K_ROOT: u16 = 1;
 const K_NODE: u16 = 2;
@@ -183,7 +138,7 @@ const K_TOK: u16 = 10;
 const K_ERR: u16 = 90;
 const K_GAP: u16 = 91;
 
-fn map_tok(_: &BTok) -> u16 {
+fn map_tok(_: u8, _: &str) -> u16 {
   K_TOK
 }
 
@@ -193,7 +148,7 @@ fn in_bench_kind_space(kind: u16) -> bool {
   matches!(kind, K_ROOT | K_NODE | K_WRAP | K_TOK | K_ERR | K_GAP)
 }
 
-fn profile() -> CstProfile<BTok> {
+fn profile() -> CstProfile<u8> {
   CstProfile::new(
     map_tok,
     KindValidator::new(in_bench_kind_space),
@@ -202,25 +157,17 @@ fn profile() -> CstProfile<BTok> {
   )
 }
 
-/// The pinned context of a lossless parse over this bench's lexer.
-type BIr<'inp, 'c> = InputRef<
-  'inp,
-  'c,
-  BLexer<'inp>,
-  (
-    tokora::cst::Sink<'inp, BLexer<'inp>, Verbose<BenchErr>>,
-    DefaultCache<'inp, BLexer<'inp>>,
-  ),
->;
+/// The context of a lossless parse over this bench's lexer.
+type BCx<'inp> = LosslessContext<'inp, BLexer, BenchErr, Verbose<BenchErr>>;
 
 /// Drains every token; each settle records a `Token` event through the auto-emission hook.
-fn drain(inp: &mut BIr<'_, '_>) -> Result<(), BenchErr> {
+fn drain<'a>(inp: &mut Input<'a, BCx<'a>>) -> PResult<'a, (), BCx<'a>> {
   while inp.next()?.is_some() {}
   Ok(())
 }
 
 /// Drains every token, retro-wrapping each one in its own `K_WRAP` node.
-fn drain_wrapping(inp: &mut BIr<'_, '_>) -> Result<(), BenchErr> {
+fn drain_wrapping<'a>(inp: &mut Input<'a, BCx<'a>>) -> PResult<'a, (), BCx<'a>> {
   loop {
     let mark = inp.cst_mark();
     if inp.next()?.is_none() {
@@ -231,13 +178,13 @@ fn drain_wrapping(inp: &mut BIr<'_, '_>) -> Result<(), BenchErr> {
   }
 }
 
-fn run(src: &str, f: fn(&mut BIr<'_, '_>) -> Result<(), BenchErr>) -> BCst<'_> {
-  let (cst, parsed) = parse_lossless(
+fn run<'a>(src: &'a str, f: fn(&mut Input<'a, BCx<'a>>) -> PResult<'a, (), BCx<'a>>) -> BCst<'a> {
+  let (cst, parsed) = parse_lossless::<BCx<'a>, _, _>(
     src,
     (),
     Verbose::<BenchErr>::new(),
     profile(),
-    DefaultCache::<BLexer<'_>>::default(),
+    Limits::DEFAULT,
     f,
   );
   parsed.expect("Verbose collects rather than propagates");

@@ -1,7 +1,7 @@
 //! A source that grows.
 
 use super::*;
-use crate::emitter::ReplaySafeEmitter;
+use crate::next::emitter::ReplaySafeEmitter;
 
 /// Where a parse goes on: a place, and the lexer's state there.
 ///

@@ -170,3 +170,6 @@ impl<'inp, C: Context<'inp>, P: TryParseInput<'inp, C>> TryParseInput<'inp, C> f
     out
   }
 }
+
+#[cfg(test)]
+mod old;

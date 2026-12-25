@@ -11,7 +11,9 @@ use super::{
   stack::{Fresh, NoRoom, PrattStorage},
   *,
 };
-use crate::{container::Stack, next::combinator::repetition::FromContext, pratt::resolve::Closed};
+use crate::{
+  container::Stack, next::combinator::repetition::FromContext, next::pratt::resolve::Closed,
+};
 
 /// One pending operator. The handler has what it says, and here it has a precedence alone.
 pub(super) type Pending<Power> = PrattFrame<(), (), (), (), (), Power>;

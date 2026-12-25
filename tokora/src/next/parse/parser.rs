@@ -102,6 +102,26 @@ const DEFAULT_ALLOC: DefaultAlloc = std::alloc::Global;
 #[cfg(not(any(feature = "std", feature = "alloc")))]
 const DEFAULT_ALLOC: DefaultAlloc = crate::next::alloc::NoHeap;
 
+impl<P, C, M, S, A> Parser<P, C, M, S, A> {
+  /// The parser that this holds.
+  #[inline]
+  pub const fn get_ref(&self) -> &P {
+    &self.parser
+  }
+
+  /// The parser that this holds, to change.
+  #[inline]
+  pub const fn get_mut(&mut self) -> &mut P {
+    &mut self.parser
+  }
+
+  /// Gives the parser back, and drops the rest.
+  #[inline]
+  pub fn into_inner(self) -> P {
+    self.parser
+  }
+}
+
 impl<'inp, P, L, E, M, Lang: ?Sized, W, S, A>
   Parser<P, ParserContext<'inp, L, E, M, Lang, A, W>, M, S, A>
 {

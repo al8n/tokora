@@ -3,12 +3,12 @@
 use super::{flat::chain, *};
 use crate::{
   error::{UnexpectedEoLhs, UnexpectedEoRhs},
+  next::pratt::PrattFloor,
   next::{
     input::LexerOf,
     lexer::Lexer,
     problem::{NonAssociativeChainOf, UnexpectedEndOfLhsOf, UnexpectedEndOfRhsOf},
   },
-  pratt::PrattFloor,
 };
 
 /// How an expression of tokens becomes one token: see [`Input::pratt_by`].

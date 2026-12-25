@@ -25,26 +25,32 @@ mod expr;
 mod flat;
 mod fold;
 mod mode;
+mod pending;
+pub(crate) mod resolve;
+// How a default stack grows on the native stack, a segment at a time, where there is no heap.
+// `allow(dead_code)` outside tests: the loops that grow by segments are adapters', and a build that
+// compiles none of them reaches this module from the machine's tests alone.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod segment;
 mod stack;
 mod table;
 mod token;
+mod types;
 
-pub use crate::{
-  pratt::{
-    DefaultPrattStack, PrattFrame, PrattInfix, PrattInfixReduction, PrattLHS, PrattOffer,
-    PrattPending, PrattPoll, PrattPostfixReduction, PrattPower, PrattPrefixReduction, PrattRHS,
-    PrattReduction, PrattRefusal, PrattRefused, PrattResolver, PrattStack, Precedenced,
-  },
-  token::PrattToken,
-};
+pub(crate) use types::PrattFloor;
+
+pub use crate::token::PrattToken;
 pub use cst::{FlatCst, NoCst, PrattCst, PrattFoldOp, WithCstKind, WithCstKinds};
 pub use expr::{Pratt, pratt};
 pub use flat::{Flat, PrattHandler, SpelledInfix, flat};
 pub use fold::{FlatFold, Frame};
 pub use mode::{Bare, Bounded, Checked, FlatMode, Open};
+pub use pending::{DefaultPrattStack, PrattStack};
+pub use resolve::*;
 pub use stack::{Fresh, Kept, PrattStorage};
 pub use table::{PrattTable, PrattTableLHS, PrattTableRHS};
 pub use token::{PrattFoldTokens, SpelledSides};
+pub use types::{PrattInfix, PrattLHS, PrattPower, PrattRHS, Precedenced};
 
 /// A token with its span.
 pub type Spelled<'inp, C> = Spanned<Tok<'inp, C>, Sp<'inp, C>>;

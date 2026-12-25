@@ -5,19 +5,24 @@ use super::{
   lexer::{KindOf, LexErrorOf, Lexer},
   problem::Problem,
 };
-use crate::{emitter::ReplaySafeEmitter, utils::Ignored};
+use crate::utils::Ignored;
 
 mod cst;
+mod replay;
+mod severity;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod verbose;
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod view;
 
-pub use crate::emitter::Severity;
 pub use cst::CstEmitter;
+pub use replay::ReplaySafeEmitter;
+pub use severity::Severity;
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 pub use {
-  crate::emitter::{Diagnostic, DiagnosticKind},
   verbose::{Diagnostics, Verbose, VerboseMark},
+  view::{Diagnostic, DiagnosticKind},
 };
 
 /// What an [`Emitter`] answers: the parse goes on, or it ends. `Err(error.into())` ends it with an error

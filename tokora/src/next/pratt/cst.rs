@@ -3,7 +3,7 @@
 use super::*;
 use crate::{Token as _, next::emitter::CstEmitter};
 
-pub use crate::{cst::EventMark, pratt::PrattFoldOp};
+pub use crate::{cst::EventMark, next::pratt::types::PrattFoldOp};
 
 mod sealed {
   pub trait Sealed {}

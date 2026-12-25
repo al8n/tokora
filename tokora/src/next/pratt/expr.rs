@@ -4,11 +4,11 @@ use super::{flat::chain, *};
 #[cfg(doc)]
 use crate::error::NonAssociativeChain;
 use crate::{
+  next::pratt::PrattFloor,
   next::{
     input::{Commit, Step},
     problem::NonAssociativeChainOf,
   },
-  pratt::PrattFloor,
 };
 
 /// See [`pratt()`].

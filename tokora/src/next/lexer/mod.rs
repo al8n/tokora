@@ -2,16 +2,21 @@
 
 use core::{cmp::Ordering, fmt, hash::Hash};
 
-use crate::{
-  Source, Span, Token,
-  lexer::{Lexed, ReadFrontier},
-  next::Halt,
-  span::Spanned,
-};
+use crate::{Source, Span, Token, next::Halt, span::Spanned};
 
+#[cfg(feature = "logos_0_16")]
+mod from_logos;
+mod lexed;
 #[cfg(feature = "logos_0_16")]
 #[cfg_attr(docsrs, doc(cfg(feature = "logos_0_16")))]
 pub mod logos;
+mod lookahead;
+
+#[cfg(feature = "logos_0_16")]
+#[cfg_attr(docsrs, doc(cfg(feature = "logos_0_16")))]
+pub use from_logos::FromLogos;
+pub use lexed::Lexed;
+pub use lookahead::{ReadFrontier, ScanLookahead};
 
 /// The kinds that lexer `L` tells apart: what a look compares.
 pub type KindOf<'inp, L> = <<L as Lexer<'inp>>::Token as Token<'inp>>::Kind;

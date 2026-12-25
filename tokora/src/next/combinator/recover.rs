@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::{
-  input::DelimClass,
+  next::input::DelimClass,
   next::input::{Kind, Offset, Sp, Tok},
   span::Spanned,
 };

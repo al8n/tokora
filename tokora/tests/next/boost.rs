@@ -965,3 +965,60 @@ fn expect_with_multiple_expected() {
   let result: Result<Token, ()> = run(parse, ",");
   assert!(result.is_err());
 }
+
+// ── places, without today's cursors ─────────────────────────────────────────
+
+type BoostCx<'inp> = Cx<'inp, ()>;
+
+#[test]
+fn span_from_cursor_to_end() {
+  let inp = Input::<BoostCx<'_>>::new("42 55", Fatal);
+  let start = inp.offset();
+  let span = SimpleSpan::new(start, inp.source().len());
+  assert_eq!((span.start(), span.end()), (0, 5));
+}
+
+#[test]
+fn span_range_between_cursors() {
+  let mut inp = Input::<BoostCx<'_>>::new("42 55", Fatal);
+  let start = inp.offset();
+  inp.next().expect("a token");
+  let span = inp.since(start);
+  assert_eq!((span.start(), span.end()), (0, 2));
+}
+
+#[test]
+fn slice_from_returns_remaining_text() {
+  let inp = Input::<BoostCx<'_>>::new("42 55", Fatal);
+  let rest = SimpleSpan::new(inp.offset(), inp.source().len());
+  assert_eq!(inp.text(&rest), "42 55");
+}
+
+#[test]
+fn slice_range_returns_span_text() {
+  let mut inp = Input::<BoostCx<'_>>::new("42 55", Fatal);
+  let start = inp.offset();
+  inp.next().expect("a token");
+  assert_eq!(inp.text_since(&start), "42");
+}
+
+#[test]
+fn span_returns_current_position() {
+  let inp = Input::<BoostCx<'_>>::new("42", Fatal);
+  let span = inp.span();
+  assert_eq!((span.start(), span.end()), (0, 0));
+}
+
+#[test]
+fn slice_returns_current_token_text() {
+  let mut inp = Input::<BoostCx<'_>>::new("42", Fatal);
+  inp.next().expect("a token");
+  assert_eq!(inp.text(&inp.span()), "42");
+}
+
+#[test]
+fn silent_emitter_new_and_default() {
+  let s = <Silent as Default>::default();
+  let copy = s;
+  assert_eq!(format!("{copy:?}"), "Silent");
+}

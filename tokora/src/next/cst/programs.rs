@@ -14,7 +14,7 @@ use rowan::NodeOrToken;
 use super::*;
 use crate::{
   ScanLookahead, SimpleSpan, Token,
-  input::Balance,
+  next::input::Balance,
   next::{
     Limits, PResult, ParseAttempt, ParseInput, Silent, TryParseInput, Verbose,
     combinator::{node, node_at, node_opt},

@@ -1133,3 +1133,31 @@ fn a_point_opened_inside_the_bracket_and_rolled_back_inside_keeps_the_demote_val
     "the failed bracket correctly leaves no node"
   );
 }
+
+/// A point from outside of `node` cannot be gone back to inside of it: the input refuses, as it does
+/// inside an expression that was begun after the point. The node and the point are then as before.
+#[test]
+fn a_point_from_outside_of_a_node_cannot_make_it_panic() {
+  let (res, _) = run("ab", |inp| {
+    let id = inp.begin_point();
+    let mut refused = String::new();
+    let r: Result<(), Failed> = node(K_NODE, |ii: &mut Ir<'static>| {
+      take_one(ii)?;
+      let went = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ii.rollback_point(id)));
+      if let Err(panic) = went {
+        refused = panic
+          .downcast_ref::<&str>()
+          .map(|said| (*said).into())
+          .or_else(|| panic.downcast_ref::<String>().cloned())
+          .unwrap_or_default();
+      }
+      Err(TestErr::Boom.into())
+    })
+    .parse_input(inp);
+    assert!(r.is_err());
+    assert!(refused.contains("settled out of order"), "{refused:?}");
+    inp.commit_point(id);
+    Ok(())
+  });
+  assert_eq!(res, Ok(()));
+}

@@ -24,7 +24,7 @@ mod lexer;
 mod memory;
 
 pub use emitter::{Heard, Recorder, emitter_forgets, tree_wrapper_forwards, wrapper_forwards};
-pub use lexer::{Cut, Harness};
+pub use lexer::{Cut, Cuts, Harness};
 pub use memory::{Counted, memory_keeps_order};
 
 #[cfg(all(test, feature = "std"))]

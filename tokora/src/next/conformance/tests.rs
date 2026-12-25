@@ -20,6 +20,8 @@ use crate::{
   utils::Ignored,
 };
 
+mod old;
+
 /// What a check says when it fails. It has to.
 fn told(check: impl FnOnce()) -> String {
   let went = catch_unwind(AssertUnwindSafe(check));
@@ -78,6 +80,8 @@ const LEAVES_A_BLANK_OUT: u8 = 6;
 const HIDES_ITS_LOOK: u8 = 7;
 const KEEPS_AN_ADDRESS: u8 = 8;
 const ENDS_BEYOND: u8 = 9;
+/// No clause broken: a number says that it was decided by a look to anywhere.
+const LOOKS_FAR: u8 = 10;
 
 /// Numbers, `1.` and `1.5` among them, signs of one letter, and blanks. `$` is refused, and `%` stops
 /// it. `WRONG` is the clause of the contract that it breaks.
@@ -154,6 +158,8 @@ impl<'inp, const WRONG: u8> Lexer<'inp> for Numbers<WRONG> {
         };
         if WRONG == HIDES_ITS_LOOK {
           scan
+        } else if WRONG == LOOKS_FAR {
+          scan.looked(ReadFrontier::Unbounded)
         } else {
           scan.looked(ReadFrontier::ReadTo(read))
         }
@@ -166,7 +172,8 @@ impl<'inp, const WRONG: u8> Lexer<'inp> for Numbers<WRONG> {
         let (start, end) = match WRONG {
           GOES_BACK if at > 2 => (at - 1, at + width),
           CUTS_A_LETTER if width > 1 => (at, at + 1),
-          TAKES_NOTHING => (at, at),
+          // It gives up in the end, so that a kit without its bound fails and does not hang.
+          TAKES_NOTHING if mode.signs < 100_000 => (at, at),
           _ => (at, at + width),
         };
         out.token(Tok(Kind::Sign, mode.signs as u64));
@@ -228,6 +235,125 @@ fn a_lexer_that_breaks_a_clause_is_told_which() {
     let told = told(check);
     assert!(told.contains(clause), "{}: {told}", i + 1);
   }
+}
+
+/// A source whose `cut` gives a byte less than it was asked for.
+#[derive(Debug)]
+struct Short {
+  text: String,
+  less: Option<Box<Short>>,
+}
+
+impl Short {
+  fn new(text: &str) -> Self {
+    let less = text.char_indices().last();
+    Self {
+      text: text.into(),
+      less: less.map(|(end, _)| Box::new(Self::new(&text[..end]))),
+    }
+  }
+}
+
+impl crate::Source<usize> for Short {
+  type Slice<'source> = &'source str;
+
+  fn is_empty(&self) -> bool {
+    self.text.is_empty()
+  }
+
+  fn len(&self) -> usize {
+    self.text.len()
+  }
+
+  fn as_slice(&self) -> &str {
+    &self.text
+  }
+
+  fn slice<R>(&self, range: R) -> Option<&str>
+  where
+    R: core::ops::RangeBounds<usize>,
+  {
+    crate::Source::slice(self.text.as_str(), range)
+  }
+
+  fn is_boundary(&self, at: usize) -> bool {
+    self.text.is_char_boundary(at)
+  }
+}
+
+impl Cut<usize> for Short {
+  fn cuts(&self) -> impl Iterator<Item = usize> + '_ {
+    0..=self.text.len()
+  }
+
+  fn cut(&self, at: &usize) -> &Self {
+    let mut part = self;
+    while part.text.len() >= *at {
+      match &part.less {
+        Some(less) => part = less,
+        None => break,
+      }
+    }
+    part
+  }
+}
+
+/// A sign for each byte of a [`Short`].
+struct OverShort;
+
+impl<'inp> Lexer<'inp> for OverShort {
+  type Offset = usize;
+  type Source = Short;
+  type Token = Tok;
+  type State = ();
+  type Scratch = ();
+  type Span = SimpleSpan;
+
+  fn scan(
+    src: &'inp Short,
+    at: usize,
+    (): &mut (),
+    _: &mut Aside<Tok, Bad>,
+    (): &mut (),
+  ) -> Scan<Kind> {
+    if at == src.text.len() {
+      return Scan::End { at };
+    }
+    Scan::Token {
+      kind: Kind::Sign,
+      start: at,
+      end: at + 1,
+    }
+  }
+
+  fn token(kind: Kind, _: &'inp str) -> Tok {
+    Tok(kind, 0)
+  }
+}
+
+#[test]
+fn a_source_whose_cut_gives_less_is_told() {
+  let src = Short::new("abc");
+  Harness::<OverShort>::new().run(&src);
+  let told = told(|| {
+    Harness::<OverShort>::new().run_cut(&src);
+  });
+  assert!(told.contains("is not its beginning"), "{told}");
+}
+
+/// Where the parse waits although an item ends in front of the cut, the kit counts the place and goes
+/// on.
+#[test]
+fn the_places_where_more_is_held_back_are_counted() {
+  let honest = Harness::<Numbers<NOTHING>>::new();
+  let found = honest.run_cut("12 +3");
+  assert_eq!((found.places, found.held_back), (6, 0));
+  // `2.` has to be looked at to know that `2` is a number.
+  let found = honest.run_cut("1.5 2.x");
+  assert_eq!((found.places, found.held_back), (8, 1));
+  // A number that claims a look to anywhere holds the whole parse back from the second byte on.
+  let found = Harness::<Numbers<LOOKS_FAR>>::new().run_cut("1+1+1");
+  assert_eq!((found.places, found.held_back), (6, 4));
 }
 
 /// The crate's own adapter keeps the contract, and with it a grammar of Logos.

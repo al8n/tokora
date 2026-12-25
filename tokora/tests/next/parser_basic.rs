@@ -4,6 +4,8 @@
 //! `then`, `then_ignore`, `ignore_then`, `then_value`, `and_then`, `opt`,
 //! `fold`, `peek_then`, and friends.
 
+use tokora::next::emitter::Ending;
+
 use crate::support::*;
 
 // ── Element parsers ───────────────────────────────────────────────────────────
@@ -341,4 +343,87 @@ fn parser_new_and_apply() {
 fn parser_with_parser() {
   let r: Result<i64, _> = run(parse_first_num, "42");
   assert_eq!(r.unwrap(), 42);
+}
+
+// ── an emitter of one's own, given to the builder ───────────────────────────
+
+struct TestEmitter;
+
+impl<'inp> Emitter<'inp, TestLexer<'inp>, E> for TestEmitter {
+  type Mark = ();
+
+  fn mark(&mut self) {}
+
+  fn rewind(&mut self, _: &usize, (): ()) {}
+
+  fn error(&mut self, _: SimpleSpan, error: E) -> tokora::next::Answer<E> {
+    Err(Ending::Error(error))
+  }
+
+  fn lexer_error(&mut self, _: SimpleSpan, (): ()) -> tokora::next::Answer<E> {
+    Err(Ending::Error(E))
+  }
+}
+
+type OwnCx<'inp> = ParserContext<'inp, TestLexer<'inp>, E, TestEmitter>;
+
+#[test]
+fn parser_with_context() {
+  let r = tokora::next::Parser::new(parse_first_num)
+    .with_emitter(TestEmitter)
+    .parse_str("42");
+  assert_eq!(r.expect("a number"), 42);
+}
+
+#[test]
+fn parser_with_parser_and_context() {
+  let (r, _) = tokora::next::parse::parse_with::<OwnCx<'_>, _>(
+    parse_first_num,
+    "42",
+    (),
+    TestEmitter,
+    Limits::DEFAULT,
+  );
+  assert_eq!(r.expect("a number"), 42);
+}
+
+// ── a dialect's bound over the two contexts ─────────────────────────────────
+
+trait Dialect<'inp>:
+  Context<'inp, Lexer = TestLexer<'inp>, Error = E, Lang = (), Alloc = DefaultAlloc>
+{
+}
+
+impl<'inp, C> Dialect<'inp> for C where
+  C: Context<'inp, Lexer = TestLexer<'inp>, Error = E, Lang = (), Alloc = DefaultAlloc>
+{
+}
+
+fn assert_dialect<'inp, C: Dialect<'inp>>() {}
+
+#[test]
+fn ctx_bundle_holds_for_fatal_and_verbose_contexts() {
+  assert_dialect::<Cx<'_, E>>();
+  assert_dialect::<ParserContext<'_, TestLexer<'_>, E, Verbose<E>>>();
+}
+
+#[test]
+fn trivial_parse_drives_through_the_bundle() {
+  fn drive<'inp, O>(
+    f: impl FnOnce(&mut Input<'inp, Cx<'inp, E>>) -> PResult<'inp, O, Cx<'inp, E>>,
+    src: &'inp str,
+  ) -> Result<O, Failure<E>> {
+    f(&mut Input::<Cx<'inp, E>>::new(src, Fatal))
+  }
+
+  let out = drive(|inp| Ok(inp.next()?.is_some()), "query");
+  assert!(matches!(out, Ok(true)));
+}
+
+#[test]
+fn a_parser_gives_its_parser_back() {
+  let mut parser = tokora::next::Parser::<u8, FatalContext<'_, TestLexer<'_>, E>>::new(1);
+  assert_eq!(*parser.get_ref(), 1);
+  *parser.get_mut() = 2;
+  assert_eq!(parser.into_inner(), 2);
 }
