@@ -798,6 +798,7 @@ fn a_container_need_not_share_its_memory() {
 
 /// A minimum above the maximum refuses every list. That is the grammar's mistake, and it is told where
 /// the list is made.
+#[cfg(feature = "std")]
 #[test]
 fn a_minimum_above_the_maximum_is_refused() {
   let list = || TryParseInput::<Strict<'_>>::repeated(maybe);
