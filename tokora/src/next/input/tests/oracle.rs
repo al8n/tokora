@@ -100,6 +100,8 @@ struct Oracle<S: Subject> {
   verbose: bool,
   at: Off<S>,
   mode: Mode,
+  /// The borders of the last token taken.
+  last: Off<S>,
   taken: Off<S>,
   log: Log<S>,
   /// A stop was met: from now on every read gives it.
@@ -114,6 +116,7 @@ impl<S: Subject> Clone for Oracle<S> {
       verbose: self.verbose,
       at: self.at.clone(),
       mode: self.mode,
+      last: self.last.clone(),
       taken: self.taken.clone(),
       log: self.log.clone(),
       stopped: self.stopped.clone(),
@@ -335,6 +338,7 @@ impl<S: Subject> Model<S> {
         verbose,
         at: at.clone(),
         mode: Mode::default(),
+        last: at.clone(),
         taken: at,
         log: vec![],
         stopped: None,
@@ -369,10 +373,11 @@ impl<S: Subject> Model<S> {
   }
 
   fn take(&mut self) -> Lexeme {
-    let Some((Seen::Token(token, _, end), at, mode)) = self.read.take() else {
+    let Some((Seen::Token(token, start, end), at, mode)) = self.read.take() else {
       unreachable!()
     };
-    (self.oracle.at, self.oracle.mode, self.oracle.taken) = (at, mode, end);
+    (self.oracle.at, self.oracle.mode) = (at, mode);
+    (self.oracle.last, self.oracle.taken) = (start, end);
     token
   }
 
@@ -472,6 +477,8 @@ impl<S: Subject> Model<S> {
     self.op(inp, rng, depth)?;
     self.places.pop();
     assert_eq!(inp.points(), self.points.len());
+    let last = self.span(self.oracle.last.clone(), self.oracle.taken.clone());
+    assert_eq!(inp.span(), last, "the last token taken");
     Ok(())
   }
 
@@ -1320,6 +1327,7 @@ where
       };
       inp = Input::resume_at(src, resume, inp.into_emitter(), limits);
       model.oracle.taken = model.oracle.at.clone();
+      model.oracle.last = model.oracle.at.clone();
       (model.oracle.stopped, model.read) = (None, None);
     }
   }

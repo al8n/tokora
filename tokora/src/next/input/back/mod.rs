@@ -43,6 +43,7 @@ pub struct Checkpoint<'inp, C: Context<'inp>> {
   head: Head<Kind<'inp, C>>,
   start: Offset<'inp, C>,
   end: Offset<'inp, C>,
+  last: Offset<'inp, C>,
   taken: Offset<'inp, C>,
   state: State<'inp, C>,
   before: (Offset<'inp, C>, State<'inp, C>),
@@ -92,6 +93,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       head: self.head,
       start: self.start.clone(),
       end: self.end.clone(),
+      last: self.last.clone(),
       taken: self.taken.clone(),
       state: self.state.clone(),
       before: self.before.clone(),
@@ -199,6 +201,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     self.head = to.head;
     self.start = to.start;
     self.end = to.end;
+    self.last = to.last;
     self.taken = to.taken;
     let state = mem::replace(&mut self.state, to.state);
     let before = mem::replace(&mut self.before, to.before);
@@ -248,6 +251,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
 struct Began<'inp, C: Context<'inp>> {
   at: Offset<'inp, C>,
   state: State<'inp, C>,
+  last: Offset<'inp, C>,
   taken: Offset<'inp, C>,
   empties: Empties,
   halt: Option<Halt<Offset<'inp, C>>>,
@@ -294,6 +298,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     let began = Began {
       at,
       state,
+      last: self.last.clone(),
       taken: self.taken.clone(),
       empties,
       halt,
@@ -347,7 +352,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       aside,
     );
     self.head = Head::Unread;
-    (self.end, self.taken) = (began.at, began.taken);
+    (self.end, self.last, self.taken) = (began.at, began.last, began.taken);
     if let Some(stop) = stop {
       self.halt(stop);
     }

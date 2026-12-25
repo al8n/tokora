@@ -207,7 +207,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   fn taking(&mut self, kind: Kind<'inp, C>) {
     trace!(self, "take {kind:?} {:?}..{:?}", self.start, self.end);
     self.emitter.token(kind, &self.start, &self.end);
-    self.taken = self.end.clone();
+    (self.last, self.taken) = (self.start.clone(), self.end.clone());
     self.head = Head::Unread;
   }
 
@@ -365,6 +365,12 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   #[inline(always)]
   pub const fn source(&self) -> &'inp Src<'inp, C> {
     self.src
+  }
+
+  /// The span of the last token taken. Before the first one it is empty, where the parse began.
+  #[inline]
+  pub fn span(&self) -> Sp<'inp, C> {
+    LexerOf::<'inp, C>::span(self.src, self.last.clone(), self.taken.clone())
   }
 
   /// The end of the last token taken.

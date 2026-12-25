@@ -115,7 +115,8 @@ pub struct Input<'inp, C: Context<'inp>> {
   /// The borders of the head. The next scan starts at `end`.
   start: Offset<'inp, C>,
   end: Offset<'inp, C>,
-  /// The end of the last token taken.
+  /// The borders of the last token taken.
+  last: Offset<'inp, C>,
   taken: Offset<'inp, C>,
   /// Scans until the cold path has to be asked.
   fuel: usize,
@@ -214,6 +215,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       head: Head::Unread,
       start: at.clone(),
       end: at.clone(),
+      last: at.clone(),
       taken: at.clone(),
       fuel: 0,
       levels: limits.levels,
