@@ -618,7 +618,7 @@ fn a_recursion_trip_ends_the_parse_without_panicking() {
 /// **The escape hatch, on the exact input the default refuses.**
 ///
 /// The cell above establishes that `PARSE_DEPTH_BUDGET` nested groups ends the parse. This one
-/// takes that same source, hands the lossless driver an `InputContext` carrying a larger
+/// takes that same source, hands the lossless driver an `Limits` carrying a larger
 /// `RecursionLimiter`, and requires it to parse **clean**: no trip, no diagnostic, no hole, and a
 /// real AST rather than `Expr::Error`.
 ///

@@ -493,8 +493,8 @@ type InArena<'inp, 'a> =
 /// The document and what was told, as texts.
 type Answer = Result<(String, Vec<String>), Halt>;
 
-fn answer<'inp, A: Allocator, B: tokora::alloc::Alloc>(
-  out: Result<Vec<Item<'inp, A>, A>, Failure<Wrong>>,
+fn answer<A: Allocator, B: tokora::alloc::Alloc>(
+  out: Result<Vec<Item<'_, A>, A>, Failure<Wrong>>,
   told: &Verbose<Wrong, SimpleSpan, B>,
 ) -> Answer {
   let told = told

@@ -24,7 +24,7 @@
 //!
 //! **Section three — the token-level engine refuses the shape.** Its termination argument is that
 //! acceptance *is* the commit of one nonzero-width token, and its infix fold is handed a real
-//! token. Neither survives a zero-token operator, so `InputRef::pratt` diagnoses the report on
+//! token. Neither survives a zero-token operator, so `Input::pratt` diagnoses the report on
 //! the RHS channel rather than parking it and ending the expression with a silent `Ok`.
 //!
 //! **Section four — a report variant chosen by lookahead** (tokora#202's optional-RHS shape).
@@ -494,7 +494,7 @@ fn a_continuation_whose_operand_consumed_is_served() {
 ///
 /// `lhs_entries == 2` is the **depth** half. A continuation that descended on `>= power` would be
 /// re-reported by the inner frame over the same hole and descend again, so this number would be
-/// the recursion budget and the error would be `RecursionLimitReached`.
+/// the recursion budget and the error would be `Halt::Depth`.
 #[test]
 fn a_continuation_nothing_paid_for_is_refused_before_it_folds() {
   let run = paid("1 ;");
@@ -552,7 +552,7 @@ fn the_charge_is_paid_once_per_continuation() {
 /// the next continuation, so the chain iterates in the loop where committed consumption bounds it.
 ///
 /// Under an inclusive descent this same input is one native frame per operand and fails with
-/// `RecursionLimitReached` long before the end. The length is derived from the budget rather than
+/// `Halt::Depth` long before the end. The length is derived from the budget rather than
 /// written down, so raising the default cannot quietly make the pin vacuous.
 #[test]
 fn a_long_adjacency_chain_iterates_in_one_frame() {
@@ -724,7 +724,7 @@ fn ladder(src: &str, pays_every_rung: bool) -> Run {
 /// document's one byte reaches the deepest frame and satisfies every ancestor's charge on the way
 /// back up. That is the whole point: a charge read on the way up cannot price what the way down
 /// built. The rung count is under the recursion budget precisely so the cell reds on those
-/// numbers rather than on `RecursionLimitReached`, which a driver with no bound at all would also
+/// numbers rather than on `Halt::Depth`, which a driver with no bound at all would also
 /// eventually reach.
 #[test]
 fn an_escalating_classifier_cannot_buy_frames_the_input_did_not() {

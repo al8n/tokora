@@ -32,7 +32,7 @@ type UnsizedLang = str;
 // The same recipe `tests/common::E` and `tests/parser_pratt.rs::PrattError` already use for
 // most error families in this crate — `Lang: ?Sized` on the impl, not a concrete `()` —
 // completed here for the two pratt-specific conversions the typed driver's `ParseInput` impl
-// requires directly (`RecursionLimitReached`, `NonAssociativeChain`) and for the end-of-input
+// requires directly (`Halt::Depth`, `NonAssociativeChain`) and for the end-of-input
 // family (`UnexpectedEnd<Hint, ..>` is generic over `Hint`, so one impl absorbs `UnexpectedEot`
 // and the pratt-specific `UnexpectedEoLhs`/`UnexpectedEoRhs` aliases at once).
 

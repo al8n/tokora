@@ -551,7 +551,7 @@ fn sync_through_cache_no_match_eof() {
   assert!(result.is_none());
 }
 
-// ── InputRef punct convenience methods ──────────────────────────────────────
+// ── Input punct convenience methods ──────────────────────────────────────
 
 #[test]
 fn expect_comma_success() {
@@ -700,7 +700,7 @@ fn expect_semicolon_eot() {
   assert!(r.is_err());
 }
 
-// ── InputRef::fold and foldn with cached tokens ─────────────────────────────
+// ── Input::fold and foldn with cached tokens ─────────────────────────────
 
 fn extract_num<S>(tok: Spanned<Token, S>) -> i64 {
   match tok.into_data() {

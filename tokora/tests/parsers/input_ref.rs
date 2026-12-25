@@ -1,4 +1,4 @@
-//! Tests for `InputRef` methods: `sync_through`, `sync_to`, `fold`, `foldn`,
+//! Tests for `Input` methods: `sync_through`, `sync_to`, `fold`, `foldn`,
 //! `foldr_within`, `foldrn`, `try_expect_map`, and `try_expect_and_then`.
 
 use crate::support::*;

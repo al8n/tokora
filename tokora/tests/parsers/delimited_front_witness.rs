@@ -4,7 +4,7 @@
 //! A wrong opening delimiter is reported once, and the close probe's re-sighting of that same
 //! cached token is suppressed. The suppression's premise is that zero committed consumption
 //! implies the flagged token is still at the front — and that premise is false on its own.
-//! `InputRef::set_state` and `state_mut` take the parked token and clear the cache while writing
+//! `Input::set_state` and `state_mut` take the parked token and clear the cache while writing
 //! nothing to `span`, so the region ahead re-lexes under a new regime at an unchanged offset.
 //! Both are public, documented, and reachable from any element parser, which runs inside exactly
 //! that window. Suppressing on the watermark alone there deletes a close-miss naming a token

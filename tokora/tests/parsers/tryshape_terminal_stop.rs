@@ -1,6 +1,5 @@
-//! The rows of today's `tryshape_terminal_stop` that are about a decline, not about a stop: a wrong
-//! next token and the end of the text are a plain "not here", and nothing is told. That a stop is
-//! never one is `next_stops.rs`.
+//! What a decline is: a wrong next token and the end of the text are a plain "not here", and nothing is
+//! told. That a stop is never one is `tests/stops.rs`.
 
 use crate::support::*;
 

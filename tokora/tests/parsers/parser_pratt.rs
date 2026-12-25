@@ -1,6 +1,6 @@
 //! Tests for the Pratt parser API.
 //!
-//! Covers both the token-level API (`InputRef::pratt`) and the combinator
+//! Covers both the token-level API (`Input::pratt`) and the combinator
 //! API (`pratt`).
 
 use crate::support::*;
@@ -50,7 +50,7 @@ const PREC_SUM: Power = Power(1); //   + -
 const PREC_PROD: Power = Power(2); //  * /
 const PREC_NEG: Power = Power(3); //   unary -
 
-// ── Token-level API (`InputRef::pratt`) ──────────────────────────────────────
+// ── Token-level API (`Input::pratt`) ──────────────────────────────────────
 
 /// The table of this module's tokens. The modules are one binary, so each has its own.
 pub struct Table;

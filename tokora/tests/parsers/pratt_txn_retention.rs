@@ -810,8 +810,8 @@ handback_err_cell!(
 // reconciling, not refusing. They are the red-before/green-after evidence for the third settle
 // verb, and there is one per `rollback` call site the driver had.
 //
-// `parse_pratt_rhs` is grammar-author code holding a full `InputRef`, so it may open a
-// [session point](tokora::InputRef::begin_point) and abandon it while deciding. That is legal:
+// `parse_pratt_rhs` is grammar-author code holding a full `Input`, so it may open a
+// [session point](tokora::Input::begin_point) and abandon it while deciding. That is legal:
 // `begin_point`'s contract says an abandoned point keeps its progress and is released with the
 // handle. What it also does is leave the point's base **pinned**, and a pin is what a *checked*
 // restore refuses to cross — a release panic, in every allocator build, raised before anything is
@@ -1047,7 +1047,7 @@ fn an_rhs_parser_panic_restores_the_whole_expression() {
 enum Rec {
   /// A diagnostic, by its span start.
   Diag(usize),
-  /// A committed token, by its span start — `Emitter::commit_token`, the auto-emission hook.
+  /// A committed token, by its span start — `Emitter::token`, the auto-emission hook.
   Settle(usize),
 }
 
@@ -1372,7 +1372,7 @@ stall_keeps_the_expression_cell!(
 //     `begin_point`/`rollback_point`, `Checkpoint` for `save`/`restore` under `unstable-raw`. The
 //     brand is *invariant* (a `PhantomData<fn(&'closure ()) -> &'closure ()>`), and every pratt
 //     hook reaches the driver through `ParseInput`, whose method takes
-//     `&mut InputRef<'inp, '_, …>` — an elided lifetime in `FnMut(…)` sugar, i.e. **higher-ranked**.
+//     `&mut Input<'inp, '_, …>` — an elided lifetime in `FnMut(…)` sugar, i.e. **higher-ranked**.
 //     So a hook is instantiated at every `'closure`, and no value it can hold across calls may
 //     mention one.
 //

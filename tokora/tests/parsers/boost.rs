@@ -3,7 +3,7 @@ use crate::support::*;
 
 // ── Type aliases ────────────────────────────────────────────────────────────
 
-// ── InputRef::is_eoi ────────────────────────────────────────────────────────
+// ── Input::is_eoi ────────────────────────────────────────────────────────
 
 #[test]
 fn is_eoi_on_empty_input() {
@@ -33,7 +33,7 @@ fn is_eoi_after_consuming_all() {
   assert!(result);
 }
 
-// ── InputRef::source ────────────────────────────────────────────────────────
+// ── Input::source ────────────────────────────────────────────────────────
 
 #[test]
 fn source_returns_input_str() {
@@ -44,9 +44,9 @@ fn source_returns_input_str() {
   assert_eq!(result, "hello");
 }
 
-// ── InputRef::cache ─────────────────────────────────────────────────────────
+// ── Input::cache ─────────────────────────────────────────────────────────
 
-// ── InputRef::emitter_ref ───────────────────────────────────────────────────
+// ── Input::emitter_ref ───────────────────────────────────────────────────
 
 #[test]
 fn emitter_is_accessible() {
@@ -57,7 +57,7 @@ fn emitter_is_accessible() {
   run(parse, "42").unwrap();
 }
 
-// ── InputRef::attempt ───────────────────────────────────────────────────────
+// ── Input::attempt ───────────────────────────────────────────────────────
 
 #[test]
 fn attempt_success_preserves_state() {
@@ -95,7 +95,7 @@ fn attempt_failure_rolls_back() {
   assert!(matches!(next, Some(Token::Num(42))));
 }
 
-// ── InputRef::save / restore ────────────────────────────────────────────────
+// ── Input::save / restore ────────────────────────────────────────────────
 
 #[cfg(feature = "unstable-raw")]
 #[test]
@@ -113,7 +113,7 @@ fn save_and_restore() {
   assert_eq!(first, again);
 }
 
-// ── InputRef::cursor / offset ───────────────────────────────────────────────
+// ── Input::cursor / offset ───────────────────────────────────────────────
 
 #[test]
 fn cursor_and_offset_advance() {
@@ -130,7 +130,7 @@ fn cursor_and_offset_advance() {
   assert!(after > before);
 }
 
-// ── InputRef::span_since / span_from / span_range ───────────────────────────
+// ── Input::span_since / span_from / span_range ───────────────────────────
 
 #[test]
 fn span_since_covers_consumed_tokens() {
@@ -147,7 +147,7 @@ fn span_since_covers_consumed_tokens() {
   assert_eq!(end, 2);
 }
 
-// ── InputRef::slice_since / slice_from / slice_range ────────────────────────
+// ── Input::slice_since / slice_from / slice_range ────────────────────────
 
 #[test]
 fn slice_since_returns_consumed_text() {
@@ -162,7 +162,7 @@ fn slice_since_returns_consumed_text() {
   assert_eq!(result, Some("42"));
 }
 
-// ── InputRef::state / state_mut / set_state ─────────────────────────────────
+// ── Input::state / state_mut / set_state ─────────────────────────────────
 
 #[test]
 fn state_and_state_mut_accessible() {
@@ -185,11 +185,11 @@ fn set_state_works() {
   run(parse, "42").unwrap();
 }
 
-// ── InputRef::span ──────────────────────────────────────────────────────────
+// ── Input::span ──────────────────────────────────────────────────────────
 
-// ── InputRef::lexer ─────────────────────────────────────────────────────────
+// ── Input::lexer ─────────────────────────────────────────────────────────
 
-// ── InputRef::slice (current token) ─────────────────────────────────────────
+// ── Input::slice (current token) ─────────────────────────────────────────
 
 // ── Expect parser error paths ───────────────────────────────────────────────
 
@@ -281,7 +281,7 @@ fn expect_parser_spanned_eot() {
   assert!(result.is_err());
 }
 
-// ── Expect punctuator methods on InputRef ───────────────────────────────────
+// ── Expect punctuator methods on Input ───────────────────────────────────
 
 #[test]
 fn expect_open_brace_success() {
@@ -686,7 +686,7 @@ fn errors_with_capacity() {
   assert!(errors.is_empty());
 }
 
-// ── InputRef::try_expect_map with cache ─────────────────────────────────────
+// ── Input::try_expect_map with cache ─────────────────────────────────────
 
 #[test]
 fn try_expect_map_after_peek_uses_cache() {
@@ -716,7 +716,7 @@ fn try_expect_map_decline_with_cache() {
   assert_eq!(result, None);
 }
 
-// ── InputRef::try_expect_and_then with cache ────────────────────────────────
+// ── Input::try_expect_and_then with cache ────────────────────────────────
 
 #[test]
 fn try_expect_and_then_ok_with_cache() {

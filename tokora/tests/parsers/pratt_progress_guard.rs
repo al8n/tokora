@@ -267,7 +267,7 @@ fn signed_sentinel_under_a_lowered_min_precedence_terminates_under_trailing_triv
 // these parses `Ok` with a phantom fold committed, or descends without bound.
 //
 // Each RHS decides by `peek_one`, which is also what makes these the metric's pins: a peek
-// moves the cache-front cursor (`InputRef::cursor`) across skipped trivia without committing
+// moves the cache-front cursor (`Input::cursor`) across skipped trivia without committing
 // anything, so a guard keyed on that cursor rather than on committed consumption
 // (`span().end()`) reads every one of these zero-width reports as progress and misses them
 // exactly as an end-of-cycle guard does.

@@ -47,6 +47,8 @@ mod entry;
 mod expect;
 mod expect_with_cache;
 #[cfg(feature = "rowan_0_17")]
+#[allow(dead_code)]
+#[path = "../../examples/expr_recovery.rs"]
 mod expr_recovery;
 #[cfg(feature = "pratt")]
 mod flat_fixture;

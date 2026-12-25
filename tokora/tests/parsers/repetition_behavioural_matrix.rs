@@ -174,7 +174,7 @@ thread_local! {
   /// index of the token the second construct begins at.
   ///
   /// It travels through a thread-local because the run function is a generic `fn` rather than a
-  /// closure — `ParseInput` is implemented for `FnMut(&mut InputRef<'inp, ..>)`, and a closure
+  /// closure — `ParseInput` is implemented for `FnMut(&mut Input<'inp, ..>)`, and a closure
   /// annotated for one `'inp` is not the higher-ranked bound `parse_str` needs.
   static PLAN: RefCell<(Vec<usize>, usize)> = const { RefCell::new((Vec::new(), 0)) };
 }
