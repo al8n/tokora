@@ -1221,7 +1221,8 @@ fn fatal_is_lang_generic_for_default_and_debug() {
 fn silent_is_a_unit() {
   let silent = Silent;
   let copy = silent;
-  let _ = (copy, Clone::clone(&silent), <Silent as Default>::default());
+  let _ = (silent, copy, <Silent as Default>::default());
+  let _: fn(&Silent) -> Silent = Silent::clone;
   assert_eq!(format!("{silent:?}"), "Silent");
 }
 

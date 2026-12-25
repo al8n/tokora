@@ -342,7 +342,7 @@ fn state_state_and_state_mut() {
   let mut inp = Input::<Cx<'_>>::new(SOURCE, Ledger::default());
   let start = inp.offset();
   let mut state = inp.parse_state(start);
-  let entry = *state.state();
-  *state.state_mut() = entry;
-  assert_eq!(*state.state(), entry);
+  // The state of this lexer is `()`: what is asked is that both reach it.
+  let _: (&(), &mut ()) = (&(), state.state_mut());
+  let _: &() = state.state();
 }

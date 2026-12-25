@@ -84,10 +84,10 @@ impl<D> From<Unclosed<D, SimpleSpan, PLang>> for PErr {
     let kind = err.kind();
     let (span, _name) = err.into_components();
     match kind {
-      DelimiterKind::Paren { .. } => Self::UnclosedParen(span),
-      DelimiterKind::Angle { .. } => Self::UnclosedAngle(span),
-      DelimiterKind::Bracket { .. } => Self::UnclosedBracket(span),
-      DelimiterKind::Brace { .. } => Self::UnclosedBrace(span),
+      DelimiterKind::Paren => Self::UnclosedParen(span),
+      DelimiterKind::Angle => Self::UnclosedAngle(span),
+      DelimiterKind::Bracket => Self::UnclosedBracket(span),
+      DelimiterKind::Brace => Self::UnclosedBrace(span),
       DelimiterKind::Custom("colliding") => Self::UnclosedColliding(span),
       // Deliberately absent: no arm for `Custom("forgotten")`.
       _ => Self::Other,

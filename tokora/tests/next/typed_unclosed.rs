@@ -67,8 +67,8 @@ impl From<Unclosed<(), SimpleSpan, CustomLang>> for TypedError {
     let kind = err.kind();
     let (span, name) = err.into_components();
     match kind {
-      DelimiterKind::Bracket { .. } => Self::Bracket(Unclosed::of(span, kind, name)),
-      DelimiterKind::Brace { .. } => Self::Brace(Unclosed::of(span, kind, name)),
+      DelimiterKind::Bracket => Self::Bracket(Unclosed::of(span, kind, name)),
+      DelimiterKind::Brace => Self::Brace(Unclosed::of(span, kind, name)),
       DelimiterKind::Custom("custom brackets") => {
         Self::CustomMarker(Unclosed::of(span, kind, name))
       }
