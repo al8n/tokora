@@ -62,6 +62,9 @@ pub use parse::{ParseAttempt, ParseInput, ParseState, Parser, TryParseInput};
 pub use problem::{BuiltIn, Problem, ProblemKind, ProblemView};
 
 #[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+pub use alloc::try_box_in;
+#[cfg(any(feature = "std", feature = "alloc"))]
 pub use memory::Heap;
 
 #[cfg(feature = "unstable-raw")]

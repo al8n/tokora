@@ -40,8 +40,8 @@ impl Identity {
     number: 0,
   };
 
-  /// `points` has a block.
-  fn new<T, A: core::alloc::Allocator>(points: &Vec<T, A>) -> Self {
+  /// For an input whose list of points is at `block`.
+  fn new(block: usize) -> Self {
     use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     #[cfg(target_has_atomic = "ptr")]
@@ -54,10 +54,7 @@ impl Identity {
       NEXT.store(number.wrapping_add(1), Relaxed);
       number
     };
-    Self {
-      block: points.as_ptr().addr(),
-      number,
-    }
+    Self { block, number }
   }
 }
 
@@ -133,7 +130,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     let number = self.keep_place(None, Holder::Point);
     let points = &mut self.cold.points;
     if points.identity == Identity::NONE && number != NO_POINT {
-      points.identity = Identity::new(&points.kept);
+      points.identity = Identity::new(points.kept.as_ptr().addr());
     }
     SessionPointId {
       number,
@@ -327,8 +324,9 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     let c = &mut self.cold;
     let kept = &mut c.points.kept;
     // The points come to the front, in their order.
-    let mut left = kept.partition_point(|kept| kept.level <= c.open);
-    for i in left..kept.len() {
+    let first = kept.partition_point(|kept| kept.level <= c.open);
+    let mut left = first;
+    for i in first..kept.len() {
       if matches!(kept[i].by, Holder::Point(_)) {
         c.open = c.open.and(Level::BY_HAND);
         kept[i].level = c.open;

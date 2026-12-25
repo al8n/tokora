@@ -16,7 +16,7 @@
 //! the program. The window alone does without: see
 //! [`refused_items`](super::Input::refused_items).
 
-#[cfg(all(test, any(feature = "std", feature = "alloc")))]
+#[cfg(all(test, feature = "std"))]
 pub(in crate::next) mod few;
 #[cfg(all(test, any(feature = "std", feature = "alloc")))]
 mod tests;
@@ -56,10 +56,20 @@ pub type DefaultAlloc = NoHeap;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NoHeap;
 
-/// A box of `value`, or `None` if there is no memory for it: `Box::try_new_in`, which is not stable.
+/// A box of `value` in the memory of `alloc`, or an error if there is none. `value` is dropped then.
+///
+/// It is for what is built outside of a parse, as a tree that is made by hand or copied. A parser has
+/// [`Input::boxed`](super::Input::boxed), which stops the parse.
+///
+/// `Box::new_in` ends the program instead. This is `Box::try_new_in`, which is not stable yet; it goes
+/// when that one is.
 #[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 #[inline]
-pub(in crate::next) fn try_box_in<T, A>(value: T, alloc: A) -> Option<std::boxed::Box<T, A>>
+pub fn try_box_in<T, A>(
+  value: T,
+  alloc: A,
+) -> Result<std::boxed::Box<T, A>, core::alloc::AllocError>
 where
   A: core::alloc::Allocator,
 {
@@ -67,14 +77,14 @@ where
   let place = if layout.size() == 0 {
     core::ptr::NonNull::<T>::dangling()
   } else {
-    alloc.allocate(layout).ok()?.cast()
+    alloc.allocate(layout)?.cast()
   };
   // SAFETY: `place` is a block of `alloc` for the layout of a `T`, or an aligned address for a `T`
   // that has no size. So it may be written to, and nobody else has it. The box takes it over with the
   // allocator that it is from, and gives it back with the same layout.
   unsafe {
     place.write(value);
-    Some(std::boxed::Box::from_raw_in(place.as_ptr(), alloc))
+    Ok(std::boxed::Box::from_raw_in(place.as_ptr(), alloc))
   }
 }
 

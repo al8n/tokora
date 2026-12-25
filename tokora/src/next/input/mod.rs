@@ -447,10 +447,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   where
     A: core::alloc::Allocator,
   {
-    match try_box_in(value, alloc) {
-      Some(boxed) => Ok(boxed),
-      None => Err(self.out_of_memory()),
-    }
+    try_box_in(value, alloc).map_err(|_| self.out_of_memory())
   }
 
   /// Puts `item` behind the `items`. If there is no memory for it the parse stops.

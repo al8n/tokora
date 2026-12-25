@@ -412,16 +412,6 @@ impl<S: Span, K, A: Alloc> Log<S, K, A> {
     if self.demotes {
       canonicalize_demotes(&mut self.events)?;
     }
-    let alloc = self.events.allocator().clone();
-    replay(
-      &self.events,
-      kind_of,
-      root,
-      gap,
-      validator,
-      source,
-      close,
-      alloc,
-    )
+    replay(&self.events, kind_of, root, gap, validator, source, close)
   }
 }

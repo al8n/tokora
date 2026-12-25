@@ -585,7 +585,6 @@ where
         profile.validator(),
         source,
         close_open_nodes,
-        std::alloc::Global,
       ),
       Err(err) => Err(FinishError::NonUtf8Source {
         valid_up_to: u32::try_from(err.valid_up_to()).unwrap_or(u32::MAX),
@@ -865,22 +864,23 @@ where
 /// reachability bitset keeps the integrity the unconditional rebuild used to give for free: a
 /// `StartAt` no chain reaches is refused, never silently dropped.
 ///
-/// Its own lists come from `alloc`. The tree is rowan's, and comes from the heap of the program.
+/// Its own lists come from the allocator of `events`. The tree is rowan's, and comes from the heap of
+/// the program.
 pub(crate) fn replay<S, K, A>(
-  events: &[Event<S, K>],
+  events: &Vec<Event<S, K>, A>,
   kind_of: impl Fn(&K, &str) -> Result<u16, u16>,
   root_kind: u16,
   gap_kind: u16,
   validator: KindValidator,
   source: &str,
   close_open_nodes: bool,
-  alloc: A,
 ) -> Result<GreenNode, FinishError>
 where
   S: Span,
   S::Offset: TryInto<u32>,
   A: Allocator + Clone,
 {
+  let alloc = events.allocator();
   // The root kind is validated in every build: it is one check per materialization, not per
   // event, so it costs nothing measurable.
   //
