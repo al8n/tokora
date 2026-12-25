@@ -310,7 +310,10 @@ fn folding_under_max_depth_100_holds_a_hundred_and_refuses_the_next() {
   assert_eq!(fold(&mut driver, text(&HUNDRED)), Ok(101));
   assert_eq!(
     fold(&mut driver, text(&PAST)),
-    Err(Fail::Halted(Halt::Depth { at: 101 }))
+    Err(Fail::Halted(Halt::Operators {
+      at: 101,
+      limit: 100
+    }))
   );
   let deepest = if cfg!(any(feature = "std", feature = "alloc")) {
     0
@@ -333,7 +336,7 @@ fn a_storage_given_by_with_stack_refuses_when_it_is_full() {
   assert_eq!(fold(&mut driver, text(&SIXTEEN)), Ok(17));
   assert_eq!(
     fold(&mut driver, text(&PAST)),
-    Err(Fail::Halted(Halt::Depth { at: 17 }))
+    Err(Fail::Halted(Halt::Operators { at: 17, limit: 16 }))
   );
   assert_eq!(
     driver.growth.grown, 0,
@@ -404,7 +407,7 @@ fn checked_under_max_depth_8_refuses_the_ninth_and_reports_8() {
   );
   assert_eq!(
     over::<true, _>(text(&PAST), |inp| driver.parse_into(inp, &mut ())),
-    Err(Fail::Halted(Halt::Depth { at: 9 }))
+    Err(Fail::Halted(Halt::Operators { at: 9, limit: 8 }))
   );
 }
 
@@ -440,7 +443,7 @@ fn without_an_allocator_folding_holds_32_and_refuses_the_33rd() {
   assert_eq!(driver.growth.deepest, 7);
   assert_eq!(
     fold(&mut driver, text(&PAST)),
-    Err(Fail::Halted(Halt::Depth { at: 33 }))
+    Err(Fail::Halted(Halt::Operators { at: 33, limit: 32 }))
   );
 }
 
@@ -451,7 +454,7 @@ fn without_an_allocator_folding_holds_32_and_refuses_the_33rd() {
 fn without_an_allocator_checked_refuses_the_33rd_and_reports_32() {
   static THIRTY_TWO: [u8; 34] = prefixed();
   static PAST: [u8; 35] = prefixed();
-  let full = Err(Fail::Halted(Halt::Depth { at: 33 }));
+  let full = Err(Fail::Halted(Halt::Operators { at: 33, limit: 32 }));
 
   let mut driver = flat(TABLE, digit);
   assert_eq!(

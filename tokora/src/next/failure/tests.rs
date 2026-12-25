@@ -38,33 +38,35 @@ fn a_grammar_s_error_becomes_one_by_itself() {
 
 #[test]
 fn an_error_and_a_stop_stay_apart() {
-  let stop: Failure<Own> = Failure::Halt(Halt::Depth { at: 3 });
+  let stop: Failure<Own> = Failure::Halt(Halt::Depth { at: 3, limit: 128 });
   let error: Failure<Own> = Own("e".into()).into();
-  assert_eq!(stop.halt(), Some(&Halt::Depth { at: 3 }));
+  assert_eq!(stop.halt(), Some(&Halt::Depth { at: 3, limit: 128 }));
   assert_eq!(error.halt(), None);
   assert_eq!(stop.clone().error(), None);
   assert_eq!(error.clone().error(), Some(Own("e".into())));
   assert_eq!(
     stop.clone().map(|own| own.0.len()),
-    Failure::Halt(Halt::Depth { at: 3 })
+    Failure::Halt(Halt::Depth { at: 3, limit: 128 })
   );
   assert_eq!(error.clone().map(|own| own.0.len()), Failure::Error(1));
   assert_eq!(error.into_error(), Own("e".into()));
   assert_eq!(
     stop.into_error(),
-    Own("the text is nested too deeply at 3".into())
+    Own("the text is nested deeper than 128 levels at 3".into())
   );
 }
 
 #[test]
 fn each_stop_says_what_and_where() {
   let all = [
-    Halt::Budget { at: 1 },
-    Halt::Depth { at: 2 },
+    Halt::Budget { at: 1, limit: 10 },
+    Halt::Depth { at: 2, limit: 20 },
     Halt::Incomplete { at: 3 },
     Halt::Lexer { at: 4 },
     Halt::Stuck { at: 5 },
     Halt::Stopped { at: 6 },
+    Halt::Operators { at: 7, limit: 70 },
+    Halt::Bytes { at: 8, limit: 80 },
   ];
   for (i, halt) in all.into_iter().enumerate() {
     assert_eq!(*halt.at(), i + 1);

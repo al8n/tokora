@@ -139,6 +139,8 @@ struct Cold<'inp, C: Context<'inp>> {
   hold: usize,
   /// The budget. `usize::MAX` is no limit.
   items: usize,
+  /// How many levels there are together.
+  levels: usize,
   /// The one scan beyond the budget was made: it asks whether the source ends just there.
   probed: bool,
   is_final: bool,
@@ -217,6 +219,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         stop: None,
         hold: limits.items,
         items: limits.items,
+        levels: limits.levels,
         probed: false,
         is_final: limits.is_final,
         empties: Empties::NONE,
@@ -534,6 +537,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       if self.cold.items != usize::MAX {
         return Err(Halt::Budget {
           at: self.end.clone(),
+          limit: self.cold.items,
         });
       }
       // No limit, and more scans than a `usize` counts.

@@ -168,8 +168,9 @@ impl<S, O> PartialSession<S, O> {
     if let Budget::Bytes(budget) = self.budget
       && spent > budget
     {
-      return Err(Failure::Halt(Halt::Budget {
+      return Err(Failure::Halt(Halt::Bytes {
         at: self.committed.clone(),
+        limit: budget,
       }));
     }
     self.spent = spent;

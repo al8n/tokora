@@ -229,7 +229,7 @@ fn no_recovery_from_a_stop() {
     items: 1,
     ..Limits::DEFAULT
   };
-  let stop = Err(Failure::Halt(Halt::Budget { at: 1 }));
+  let stop = Err(Failure::Halt(Halt::Budget { at: 1, limit: 1 }));
   let two = |inp: &mut In<'static>| -> Out<'static, usize> {
     inp.next()?;
     inp.next()?;
