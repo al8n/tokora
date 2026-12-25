@@ -13,6 +13,7 @@
 //! | [`input`] | the next token, looks and takes, going back, looking further |
 //! | [`parse`] | what a parser is, and how to run one |
 //! | [`punct`] | punctuation marks and pairs of them, as types |
+//! | [`keyword`] | reserved words, as types |
 //! | [`combinator`] | parsers made of others |
 //! | [`cst`] | a tree that holds the source byte for byte |
 //! | [`trace`] | what a parse does, line by line |
@@ -26,6 +27,7 @@ pub mod cst;
 pub mod emitter;
 pub mod failure;
 pub mod input;
+pub mod keyword;
 pub mod lexer;
 pub mod memory;
 pub mod parse;

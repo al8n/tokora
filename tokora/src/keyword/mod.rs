@@ -159,6 +159,17 @@ macro_rules! keyword {
           }
         }
 
+        impl<S, C, Lang: ?::core::marker::Sized> $crate::next::keyword::Reserved for $name<S, C, Lang> {
+          type At<Where, Of: ?::core::marker::Sized> = $name<Where, (), Of>;
+
+          const WORD: &'static ::core::primitive::str = $kw;
+
+          #[inline]
+          fn at<Where, Of: ?::core::marker::Sized>(span: Where) -> $name<Where, (), Of> {
+            $name::new(span).change_language()
+          }
+        }
+
         impl $name {
           #[doc = "A parser that parses a token and returns a `" $name "` instance if it matches the `" $kw "` keyword."]
           ///

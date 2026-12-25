@@ -913,3 +913,98 @@ fn punct_another_variant() {
   let b: &str = p.borrow();
   assert_eq!(b, "##");
 }
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Words that have a type of their own
+// ═══════════════════════════════════════════════════════════════════════════════
+
+mod words {
+  tokora::keyword! {
+    (If, "IF_KW", "if"),
+    (Let, "LET_KW", "let"),
+  }
+}
+use tokora::next::combinator::reserved;
+use words::{If, Let};
+
+/// What the grammar of these tests says of a token that is no `if`.
+#[derive(Debug, PartialEq)]
+enum NoWord {
+  Lexer,
+  Found(Option<KwTokenKind>),
+  End,
+}
+
+impl From<()> for NoWord {
+  fn from(_: ()) -> Self {
+    Self::Lexer
+  }
+}
+
+impl<'a, S, Lang: ?Sized> From<UnexpectedToken<'a, KwToken, KwTokenKind, S, Lang>> for NoWord {
+  fn from(token: UnexpectedToken<'a, KwToken, KwTokenKind, S, Lang>) -> Self {
+    Self::Found(token.found().map(TokenT::kind))
+  }
+}
+
+impl<S, Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEot<S, Lang, Set>> for NoWord {
+  fn from(_: UnexpectedEot<S, Lang, Set>) -> Self {
+    Self::End
+  }
+}
+
+type WordCx<'inp, Lang = ()> = FatalContext<'inp, KwLexer<'inp>, NoWord, Lang>;
+
+fn of_words<'inp, P: ParseInput<'inp, WordCx<'inp>>>(
+  mut parser: P,
+  src: &'inp str,
+) -> Result<P::Output, NoWord> {
+  parser
+    .parse_input(&mut Input::new(src, Fatal))
+    .map_err(|failure| failure.error().expect("no stop"))
+}
+
+#[test]
+fn a_reserved_word_is_given_as_its_type() {
+  let word: Result<If<SimpleSpan>, NoWord> = of_words(reserved::<If, _>(), " if");
+  assert_eq!(word, Ok(If::new(SimpleSpan::new(1, 3))));
+}
+
+#[test]
+fn another_word_is_the_error() {
+  let word = of_words(reserved::<If, _>(), "let");
+  assert_eq!(word, Err(NoWord::Found(Some(KwTokenKind::KwLet))));
+  let word = of_words(reserved::<If, _>(), "foo");
+  assert_eq!(word, Err(NoWord::Found(Some(KwTokenKind::Ident))));
+  assert_eq!(of_words(reserved::<If, _>(), ""), Err(NoWord::End));
+}
+
+/// A word that is declined stays for the next parser.
+#[test]
+fn a_reserved_word_may_be_declined() {
+  fn either<'inp>(
+    inp: &mut Input<'inp, WordCx<'inp>>,
+  ) -> PResult<'inp, (bool, Option<Let<SimpleSpan>>), WordCx<'inp>> {
+    let first = reserved::<If, _>().try_parse_input(inp)?;
+    let second = reserved::<Let, _>().opt().parse_input(inp)?;
+    Ok((matches!(first, ParseAttempt::Decline), second))
+  }
+  let there = Let::new(SimpleSpan::new(0, 3));
+  assert_eq!(of_words(either, "let"), Ok((true, Some(there))));
+  assert_eq!(of_words(either, "foo"), Ok((true, None)));
+  assert_eq!(of_words(either, ""), Ok((true, None)));
+}
+
+/// It is a word of the grammar's language.
+#[test]
+fn a_reserved_word_names_the_language() {
+  #[derive(Debug)]
+  struct Sql;
+
+  let mut inp = Input::<WordCx<'_, Sql>>::new("if", Fatal);
+  let word: If<SimpleSpan, (), Sql> = match reserved::<If, _>().parse_input(&mut inp) {
+    Ok(word) => word,
+    Err(failure) => panic!("{failure:?}"),
+  };
+  assert_eq!(*word.span(), SimpleSpan::new(0, 2));
+}

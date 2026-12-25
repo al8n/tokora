@@ -7,6 +7,7 @@ use crate::{
   error::{TokenHint, UnexpectedEot, UnexpectedToken},
   next::{
     input::{Kind, Sp, Text, Tok},
+    keyword::Reserved,
     problem::{UnexpectedEndOf, UnexpectedTokenOf},
     punct::Punct,
   },
@@ -326,7 +327,8 @@ pub const fn keyword<C>() -> Word<'static, str, C> {
   }
 }
 
-/// The keyword that is `word`: `keyword_exact("fragment")`.
+/// The keyword that is `word`: `keyword_exact("fragment")`. Where the word has a type of its own,
+/// [`reserved`] gives that.
 #[inline]
 pub const fn keyword_exact<X: ?Sized, C>(word: &X) -> Word<'_, X, C> {
   Word {
@@ -336,6 +338,24 @@ pub const fn keyword_exact<X: ?Sized, C>(word: &X) -> Word<'_, X, C> {
 }
 
 type KeywordOf<'inp, C> = Keyword<Tok<'inp, C>, Sp<'inp, C>, <C as Context<'inp>>::Lang>;
+
+/// The next token, if it is a keyword, and the one that is spelled so if there is an `exact`.
+#[inline]
+fn word<'inp, C, X>(
+  inp: &mut Input<'inp, C>,
+  exact: Option<&X>,
+) -> PResult<'inp, Option<Spelled<'inp, C>>, C>
+where
+  C: Context<'inp>,
+  Tok<'inp, C>: KeywordToken<'inp>,
+  X: ?Sized,
+  str: Equivalent<X>,
+{
+  inp.try_expect(|token| {
+    let word = token.data.keyword();
+    word.is_some_and(|word| exact.is_none_or(|exact| word.equivalent(exact)))
+  })
+}
 
 impl<'inp, C, X> ParseInput<'inp, C> for Word<'_, X, C>
 where
@@ -349,9 +369,9 @@ where
 
   #[inline]
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, Self::Output, C> {
-    match self.try_parse_input(inp)? {
-      ParseAttempt::Accept(word) => Ok(word),
-      ParseAttempt::Decline => Err(unexpected::<C>(next(inp)?, None)),
+    match word(inp, self.exact)? {
+      Some(word) => Ok(Keyword::new(word.span, word.data)),
+      None => Err(unexpected::<C>(next(inp)?, None)),
     }
   }
 }
@@ -370,13 +390,56 @@ where
     &mut self,
     inp: &mut Input<'inp, C>,
   ) -> PResult<'inp, ParseAttempt<Self::Output>, C> {
-    let token = inp.try_expect(|token| {
-      let word = token.data.keyword();
-      word.is_some_and(|word| self.exact.is_none_or(|exact| word.equivalent(exact)))
-    })?;
+    let word = word(inp, self.exact)?;
+    Ok(word.map(|word| Keyword::new(word.span, word.data)).into())
+  }
+}
+
+/// See [`reserved`].
+#[derive(Debug)]
+pub struct ReservedWord<W, C>(PhantomData<fn(W, C)>);
+
+/// The keyword that has the type `W`, made by [`keyword!`](crate::keyword): `reserved::<True, _>()`.
+/// Gives the word with its span.
+#[inline]
+pub const fn reserved<W, C>() -> ReservedWord<W, C> {
+  ReservedWord(PhantomData)
+}
+
+impl<'inp, C, W> ParseInput<'inp, C> for ReservedWord<W, C>
+where
+  C: Context<'inp>,
+  C::Error: From<UnexpectedTokenOf<'inp, C>> + From<UnexpectedEndOf<'inp, C>>,
+  Tok<'inp, C>: KeywordToken<'inp>,
+  W: Reserved,
+{
+  type Output = W::At<Sp<'inp, C>, C::Lang>;
+
+  #[inline]
+  fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, Self::Output, C> {
+    match word(inp, Some(W::WORD))? {
+      Some(word) => Ok(W::at(word.span)),
+      None => Err(unexpected::<C>(next(inp)?, None)),
+    }
+  }
+}
+
+impl<'inp, C, W> TryParseInput<'inp, C> for ReservedWord<W, C>
+where
+  C: Context<'inp>,
+  Tok<'inp, C>: KeywordToken<'inp>,
+  W: Reserved,
+{
+  type Output = W::At<Sp<'inp, C>, C::Lang>;
+
+  #[inline]
+  fn try_parse_input(
+    &mut self,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, ParseAttempt<Self::Output>, C> {
     Ok(
-      token
-        .map(|token| Keyword::new(token.span, token.data))
+      word(inp, Some(W::WORD))?
+        .map(|word| W::at(word.span))
         .into(),
     )
   }
