@@ -140,7 +140,7 @@ where
 
   #[inline]
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, P::Output, C> {
-    let start = inp.begins_at();
+    let start = inp.begins_at()?;
     match self.parser.parse_input(inp) {
       Err(Failure::Error(error)) => self.recovery.inplace_recover_input(inp, start, error),
       out => out,

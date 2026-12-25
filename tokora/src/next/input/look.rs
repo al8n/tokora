@@ -559,18 +559,30 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     })
   }
 
-  /// [`here`](Self::here), for the sake of a span alone. Where nothing can be read it is the end of the
-  /// last token taken, and why not is told whoever does read there: a parser that takes nothing has not
-  /// asked for the next token.
+  /// [`here`](Self::here), for the sake of a span alone. Where the parse is stopped, as at the end of a
+  /// source that may go on, it is the end of the last token taken: a parser that takes nothing has not
+  /// asked for the next token, and whoever does hears of the stop.
+  ///
+  /// An error is given, as by every look. It must not wait at the head: a stop is there again after a
+  /// way back, and an error that nobody was handed is not.
   #[inline(always)]
-  pub(in crate::next) fn begins_at(&mut self) -> Offset<'inp, C> {
+  pub(in crate::next) fn begins_at(&mut self) -> PResult<'inp, Offset<'inp, C>, C> {
     if self.head == Head::Unread {
       self.read();
     }
     match self.head {
-      Head::Token(_) => self.start.clone(),
-      Head::Unread | Head::End | Head::Broken => self.taken.clone(),
+      Head::Token(_) => Ok(self.start.clone()),
+      Head::End => Ok(self.taken.clone()),
+      Head::Unread | Head::Broken => self.begins_at_a_stop(),
     }
+  }
+
+  #[cold]
+  fn begins_at_a_stop(&mut self) -> PResult<'inp, Offset<'inp, C>, C> {
+    if let Some(Failure::Error(_)) = self.cold.failure {
+      return Err(self.fail());
+    }
+    Ok(self.taken.clone())
   }
 
   /// Where the source ends, if [`peek`](Self::peek) has just said that it does.
@@ -634,7 +646,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     &mut self,
     f: impl FnOnce(&mut Self) -> PResult<'inp, T, C>,
   ) -> PResult<'inp, Spanned<T, Sp<'inp, C>>, C> {
-    let start = self.begins_at();
+    let start = self.begins_at()?;
     let out = f(self)?;
     Ok(Spanned::new(self.since(start), out))
   }

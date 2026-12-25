@@ -213,6 +213,10 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// checkpoint, then the emitter goes back, and what the input let go of is dropped last.
   #[inline]
   fn go_back(&mut self, to: Stand<'inp, C>) {
+    debug_assert!(
+      to.beside != Beside::Error || to.halt.is_some(),
+      "an error waited at the head and nobody was handed it: it would be lost"
+    );
     let c = &mut self.cold;
     if c.branch == to.branch && self.taken == to.taken {
       let read = matches!(self.head, Head::Token(_) | Head::End);

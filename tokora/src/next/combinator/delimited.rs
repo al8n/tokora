@@ -147,7 +147,7 @@ where
 
   #[inline]
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, Self::Output, C> {
-    let start = inp.begins_at();
+    let start = inp.begins_at()?;
     let open = match inp.eat_if(D::is_open)? {
       Some(open) => open,
       None => return Err(inp.unexpected_by(D::Open::kind(), D::unexpected_open_token)),
@@ -170,7 +170,7 @@ where
     &mut self,
     inp: &mut Input<'inp, C>,
   ) -> PResult<'inp, ParseAttempt<Self::Output>, C> {
-    let start = inp.begins_at();
+    let start = inp.begins_at()?;
     match inp.eat_if(D::is_open)? {
       Some(open) => self.finish(inp, start, open).map(ParseAttempt::Accept),
       None => Ok(ParseAttempt::Decline),

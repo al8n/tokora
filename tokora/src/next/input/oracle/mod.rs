@@ -726,7 +726,7 @@ impl<S: Subject> Model<S> {
     M: Holds<S>,
     W: Window<S>,
   {
-    let op = rng.below(39);
+    let op = rng.below(40);
     if std::env::var_os("TOKORA_SEED").is_some() {
       let indent = 2 * depth as usize;
       let cold = &inp.cold;
@@ -916,6 +916,28 @@ impl<S: Subject> Model<S> {
           assert_eq!(inp.offset(), self.oracle.taken);
         }
         self.agree(mine, start)
+      }
+      39 => {
+        self.did(Op::Spanning);
+        // A stop waits for whoever reads on, and is met there. An error is handed out.
+        let place = match self.head() {
+          Seen::Token(_, start, _) => Ok(start),
+          Seen::End(_) | Seen::Fail(Failure::Halt(_)) => Ok(self.oracle.taken.clone()),
+          Seen::Fail(Failure::Error(_)) => self.look().map(|_| unreachable!()),
+        };
+        let place = place.map(|at| {
+          let end = self.since(&at);
+          self.span(at, end)
+        });
+        let mine = real(|| inp.spanning(|_| Ok(()))).map(|it| it.span);
+        if let Some(halt) = inp.stopped() {
+          // A budget that is spent does not come out here, and the model has none.
+          self.agree(
+            Err(Failure::Halt(halt.clone())),
+            Err::<(), _>(Failure::Halt(halt)),
+          )?;
+        }
+        self.agree(mine, place)
       }
       34 | 35 => self.asks(inp, rng, kind),
       36 => {

@@ -328,25 +328,18 @@ fn a_fatal_lexer_error_at_the_start_is_the_wrapped_parsers_error() {
 }
 
 #[test]
-fn a_fatal_lexer_error_at_the_start_waits_for_a_parser_that_reads() {
+fn a_fatal_lexer_error_at_the_start_fails_a_parser_that_reads_nothing() {
   let bare = run_over::<Retaining<'_>, _>("@ a", nothing);
   assert_eq!(bare, Ok(()), "on its own the parser never lexes `@`");
 
-  // With a place it asks for no token either.
   let wrapped =
     run_over::<Retaining<'_>, _>("@ a", |inp| Ok(nothing.spanned().parse_input(inp)?.span));
-  assert_eq!(wrapped, Ok(span(0, 0)));
-
-  let behind = run_over::<Retaining<'_>, _>("@ a", |inp| {
-    nothing.spanned().parse_input(inp)?;
-    word(inp)
-  });
   let reading = run_over::<Retaining<'_>, _>("@ a", word);
   assert!(
-    matches!(behind, Err(Fail::Lex(_))),
-    "a lexer error: {behind:?}"
+    matches!(wrapped, Err(Fail::Lex(_))),
+    "a lexer error: {wrapped:?}"
   );
-  assert_eq!(behind.err(), reading.err());
+  assert_eq!(wrapped.err(), reading.err());
 }
 
 #[test]

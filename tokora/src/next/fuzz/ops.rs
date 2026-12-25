@@ -60,6 +60,8 @@ define_ops! {
   SetState => "set_state",
   /// [`Input::here`](crate::next::Input::here), with the span and the text since then.
   Here => "here",
+  /// [`Input::spanning`](crate::next::Input::spanning) of nothing: a place that asks for no token.
+  Spanning => "spanning",
   /// [`Input::emit`](crate::next::Input::emit).
   Emit => "emit",
   /// [`Input::warn`](crate::next::Input::warn).

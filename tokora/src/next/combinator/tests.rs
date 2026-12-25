@@ -875,8 +875,8 @@ fn every_parser_is_copied_where_what_it_holds_is() {
   assert!(found >= copied.len(), "{found} types were found");
 }
 
-/// A span asks for no token. A parser that takes none stands at a place, whether the next token can be
-/// read there or not; and who reads it hears why not, as if nobody had looked before.
+/// A span asks for no token. A parser that takes none stands at a place, also where the parse is stopped,
+/// and who reads there hears of the stop as if nobody had looked before.
 #[test]
 fn a_place_is_there_where_nothing_can_be_read() {
   fn nothing<'a>(_: &mut In<'a>) -> Out<'a, ()> {
@@ -926,19 +926,13 @@ fn a_place_is_there_where_nothing_can_be_read() {
   let more = Limits::DEFAULT.with_is_final(false);
   let one = Limits::DEFAULT.with_items(1);
   let incomplete = |at| Failure::Halt(Halt::incomplete(at));
-  // A text, its limits, how much of it is taken, and what the next reader hears.
-  let cases: [(&str, Limits, usize, Failure<Wrong>); 4] = [
+  // A text, its limits, how much of it is taken, and the stop behind that.
+  let cases: [(&str, Limits, usize, Failure<Wrong>); 3] = [
     ("a", more, 0, incomplete(0)),
     ("a b", more, 1, incomplete(1)),
     ("a b", one, 1, Failure::Halt(Halt::budget(1, 1))),
-    (
-      "a ? b",
-      Limits::DEFAULT,
-      1,
-      Failure::Error(Wrong("lexer".into())),
-    ),
   ];
-  for (text, limits, at, hears) in cases {
+  for (text, limits, at, stop) in cases {
     for (which, place) in places.iter().enumerate() {
       let name = format!("place {which} in {text:?}");
       let mut inp = In::with(text, 0, Fatal, limits);
@@ -948,11 +942,36 @@ fn a_place_is_there_where_nothing_can_be_read() {
       for _ in 0..2 {
         assert_eq!(place(&mut inp), Ok(SimpleSpan::new(at, at)), "{name}");
       }
-      assert_eq!(inp.peek(), Err(hears.clone()), "{name}");
-      let goes_on = matches!(hears, Failure::Error(_));
-      assert_eq!(inp.peek().is_ok(), goes_on, "{name}: a stop stays");
+      assert_eq!(inp.peek(), Err(stop.clone()), "{name}");
+      assert_eq!(inp.peek(), Err(stop.clone()), "{name}: it stays");
     }
   }
+  // An error is no stop: it is given there, once, and the parse goes on behind it.
+  for (which, place) in places.iter().enumerate() {
+    let mut inp = input("? b");
+    assert_eq!(place(&mut inp), wrong("lexer"), "place {which}");
+    assert_eq!(inp.peek(), Ok(Some(K::Word)), "place {which}");
+  }
+}
+
+/// A branch that goes back loses no error that was in front of it, and none turns into a stop that
+/// nobody raised.
+#[test]
+fn an_error_in_front_of_a_branch_is_not_lost_with_a_place() {
+  fn item<'a>(inp: &mut In<'a>) -> Out<'a, Option<K>> {
+    // It is handed the error of the lexer, and makes nothing of it.
+    let _ = inp.attempt(|inp| inp.next().ok()?.map(drop));
+    Ok(inp.next()?.map(|token| token.data.0))
+  }
+  assert_eq!(item(&mut input("? a")), wrong("lexer"));
+  let mut spanned = item.spanned().map(|it| it.data);
+  assert_eq!(spanned.parse_input(&mut input("? a")), wrong("lexer"));
+  // Behind a stop the same.
+  let more = Limits::DEFAULT.with_is_final(false);
+  let stop = Err(Failure::Halt(Halt::incomplete(0)));
+  assert_eq!(item(&mut In::with("a", 0, Fatal, more)), stop);
+  let mut inp = In::with("a", 0, Fatal, more);
+  assert_eq!(spanned.parse_input(&mut inp), stop);
 }
 
 /// A parser that looks into a token itself tells what it finds there as the lexer would.
