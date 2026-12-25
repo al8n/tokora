@@ -288,7 +288,7 @@ fn test_repeated_collect() {
   }
 
   assert_eq!(run(parse_nums, "1 2 3").unwrap(), vec![1, 2, 3]);
-  assert_eq!(run(parse_nums, "").unwrap(), vec![]);
+  assert_eq!(run(parse_nums, "").unwrap(), Vec::<i64>::new());
 }
 
 #[test]

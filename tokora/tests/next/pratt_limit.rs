@@ -2055,7 +2055,7 @@ fn the_default_budget_refuses_a_deeper_chain_and_unlimited_restores_it() {
     matches!(
       defaulted,
       Err(LimErr::Halted(Halt::Depth { at, limit }))
-        if at == 2 * default_depth - 1 && limit == default_depth
+        if at == 2 * default_depth - 1 && limit as usize == default_depth
     ),
     "the default budget is {default_depth} and the frame after it is refused; got {defaulted:?}"
   );
@@ -2085,7 +2085,7 @@ fn the_default_budget_refuses_a_deeper_chain_and_unlimited_restores_it() {
     matches!(
       token_defaulted,
       Err(LimErr::Halted(Halt::Depth { at, limit }))
-        if at == 2 * default_depth - 1 && limit == default_depth
+        if at == 2 * default_depth - 1 && limit as usize == default_depth
     ),
     "the token engine honours the same default; got {token_defaulted:?}"
   );
@@ -2365,8 +2365,9 @@ fn a_chain_far_past_the_native_ceiling_comes_back_as_a_value_not_an_abort() {
   assert!(
     matches!(
       got,
-      Err(LimErr::Halted(Halt::Depth { at, limit: RecursionLimiter::PARSE_DEFAULT_DEPTH as u32 }))
+      Err(LimErr::Halted(Halt::Depth { at, limit }))
         if at == 2 * RecursionLimiter::PARSE_DEFAULT_DEPTH - 1
+          && limit as usize == RecursionLimiter::PARSE_DEFAULT_DEPTH
     ),
     "the default budget must refuse a {depth}-deep chain on a 2 MiB thread, as a value; got {got:?}"
   );
@@ -2409,7 +2410,7 @@ fn with_stacker_the_same_chain_parses_past_the_thread_it_runs_on() {
     matches!(
       refused,
       Err(LimErr::Halted(Halt::Depth { at, limit }))
-        if at == 2 * limit - 1 && limit == FAR_PAST_THE_CEILING - 1
+        if at == 2 * limit as usize - 1 && limit as usize == FAR_PAST_THE_CEILING - 1
     ),
     "the budget is what refuses, and it still does when segments are what carried the frames; \
      got {refused:?}"
