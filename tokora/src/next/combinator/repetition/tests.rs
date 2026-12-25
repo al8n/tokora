@@ -33,6 +33,8 @@ enum K {
   Word,
   /// An element that is broken: its parser takes it and fails.
   Bad,
+  /// An element that is broken where it stands: its parser takes nothing and fails.
+  Stands,
   Comma,
   Open,
   Close,
@@ -44,6 +46,7 @@ impl K {
     match byte {
       b'w' => Self::Word,
       b'b' => Self::Bad,
+      b's' => Self::Stands,
       b',' => Self::Comma,
       b'(' => Self::Open,
       b')' => Self::Close,
@@ -260,7 +263,7 @@ where
   C: Context<'a, Lexer = Lex, Error = Told, Lang = ()>,
 {
   match inp.peek()? {
-    Some(K::Word | K::Bad) => word(inp).map(ParseAttempt::Accept),
+    Some(K::Word | K::Bad | K::Stands) => word(inp).map(ParseAttempt::Accept),
     _ => Ok(ParseAttempt::Decline),
   }
 }
@@ -313,13 +316,15 @@ fn read(rules: Rules, text: &[K]) -> Read {
     }
     _ => 0,
   };
-  // The elements and separators are one run of tokens, and each has one before it.
+  // The elements and separators are one run of tokens, and each has one before it. An element that is
+  // broken where it stands is the last one, and its token is none of the run.
   let belongs = |kind: &&K| match kind {
     K::Word | K::Bad => true,
     K::Comma => rules.separated.is_some(),
     _ => false,
   };
   let run = text[begin..].iter().take_while(belongs).count();
+  let stands = text.get(begin + run) == Some(&K::Stands);
   let whole = |end: usize| {
     if end == 0 {
       (0, 0)
@@ -328,8 +333,17 @@ fn read(rules: Rules, text: &[K]) -> Read {
     }
   };
   let (mut elements, mut before, mut broken) = (vec![], None, 0);
-  for (i, &kind) in text.iter().enumerate().skip(begin).take(run) {
-    let (start, end) = place(i);
+  for (i, &kind) in text
+    .iter()
+    .enumerate()
+    .skip(begin)
+    .take(run + usize::from(stands))
+  {
+    let (start, mut end) = place(i);
+    if kind == K::Stands {
+      end = start;
+    }
+    let is_broken = matches!(kind, K::Bad | K::Stands);
     let found = Some(K::Comma);
     match (kind, before, rules.separated) {
       (K::Comma, None, Some((End::Refused, _))) => {
@@ -342,21 +356,21 @@ fn read(rules: Rules, text: &[K]) -> Read {
       (K::Word, Some(K::Word), Some(_)) => {
         told.push(Told::NoSeparator(Element, COMMA.into(), start));
       }
-      (K::Bad, None, Some((End::Required, _))) if rules.looks => {
+      (K::Bad | K::Stands, None, Some((End::Required, _))) if rules.looks => {
         told.push(Told::NoSeparator(Leading, COMMA.into(), start));
       }
-      (K::Bad, Some(K::Word), Some(_)) if rules.looks => {
+      (K::Bad | K::Stands, Some(K::Word), Some(_)) if rules.looks => {
         told.push(Told::NoSeparator(Element, COMMA.into(), start));
       }
       _ => {}
     }
-    if kind == K::Bad && rules.looks {
+    if is_broken && rules.looks {
       let out = Err(Told::Broken((start, end)));
       return Read { told, out };
     }
     match kind {
       // An element was there. It is told as broken, and leads to no other report.
-      K::Bad => {
+      K::Bad | K::Stands => {
         told.push(Told::Broken((start, end)));
         broken += 1;
       }
@@ -368,7 +382,7 @@ fn read(rules: Rules, text: &[K]) -> Read {
       }
       _ => {}
     }
-    before = Some(if kind == K::Bad { K::Word } else { kind });
+    before = Some(if is_broken { K::Word } else { kind });
   }
   let behind = begin + run;
   let mut taken = behind;
@@ -418,7 +432,8 @@ fn read(rules: Rules, text: &[K]) -> Read {
   Read { told, out }
 }
 
-/// Each text of up to four tokens.
+/// Each text of up to four tokens, and each with an element that is broken where it stands in the place
+/// of one that is taken.
 fn texts() -> Vec<Vec<K>> {
   let kinds = [K::Word, K::Comma, K::Close, K::Other, K::Bad];
   let mut all = vec![vec![]];
@@ -433,6 +448,13 @@ fn texts() -> Vec<Vec<K>> {
       }
     }
     from = to;
+  }
+  for i in 0..all.len() {
+    if let Some(place) = all[i].iter().position(|kind| *kind == K::Bad) {
+      let mut text = all[i].clone();
+      text[place] = K::Stands;
+      all.push(text);
+    }
   }
   let opened: Vec<_> = all
     .iter()
@@ -450,6 +472,7 @@ fn written(text: &[K]) -> String {
   let bytes = text.iter().map(|kind| match kind {
     K::Word => "w",
     K::Bad => "b",
+    K::Stands => "s",
     K::Comma => ",",
     K::Open => "(",
     K::Close => ")",
@@ -542,7 +565,7 @@ fn prepared() -> Vec<(Vec<K>, String)> {
 }
 
 fn is_element(token: &Tok<'_>) -> bool {
-  matches!(token.0, K::Word | K::Bad)
+  matches!(token.0, K::Word | K::Bad | K::Stands)
 }
 
 #[test]

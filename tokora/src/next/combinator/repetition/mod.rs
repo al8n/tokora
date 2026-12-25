@@ -365,8 +365,8 @@ impl<P, S, N, L, T, U, D> Repetition<P, S, N, L, T, U, D> {
     let start = inp.here()?;
     let open = D::open(into, inp)?;
     let mut row = S::begin();
-    // What is broken was an element. It is told as broken, and leads to no other report: no separator
-    // lacks an element for it, and no list has too few of them.
+    // What is broken was an element, whether it took a token or not. It is told as broken, and leads to
+    // no other report: no separator lacks an element for it, and no list has too few of them.
     let (mut n, mut broken, mut refused) = (0, 0, false);
     loop {
       match inp.peek()? {
@@ -404,10 +404,8 @@ impl<P, S, N, L, T, U, D> Repetition<P, S, N, L, T, U, D> {
         Ok(ParseAttempt::Decline) => break,
         Err(Failure::Error(error)) if !U::DECIDES => {
           let moved = inp.moved(&before);
-          if moved {
-            S::broken(&mut row);
-            broken += 1;
-          }
+          S::broken(&mut row);
+          broken += 1;
           inp.emit(inp.since(at), error)?;
           if !moved {
             break;
