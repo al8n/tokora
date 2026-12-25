@@ -1090,3 +1090,22 @@ fn a_point_opened_inside_the_bracket_and_rolled_back_inside_keeps_the_demote_val
     "the failed bracket correctly leaves no node"
   );
 }
+
+/// Today a point from outside of `node` cannot be gone back to inside of it: it does not compile
+/// (`tests/ui/session_point_cannot_cross_into_a_bracket.rs`), and so `node` cannot be made to spend
+/// a start mark that a rollback took away. Safe code with `node` must not reach that panic.
+#[test]
+fn a_point_from_outside_of_a_node_cannot_make_it_panic() {
+  let (res, _) = run("ab", |inp| {
+    let id = inp.begin_point();
+    let r: Result<(), Failed> = node(K_NODE, move |ii: &mut Ir<'static>| {
+      take_one(ii)?;
+      ii.rollback_point(id);
+      Err(TestErr::Boom.into())
+    })
+    .parse_input(inp);
+    assert!(r.is_err());
+    Ok(())
+  });
+  assert_eq!(res, Ok(()));
+}
