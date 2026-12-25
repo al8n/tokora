@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
   error::UnexpectedToken,
-  input::{Balance, DelimClass, Hole},
+  next::input::{Balance, DelimClass, Hole},
   next::problem::UnexpectedTokenOf,
   utils::Expected,
 };

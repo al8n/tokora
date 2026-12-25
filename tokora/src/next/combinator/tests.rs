@@ -6,7 +6,7 @@ use std::{alloc::Global, format, string::String, vec::Vec};
 use super::*;
 use crate::{
   ScanLookahead, SimpleSpan, Token,
-  input::Balance,
+  next::input::Balance,
   next::{
     alloc::few::Few,
     context::{FatalContext, ParserContext},

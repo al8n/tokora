@@ -21,7 +21,7 @@ use crate::{
   cst::event::Event,
   emitter::counted_mark::{CountedMark, MarkCount},
   error::UnexpectedToken,
-  input::Balance,
+  next::input::Balance,
   next::{
     Answer, Aside, CstEmitter, Emitter, Fatal, Input, Lexer, ParserContext, Scan, Verbose,
     cst::{CstProfile, FinishError, KindValidator, SinkMark, TOMBSTONE},

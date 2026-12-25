@@ -37,8 +37,8 @@ use super::{
   input::{Ahead, Input, Kind, Offset, Sp, Tok},
 };
 use crate::{
-  input::DelimClass,
   next::combinator::{self, Between},
+  next::input::DelimClass,
   punct::{
     Ampersand, Angle, Arrow, At, Backslash, Brace, Bracket, Colon, Comma, Dollar, Dot, DoubleColon,
     FatArrow, Hash, Hyphen, Paren, Percent, Pipe, Semicolon, Slash, Tilde, Underscore,

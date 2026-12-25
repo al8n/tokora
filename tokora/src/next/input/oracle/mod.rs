@@ -19,7 +19,7 @@ use crate::{
   Span as _, Token as _,
   emitter::ReplaySafeEmitter,
   error::{TooFew, UnexpectedEot, UnexpectedToken},
-  input::Balance,
+  next::input::Balance,
   next::{
     alloc::DefaultAlloc,
     context::ParserContext,

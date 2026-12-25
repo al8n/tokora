@@ -20,6 +20,7 @@
 
 mod ahead;
 mod back;
+mod balance;
 mod look;
 mod session;
 mod skip;
@@ -28,6 +29,7 @@ use core::{fmt, mem};
 
 pub use ahead::Ahead;
 pub use back::{Commit, DropPolicy, Rollback, Transaction};
+pub use balance::{Balance, DelimClass, Hole};
 
 #[cfg(any(feature = "unstable-raw", test))]
 #[cfg_attr(docsrs, doc(cfg(feature = "unstable-raw")))]
