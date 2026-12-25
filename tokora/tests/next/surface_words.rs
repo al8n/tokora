@@ -98,9 +98,10 @@ pub fn scan(src: &[u8], mut at: usize, out: &mut Aside<Word, ()>) -> Scan<K> {
   }
 }
 
-/// A lexer of this language over one kind of source. `bytes` shows the source's text.
+/// A lexer of this language over one kind of source. The expression behind `|src|` shows the
+/// source's text.
 macro_rules! word_lexer {
-  ($lexer:ident, $source:ty, $bytes:expr) => {
+  ($lexer:ident, $source:ty, |$src:ident| $bytes:expr) => {
     pub struct $lexer;
 
     impl<'inp> tokora::next::Lexer<'inp> for $lexer {
@@ -118,8 +119,11 @@ macro_rules! word_lexer {
         out: &mut tokora::next::Aside<$crate::surface_words::Word, ()>,
         (): &mut (),
       ) -> tokora::next::Scan<$crate::surface_words::K> {
-        let bytes: fn(&$source) -> &[u8] = $bytes;
-        $crate::surface_words::scan(bytes(src), at, out)
+        let bytes = {
+          let $src = src;
+          $bytes
+        };
+        $crate::surface_words::scan(bytes, at, out)
       }
 
       fn token(
