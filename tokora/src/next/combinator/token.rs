@@ -536,11 +536,11 @@ where
 
 // ── one of several kinds ───────────────────────────────────────────────────────────────────────
 
-/// Takes the next token if its kind is in `table`, and gives what `project` makes of it. The body of
+/// Takes the next token if its kind is in `table` and `project` makes something of it. The body of
 /// [`select!`](crate::next_select).
 ///
-/// `project` may give the token back, when the table names a kind that it has no arm for: that is
-/// the same error as a kind that is not in the table.
+/// Any other token is the error, and stays: one whose kind is not in the table, and one that `project`
+/// gives back, since no arm is for it.
 pub fn dispatch_take<'inp, C, T>(
   inp: &mut Input<'inp, C>,
   table: &'static [Kind<'inp, C>],
@@ -550,26 +550,13 @@ where
   C: Context<'inp>,
   C::Error: From<UnexpectedTokenOf<'inp, C>> + From<UnexpectedEndOf<'inp, C>>,
 {
-  match inp.peek()? {
-    Some(kind) if table.contains(&kind) => {
-      let token = inp.take_token(kind);
-      project(token).map_err(|token| unexpected::<C>(token, Some(Expected::one_of(table))))
-    }
-    Some(kind) => {
-      let found = inp.show(kind, |token| {
-        Spanned::new(token.span.clone(), token.data.clone())
-      });
-      Err(unexpected::<C>(found, Some(Expected::one_of(table))))
-    }
-    None => {
-      let (at, expected) = (inp.end_of_source(), Expected::one_of(table));
-      let end = UnexpectedEot::maybe_expected_of(at, None, TokenHint, Some(expected));
-      Err(Failure::new::<UnexpectedEndOf<'inp, C>>(end))
-    }
+  match selected(inp, table, project)? {
+    Some(out) => Ok(out),
+    None => Err(inp.unexpected(table)),
   }
 }
 
-/// [`dispatch_take`] that declines when the next token's kind is not in the table. The body of
+/// [`dispatch_take`] that declines where that one is an error. The body of
 /// [`try_select!`](crate::next_try_select).
 pub fn try_dispatch_take<'inp, C, T>(
   inp: &mut Input<'inp, C>,
@@ -578,18 +565,23 @@ pub fn try_dispatch_take<'inp, C, T>(
 ) -> PResult<'inp, ParseAttempt<T>, C>
 where
   C: Context<'inp>,
-  C::Error: From<UnexpectedTokenOf<'inp, C>>,
 {
-  match inp.peek()? {
-    Some(kind) if table.contains(&kind) => {
-      let token = inp.take_token(kind);
-      let out = project(token);
-      out
-        .map(ParseAttempt::Accept)
-        .map_err(|token| unexpected::<C>(token, Some(Expected::one_of(table))))
-    }
-    _ => Ok(ParseAttempt::Decline),
-  }
+  selected(inp, table, project).map(Into::into)
+}
+
+#[inline(always)]
+fn selected<'inp, C, T>(
+  inp: &mut Input<'inp, C>,
+  table: &'static [Kind<'inp, C>],
+  project: impl FnOnce(Spelled<'inp, C>) -> Result<T, Spelled<'inp, C>>,
+) -> PResult<'inp, Option<T>, C>
+where
+  C: Context<'inp>,
+{
+  Ok(match inp.at_if(|kind| table.contains(kind))? {
+    Some(kind) => inp.take_token_if(kind, project),
+    None => None,
+  })
 }
 
 #[doc(hidden)]
@@ -604,7 +596,8 @@ macro_rules! __next_select {
   };
 }
 
-/// Takes the next token by its kind: `kind => (span, token) => value`.
+/// Takes the next token by its kind: `kind => (span, token) => value`. A token that no arm is for is the
+/// error, and stays.
 ///
 /// ```ignore
 /// next_select!(inp, {
@@ -620,7 +613,7 @@ macro_rules! next_select {
   };
 }
 
-/// [`next_select!`] that declines when no arm is for the next token.
+/// [`next_select!`] that declines when no arm is for the next token, which stays.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! next_try_select {

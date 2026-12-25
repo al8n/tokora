@@ -402,6 +402,55 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     Spanned::new(self.head_span(), token)
   }
 
+  /// Takes the next token, which is of this kind, if `project` makes something of it. One that it gives
+  /// back stays, with all that it had.
+  #[inline]
+  pub(in crate::next) fn take_token_if<O>(
+    &mut self,
+    kind: Kind<'inp, C>,
+    project: impl FnOnce(Spelled<'inp, C>) -> Result<O, Spelled<'inp, C>>,
+  ) -> Option<O> {
+    /// The token is out of the head. If a panic passes, whoever wants it next gets it once more.
+    struct Out<'a, 'inp, C: Context<'inp>> {
+      inp: &'a mut Input<'inp, C>,
+      was_aside: bool,
+    }
+    impl<'inp, C: Context<'inp>> Drop for Out<'_, 'inp, C> {
+      fn drop(&mut self) {
+        if self.was_aside {
+          self.inp.cool();
+          self.inp.cold.lost = true;
+        }
+      }
+    }
+    if self.cold.lost {
+      self.recall();
+    }
+    let (token, was_aside) = match self.aside.take() {
+      Aside::Token(token) => (token, true),
+      _ => (self.token_of(kind), false),
+    };
+    let token = Spanned::new(self.head_span(), token);
+    let out = Out {
+      inp: self,
+      was_aside,
+    };
+    let made = project(token);
+    if made.is_ok() {
+      out.inp.taking(kind);
+    }
+    core::mem::forget(out);
+    match made {
+      Ok(made) => Some(made),
+      Err(token) => {
+        if was_aside {
+          self.aside = Aside::Token(token.data);
+        }
+        None
+      }
+    }
+  }
+
   /// Takes the next token if `pred` accepts it.
   #[inline]
   pub fn try_expect<P>(&mut self, pred: P) -> PResult<'inp, Option<Spelled<'inp, C>>, C>

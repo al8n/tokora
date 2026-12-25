@@ -1047,18 +1047,19 @@ impl<S: Subject> Model<S> {
     }
   }
 
-  /// The next token is shown, and taken if the answer is a yes.
+  /// The next token is shown, or handed out to be given back, and taken if the answer is a yes.
   fn asks<M, W>(&mut self, inp: &mut In<S, M, W>, rng: &mut Rng, kind: K) -> Step
   where
     M: Holds<S>,
     W: Window<S>,
   {
-    let way = rng.below(5);
+    let way = rng.below(7);
     self.did(match way {
       0 => Op::TryExpect,
       1 => Op::TryExpectMap,
       2 | 3 => Op::TryExpectAndThen,
-      _ => Op::TryExpectTake,
+      4 => Op::TryExpectTake,
+      _ => Op::Select,
     });
     let is = |token: Spanned<&Lexeme, &Span<S>>| token.data.kind() == kind;
     let refused = || Oops::Own(way);
@@ -1087,7 +1088,19 @@ impl<S: Subject> Model<S> {
           let token = inp.try_expect_and_then(|token| is(token).then_some(answer))?;
           token.map(|(_, token)| token.data)
         }
-        _ => inp.try_expect_take(is, |_| Err(Failure::Error(refused())))?,
+        4 => inp.try_expect_take(is, |_| Err(Failure::Error(refused())))?,
+        _ => match inp.peek()? {
+          Some(head) => inp.take_token_if(head, |token| {
+            assert_eq!(token.data.kind(), head);
+            lexers::hook();
+            if head == kind {
+              Ok(token.data)
+            } else {
+              Err(token)
+            }
+          }),
+          None => None,
+        },
       })
     });
     self.agree(mine, theirs)

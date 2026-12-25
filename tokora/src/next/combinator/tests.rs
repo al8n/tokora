@@ -395,6 +395,11 @@ fn a_selection_takes_the_token_that_picked_it() {
     format!("{no_arm:?}").contains("Some(\\\";\\\")"),
     "{no_arm:?}"
   );
+  assert_eq!(
+    inp.eat(K::Semi),
+    Ok(Some(SimpleSpan::new(7, 8))),
+    "one that no arm is for stays"
+  );
   assert_eq!(value(&mut inp), wrong("end at 8"));
 
   fn attempt<'a>(inp: &mut In<'a>) -> Out<'a, ParseAttempt<&'a str>> {
@@ -403,6 +408,15 @@ fn a_selection_takes_the_token_that_picked_it() {
   let mut inp = input("a 1");
   assert_eq!(attempt(&mut inp), Ok(ParseAttempt::Accept("a")));
   assert_eq!(attempt(&mut inp), Ok(ParseAttempt::Decline));
+
+  // A kind that is in the table, and a pattern that is not met.
+  fn one<'a>(inp: &mut In<'a>) -> Out<'a, ParseAttempt<&'a str>> {
+    crate::next_try_select!(inp, { K::Number => (_, Tok(K::Number, "1")) => "one" })
+  }
+  let mut inp = input("1 2");
+  assert_eq!(one(&mut inp), Ok(ParseAttempt::Accept("one")));
+  assert_eq!(one(&mut inp), Ok(ParseAttempt::Decline));
+  assert_eq!(inp.eat(K::Number), Ok(Some(SimpleSpan::new(2, 3))));
 }
 
 /// A label holds for what is told inside of it, and ends on every way out.

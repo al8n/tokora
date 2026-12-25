@@ -50,6 +50,8 @@ define_ops! {
   /// [`Input::try_expect_take`](crate::next::Input::try_expect_take) of a token whose value is an
   /// error.
   TryExpectTake => "try_expect_take",
+  /// [`next_select!`](crate::next_select), also where its arm is not for the token that is there.
+  Select => "select",
   /// [`Input::ahead`](crate::next::Input::ahead), with all that a look shows.
   Ahead => "ahead",
   /// [`Ahead::accept`](crate::next::Ahead::accept).
