@@ -17,6 +17,8 @@
 #[path = "../common/mod.rs"]
 #[allow(dead_code)]
 mod common;
+mod cst_resource_trips;
+mod stack_per_level;
 mod support;
 mod surface_words;
 
@@ -147,6 +149,7 @@ mod surface_sources;
 mod surface_unit_error;
 mod sync;
 mod telling;
+mod token_budget;
 #[cfg(feature = "rowan_0_17")]
 mod tree_of_modes;
 #[cfg(feature = "rowan_0_17")]
@@ -161,3 +164,4 @@ mod unit_misc;
 mod unit_recover;
 mod unit_select;
 mod wapi_b;
+mod withheld_head;
