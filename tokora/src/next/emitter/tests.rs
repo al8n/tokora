@@ -77,7 +77,7 @@ impl From<Refused> for Wrong {
 
 struct Found(u8);
 
-impl Problem for Found {}
+impl<'inp, L: Lexer<'inp>> Problem<'inp, L> for Found {}
 
 impl From<Found> for Wrong {
   fn from(found: Found) -> Self {
@@ -191,7 +191,7 @@ impl<'inp, L: Lexer<'inp>, E> Emitter<'inp, L, E> for Hears {
     Ok(())
   }
 
-  fn problem<P: Problem>(&mut self, _: L::Span, _: P) -> Result<(), E>
+  fn problem<P: Problem<'inp, L>>(&mut self, _: L::Span, _: P) -> Result<(), E>
   where
     E: From<P>,
   {

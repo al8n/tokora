@@ -104,7 +104,7 @@ trait Dialect<'inp>:
 /// The dialect's own problem.
 struct Reserved<S>(S);
 
-impl<S> Problem for Reserved<S> {}
+impl<'inp, L: Lexer<'inp>, S> Problem<'inp, L> for Reserved<S> {}
 
 // ── what stands for the combinators: each asks for what it can meet ──
 
@@ -226,7 +226,7 @@ where
     Ok(())
   }
 
-  fn problem<P: Problem>(&mut self, span: L::Span, problem: P) -> Result<(), E>
+  fn problem<P: Problem<'inp, L>>(&mut self, span: L::Span, problem: P) -> Result<(), E>
   where
     E: From<P>,
   {
@@ -263,6 +263,10 @@ fn an_emitter_treats_one_kind_in_its_own_way() {
   assert_eq!(lenient.kinds, told, "the dialect's own has no kind");
 }
 
+const fn of<P: BuiltIn>() -> ProblemKind {
+  P::KIND
+}
+
 #[test]
 fn a_position_is_a_type_and_a_value() {
   let told = [
@@ -282,11 +286,11 @@ fn a_position_is_a_type_and_a_value() {
   type Missing<At> = MissingSeparator<'static, Kind, usize, At>;
   type Unexpected<At> = UnexpectedSeparator<'static, (), Kind, SimpleSpan, At>;
   let kinds = [
-    Missing::<Between>::KIND,
-    Missing::<Leading>::KIND,
-    Missing::<Trailing>::KIND,
-    Unexpected::<Leading>::KIND,
-    Unexpected::<Trailing>::KIND,
+    of::<Missing<Between>>(),
+    of::<Missing<Leading>>(),
+    of::<Missing<Trailing>>(),
+    of::<Unexpected<Leading>>(),
+    of::<Unexpected<Trailing>>(),
   ];
   let expected = [
     ProblemKind::MissingSeparator,
@@ -295,7 +299,7 @@ fn a_position_is_a_type_and_a_value() {
     ProblemKind::UnexpectedLeadingSeparator,
     ProblemKind::UnexpectedTrailingSeparator,
   ];
-  assert_eq!(kinds, expected.map(Some));
+  assert_eq!(kinds, expected);
 }
 
 #[test]
@@ -327,8 +331,15 @@ fn a_separator_s_problem_keeps_its_parts() {
 fn each_problem_can_be_kept_compared_and_shown() {
   type C = ParserContext<'static, Words<str>, Wrong<'static>>;
 
-  fn kind<P: Problem + Clone + fmt::Debug + fmt::Display + Eq + Hash>() -> ProblemKind {
-    P::KIND.expect("one of this crate's own has a kind")
+  /// The same whether the lexer is known or not.
+  fn kind<P>() -> ProblemKind
+  where
+    P: BuiltIn + Problem<'static, Words<str>>,
+    P: Clone + fmt::Debug + fmt::Display + Eq + Hash,
+  {
+    let kind = <P as BuiltIn>::KIND;
+    assert_eq!(<P as Problem<'static, Words<str>>>::KIND, Some(kind));
+    kind
   }
 
   /// A new kind goes into this test too.

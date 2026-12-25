@@ -183,7 +183,7 @@ where
   }
 
   #[inline]
-  fn problem<P: Problem>(&mut self, span: L::Span, problem: P) -> Result<(), E>
+  fn problem<P: Problem<'inp, L>>(&mut self, span: L::Span, problem: P) -> Result<(), E>
   where
     E: From<P>,
   {

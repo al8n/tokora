@@ -51,8 +51,9 @@ impl<'a, 'inp, C: Context<'inp>> ParseState<'a, 'inp, C> {
 
   /// Tells what is wrong with `span`.
   #[inline]
-  pub fn problem<P: Problem>(&mut self, span: Sp<'inp, C>, problem: P) -> Result<(), C::Error>
+  pub fn problem<P>(&mut self, span: Sp<'inp, C>, problem: P) -> Result<(), C::Error>
   where
+    P: Problem<'inp, C::Lexer>,
     C::Error: From<P>,
   {
     self.inp.emitter_mut().problem(span, problem)

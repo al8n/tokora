@@ -447,8 +447,9 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   ///
   /// Once the parse was stopped nothing is known to be wrong, and the [stop](Halt) is given instead.
   #[inline]
-  pub fn problem<P: Problem>(&mut self, span: Sp<'inp, C>, problem: P) -> PResult<'inp, (), C>
+  pub fn problem<P>(&mut self, span: Sp<'inp, C>, problem: P) -> PResult<'inp, (), C>
   where
+    P: Problem<'inp, C::Lexer>,
     C::Error: From<P>,
   {
     if self.head == Head::Broken
@@ -529,7 +530,9 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     // keeping.
     let stays = matches!(
       self.cold.failure,
-      Some(Failure::Halt(Halt::Depth { .. } | Halt::Stopped { .. }))
+      Some(Failure::Halt(
+        Halt::Depth { .. } | Halt::Operators { .. } | Halt::Stopped { .. }
+      ))
     );
     if !stays {
       self.unread();
@@ -604,8 +607,8 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   #[cold]
   #[inline(never)]
   pub(in crate::next) fn too_deep(&mut self) -> FailureOf<'inp, C> {
-    let at = self.taken.clone();
-    self.stop_with(Halt::Depth { at })
+    let (at, limit) = (self.taken.clone(), self.cold.levels);
+    self.stop_with(Halt::Depth { at, limit })
   }
 
   /// Takes back the stop that the parse has met, and gives it: the parse goes on here.
@@ -697,6 +700,14 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
 
 #[cfg(feature = "pratt")]
 impl<'inp, C: Context<'inp>> Input<'inp, C> {
+  /// Stops the parse: `limit` operators wait for their operands, and there is no room for more.
+  #[cold]
+  #[inline(never)]
+  pub(in crate::next) fn too_many_operators(&mut self, limit: usize) -> FailureOf<'inp, C> {
+    let at = self.taken.clone();
+    self.stop_with(Halt::Operators { at, limit })
+  }
+
   /// Tells the parser of an operand on which side of an infix operator it stands, so that it can
   /// name a missing one.
   #[inline(always)]
