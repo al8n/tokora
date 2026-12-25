@@ -131,14 +131,14 @@ fn skip_then_retry_succeeds_after_one_hole() {
 }
 
 #[test]
-fn skip_then_retry_zero_consumption_cycle_bails_with_original_error() {
+fn skip_then_retry_tries_each_place_once_and_gives_the_last_error() {
   let calls = Rc::new(Cell::new(0));
   let failing = Failing(calls.clone());
   let mut inp = input("1 2");
   let mut p = failing.skip_then_retry(neutral, |_: Spanned<&RtTok, &SimpleSpan>| true);
-  assert_eq!(p.parse_input(&mut inp), Err(Failure::Error(RtErr::Primary)));
-  assert_eq!(inp.span(), SimpleSpan::new(0, 0), "nothing is kept");
-  assert_eq!(calls.get(), 2, "one retry, then it gives up");
+  assert_eq!(p.parse_input(&mut inp), Err(Failure::Error(RtErr::Retry)));
+  assert_eq!(calls.get(), 2, "at `1`, where it began, and at `2`");
+  assert_eq!(inp.span(), SimpleSpan::new(2, 3), "both are passed over");
   assert_eq!(holes(&inp), []);
   assert_eq!(inp.emitter().errors().count(), 0);
 }
