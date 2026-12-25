@@ -1,800 +1,69 @@
-use super::super::{Lexer, Token as TokenTrait};
-use crate::span::Span;
+use std::{format, vec::Vec};
 
-// The version-neutral surfaces: `crate::logos` is the crate alias (newest enabled
-// version wins) and `super::{FromLogos, LogosLexer}` are the adapter re-exports that
-// follow the same precedence. This module therefore compiles unchanged on 0.14, 0.15
-// and 0.16, which is what lets the per-version CI legs run it at all three.
-use crate::logos;
+use super::*;
+use crate::{
+  Token,
+  failure::Halt,
+  lexer::Lexed,
+  lexer::Tokens,
+  logos,
+  state::{Probe, RecursionLimitExceeded, RecursionLimiter},
+};
 
-#[derive(Debug, Clone, PartialEq, logos::Logos)]
-#[logos(crate = logos, skip r"[ \t\r\n]+")]
-enum TestTok {
-  #[token("+")]
-  Plus,
-  #[regex(r"[0-9]+")]
-  Num,
-}
+mod old;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum TestKind {
-  Plus,
-  Num,
+enum Kind {
+  Word,
+  Number,
+  Open,
+  Close,
 }
 
-impl core::fmt::Display for TestKind {
-  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    match self {
-      TestKind::Plus => write!(f, "+"),
-      TestKind::Num => write!(f, "number"),
-    }
+impl fmt::Display for Kind {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(f, "{self:?}")
   }
 }
 
-impl core::fmt::Display for TestTok {
-  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    match self {
-      TestTok::Plus => write!(f, "+"),
-      TestTok::Num => write!(f, "number"),
-    }
-  }
-}
-
-impl TokenTrait<'_> for TestTok {
-  type Kind = TestKind;
-  type Error = ();
-
-  const SCAN_LOOKAHEAD: crate::ScanLookahead = crate::ScanLookahead::Unbounded;
-
-  fn kind(&self) -> TestKind {
-    match self {
-      TestTok::Plus => TestKind::Plus,
-      TestTok::Num => TestKind::Num,
-    }
-  }
-
-  fn is_trivia(&self) -> bool {
-    false
-  }
-}
-
-type TestLexer<'a> = super::LogosLexer<'a, TestTok>;
-
-#[test]
-fn logos_lexer_new() {
-  let lexer = TestLexer::new("42 + 1");
-  let _ = lexer;
-}
-
-#[test]
-fn logos_lexer_with_state() {
-  let lexer = TestLexer::with_state("42 + 1", ());
-  let _ = lexer;
-}
-
-#[test]
-fn logos_lexer_lex_tokens() {
-  let mut lexer = TestLexer::new("42 + 1");
-  let tok1 = lexer.lex().unwrap().unwrap();
-  assert_eq!(tok1.kind(), TestKind::Num);
-  let tok2 = lexer.lex().unwrap().unwrap();
-  assert_eq!(tok2.kind(), TestKind::Plus);
-  let tok3 = lexer.lex().unwrap().unwrap();
-  assert_eq!(tok3.kind(), TestKind::Num);
-  assert!(lexer.lex().is_none());
-}
-
-#[test]
-fn logos_lexer_source() {
-  let mut lexer = TestLexer::new("hello");
-  // Need to lex at least once to have a valid source reference
-  assert_eq!(lexer.source(), "hello");
-}
-
-#[test]
-fn logos_lexer_state() {
-  let lexer = TestLexer::new("42");
-  let _state: &() = lexer.state();
-}
-
-#[test]
-fn logos_lexer_state_mut() {
-  let mut lexer = TestLexer::new("42");
-  let _state: &mut () = lexer.state_mut();
-}
-
-#[test]
-fn logos_lexer_into_state() {
-  let lexer = TestLexer::new("42");
-  let _state: () = lexer.into_state();
-}
-
-#[test]
-fn logos_lexer_check() {
-  let lexer = TestLexer::new("42");
-  assert!(lexer.check().is_ok());
-}
-
-#[test]
-fn logos_lexer_span() {
-  let mut lexer = TestLexer::new("42 + 1");
-  let _ = lexer.lex(); // consume "42"
-  let span = lexer.span();
-  assert_eq!(span.start(), 0);
-  assert_eq!(span.end(), 2);
-}
-
-#[test]
-fn logos_lexer_slice() {
-  let mut lexer = TestLexer::new("42 + 1");
-  let _ = lexer.lex(); // consume "42"
-  assert_eq!(lexer.slice(), "42");
-}
-
-#[test]
-fn logos_lexer_bump() {
-  let mut lexer = TestLexer::new("42 + 1");
-  lexer.bump(&1);
-  let _ = lexer;
-}
-
-#[test]
-fn logos_lexer_inner() {
-  let lexer = TestLexer::new("42");
-  let _inner = lexer.inner();
-}
-
-#[test]
-fn logos_lexer_inner_mut() {
-  let mut lexer = TestLexer::new("42");
-  let _inner = lexer.inner_mut();
-}
-
-#[test]
-fn logos_lexer_into_inner() {
-  let lexer = TestLexer::new("42");
-  let _inner = lexer.into_inner();
-}
-
-#[test]
-fn logos_lexer_into_lexer_trait() {
-  use super::super::IntoLexer;
-  use crate::logos::Logos;
-  let raw_lexer = TestTok::lexer("42");
-  let _logos_lexer: TestLexer<'_> = raw_lexer.into_lexer();
-}
-
-#[test]
-fn logos_lexer_from_logos_identity() {
-  use super::FromLogos;
-  let tok = TestTok::Plus;
-  let converted = TestTok::from_logos(tok.clone());
-  assert_eq!(converted, tok);
-}
-
-// ── Limit-error latching ─────────────────────────────────────────────────
-
-use crate::state::{TokenLimitExceeded, TokenLimiter};
-
-#[derive(Debug, Clone, PartialEq)]
-enum LimitErr {
-  Lex,
-  Limit(TokenLimitExceeded),
-}
-
-impl From<()> for LimitErr {
-  fn from(_: ()) -> Self {
-    LimitErr::Lex
-  }
-}
-
-impl From<TokenLimitExceeded> for LimitErr {
-  fn from(e: TokenLimitExceeded) -> Self {
-    LimitErr::Limit(e)
-  }
-}
-
-#[derive(Debug, Clone, PartialEq, logos::Logos)]
-#[logos(crate = logos, extras = TokenLimiter, skip r"[ \t\r\n]+")]
-enum LimitedTok {
-  // Each scanned token bumps the limiter; the over-limit condition is caught by
-  // `LogosLexer::lex` via `check()`, not by the callback itself.
-  #[regex(r"[0-9]+", |lex| { lex.extras.increase(); })]
-  Num,
-}
-
-impl core::fmt::Display for LimitedTok {
-  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    write!(f, "number")
-  }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum LimitedKind {
-  Num,
-}
-
-impl core::fmt::Display for LimitedKind {
-  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    write!(f, "number")
-  }
-}
-
-impl TokenTrait<'_> for LimitedTok {
-  type Kind = LimitedKind;
-  type Error = LimitErr;
-
-  const SCAN_LOOKAHEAD: crate::ScanLookahead = crate::ScanLookahead::Unbounded;
-
-  fn kind(&self) -> LimitedKind {
-    LimitedKind::Num
-  }
-
-  fn is_trivia(&self) -> bool {
-    false
-  }
-}
-
-type LimitedLexer<'a> = super::LogosLexer<'a, LimitedTok>;
-
-#[test]
-fn logos_lexer_latches_after_limit_error() {
-  // Limit of 2: the third scanned token trips `check()`.
-  let mut lexer = LimitedLexer::with_state("1 2 3 4 5 6", TokenLimiter::with_limitation(2));
-
-  assert!(matches!(lexer.lex(), Some(Ok(_))), "first token");
-  assert!(matches!(lexer.lex(), Some(Ok(_))), "second token");
-
-  // Third token trips the limiter: exactly one limit error is returned.
-  assert!(
-    matches!(lexer.lex(), Some(Err(LimitErr::Limit(_)))),
-    "limit error on the tripping token"
-  );
-
-  let tokens_at_trip = lexer.state().tokens();
-  assert_eq!(
-    tokens_at_trip, 3,
-    "three tokens were scanned before latching"
-  );
-
-  // Latched: every subsequent `lex()` is `None` and NO further scanning happens
-  // (the counting callback proves bounded work — the count never advances).
-  for _ in 0..5 {
-    assert!(lexer.lex().is_none(), "latched to EOF");
-  }
-  assert_eq!(
-    lexer.state().tokens(),
-    tokens_at_trip,
-    "no further tokens scanned after the latch"
-  );
-}
-
-#[test]
-fn logos_lexer_latch_inherited_by_lex_spanned() {
-  use super::super::Lexed;
-
-  // The `lex_spanned`/iterator surface routes through `lex`, so it inherits the latch.
-  let mut lexer = LimitedLexer::with_state("1 2 3 4 5", TokenLimiter::with_limitation(2));
-
-  let mut errors = 0usize;
-  let mut last_was_error = false;
-  while let Some(spanned) = Lexed::lex_spanned(&mut lexer) {
-    let (_, lexed) = spanned.into_components();
-    last_was_error = lexed.is_error();
-    if last_was_error {
-      errors += 1;
-    }
-  }
-
-  assert_eq!(
-    errors, 1,
-    "exactly one limit error surfaced via lex_spanned"
-  );
-  assert!(
-    last_was_error,
-    "iteration stopped right after the limit error"
-  );
-  assert_eq!(
-    lexer.state().tokens(),
-    3,
-    "bounded work: scanning stopped at the trip point"
-  );
-}
-
-// ── Resuming across a limit trip (#398) ──────────────────────────────────
-
-use crate::state::{RecursionLimitExceeded, RecursionLimiter};
-
-#[derive(Debug, Clone, PartialEq)]
-enum NestErr {
-  Lex,
-  Limit(RecursionLimitExceeded),
-}
-
-impl From<()> for NestErr {
-  fn from(_: ()) -> Self {
-    NestErr::Lex
-  }
-}
-
-impl From<RecursionLimitExceeded> for NestErr {
-  fn from(e: RecursionLimitExceeded) -> Self {
-    NestErr::Limit(e)
-  }
-}
-
-impl<'a, T, Kind: Clone, S, Lang: ?Sized> From<crate::error::UnexpectedToken<'a, T, Kind, S, Lang>>
-  for NestErr
-{
-  fn from(_: crate::error::UnexpectedToken<'a, T, Kind, S, Lang>) -> Self {
-    NestErr::Lex
-  }
-}
-
-impl<O, Lang: ?Sized> From<crate::error::UnexpectedEot<O, Lang>> for NestErr {
-  fn from(_: crate::error::UnexpectedEot<O, Lang>) -> Self {
-    NestErr::Lex
-  }
-}
-
-#[derive(Debug, Clone, PartialEq, logos::Logos)]
-#[logos(crate = logos, extras = RecursionLimiter)]
-enum NestTok {
-  #[token("(", |lex| { lex.extras.increase(); })]
-  LParen,
-  #[token(")", |lex| { lex.extras.decrease(); })]
-  RParen,
-}
-
-impl core::fmt::Display for NestTok {
-  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    write!(f, "{}", self.kind())
-  }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum NestKind {
-  LParen,
-  RParen,
-}
-
-impl core::fmt::Display for NestKind {
-  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    f.write_str(match self {
-      NestKind::LParen => "(",
-      NestKind::RParen => ")",
-    })
-  }
-}
-
-impl TokenTrait<'_> for NestTok {
-  type Kind = NestKind;
-  type Error = NestErr;
-
-  const SCAN_LOOKAHEAD: crate::ScanLookahead = crate::ScanLookahead::WithinSpan;
-
-  fn kind(&self) -> NestKind {
-    match self {
-      NestTok::LParen => NestKind::LParen,
-      NestTok::RParen => NestKind::RParen,
-    }
-  }
-
-  fn is_trivia(&self) -> bool {
-    false
-  }
-}
-
-type NestLexer<'a> = super::LogosLexer<'a, NestTok>;
-
-const NEST_LIMIT: usize = 24;
-// 25 opening parentheses followed by an unread closer: the 25th `(` exceeds depth 24.
-const NEST_WITNESS: &str = "((((((((((((((((((((((((()";
-
-#[test]
-fn logos_lexer_with_state_scans_on_from_a_tripped_state() {
-  use super::super::IntoLexer;
-  use crate::logos::Logos;
-
-  assert_eq!(NEST_WITNESS.len(), NEST_LIMIT + 2);
-
-  // A nesting depth: the instance that tripped is latched, and a lexer rebuilt from its state is
-  // not. The unread `)` lowers the depth back to the ceiling and lexes as a token.
-  let mut nest = NestLexer::with_state(NEST_WITNESS, RecursionLimiter::with_limitation(NEST_LIMIT));
-  for _ in 0..NEST_LIMIT {
-    assert_eq!(nest.lex(), Some(Ok(NestTok::LParen)));
-  }
-  assert!(matches!(nest.lex(), Some(Err(NestErr::Limit(_)))));
-  assert_eq!(nest.lex(), None, "the instance that tripped is latched");
-  let end = nest.span().end();
-  let tripped = *nest.state();
-  assert_eq!(tripped.depth(), NEST_LIMIT + 1);
-
-  let mut rebuilt = NestLexer::with_state(NEST_WITNESS, tripped);
-  rebuilt.bump(&end);
-  assert!(rebuilt.check().is_err());
-  assert_eq!(rebuilt.lex(), Some(Ok(NestTok::RParen)));
-  assert!(rebuilt.check().is_ok());
-
-  let mut raw = NestTok::lexer_with_extras(NEST_WITNESS, tripped);
-  raw.bump(end);
-  let mut via_into: NestLexer<'_> = raw.into_lexer();
-  assert_eq!(via_into.lex(), Some(Ok(NestTok::RParen)));
-
-  // A token tally only grows, so a rebuilt lexer reports the refusal again on the next token and
-  // then latches in its turn.
-  let src = "1 2 3 4 5";
-  let mut tally = LimitedLexer::with_state(src, TokenLimiter::with_limitation(2));
-  assert_eq!(tally.lex(), Some(Ok(LimitedTok::Num)));
-  assert_eq!(tally.lex(), Some(Ok(LimitedTok::Num)));
-  assert!(matches!(tally.lex(), Some(Err(LimitErr::Limit(_)))));
-  assert_eq!(tally.lex(), None);
-  let end = tally.span().end();
-
-  let mut rebuilt = LimitedLexer::with_state(src, tally.into_state());
-  rebuilt.bump(&end);
-  assert!(matches!(rebuilt.lex(), Some(Err(LimitErr::Limit(_)))));
-  assert_eq!(rebuilt.slice(), "4");
-  assert_eq!(rebuilt.lex(), None);
-}
-
-#[test]
-fn logos_lexer_reset_through_state_mut_stays_latched_live_but_rebuilt_lexes_again() {
-  // TokenLimiter: resetting through `state_mut` does not unlatch the live instance,
-  // while rebuilding from the reset state lexes the remaining input.
-  let src = "1 2 3 4 5";
-  let mut lexer = LimitedLexer::with_state(src, TokenLimiter::with_limitation(2));
-  assert_eq!(lexer.lex(), Some(Ok(LimitedTok::Num)));
-  assert_eq!(lexer.lex(), Some(Ok(LimitedTok::Num)));
-  assert!(matches!(lexer.lex(), Some(Err(LimitErr::Limit(_)))));
-  let tripped_end = lexer.span().end();
-
-  *lexer.state_mut() = TokenLimiter::with_limitation(5);
-  assert!(lexer.check().is_ok());
-  assert_eq!(
-    lexer.lex(),
-    None,
-    "live instance stays latched even after state_mut resets the limiter"
-  );
-  assert_eq!(lexer.state().tokens(), 0);
-
-  let mut rebuilt = LimitedLexer::with_state(src, lexer.into_state());
-  rebuilt.bump(&tripped_end);
-  assert_eq!(rebuilt.lex(), Some(Ok(LimitedTok::Num)));
-  assert_eq!(rebuilt.slice(), "4");
-  assert_eq!(rebuilt.lex(), Some(Ok(LimitedTok::Num)));
-  assert_eq!(rebuilt.slice(), "5");
-  assert_eq!(rebuilt.lex(), None);
-  assert_eq!(rebuilt.state().tokens(), 2);
-
-  // RecursionLimiter: lowering depth back within the limit through `state_mut` keeps
-  // the live instance latched, while rebuilding from the reset state lexes the `)`.
-  let mut nest = NestLexer::with_state(NEST_WITNESS, RecursionLimiter::with_limitation(NEST_LIMIT));
-  for _ in 0..NEST_LIMIT {
-    assert_eq!(nest.lex(), Some(Ok(NestTok::LParen)));
-  }
-  assert!(matches!(nest.lex(), Some(Err(NestErr::Limit(_)))));
-  let nest_end = nest.span().end();
-
-  nest.state_mut().decrease();
-  assert!(nest.check().is_ok());
-  assert_eq!(nest.lex(), None, "live instance stays latched");
-  assert_eq!(nest.state().depth(), NEST_LIMIT);
-
-  let mut rebuilt_nest = NestLexer::with_state(NEST_WITNESS, nest.into_state());
-  rebuilt_nest.bump(&nest_end);
-  assert_eq!(rebuilt_nest.lex(), Some(Ok(NestTok::RParen)));
-  assert_eq!(rebuilt_nest.state().depth(), NEST_LIMIT - 1);
-  assert_eq!(rebuilt_nest.lex(), None);
-}
-
-#[test]
-fn logos_lexer_pre_trip_state_still_lexes_on_as_before() {
-  // TokenLimiter: a state captured before the trip still lexes through the remaining
-  // valid tokens, reports the trip once, and then latches.
-  let src = "1 2 3 4 5";
-  let mut lexer = LimitedLexer::with_state(src, TokenLimiter::with_limitation(2));
-
-  assert_eq!(lexer.lex(), Some(Ok(LimitedTok::Num)));
-  let after_one_state = *lexer.state();
-  let after_one_end = lexer.span().end();
-
-  assert_eq!(lexer.lex(), Some(Ok(LimitedTok::Num)));
-  let before_trip_state = *lexer.state();
-  let before_trip_end = lexer.span().end();
-
-  assert!(matches!(lexer.lex(), Some(Err(LimitErr::Limit(_)))));
-  assert_eq!(lexer.lex(), None);
-
-  let mut from_one = LimitedLexer::with_state(src, after_one_state);
-  from_one.bump(&after_one_end);
-  assert_eq!(from_one.lex(), Some(Ok(LimitedTok::Num)));
-  assert_eq!(from_one.slice(), "2");
-  assert!(matches!(from_one.lex(), Some(Err(LimitErr::Limit(_)))));
-  assert_eq!(from_one.lex(), None);
-  assert_eq!(from_one.state().tokens(), 3);
-
-  let mut from_two = LimitedLexer::with_state(src, before_trip_state);
-  from_two.bump(&before_trip_end);
-  assert!(matches!(from_two.lex(), Some(Err(LimitErr::Limit(_)))));
-  assert_eq!(from_two.lex(), None);
-  assert_eq!(from_two.state().tokens(), 3);
-
-  // RecursionLimiter: a state captured at depth 24 (before the 25th `(`) still lexes
-  // the 25th `(`, trips once, and latches before the `)`.
-  let mut nest = NestLexer::with_state(NEST_WITNESS, RecursionLimiter::with_limitation(NEST_LIMIT));
-  for _ in 0..NEST_LIMIT {
-    assert_eq!(nest.lex(), Some(Ok(NestTok::LParen)));
-  }
-  let pre_trip_state = *nest.state();
-  let pre_trip_end = nest.span().end();
-  assert!(matches!(nest.lex(), Some(Err(NestErr::Limit(_)))));
-  assert_eq!(nest.lex(), None);
-
-  let mut rebuilt = NestLexer::with_state(NEST_WITNESS, pre_trip_state);
-  rebuilt.bump(&pre_trip_end);
-  assert!(matches!(rebuilt.lex(), Some(Err(NestErr::Limit(_)))));
-  assert_eq!(rebuilt.lex(), None);
-  assert_eq!(rebuilt.state().depth(), NEST_LIMIT + 1);
-}
-
-#[test]
-fn input_ref_witness_yields_nothing_past_depth_trip() {
-  use crate::{
-    cache::DefaultCache,
-    emitter::{Fatal, Verbose},
-    input::{Input, InputContext},
-  };
-
-  // Recovering emitter: 24 `(` succeed, the 25th trips and reports one limit diagnostic,
-  // and neither `next` nor `peek_one` nor `try_expect` ever yields the trailing `)`.
-  type VerboseNestCtx<'a> = (Verbose<NestErr>, DefaultCache<'a, NestLexer<'a>>);
-  let mut verbose_input = Input::<NestLexer<'_>, VerboseNestCtx<'_>>::with_state_and_context(
-    NEST_WITNESS,
-    RecursionLimiter::with_limitation(NEST_LIMIT),
-    InputContext::new(Verbose::new(), DefaultCache::<'_, NestLexer<'_>>::default()),
-  );
-  {
-    let mut inp = verbose_input.as_ref();
-    for _ in 0..NEST_LIMIT {
-      let tok = inp.next().unwrap().expect("pre-trip `(`");
-      assert_eq!(tok.into_data(), NestTok::LParen);
-    }
-    assert_eq!(inp.next().unwrap(), None, "25th `(` trips and stops");
-    assert_eq!(inp.next().unwrap(), None, "trailing `)` is never yielded");
-    assert!(inp.peek_one().unwrap().is_none());
-    assert_eq!(inp.try_expect(|_| true).unwrap(), None);
-  }
-  let emitted: std::vec::Vec<&NestErr> = verbose_input
-    .emitter()
-    .errors()
-    .values()
-    .flat_map(|v| v.iter())
-    .collect();
-  assert_eq!(emitted.len(), 1);
-  assert!(matches!(emitted[0], NestErr::Limit(_)));
-
-  // Rejecting emitter: the refused diagnostic commits the tripped state, and the poison boundary
-  // still stops every later read before the unread `)`.
-  type FatalNestCtx<'a> = (Fatal<NestErr>, DefaultCache<'a, NestLexer<'a>>);
-  let mut fatal_input = Input::<NestLexer<'_>, FatalNestCtx<'_>>::with_state_and_context(
-    NEST_WITNESS,
-    RecursionLimiter::with_limitation(NEST_LIMIT),
-    InputContext::new(Fatal::of(), DefaultCache::<'_, NestLexer<'_>>::default()),
-  );
-  let mut inp = fatal_input.as_ref();
-  for _ in 0..NEST_LIMIT {
-    let tok = inp.next().unwrap().expect("pre-trip `(`");
-    assert_eq!(tok.into_data(), NestTok::LParen);
-  }
-  assert!(matches!(inp.next(), Err(NestErr::Limit(_))));
-  assert_eq!(inp.state().depth(), NEST_LIMIT + 1);
-  assert_eq!(inp.next().unwrap(), None);
-  assert!(inp.peek_one().unwrap().is_none());
-}
-
-#[test]
-fn input_ref_scans_from_a_failing_state_the_caller_installs() {
-  use crate::{
-    cache::DefaultCache,
-    emitter::Fatal,
-    input::{Input, InputContext},
-  };
-
-  // The state is the caller's word: one that already fails its check carries no stop, so the read
-  // scans, and the closer brings the depth back to its ceiling.
-  type FatalNestCtx<'a> = (Fatal<NestErr>, DefaultCache<'a, NestLexer<'a>>);
-  let tripped = RecursionLimiter::with_limitation(NEST_LIMIT).with_depth(NEST_LIMIT + 1);
-
-  let mut input = Input::<NestLexer<'_>, FatalNestCtx<'_>>::with_state_and_context(
-    "))",
-    tripped,
-    InputContext::new(Fatal::of(), DefaultCache::<'_, NestLexer<'_>>::default()),
-  );
-  let mut inp = input.as_ref();
-  assert_eq!(inp.next().unwrap().unwrap().into_data(), NestTok::RParen);
-  assert_eq!(inp.state().depth(), NEST_LIMIT);
-
-  // The same state through `set_state`, after a trip has stopped the input: the re-key drops the
-  // stop even though the installed state still fails.
-  let mut input = Input::<NestLexer<'_>, FatalNestCtx<'_>>::with_state_and_context(
-    NEST_WITNESS,
-    RecursionLimiter::with_limitation(NEST_LIMIT),
-    InputContext::new(Fatal::of(), DefaultCache::<'_, NestLexer<'_>>::default()),
-  );
-  let mut inp = input.as_ref();
-  for _ in 0..NEST_LIMIT {
-    assert_eq!(inp.next().unwrap().unwrap().into_data(), NestTok::LParen);
-  }
-  assert!(matches!(inp.next(), Err(NestErr::Limit(_))));
-  assert_eq!(inp.next().unwrap(), None);
-  assert!(inp.at_scanner_stop());
-
-  let state = inp.state();
-  inp.set_state(state);
-  assert!(!inp.at_scanner_stop());
-  assert_eq!(inp.next().unwrap().unwrap().into_data(), NestTok::RParen);
-}
-
-#[test]
-fn input_ref_checkpoint_rewind_across_trip_and_post_trip_checkpoint() {
-  use crate::{
-    cache::DefaultCache,
-    emitter::Fatal,
-    input::{Input, InputContext},
-  };
-
-  type FatalNestCtx<'a> = (Fatal<NestErr>, DefaultCache<'a, NestLexer<'a>>);
-  let mut input = Input::<NestLexer<'_>, FatalNestCtx<'_>>::with_state_and_context(
-    NEST_WITNESS,
-    RecursionLimiter::with_limitation(NEST_LIMIT),
-    InputContext::new(Fatal::of(), DefaultCache::<'_, NestLexer<'_>>::default()),
-  );
-  let mut inp = input.as_ref();
-
-  for _ in 0..20 {
-    assert_eq!(inp.next().unwrap().unwrap().into_data(), NestTok::LParen);
-  }
-  let pre_trip = inp.save();
-
-  for _ in 20..NEST_LIMIT {
-    assert_eq!(inp.next().unwrap().unwrap().into_data(), NestTok::LParen);
-  }
-  assert!(matches!(inp.next(), Err(NestErr::Limit(_))));
-  assert!(inp.at_scanner_stop());
-  let post_trip = inp.save();
-
-  // Replacing the state drops the poison boundary. Restoring the post-trip checkpoint must bring
-  // back both the boundary and the tripped state.
-  inp.set_state(RecursionLimiter::with_limitation(NEST_LIMIT));
-  assert!(!inp.at_scanner_stop());
-
-  inp.restore(post_trip);
-  assert_eq!(inp.state().depth(), NEST_LIMIT + 1);
-  assert_eq!(inp.next().unwrap(), None);
-
-  // Rewinding to the pre-trip checkpoint lexes the remaining `(` again and re-trips on the 25th.
-  inp.restore(pre_trip);
-  assert_eq!(inp.state().depth(), 20);
-  assert!(!inp.at_scanner_stop());
-  for _ in 20..NEST_LIMIT {
-    assert_eq!(inp.next().unwrap().unwrap().into_data(), NestTok::LParen);
-  }
-  assert!(matches!(inp.next(), Err(NestErr::Limit(_))));
-  assert_eq!(inp.next().unwrap(), None);
-  assert!(inp.at_scanner_stop());
-}
-
-// ── A logos error that COINCIDES with a state trip (#267) ────────────────
-//
-// The section above is the whole precedence question asked of a *token*: the item scanned
-// cleanly, `check()` failed after it, and the state error replaces it. A logos callback is
-// equally free to mutate `extras` and then return `Err` for the SAME matched item, and that
-// item is a completed scan too — the tally moved. The defect this fixture pins is the
-// asymmetry: a post-scan check placed inside the token arm treats a lexer error as if nothing
-// had been scanned, so the two events happening at once report the *lexer* error, latch
-// nothing, and let a recovery loop go on scanning past the configured limit.
-//
-// SIMULTANEITY IS THE DEFECT'S NAME. Each half alone is already covered — a clean token that
-// trips is `logos_lexer_latches_after_limit_error`, and a lexer error that trips nothing is
-// `logos_error_without_a_trip_stays_recoverable` below — and each half alone passes under the
-// defect. Only the cell where both land on one item separates the two implementations.
-
-/// The precedence fixture's error type. It is also the `logos(error = ...)` type, because the
-/// witness needs a callback that can *return* one, and it keeps the two classes apart by value
-/// so a test can say which of them was reported rather than only that something failed.
-#[derive(Debug, Clone, Default, PartialEq)]
-enum TripErr {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum Bad {
   #[default]
-  Lex,
-  Limit(TokenLimitExceeded),
-  Incomplete,
+  Text,
+  Deep,
 }
 
-impl From<TokenLimitExceeded> for TripErr {
-  fn from(e: TokenLimitExceeded) -> Self {
-    TripErr::Limit(e)
-  }
-}
-
-impl<'a, T, Kind: Clone, S, Lang: ?Sized> From<crate::error::UnexpectedToken<'a, T, Kind, S, Lang>>
-  for TripErr
-{
-  fn from(_: crate::error::UnexpectedToken<'a, T, Kind, S, Lang>) -> Self {
-    TripErr::Lex
-  }
-}
-
-impl<O, Lang: ?Sized> From<crate::error::UnexpectedEot<O, Lang>> for TripErr {
-  fn from(_: crate::error::UnexpectedEot<O, Lang>) -> Self {
-    TripErr::Lex
-  }
-}
-
-impl From<crate::error::Incomplete<usize>> for TripErr {
-  fn from(_: crate::error::Incomplete<usize>) -> Self {
-    TripErr::Incomplete
-  }
-}
-
-impl crate::error::MaybeIncomplete for TripErr {
-  fn is_incomplete(&self) -> bool {
-    matches!(self, TripErr::Incomplete)
+impl From<RecursionLimitExceeded> for Bad {
+  fn from(_: RecursionLimitExceeded) -> Self {
+    Self::Deep
   }
 }
 
 #[derive(Debug, Clone, PartialEq, logos::Logos)]
-#[logos(crate = logos, extras = TokenLimiter, error = TripErr, skip r"[ \t\r\n]+")]
-enum TripTok {
-  /// THE WITNESS. One legal callback that both bumps the limiter and fails for the same
-  /// matched item, which is the coincidence the adapter has to rank.
-  #[regex(r"x", |lex| { lex.extras.increase(); Err::<(), TripErr>(TripErr::Lex) })]
-  X,
-
-  /// A lexer error that leaves the state alone — the control for "a raw logos error whose
-  /// `check()` is still `Ok` stays an ordinary, recoverable error".
-  #[regex(r"e", |_| { Err::<(), TripErr>(TripErr::Lex) })]
-  E,
-
-  /// A clean item that only counts, for arranging a trip without a lexer error.
-  #[regex(r"n", |lex| { lex.extras.increase(); })]
-  N,
+#[logos(crate = logos, extras = RecursionLimiter, error = Bad, skip r"[ \n]+")]
+enum Tok<'a> {
+  #[regex("[a-z]+", |lex| lex.slice())]
+  Word(&'a str),
+  #[regex("[0-9]+", |lex| lex.slice().parse().unwrap_or(0))]
+  Number(u64),
+  #[token("(", |lex| lex.extras.increase())]
+  Open,
+  #[token(")", |lex| lex.extras.decrease())]
+  Close,
 }
 
-impl core::fmt::Display for TripTok {
-  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    write!(f, "{}", self.kind())
-  }
-}
+impl<'a> Token<'a> for Tok<'a> {
+  type Kind = Kind;
+  type Error = Bad;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum TripKind {
-  X,
-  E,
-  N,
-}
+  const SCAN_LOOKAHEAD: ScanLookahead = ScanLookahead::WithinSpan;
 
-impl core::fmt::Display for TripKind {
-  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    f.write_str(match self {
-      TripKind::X => "x",
-      TripKind::E => "e",
-      TripKind::N => "n",
-    })
-  }
-}
-
-impl TokenTrait<'_> for TripTok {
-  type Kind = TripKind;
-  type Error = TripErr;
-
-  const SCAN_LOOKAHEAD: crate::ScanLookahead = crate::ScanLookahead::Unbounded;
-
-  fn kind(&self) -> TripKind {
+  fn kind(&self) -> Kind {
     match self {
-      TripTok::X => TripKind::X,
-      TripTok::E => TripKind::E,
-      TripTok::N => TripKind::N,
+      Self::Word(_) => Kind::Word,
+      Self::Number(_) => Kind::Number,
+      Self::Open => Kind::Open,
+      Self::Close => Kind::Close,
     }
   }
 
@@ -803,557 +72,151 @@ impl TokenTrait<'_> for TripTok {
   }
 }
 
-type TripLexer<'a> = super::LogosLexer<'a, TripTok>;
+const SOURCES: [&str; 7] = [
+  "ab 12 (c) 7",
+  "",
+  "  ",
+  "a ? b ?? 12",
+  "((a) b",
+  "a (b (c (d) e) f",
+  "((((((x",
+];
 
-/// Drains a lexer to exhaustion (or to its latch), returning what each call answered and the
-/// scan tally the callbacks left behind. `cap` bounds the drain so an unlatched lexer under a
-/// tripped limit — the defective behaviour — reports its unbounded scanning as a long list
-/// rather than hanging the suite.
-fn drain(lexer: &mut TripLexer<'_>, cap: usize) -> (std::vec::Vec<Option<TripErr>>, usize) {
-  let mut seen = std::vec::Vec::new();
-  for _ in 0..cap {
-    match lexer.lex() {
-      None => {
-        seen.push(None);
+/// The items are those of a Logos lexer that runs through, up to and with the first limit.
+#[test]
+fn it_gives_what_logos_gives() {
+  for src in SOURCES {
+    let state = RecursionLimiter::with_limitation(3);
+    let mut logos =
+      crate::logos::Lexer::<<Tok<'_> as FromLogos<'_>>::Logos>::with_extras(src, state);
+    let mut theirs = Vec::new();
+    while let Some(item) = logos.next() {
+      let item = item.map(Tok::from_logos).map_err(Into::into);
+      let limit = State::check(&logos.extras).map_err(Into::into);
+      let is_limit = limit.is_err();
+      theirs.push((limit.and(item), is_limit));
+      if is_limit {
         break;
       }
-      Some(Ok(_)) => seen.push(Some(TripErr::default())),
-      Some(Err(e)) => seen.push(Some(e)),
     }
+    let mut tokens = Tokens::<LogosLexer<'_, Tok<'_>>>::resume(src, 0, state);
+    let mine: Vec<_> = tokens.by_ref().map(|item| item.data).collect();
+    assert_eq!(mine.len(), theirs.len(), "{src:?}");
+    for (mine, (theirs, _)) in mine.iter().zip(&theirs) {
+      match (mine, theirs) {
+        (Lexed::Token(mine), Ok(theirs)) => assert_eq!(mine, theirs),
+        (Lexed::Error(mine), Err(theirs)) => assert_eq!(mine, theirs),
+        (mine, theirs) => panic!("{src:?}: {mine:?} is not {theirs:?}"),
+      }
+    }
+    let limit = theirs.last().is_some_and(|(_, limit)| *limit);
+    assert_eq!(tokens.halt().is_some(), limit, "{src:?}");
   }
-  let tokens = lexer.state().tokens();
-  (seen, tokens)
 }
 
+/// A lexer that goes on from the place where another one met its limit meets it again.
 #[test]
-fn logos_error_and_simultaneous_trip_returns_the_state_error_and_latches() {
-  // The audit's own witness, spelled as it filed it: source `"xx"`, limit zero, a callback that
-  // increments extras past the limit and returns a raw logos error for the same matched `x`.
-  //
-  // What it observed at the audited revision, and what this cell now refuses:
-  //
-  //   lex #1       -> Some(Err(TripErr::Lex))     <- the raw logos error, state never consulted
-  //   state.check  -> Err(TokenLimitExceeded)     <- tripped, and nothing latched
-  //   lex #2       -> Some(Err(TripErr::Lex))     <- scanning continues past the limit
-  //   scan count   -> 2
-  let mut lexer = TripLexer::with_state("xx", TokenLimiter::with_limitation(0));
-
-  let first = lexer.lex();
+fn a_limit_is_met_again_from_the_same_place() {
+  let src = "((a) (b ((c";
+  let state = RecursionLimiter::with_limitation(2);
+  let mut tokens = Tokens::<LogosLexer<'_, Tok<'_>>>::resume(src, 0, state);
+  let n = tokens.by_ref().count();
+  let halt = tokens.halt().cloned();
   assert!(
-    matches!(first, Some(Err(TripErr::Limit(_)))),
-    "the tripped state outranks the raw logos error it arrived with, got {first:?}"
+    matches!(halt, Some(Halt::Lexer { .. })),
+    "{halt:?} after {n}"
   );
-
-  let tokens_at_trip = lexer.state().tokens();
-  assert_eq!(tokens_at_trip, 1, "exactly one item was scanned");
-
-  for _ in 0..5 {
-    assert_eq!(
-      lexer.lex(),
-      None,
-      "latched to EOF, exactly as the token arm latches"
-    );
-  }
-  assert_eq!(
-    lexer.state().tokens(),
-    tokens_at_trip,
-    "bounded work: no further scanning after the latch"
-  );
+  let (at, state) = (*tokens.offset(), *tokens.state());
+  let mut again = Tokens::<LogosLexer<'_, Tok<'_>>>::resume(src, at, state);
+  let told = again.next().map(|item| item.data);
+  assert!(matches!(told, Some(Lexed::Error(Bad::Deep))));
+  assert!(again.next().is_none());
+  assert_eq!(again.halt(), halt.as_ref());
 }
 
-#[test]
-fn logos_error_without_a_trip_stays_recoverable() {
-  // The other half of the ranking, and the reason the repair cannot be "latch on any error":
-  // an `e` fails without touching the limiter, so `check()` is `Ok` and the raw logos error is
-  // forwarded unchanged. A recovery caller sees every one of them and end of input after.
-  let mut lexer = TripLexer::with_state("ee", TokenLimiter::with_limitation(usize::MAX));
-  let (seen, tokens) = drain(&mut lexer, 8);
+/// Tells how far it looked, once for all and by a record of one callback.
+#[derive(Debug, Clone, Default)]
+struct Looked(Option<Probe>);
 
-  assert_eq!(
-    seen,
-    std::vec![Some(TripErr::Lex), Some(TripErr::Lex), None],
-    "two ordinary lexer errors, then a genuine end of input — no latch"
-  );
-  assert_eq!(tokens, 0, "neither error touched the limiter");
-}
+impl State for Looked {
+  type Error = Bad;
 
-#[test]
-fn a_pre_tripped_state_outranks_a_raw_logos_error() {
-  // The trip need not happen ON the failing item: a state already over its limit when the scan
-  // begins is the same terminal fact, so the first completed scan reports it whatever that scan
-  // produced. Here the item is an `e`, whose callback never touches extras — so the ONLY thing
-  // that can turn this into a limit error is a post-scan check that runs on the error arm.
-  let mut lexer = TripLexer::with_state("ee", TokenLimiter::with_limitation(0));
-  lexer.state_mut().increase();
-  assert!(lexer.check().is_err(), "the fixture starts out tripped");
-
-  let (seen, _) = drain(&mut lexer, 8);
-  assert!(
-    matches!(seen.as_slice(), [Some(TripErr::Limit(_)), None]),
-    "the state error is reported once and the lexer latches, got {seen:?}"
-  );
-}
-
-#[test]
-fn a_clean_token_that_trips_is_unchanged() {
-  // The existing control, re-run on THIS fixture so the two arms are compared over one lexer:
-  // `n` scans cleanly and trips, and that has always reported the state error. A repair that
-  // only moved the check must leave this exactly where it was.
-  let mut lexer = TripLexer::with_state("nn", TokenLimiter::with_limitation(0));
-  let (seen, tokens) = drain(&mut lexer, 8);
-
-  assert!(
-    matches!(seen.as_slice(), [Some(TripErr::Limit(_)), None]),
-    "a token that trips reports the state error and latches, got {seen:?}"
-  );
-  assert_eq!(tokens, 1, "bounded work on the token arm too");
-}
-
-// ── The same precedence, seen through `InputRef` ─────────────────────────
-//
-// `InputRef` rebuilds a lexer per operation, so it never inherits the adapter's own latch: it
-// asks `check()` itself and records a poison boundary. That half was already right. What it
-// could not do was report the *value*, because it builds its trip verdict out of the error
-// `lex` already returned — so a trip that arrived wearing a logos error was latched correctly
-// and diagnosed wrongly. These two cells read the retained diagnostic rather than the boundary
-// for exactly that reason.
-
-type TripCtx<'a> = (
-  crate::emitter::Verbose<TripErr>,
-  crate::cache::DefaultCache<'a, TripLexer<'a>>,
-);
-
-fn tripping_input(
-  src: &str,
-  limit: usize,
-) -> crate::input::Input<'_, TripLexer<'_>, TripCtx<'_>, ()> {
-  crate::input::Input::with_state_and_context(
-    src,
-    TokenLimiter::with_limitation(limit),
-    crate::input::InputContext::new(
-      crate::emitter::Verbose::<TripErr>::new(),
-      crate::cache::DefaultCache::<'_, TripLexer<'_>>::default(),
-    ),
-  )
-}
-
-/// `(ordinary lexer diagnostics, limit diagnostics)` retained by the verbose emitter.
-fn retained<'a, Cmpl>(
-  input: &crate::input::Input<'a, TripLexer<'a>, TripCtx<'a>, (), Cmpl>,
-) -> (usize, usize)
-where
-  Cmpl: crate::input::Completeness,
-{
-  let all = input.emitter().errors();
-  let lex = all
-    .values()
-    .flatten()
-    .filter(|e| matches!(e, TripErr::Lex))
-    .count();
-  let limit = all
-    .values()
-    .flatten()
-    .filter(|e| matches!(e, TripErr::Limit(_)))
-    .count();
-  (lex, limit)
-}
-
-#[test]
-fn a_complete_scan_diagnoses_the_trip_with_the_state_error() {
-  let mut input = tripping_input("xx", 0);
-  {
-    let mut inp = input.as_ref();
-    let before = inp.scanner_trip_snapshot();
-    assert_eq!(
-      inp.next(),
-      Ok(None),
-      "the trip is terminal: the scan ends rather than yielding a token"
-    );
-    assert!(
-      inp.scanner_tripped_during_attempt(before),
-      "and the terminal probe fired, so the poison boundary latched"
-    );
-  }
-  assert_eq!(
-    retained(&input),
-    (0, 1),
-    "the terminal diagnostic is the STATE error, not the logos error the item arrived with"
-  );
-}
-
-#[test]
-fn a_partial_frontier_diagnoses_the_trip_with_the_state_error() {
-  // The frontier case the terminal-first ranking exists for, now with the payload attached:
-  // the tripping item ends exactly at a non-final buffer end, where the holdback would
-  // otherwise withhold it as `Incomplete`. It is reported as a trip — carrying the state error.
-  let mut input = crate::input::Input::<
-    TripLexer<'_>,
-    TripCtx<'_>,
-    (),
-    crate::input::Partial,
-  >::with_state_and_context(
-    "x",
-    TokenLimiter::with_limitation(0),
-    crate::input::InputContext::new(
-      crate::emitter::Verbose::<TripErr>::new(),
-      crate::cache::DefaultCache::<'_, TripLexer<'_>>::default(),
-    ),
-  );
-  {
-    let mut inp = input.as_ref();
-    let before = inp.scanner_trip_snapshot();
-    assert_eq!(
-      inp.next(),
-      Ok(None),
-      "terminal beats incomplete: the trip is not withheld for more bytes"
-    );
-    assert!(
-      inp.scanner_tripped_during_attempt(before),
-      "and the terminal probe fired at the frontier"
-    );
-  }
-  assert_eq!(
-    retained(&input),
-    (0, 1),
-    "the frontier path reports the state payload too"
-  );
-}
-
-// ── Provenance: `next()` is not a scan ───────────────────────────────────
-//
-// The value channel is read off `extras` after `inner.next()` returns, and the temptation is to
-// treat "recorded during this call" as "recorded for this item". It is not. `logos` handles
-// `Skip` INSIDE the same `next()` — `CallbackResult for Skip` does `lex.trivia(); T::lex(lex)`
-// recursively on 0.14/0.15, and 0.16's `_take_action` does `$lex.trivia(); ... continue` — so one
-// call can run several DFA scans and several callbacks before it returns an item.
-//
-// A trivia callback therefore records for a scan that produced NOTHING, and the scan that does
-// produce the item may run no callback at all. Freshness cannot tell those apart; the trivia's
-// value survives and is read as the item's. Because the skipped scan precedes the item, its
-// offset is BELOW the item's real DFA frontier — the one direction that under-reports, which is
-// the direction that lets an unstable item be committed.
-//
-// So a recorded value carries WHICH SCAN recorded it, and the adapter accepts it only for the
-// item that scan produced. The key is the scan's start offset: inside a callback `lex.span()`
-// is the current match, and `token_start` is reset by `trivia()` before each rescan, so a
-// recorder has it for free — and after `next()` the adapter has the returned item's span.
-
-/// Records `(scan start, probed-to)` exactly the way the doc tells a recorder to.
-#[derive(Debug, Clone, Default, PartialEq)]
-struct PeekRecorder {
-  probe: Option<(usize, usize)>,
-}
-
-impl crate::state::State for PeekRecorder {
-  type Error = TripErr;
-
-  fn check(&self) -> Result<(), Self::Error> {
+  fn check(&self) -> Result<(), Bad> {
     Ok(())
   }
 
-  fn take_probe(&mut self) -> Option<crate::state::Probe> {
-    self
-      .probe
-      .take()
-      .map(|(from, to)| crate::state::Probe::new(from, to))
+  fn take_probe(&mut self) -> Option<Probe> {
+    self.0.take()
   }
 }
 
-/// The recorder body both callbacks below share: absolute offsets, keyed by the current match's
-/// start, which is what `lex.span()` reports inside a callback.
-///
-/// `beyond` counts offsets **past the terminator**, not bytes of lookahead. `span.end` is the
-/// first offset outside the half-open match, so `beyond == 0` records `span.end` — the
-/// one-boundary-byte probe a maximal-munch scan makes — and `beyond == 1` records one offset
-/// further. Reading it as a byte count is the off-by-one `Probe::new` now spells out.
-fn record(lex: &mut logos::Lexer<'_, TriviaTok>, beyond: usize) {
-  let span = lex.span();
-  lex.extras.probe = Some((span.start, span.end + beyond));
+fn two_beyond(lex: &mut logos::Lexer<'_, Long>) {
+  lex.extras.0 = Some(Probe::new(lex.span().start, lex.span().end + 2));
 }
 
 #[derive(Debug, Clone, PartialEq, logos::Logos)]
-#[logos(crate = logos, extras = PeekRecorder, error = TripErr)]
-enum TriviaTok {
-  /// **The witness.** Trivia with a callback: it records and returns `Skip`, so the scan that
-  /// records is not the scan whose item `next()` returns. It records only its own end, which is
-  /// strictly below the frontier of anything scanned after it.
-  #[regex(r"[ \t]+", |lex| { record(lex, 0); logos::Skip })]
-  Ws,
-
-  /// The prefix-backtracking pair, both **callback-free**: deciding `Int` probes into the
-  /// `Float` arm and rolls back to the accepting prefix, and nothing records that.
-  #[regex(r"[0-9]+")]
-  Int,
-  #[regex(r"[0-9]+\.[0-9]+")]
-  Float,
-  #[token(".")]
-  Dot,
-
-  /// The accept path: a token whose OWN scan records. Provenance must not cost this precision.
-  #[regex(r"[a-z]+", |lex| { record(lex, 1); })]
+#[logos(crate = logos, extras = Looked, error = Bad)]
+enum Long {
+  #[regex("[0-9]+", two_beyond)]
+  Number,
+  #[regex("[a-z]+")]
   Word,
 }
 
-impl core::fmt::Display for TriviaTok {
-  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    write!(f, "{}", self.kind())
-  }
-}
+impl Token<'_> for Long {
+  type Kind = Kind;
+  type Error = Bad;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum TriviaKind {
-  Ws,
-  Int,
-  Float,
-  Dot,
-  Word,
-}
+  const SCAN_LOOKAHEAD: ScanLookahead = ScanLookahead::Unbounded;
 
-impl core::fmt::Display for TriviaKind {
-  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    f.write_str(match self {
-      TriviaKind::Ws => "whitespace",
-      TriviaKind::Int => "int",
-      TriviaKind::Float => "float",
-      TriviaKind::Dot => "dot",
-      TriviaKind::Word => "word",
-    })
-  }
-}
-
-impl TokenTrait<'_> for TriviaTok {
-  type Kind = TriviaKind;
-  type Error = TripErr;
-
-  // `Unbounded` deliberately: it is the answer an item whose own scan recorded nothing must
-  // fall back to, and every reject-path cell below reads it. There is no default to fall into
-  // any more, so this line is the claim rather than the absence of one.
-  const SCAN_LOOKAHEAD: crate::ScanLookahead = crate::ScanLookahead::Unbounded;
-
-  fn kind(&self) -> TriviaKind {
+  fn kind(&self) -> Kind {
     match self {
-      TriviaTok::Ws => TriviaKind::Ws,
-      TriviaTok::Int => TriviaKind::Int,
-      TriviaTok::Float => TriviaKind::Float,
-      TriviaTok::Dot => TriviaKind::Dot,
-      TriviaTok::Word => TriviaKind::Word,
+      Self::Number => Kind::Number,
+      Self::Word => Kind::Word,
     }
   }
 
   fn is_trivia(&self) -> bool {
-    matches!(self, TriviaTok::Ws)
+    false
   }
 }
 
-type TriviaLexer<'a> = super::LogosLexer<'a, TriviaTok>;
-
 #[test]
-fn a_skipped_scans_probe_does_not_answer_for_the_token_that_follows_it() {
-  // `"  1."`. One `lex()` call runs two scans: the `Ws` callback records `(0, 2)` and skips,
-  // then the DFA rescans from 2, probes into the `Float` arm, hits end of input at 4, and
-  // backtracks to `Int@2..3`. That second scan ran no callback, so nothing was recorded FOR IT
-  // and the honest answer is the vocabulary's class claim.
-  //
-  // Under the per-`next()` clear the trivia's `2` survives and is read as the integer's
-  // frontier — below the item's real DFA frontier, which is the unsound direction.
-  let mut lexer = TriviaLexer::new("  1.");
-  assert_eq!(lexer.lex(), Some(Ok(TriviaTok::Int)));
-  assert_eq!((lexer.span().start(), lexer.span().end()), (2, 3));
-  assert_eq!(
-    lexer.read_frontier(),
-    crate::ReadFrontier::Unbounded,
-    "the skipped trivia's probe belongs to the trivia, not to the integer scanned after it"
-  );
-}
-
-#[test]
-fn a_skipped_scans_probe_does_not_answer_for_the_error_that_follows_it() {
-  // The error arm, for the reason the post-scan `check()` covers both arms: a callback can
-  // mutate `extras` and the item can still arrive as an `Err`. Here the recording callback runs
-  // on the trivia and the item is a raw logos error for `#`, whose scan ran no callback at all.
-  let mut lexer = TriviaLexer::new("  #");
-  assert_eq!(lexer.lex(), Some(Err(TripErr::Lex)));
-  assert_eq!((lexer.span().start(), lexer.span().end()), (2, 3));
-  assert_eq!(
-    lexer.read_frontier(),
-    crate::ReadFrontier::Unbounded,
-    "an item that arrives as an error is a completed scan too, and it did not record this"
-  );
-}
-
-#[test]
-fn a_probe_the_items_own_scan_recorded_still_answers_for_it() {
-  // The accept path, and the control that keeps the two cells above from passing because the
-  // adapter simply stopped reading the channel. Same recording trivia in front, but the `Word`
-  // scan records for ITSELF — start 2, matching the item's span start — so the value answers.
-  let mut lexer = TriviaLexer::new("  ab");
-  assert_eq!(lexer.lex(), Some(Ok(TriviaTok::Word)));
-  assert_eq!((lexer.span().start(), lexer.span().end()), (2, 4));
-  assert_eq!(
-    lexer.read_frontier(),
-    crate::ReadFrontier::ReadTo(5),
-    "a value recorded by the scan that produced the item is exactly what the channel is for"
-  );
-}
-
-type TriviaCtx<'a> = (
-  crate::emitter::Verbose<TripErr>,
-  crate::cache::DefaultCache<'a, TriviaLexer<'a>>,
-);
-
-/// Drains a partial input over `src` with the trivia vocabulary, returning the kinds the driver
-/// actually YIELDED beside the result that stopped it.
-fn run_trivia_partial(
-  src: &str,
-  is_final: bool,
-) -> (std::vec::Vec<TriviaKind>, Result<Option<()>, TripErr>) {
-  run_trivia_partial_from(src, PeekRecorder::default(), is_final)
-}
-
-/// [`run_trivia_partial`] starting from a state that already carries a value — the shape
-/// `InputRef::resume_from` produces, where a recording made by some earlier scan travels in the
-/// state into a lexer that never ran it.
-fn run_trivia_partial_from(
-  src: &str,
-  state: PeekRecorder,
-  is_final: bool,
-) -> (std::vec::Vec<TriviaKind>, Result<Option<()>, TripErr>) {
-  let mut input = crate::input::Input::<
-    TriviaLexer<'_>,
-    TriviaCtx<'_>,
-    (),
-    crate::input::Partial,
-  >::with_state_and_context(
-    src,
-    state,
-    crate::input::InputContext::new(
-      crate::emitter::Verbose::<TripErr>::new(),
-      crate::cache::DefaultCache::<'_, TriviaLexer<'_>>::default(),
-    ),
-  );
-  if is_final {
-    input.seal();
-  }
-  let mut inp = input.as_ref();
-  let mut kinds = std::vec::Vec::new();
-  let result = loop {
-    match inp.next() {
-      Ok(Some(t)) => kinds.push(t.data().kind()),
-      Ok(None) => break Ok(None),
-      Err(e) => break Err(e),
-    }
+fn it_says_how_far_logos_looked() {
+  let long = |src| {
+    let (mut state, mut out) = (Looked::default(), Aside::Empty);
+    LogosLexer::<Long>::scan(src, 0, &mut state, &mut out, &mut ())
   };
-  (kinds, result)
-}
-
-#[test]
-fn the_driver_withholds_the_item_a_skipped_scans_probe_would_have_released() {
-  // The same defect one level up, where it is an unsoundness rather than a wrong answer.
-  //
-  // Non-final `"  1."`, buffer end 4. `Int@2..3` reports the trivia's stale `2`; the driver
-  // floors that at the item's own span end, 3, and `3 < 4` COMMITS it. Append `5` and the same
-  // bytes are one `Float@2..5` — chunked equivalence broken, on exactly the trivia-skipping
-  // path the protocol claims to cover.
+  let far = |kind, read| Scan::Looked {
+    kind,
+    start: 0,
+    end: 2,
+    read,
+  };
+  assert_eq!(long("12abc"), far(Kind::Number, ReadFrontier::ReadTo(4)));
   assert_eq!(
-    run_trivia_partial("  1.", false),
-    (std::vec![], Err(TripErr::Incomplete)),
-    "nothing may be committed out of a buffer whose last bytes are still being read"
+    long("ab1"),
+    far(Kind::Word, ReadFrontier::Unbounded),
+    "the vocabulary does not say"
   );
-
-  // The append that proves the withholding was right and not merely conservative.
+  let (mut state, mut out) = (RecursionLimiter::new(), Aside::Empty);
   assert_eq!(
-    run_trivia_partial("  1.5", true).0,
-    std::vec![TriviaKind::Float],
-    "one byte more and the committed integer was never an integer"
-  );
-}
-
-#[test]
-fn a_probe_left_by_a_scan_that_produced_no_item_does_not_survive_the_next_call() {
-  // `"  "` is all trivia: the callback records `(0, 2)`, the rescan hits end of input, and
-  // `lex()` returns `None` with a value still sitting in the state. No item was produced, so
-  // nothing asks `read_frontier` about it — but the leftover must not be able to reach a later
-  // item either. The `take_probe` before each scan is what guarantees that, and it is the guard
-  // provenance cannot supply: a rebuilt lexer positioned by `bump` can start an item at exactly
-  // the offset a stale value was keyed to.
-  let mut lexer = TriviaLexer::new("  ");
-  assert_eq!(lexer.lex(), None);
-  assert_eq!(lexer.state().probe, Some((0, 2)), "the trivia did record");
-  assert_eq!(lexer.lex(), None);
-  assert_eq!(
-    lexer.state().probe,
-    None,
-    "the next scan cleared it before running, so no later item can inherit it"
+    LogosLexer::<Tok<'_>>::scan("ab", 0, &mut state, &mut out, &mut ()),
+    Scan::Token {
+      kind: Kind::Word,
+      start: 0,
+      end: 2
+    }
   );
 }
 
 #[test]
-fn a_probe_restored_with_the_state_cannot_answer_for_a_rebuilt_lexers_first_item() {
-  // Why the pre-scan take is kept rather than retired as redundant, spelled as a falsifier.
-  //
-  // The input layer rebuilds a lexer through `with_state` + `bump`
-  // (`InputRef::resume_from`), so a value recorded by some earlier scan — in another lexer, at
-  // another buffer length — travels in the state. An equal start is only *evidence* of
-  // provenance, and here it is misleading evidence: the state claims a scan from 0 probed to 1,
-  // and the rebuilt lexer's first item really does begin at 0, so the check would accept it.
-  //
-  // `Int@0..1` in `"1."` is decided by probing offset 2 and finding end of input, so accepting
-  // the restored `1` is the same under-report the skipped-trivia cells above pin. Taking the
-  // value before the scan removes it before any start can be matched against it.
-  let mut lexer = TriviaLexer::with_state(
-    "1.",
-    PeekRecorder {
-      probe: Some((0, 1)),
-    },
-  );
-  assert_eq!(lexer.lex(), Some(Ok(TriviaTok::Int)));
-  assert_eq!((lexer.span().start(), lexer.span().end()), (0, 1));
-  assert_eq!(
-    lexer.read_frontier(),
-    crate::ReadFrontier::Unbounded,
-    "the scan that produced this item recorded nothing — the value arrived with the state"
-  );
-}
-
-#[test]
-fn a_probe_restored_with_the_state_cannot_release_an_item_out_of_a_growing_buffer() {
-  // The cell above one level up, where the same accepted value is an unsoundness rather than a
-  // wrong answer — and the reason the channel is ONE consuming operation rather than a reader
-  // beside a reset.
-  //
-  // While those were two independently defaulted members, a `State` could override the reader and
-  // silently inherit the empty reset. The adapter then called a reset that did nothing, the scan
-  // recorded nothing, and provenance ACCEPTED the restored value because the starts matched. A
-  // recorded value answers the frontier contract outright, so the vocabulary's honest `Unbounded`
-  // was never consulted: `read_frontier` returned `ReadTo(1)`, the driver floored it at the item's
-  // own span end — still 1 — and `1 < 2` committed `Int` out of a buffer still being read. One
-  // appended byte and the same offsets are `Float@0..3`.
-  //
-  // `State::take_probe` consumes, so the pre-scan take IS the reset and there is no sibling to
-  // inherit. This cell is what fails if that take is ever dropped from `lex`.
-  assert_eq!(
-    run_trivia_partial_from(
-      "1.",
-      PeekRecorder {
-        probe: Some((0, 1)),
-      },
-      false,
-    ),
-    (std::vec![], Err(TripErr::Incomplete)),
-    "a value recorded before this lexer existed may not release an item out of a growing buffer"
-  );
-
-  // The append that proves the withholding was right and not merely conservative.
-  assert_eq!(
-    run_trivia_partial_from(
-      "1.5",
-      PeekRecorder {
-        probe: Some((0, 1)),
-      },
-      true,
-    )
-    .0,
-    std::vec![TriviaKind::Float],
-    "one byte more and the committed integer was never an integer"
-  );
+fn spans_are_those_of_the_source() {
+  let src = " ab  12";
+  let texts: Vec<_> = Tokens::<LogosLexer<'_, Tok<'_>>>::new(src)
+    .map(|item| &src[item.span.start()..item.span.end()])
+    .collect();
+  assert_eq!(texts, ["ab", "12"]);
+  let name = LogosLexer::<'_, Long>(PhantomData);
+  assert_eq!(format!("{name:?}"), "LogosLexer");
 }

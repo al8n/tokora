@@ -399,11 +399,6 @@ const _: () = {
     ($lib:ident) => {
       use $lib::{Lexer, Logos};
 
-      use crate::{
-        Token,
-        lexer::$lib::{FromLogos, LogosLexer},
-      };
-
       impl<'a, T> TokenTracker for Lexer<'a, T>
       where
         T: Logos<'a>,
@@ -419,24 +414,6 @@ const _: () = {
         #[inline(always)]
         fn check(&self) -> Result<(), Self::Error> {
           self.extras.check()
-        }
-      }
-
-      impl<'a, T> TokenTracker for LogosLexer<'a, T>
-      where
-        T: FromLogos<'a> + Token<'a>,
-        <T::Logos as Logos<'a>>::Extras: TokenTracker,
-      {
-        type Error = <<T::Logos as Logos<'a>>::Extras as TokenTracker>::Error;
-
-        #[inline(always)]
-        fn increase(&mut self) {
-          self.inner_mut().extras.increase();
-        }
-
-        #[inline(always)]
-        fn check(&self) -> Result<(), Self::Error> {
-          self.inner().extras.check()
         }
       }
     };

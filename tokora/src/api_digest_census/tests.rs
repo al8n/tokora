@@ -191,33 +191,16 @@ fn the_census_reds_on_the_drift_it_claims() {
     "the completeness arm must name the member the digest dropped:\n{message}"
   );
 
-  // ── A digest of `next` says so. ───────────────────────────────────────────────────────────
-  //
-  // Without its hint a digest is read against the trait of the same name outside `next/`.
+  // A hint that points nowhere pins nothing.
   let planted = patch(
     &files,
     "guide/recipe_custom_lexer.md",
-    "<!-- api-digest: Lexer @ next/lexer/mod.rs; complete -->",
-    "<!-- api-digest: Lexer; complete -->",
+    "<!-- api-digest: Lexer @ lexer/mod.rs; complete -->",
+    "<!-- api-digest: Lexer @ lexer/gone.rs; complete -->",
   );
   let message = red(&planted, &traits);
   assert!(
-    message.contains("guide/recipe_custom_lexer.md:")
-      && message.contains("names `scan`, which `trait Lexer`")
-      && message.contains("does not declare"),
-    "a digest of `next` without its hint must be read against the other trait:\n{message}"
-  );
-
-  // And a hint that points nowhere pins nothing.
-  let planted = patch(
-    &files,
-    "guide/recipe_custom_lexer.md",
-    "<!-- api-digest: Lexer @ next/lexer/mod.rs; complete -->",
-    "<!-- api-digest: Lexer @ next/lexer/gone.rs; complete -->",
-  );
-  let message = red(&planted, &traits);
-  assert!(
-    message.contains("no `trait Lexer` in `src/` under `next/lexer/gone.rs`"),
+    message.contains("no `trait Lexer` in `src/` under `lexer/gone.rs`"),
     "a hint that points nowhere must refuse:\n{message}"
   );
 
@@ -254,8 +237,8 @@ fn the_census_reds_on_the_drift_it_claims() {
   let planted = patch(
     &files,
     "guide/recipe_custom_lexer.md",
-    "<!-- api-digest: Lexer @ next/lexer/mod.rs; complete -->",
-    "<!-- api-digest: Lexer @ next/lexer/mod.rs; complete; alias NotWritten = usize -->",
+    "<!-- api-digest: Lexer @ lexer/mod.rs; complete -->",
+    "<!-- api-digest: Lexer @ lexer/mod.rs; complete; alias NotWritten = usize -->",
   );
   let message = red(&planted, &traits);
   assert!(
@@ -316,8 +299,8 @@ fn the_census_reds_on_the_drift_it_claims() {
   let planted = patch(
     &files,
     "guide/arch_parsing_engine.md",
-    "<!-- api-digest: ParseInput @ next/parse/mod.rs -->",
-    "<!-- api-digest: ParseInput @ next/parse/mod.rs; complete -->",
+    "<!-- api-digest: ParseInput @ parse/mod.rs -->",
+    "<!-- api-digest: ParseInput @ parse/mod.rs; complete -->",
   );
   let message = red(&planted, &traits);
   assert!(

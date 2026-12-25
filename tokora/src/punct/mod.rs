@@ -1,11 +1,13 @@
-use crate::{Lexer, Token, error::UnexpectedToken, span::Spanned, utils::CowStr};
+mod traits;
+
+pub use traits::{ExpectPunct, Pair, Punct};
 
 /// The carriage return newline (`\r\n`) punctuator.
 pub type Crnl<S, C = (), Lang = ()> = CarriageReturnNewline<S, C, Lang>;
 
 /// Defines punctuation marks: a type for each, with its name in errors and how it is written.
 ///
-/// Such a mark is a [`Punct`](crate::next::punct::Punct) of every language whose kinds can be made of
+/// Such a mark is a [`Punct`](crate::punct::Punct) of every language whose kinds can be made of
 /// it, by `impl From<LAngle> for Kind`. A mark that several kinds stand for is a type of one's own
 /// that implements the trait.
 ///
@@ -111,7 +113,7 @@ macro_rules! punctuator {
           }
         }
 
-        impl<'inp, T, S, C, Lang> $crate::next::punct::Punct<'inp, T> for $name<S, C, Lang>
+        impl<'inp, T, S, C, Lang> $crate::punct::Punct<'inp, T> for $name<S, C, Lang>
         where
           T: $crate::Token<'inp>,
           T::Kind: ::core::convert::From<$name>,
@@ -364,175 +366,6 @@ punctuator! {
   (CarriageReturnNewline, "CRLF", "\r\n"),
   (Space, "SPACE", " "),
   (Trivia, "TRIVIA", "any trivia characters"),
-}
-
-/// A trait for any punctuator.
-///
-/// # The language brand is a fence
-///
-/// Every built-in marker carries its own brand (`Comma<S, C, Lang>`), and the blanket impls
-/// generated for them name that brand and the context language as the **same** parameter. A
-/// marker branded for one grammar is therefore not a punctuator of another: a separator
-/// copy-pasted out of a sibling dialect fails to compile instead of quietly type-checking.
-///
-/// This costs the fluent family nothing. `separated_by_comma`, `separated_by_comma_while` and
-/// their siblings stay reachable at a branded language because the macro that generates them
-/// instantiates the marker at the *caller's* `Lang` — `Comma<(), (), Lang>` — rather than at a
-/// bare `Comma<(), (), ()>` that a widened impl would have to accept.
-///
-/// The next two examples are the record. They differ in exactly one token, and only the one
-/// whose marker agrees with the grammar asking for it compiles.
-///
-/// A marker branded for another language — **does not compile**:
-///
-/// ```rust,compile_fail,E0277
-/// use tokora::{
-///   Lexer, Token,
-///   punct::{Comma, Punctuator},
-/// };
-///
-/// struct LangA;
-/// struct LangB;
-///
-/// fn assert_punct<'inp, L, P, Lang>()
-/// where
-///   L: Lexer<'inp>,
-///   P: Punctuator<'inp, L, Lang>,
-/// {
-/// }
-///
-/// fn probe<'inp, L>()
-/// where
-///   L: Lexer<'inp>,
-///   <L::Token as Token<'inp>>::Kind: From<Comma<(), (), ()>>,
-/// {
-///   assert_punct::<L, Comma<(), (), LangA>, LangA>();
-///   assert_punct::<L, Comma<(), (), LangA>, LangB>();
-/// }
-/// ```
-///
-/// The same probe with each marker branded for its own grammar — compiles:
-///
-/// ```rust
-/// use tokora::{
-///   Lexer, Token,
-///   punct::{Comma, Punctuator},
-/// };
-///
-/// struct LangA;
-/// struct LangB;
-///
-/// fn assert_punct<'inp, L, P, Lang>()
-/// where
-///   L: Lexer<'inp>,
-///   P: Punctuator<'inp, L, Lang>,
-/// {
-/// }
-///
-/// fn probe<'inp, L>()
-/// where
-///   L: Lexer<'inp>,
-///   <L::Token as Token<'inp>>::Kind: From<Comma<(), (), ()>>,
-/// {
-///   assert_punct::<L, Comma<(), (), LangA>, LangA>();
-///   assert_punct::<L, Comma<(), (), LangB>, LangB>();
-/// }
-/// ```
-///
-/// The pair is also the tripwire for the day the fence is reopened: widen the impl back to two
-/// independent language parameters and the first example starts compiling, failing its
-/// `compile_fail`.
-pub trait Punctuator<'inp, L, Lang: ?Sized = ()> {
-  /// Returns the name of the punctuator.
-  fn name() -> CowStr;
-
-  /// Returns the description of the punctuator.
-  #[inline(always)]
-  fn description() -> Option<CowStr> {
-    None
-  }
-
-  /// Returns the kind of the punctuator.
-  fn kind() -> <L::Token as Token<'inp>>::Kind
-  where
-    L: Lexer<'inp>;
-
-  /// Evaluates whether the given token kind matches the punctuator's kind.
-  #[inline]
-  fn eval(knd: &<L::Token as Token<'inp>>::Kind) -> bool
-  where
-    L: Lexer<'inp>,
-  {
-    Self::kind().eq(knd)
-  }
-
-  /// Creates an `UnexpectedToken` error for the punctuator.
-  #[inline]
-  fn unexpected_token(
-    tok: Spanned<L::Token, L::Span>,
-  ) -> UnexpectedToken<'inp, L::Token, <L::Token as Token<'inp>>::Kind, L::Span, Lang>
-  where
-    L: Lexer<'inp>,
-  {
-    let (span, tok) = tok.into_components();
-    UnexpectedToken::expected_one(span, Self::kind()).with_found(tok)
-  }
-}
-
-macro_rules! impl_deref {
-  (@impl<$ty:ty>) => {
-    #[inline(always)]
-    fn name() -> CowStr {
-      <$ty>::name()
-    }
-
-    #[inline(always)]
-    fn description() -> Option<CowStr> {
-      <$ty>::description()
-    }
-
-    #[inline(always)]
-    fn kind() -> <L::Token as Token<'inp>>::Kind
-    where
-      L: Lexer<'inp>,
-    {
-      <$ty>::kind()
-    }
-
-    #[inline(always)]
-    fn eval(knd: &<<L>::Token as Token<'inp>>::Kind) -> bool
-    where
-      L: Lexer<'inp>,
-    {
-      <$ty>::eval(knd)
-    }
-
-    #[inline(always)]
-    fn unexpected_token(
-      tok: Spanned<<L>::Token, <L>::Span>,
-    ) -> UnexpectedToken<'inp, <L>::Token, <<L>::Token as Token<'inp>>::Kind, <L>::Span, Lang>
-    where
-      L: Lexer<'inp>,
-    {
-      <$ty>::unexpected_token(tok)
-    }
-  };
-}
-
-impl<'inp, L, Lang: ?Sized, P> Punctuator<'inp, L, Lang> for &P
-where
-  L: Lexer<'inp>,
-  P: Punctuator<'inp, L, Lang>,
-{
-  impl_deref!(@impl<P>);
-}
-
-impl<'inp, L, Lang: ?Sized, P> Punctuator<'inp, L, Lang> for &mut P
-where
-  L: Lexer<'inp>,
-  P: Punctuator<'inp, L, Lang>,
-{
-  impl_deref!(@impl<P>);
 }
 
 #[cfg(test)]

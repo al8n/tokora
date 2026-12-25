@@ -1,4 +1,6 @@
-use crate::combinator::ByRef;
+mod by_ref;
+
+pub use by_ref::ByRef;
 
 /// A trait for checking
 pub trait Check<T: ?Sized, O = bool> {

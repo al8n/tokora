@@ -66,9 +66,7 @@
 //! `complete` is checked member by member, and one that names a macro-written member reds as
 //! undeclared. A `complete` digest of such a trait is refused.
 //!
-//! `next/` declares the successors of some traits under the same names, so a digest of anything
-//! there names its file, `Lexer @ next/lexer/mod.rs`, and a name with no file is looked up
-//! outside `next/`.
+//! Where two items have one name, a digest says in which file it is: `Emitter @ emitter/mod.rs`.
 //!
 //! `names-only` is the one downgrade, for a digest written as prose rather than as Rust
 //! (`fn rewind(.., Mark);`, `fn enter_label / exit_label`). It keeps level 1 in both directions —
@@ -491,9 +489,6 @@ fn declared_trait(
     }
     match file_hint {
       Some(hint) if file != hint => continue,
-      // `next/` holds the successors of some traits under the same names: a digest of one says
-      // so by its hint.
-      None if file.starts_with("next/") => continue,
       _ => {}
     }
     let parsed = syn::parse_file(text).unwrap_or_else(|e| {
@@ -848,6 +843,14 @@ fn compare(
       .items
       .retain(|item| !matches!(item, syn::TraitItem::Macro(_)));
   }
+  // A method that has two forms, with a feature and without it, is one member.
+  declared.items.retain(|item| {
+    let syn::TraitItem::Fn(item) = item else {
+      return true;
+    };
+    let gate = item.attrs.iter().find(|attr| attr.path().is_ident("cfg"));
+    !gate.is_some_and(|attr| attr.to_token_stream().to_string().contains("not (feature"))
+  });
   let real = members(at, "declaration", &declared);
   let quoted = members(at, "digest", digest);
 

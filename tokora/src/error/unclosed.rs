@@ -92,9 +92,7 @@
 use core::{marker::PhantomData, ops::AddAssign};
 
 use crate::{
-  Lexer,
   delimiter::DelimiterKind,
-  emitter::FromUnclosed,
   punct::{Angle, Brace, Bracket, Paren},
   span::{SimpleSpan, Span},
   utils::CowStr,
@@ -548,12 +546,4 @@ impl<Delimiter, S, Lang: ?Sized> Unclosed<Delimiter, S, Lang> {
   pub fn into_components(self) -> (S, CowStr) {
     (self.span, self.name)
   }
-}
-
-impl<'inp, L, Lang: ?Sized> FromUnclosed<'inp, L, Lang> for ()
-where
-  L: Lexer<'inp>,
-{
-  #[inline]
-  fn from_unclosed<Delimiter>(_: Unclosed<Delimiter, L::Span, Lang>) -> Self {}
 }

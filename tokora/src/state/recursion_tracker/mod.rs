@@ -1676,7 +1676,6 @@ const _: () = {
   #[allow(dead_code, unused_macros)]
   macro_rules! bail {
     ($lib:ident) => {
-      use crate::lexer::$lib::{FromLogos, LogosLexer};
       use $lib::{Lexer, Logos};
 
       impl<'a, T> RecursionTracker for Lexer<'a, T>
@@ -1699,29 +1698,6 @@ const _: () = {
         #[inline(always)]
         fn check(&self) -> Result<(), Self::Error> {
           self.extras.check()
-        }
-      }
-
-      impl<'a, T> RecursionTracker for LogosLexer<'a, T>
-      where
-        T: FromLogos<'a>,
-        <T::Logos as Logos<'a>>::Extras: RecursionTracker,
-      {
-        type Error = <<T::Logos as Logos<'a>>::Extras as RecursionTracker>::Error;
-
-        #[inline(always)]
-        fn increase(&mut self) {
-          self.inner_mut().increase();
-        }
-
-        #[inline(always)]
-        fn decrease(&mut self) {
-          self.inner_mut().decrease();
-        }
-
-        #[inline(always)]
-        fn check(&self) -> Result<(), Self::Error> {
-          self.inner().check()
         }
       }
     };

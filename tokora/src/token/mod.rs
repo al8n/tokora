@@ -5,6 +5,8 @@ pub use punct::*;
 #[cfg_attr(docsrs, doc(cfg(feature = "pratt")))]
 pub use pratt::PrattToken;
 
+#[cfg(test)]
+pub(crate) mod dummy;
 mod lit;
 mod punct;
 

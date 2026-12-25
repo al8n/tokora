@@ -8,9 +8,6 @@ mod slice;
 mod source;
 mod to_equivalent;
 
-#[cfg(feature = "conformance")]
-mod semantic_prefix;
-
 #[cfg(test)]
 #[allow(warnings)]
 mod tests;

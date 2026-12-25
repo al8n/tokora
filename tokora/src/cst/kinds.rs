@@ -63,11 +63,11 @@
 /// // what reads it.
 /// use tokora::cst::CstProfile;
 ///
-/// fn map(k: &GraphqlKind) -> u16 { k.raw() }
+/// fn map(k: GraphqlKind, _: &str) -> u16 { k.raw() }
 ///
 /// // A profile whose synthesized kinds are inside the declared space is accepted.
 /// let profile = CstProfile::new(
-///   map as fn(&GraphqlKind) -> u16,
+///   map,
 ///   GraphqlKind::validator(),
 ///   GraphqlKind::Name.raw(),
 ///   GraphqlKind::Document.raw(),
@@ -76,7 +76,7 @@
 ///
 /// // One outside it is refused at construction, by the generated validator.
 /// let refused = std::panic::catch_unwind(|| {
-///   CstProfile::new(map as fn(&GraphqlKind) -> u16, GraphqlKind::validator(), 4, 0)
+///   CstProfile::new(map, GraphqlKind::validator(), 4, 0)
 /// });
 /// assert!(refused.is_err(), "an undeclared kind must not reach a sink");
 /// ```

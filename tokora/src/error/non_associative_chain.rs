@@ -226,10 +226,6 @@ impl<O, Lang: ?Sized> NonAssociativeChain<O, Lang> {
   }
 }
 
-/// Malformed input, not a resource trip: recovery may spend it. The blanket `false` is the
-/// correct classification and this impl exists to state it.
-impl<O, Lang: ?Sized> crate::error::MaybeTerminal for NonAssociativeChain<O, Lang> {}
-
 /// The unit error sink absorbs a repeat like every other error, so a `()`-errored grammar still
 /// drives the pratt engines.
 ///

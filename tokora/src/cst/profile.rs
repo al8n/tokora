@@ -1,13 +1,8 @@
-//! The dialect's CST profile: the whole of what a recording sink needs to know about the
-//! dialect's `u16` kind space, stated once and reused at every construction.
-//!
-//! [`CstProfile`] bundles the four facts that used to arrive as loose arguments — the token
-//! mapper, the kind [`validator`](CstProfile::validator), the recovery-hole
-//! [`error_kind`](CstProfile::error_kind), and the gap-tile
-//! [`gap_kind`](CstProfile::gap_kind) — so a dialect states them in one place and hands the
-//! same value to every sink it builds.
+//! What a dialect says of its tree.
 
-use super::event::TOMBSTONE;
+use core::fmt;
+
+use super::TOMBSTONE;
 
 /// A named predicate over the dialect's `u16` kind space: the authority that decides which
 /// raw kinds this dialect can actually name.
@@ -79,85 +74,42 @@ impl KindValidator {
   }
 }
 
-/// The dialect's CST profile: everything a recording sink needs to know about the kind space,
-/// stated once per dialect and reused at every construction.
+/// What a dialect says of its tree: the kind of each token in it, which kinds there are, and the two
+/// that a tree of a broken text needs.
 ///
-/// The four facts travel together because they are one decision: which `u16`s this dialect
-/// names ([`validator`](Self::validator)), how its tokens become them
-/// ([`mapper`](Self::mapper)), and the two the sink synthesizes on its own behalf — the node
-/// kind wrapped around a recovery hole ([`error_kind`](Self::error_kind)) and the token kind
-/// tiled over source bytes no committed token covers ([`gap_kind`](Self::gap_kind)). Both
-/// synthesized kinds are checked against the validator at construction, so a profile cannot
-/// describe a sink that would refuse its own output.
-///
-/// `Debug`, `Clone` and `Copy` are implemented without a bound on `T`: the token type appears
-/// only inside `fn(&T) -> u16`, which is `Copy` for every `T`, so a dialect whose token type
-/// is neither `Copy` nor `Debug` still gets a freely reusable profile value.
+/// The kinds of tokens and nodes are one space of `u16`s, for which
+/// [`syntax_kinds!`](crate::syntax_kinds) writes an enum.
 #[non_exhaustive]
-pub struct CstProfile<T> {
-  /// Maps each committed token into the dialect's unified kind space.
-  mapper: fn(&T) -> u16,
-  /// Decides which raw kinds this dialect can name.
+pub struct CstProfile<K> {
+  mapper: fn(K, &str) -> u16,
   validator: KindValidator,
-  /// The node kind wrapped around a recovery hole's skipped tokens.
   error_kind: u16,
-  /// The token kind tiled over source bytes no committed token covers.
   gap_kind: u16,
 }
 
-impl<T> core::fmt::Debug for CstProfile<T> {
-  /// Renders the two kind values only. The mapper and the validator are function pointers
-  /// whose derived render is a code address — the same reason the CST `Sink`'s own
-  /// `Debug` omits its mapper.
-  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    f.debug_struct("CstProfile")
-      .field("error_kind", &self.error_kind)
-      .field("gap_kind", &self.gap_kind)
-      .finish_non_exhaustive()
-  }
-}
-
-impl<T> Clone for CstProfile<T> {
-  #[inline(always)]
-  fn clone(&self) -> Self {
-    *self
-  }
-}
-
-impl<T> Copy for CstProfile<T> {}
-
-impl<T> CstProfile<T> {
-  /// States the dialect's kind space: all four facts, none defaulted.
+impl<K> CstProfile<K> {
+  /// - `mapper` gives a token's kind in the tree, from the lexer's kind and the token's text. It is
+  ///   asked when the tree is made, once for each token in it.
+  /// - `validator` knows the kinds of the dialect.
+  /// - `error_kind` is the node around tokens that a recovery passed over.
+  /// - `gap_kind` is the token for a text that no token covers, since the lexer refused it.
   ///
   /// # Panics
   ///
-  /// In **every** build, if either synthesized kind is unusable — the reserved
-  /// [`TOMBSTONE`] value, or a kind `validator` itself rejects. Both are construction-time
-  /// contradictions (the sink would emit a kind its own materialization refuses), so they are
-  /// refused where the mistake is, not one parse later. The message names the offending
-  /// field.
-  #[inline]
+  /// If `error_kind` or `gap_kind` is no kind of the dialect, or is the reserved `u16::MAX`.
   pub fn new(
-    mapper: fn(&T) -> u16,
+    mapper: fn(K, &str) -> u16,
     validator: KindValidator,
     error_kind: u16,
     gap_kind: u16,
   ) -> Self {
     assert!(
-      error_kind != TOMBSTONE,
-      "CstProfile.error_kind is the reserved TOMBSTONE"
-    );
-    assert!(
-      gap_kind != TOMBSTONE,
-      "CstProfile.gap_kind is the reserved TOMBSTONE"
-    );
-    assert!(
       validator.admits(error_kind),
-      "CstProfile.error_kind is rejected by this profile's own validator"
+      "CstProfile.error_kind is rejected by this profile's own validator, or is the reserved TOMBSTONE"
     );
     assert!(
       validator.admits(gap_kind),
-      "CstProfile.gap_kind is rejected by this profile's own validator"
+      "CstProfile.gap_kind is rejected by this profile's own validator, or is the reserved TOMBSTONE"
     );
     Self {
       mapper,
@@ -167,27 +119,45 @@ impl<T> CstProfile<T> {
     }
   }
 
-  /// The node kind wrapped around a recovery hole's skipped tokens.
+  /// The node around tokens that a recovery passed over.
   #[inline(always)]
   pub const fn error_kind(&self) -> u16 {
     self.error_kind
   }
 
-  /// The token kind tiled over source bytes no committed token covers.
+  /// The token for a text that no token covers.
   #[inline(always)]
   pub const fn gap_kind(&self) -> u16 {
     self.gap_kind
   }
 
-  /// The dialect's kind predicate.
+  /// Which kinds there are.
   #[inline(always)]
   pub const fn validator(&self) -> KindValidator {
     self.validator
   }
 
-  /// The dialect's token mapper.
+  /// What gives a token's kind.
   #[inline(always)]
-  pub const fn mapper(&self) -> fn(&T) -> u16 {
+  pub const fn mapper(&self) -> fn(K, &str) -> u16 {
     self.mapper
+  }
+}
+
+impl<K> Clone for CstProfile<K> {
+  #[inline(always)]
+  fn clone(&self) -> Self {
+    *self
+  }
+}
+
+impl<K> Copy for CstProfile<K> {}
+
+impl<K> fmt::Debug for CstProfile<K> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("CstProfile")
+      .field("error_kind", &self.error_kind)
+      .field("gap_kind", &self.gap_kind)
+      .finish_non_exhaustive()
   }
 }
