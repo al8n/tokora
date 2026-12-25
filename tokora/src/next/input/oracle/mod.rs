@@ -777,7 +777,7 @@ impl<S: Subject> Model<S> {
         self.did(if deep { Op::TooDeep } else { Op::Descend });
         let theirs = if deep {
           let at = self.oracle.taken.clone();
-          let limit = self.most_levels;
+          let limit = shown(self.most_levels as u64);
           Err(self.stop(Halt::Depth { at, limit }))
         } else {
           Ok(())

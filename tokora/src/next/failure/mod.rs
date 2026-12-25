@@ -117,6 +117,10 @@ impl<E: core::error::Error, O: fmt::Debug> core::error::Error for Failure<E, O> 
 /// A stop stays: every read from then on gives it, so that nobody can take it for the text not being
 /// there. A parser that knows of it goes back by hand, or lifts it with
 /// [`Input::lift_stop`](super::Input::lift_stop) and goes on where it is.
+///
+/// Every parser answers with a type that has room for one, so it is kept small: a limit is a `u32`, and
+/// `u32::MAX` stands for each larger one.
+// The limits lie beside the tag, so that a halt of a `usize` is two words. A test holds it there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Halt<O = usize> {
@@ -125,21 +129,21 @@ pub enum Halt<O = usize> {
     /// Where the next item would have been read.
     at: O,
     /// How many items the parse may have: [`Limits::items`](super::Limits::items).
-    limit: usize,
+    limit: u32,
   },
   /// The budget of levels is spent.
   Depth {
     /// The end of the last token.
     at: O,
     /// How many levels may be open at once: [`Limits::levels`](super::Limits::levels).
-    limit: usize,
+    limit: u32,
   },
   /// More operators of one expression wait for their operands than there is room for.
   Operators {
     /// The end of the one too many.
     at: O,
     /// How many may wait at once: what the stack of the expression holds, or its `max_depth`.
-    limit: usize,
+    limit: u32,
   },
   /// The attempts of a [`PartialSession`](super::input::PartialSession) would read more than they
   /// may together.
@@ -147,7 +151,7 @@ pub enum Halt<O = usize> {
     /// How far the session came.
     at: O,
     /// How much they may read: [`Budget::Bytes`](super::input::Budget::Bytes).
-    limit: u64,
+    limit: u32,
   },
   /// The source may go on, and what comes decides about the item at `at`.
   ///
@@ -194,12 +198,12 @@ impl<O> Halt<O> {
 
   /// The number that the parse was not to go beyond, if it was one.
   #[inline]
-  pub const fn limit(&self) -> Option<u64> {
+  pub const fn limit(&self) -> Option<u32> {
     match self {
-      Self::Budget { limit, .. } | Self::Depth { limit, .. } | Self::Operators { limit, .. } => {
-        Some(*limit as u64)
-      }
-      Self::Bytes { limit, .. } => Some(*limit),
+      Self::Budget { limit, .. }
+      | Self::Depth { limit, .. }
+      | Self::Operators { limit, .. }
+      | Self::Bytes { limit, .. } => Some(*limit),
       _ => None,
     }
   }
@@ -208,6 +212,15 @@ impl<O> Halt<O> {
   #[inline]
   pub const fn is_incomplete(&self) -> bool {
     matches!(self, Self::Incomplete { .. })
+  }
+}
+
+/// A limit as a halt shows it.
+pub(super) const fn shown(limit: u64) -> u32 {
+  if limit > u32::MAX as u64 {
+    u32::MAX
+  } else {
+    limit as u32
   }
 }
 

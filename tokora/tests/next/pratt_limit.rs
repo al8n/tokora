@@ -2365,7 +2365,7 @@ fn a_chain_far_past_the_native_ceiling_comes_back_as_a_value_not_an_abort() {
   assert!(
     matches!(
       got,
-      Err(LimErr::Halted(Halt::Depth { at, limit: RecursionLimiter::PARSE_DEFAULT_DEPTH }))
+      Err(LimErr::Halted(Halt::Depth { at, limit: RecursionLimiter::PARSE_DEFAULT_DEPTH as u32 }))
         if at == 2 * RecursionLimiter::PARSE_DEFAULT_DEPTH - 1
     ),
     "the default budget must refuse a {depth}-deep chain on a 2 MiB thread, as a value; got {got:?}"

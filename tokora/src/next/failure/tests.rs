@@ -79,3 +79,20 @@ fn each_stop_says_what_and_where() {
   let error: Failure<Own> = Failure::Error(Own("e".into()));
   assert_eq!(error.to_string(), "e");
 }
+
+/// Each parser's answer has room for a stop.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_stop_is_two_words() {
+  assert_eq!(size_of::<Halt>(), 16);
+  assert_eq!(size_of::<Failure<()>>(), 16);
+  assert_eq!(size_of::<Failure<u64>>(), 16);
+}
+
+/// A limit that is larger than a stop can say.
+#[test]
+fn a_limit_beyond_a_u32_is_shown_as_the_largest() {
+  assert_eq!(shown(128), 128);
+  assert_eq!(shown(u64::from(u32::MAX)), u32::MAX);
+  assert_eq!(shown(u64::MAX), u32::MAX);
+}

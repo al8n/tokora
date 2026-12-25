@@ -170,7 +170,7 @@ impl<S, O> PartialSession<S, O> {
     {
       return Err(Failure::Halt(Halt::Bytes {
         at: self.committed.clone(),
-        limit: budget,
+        limit: shown(budget),
       }));
     }
     self.spent = spent;

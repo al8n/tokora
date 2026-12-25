@@ -737,7 +737,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   #[cold]
   #[inline(never)]
   pub(in crate::next) fn too_deep(&mut self) -> FailureOf<'inp, C> {
-    let (at, limit) = (self.taken.clone(), self.cold.levels);
+    let (at, limit) = (self.taken.clone(), shown(self.cold.levels as u64));
     self.stop_with(Halt::Depth { at, limit })
   }
 
@@ -835,6 +835,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   #[inline(never)]
   pub(in crate::next) fn too_many_operators(&mut self, limit: usize) -> FailureOf<'inp, C> {
     let at = self.taken.clone();
+    let limit = shown(limit as u64);
     self.stop_with(Halt::Operators { at, limit })
   }
 

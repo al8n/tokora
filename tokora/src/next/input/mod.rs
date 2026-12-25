@@ -43,7 +43,7 @@ pub use skip::Missed;
 use super::{
   context::Context,
   emitter::Emitter,
-  failure::{Failure, FailureOf, Halt, PResult},
+  failure::{Failure, FailureOf, Halt, PResult, shown},
   lexer::{Aside, Empties, KindOf, LexErrorOf, Lexer, Scan, SliceOf, text},
   memory::{Left, Memory, Slot, What},
 };
@@ -607,7 +607,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       if self.cold.items != usize::MAX {
         return Err(Halt::Budget {
           at: self.end.clone(),
-          limit: self.cold.items,
+          limit: shown(self.cold.items as u64),
         });
       }
       // No limit, and more scans than a `usize` counts.
