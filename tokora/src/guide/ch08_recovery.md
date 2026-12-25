@@ -268,10 +268,14 @@ assert_eq!(emitter.skipped().count(), 2);
 
 Writing the loop by hand is fine, but the common shape — *try the parser; if it fails, pass on to
 a sync point and try again* — is [`skip_then_retry`](crate::next::ParseInput::skip_then_retry). It
-takes the same classifier and predicate, and it carries what a loop written by hand usually
-forgets: a **progress guard**. A round in which nothing was passed over ends with the error,
-rather than spinning; when the parser fails again at the sync token, that token is passed too, so
-every round goes forward and the loop ends.
+takes the same classifier and predicate, and it carries two things that a loop written by hand
+usually forgets. **It goes forward**: when the parser fails at the sync token, that token is passed
+too, so the loop ends, with a statement or with the last error. **It stays linear**: a parser that
+fails far behind its beginning would read the rest of the text once from each place in it, so all
+tries together may read
+[so many items](crate::next::combinator::RETRY_READS_PER_TOKEN) for each token that was passed over,
+and [so many](crate::next::combinator::RETRY_READS_AT_FIRST) besides. Where they have, a place is
+passed over untried.
 
 Note that the sync predicate here is *where a statement may begin*, not `;`. Sync to what you are
 about to try again.

@@ -73,6 +73,14 @@ pub struct InplaceRecover<P, R> {
   pub(in crate::next) recovery: R,
 }
 
+/// So many items may the tries of a [`skip_then_retry`](ParseInput::skip_then_retry) read together for
+/// each token that was passed over, beside [`RETRY_READS_AT_FIRST`].
+pub const RETRY_READS_PER_TOKEN: u64 = 8;
+
+/// So many items may the tries of a [`skip_then_retry`](ParseInput::skip_then_retry) read together
+/// before anything was passed over.
+pub const RETRY_READS_AT_FIRST: u64 = 1024;
+
 /// See [`ParseInput::skip_then_retry`].
 #[derive(Debug, Clone, Copy)]
 pub struct SkipThenRetry<P, D, F> {
@@ -154,25 +162,31 @@ where
       Ok(out) => return Ok(out),
       Err(error) => error,
     };
+    // How much the tries have read, and how much they may. A try that reads far is paid for by what is
+    // passed over behind it, so that all of them together cost a multiple of the text and no more.
+    let (mut read, mut allowed) = (0_u64, RETRY_READS_AT_FIRST);
+    let mut was_tried_here = true;
     loop {
-      let before = inp.offset();
       let found = inp.sync_balanced(|kind: &_| self.classifier.classify(kind), &mut self.stop)?;
-      if found.is_err() {
+      let Ok(hole) = found else {
         return Err(Failure::Error(error));
-      }
-      let last = match or_error(&mut self.parser, inp)? {
-        Ok(out) => return Ok(out),
-        Err(last) => last,
       };
-      if inp.offset() == before {
-        // Nothing was passed over, so this was the same try at the same place.
-        return Err(Failure::Error(error));
+      allowed += RETRY_READS_PER_TOKEN * hole.skipped() as u64;
+      was_tried_here &= hole.skipped() == 0;
+      if !was_tried_here && read < allowed {
+        let before = inp.reads();
+        match or_error(&mut self.parser, inp)? {
+          Ok(out) => return Ok(out),
+          Err(last) => error = last,
+        }
+        read += inp.reads().wrapping_sub(before);
       }
-      error = last;
       // The place to go on at is none: it goes too.
       if inp.next()?.is_none() {
         return Err(Failure::Error(error));
       }
+      allowed += RETRY_READS_PER_TOKEN;
+      was_tried_here = false;
     }
   }
 }

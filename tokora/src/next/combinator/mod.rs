@@ -39,7 +39,10 @@ pub use peek::{
   WhileHead, WhileKind, until, until_head, while_head, while_kind,
 };
 pub use place::{InPadding, InPlace, InSpan, InText, Padded, PaddedLeft, PaddedRight};
-pub use recover::{InplaceRecover, InplaceRecoverInput, Recover, RecoverInput, SkipThenRetry};
+pub use recover::{
+  InplaceRecover, InplaceRecoverInput, RETRY_READS_AT_FIRST, RETRY_READS_PER_TOKEN, Recover,
+  RecoverInput, SkipThenRetry,
+};
 pub use repetition::{Collect, Repetition, try_ident_list};
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use repetition::{list, separated1};

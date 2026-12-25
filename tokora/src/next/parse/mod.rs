@@ -398,8 +398,19 @@ pub trait ParseInput<'inp, C: Context<'inp>> {
   }
 
   /// When the parser fails with an error, passes over tokens until `stop` accepts one outside of all
-  /// pairs, and tries again there, until it succeeds or the text ends: see
-  /// [`Input::sync_balanced`]. The last error is the parser's.
+  /// pairs, and tries again there, until it succeeds or the text ends. The error is that of the last
+  /// try. So `stop` has to accept what the parser begins with; see [`Input::sync_balanced`].
+  ///
+  /// A place where a try has failed is passed over, too, and so is the one where the parser began, if
+  /// `stop` accepts it.
+  ///
+  /// A parser that gets far before it fails would read the same text again from each place in it. So all
+  /// tries together may read no more than [`RETRY_READS_PER_TOKEN`] items for each token that was passed
+  /// over, and [`RETRY_READS_AT_FIRST`] besides. If they have, the next places are passed over untried,
+  /// until enough was passed over for the next try.
+  ///
+  /// [`RETRY_READS_PER_TOKEN`]: crate::next::combinator::RETRY_READS_PER_TOKEN
+  /// [`RETRY_READS_AT_FIRST`]: crate::next::combinator::RETRY_READS_AT_FIRST
   #[inline(always)]
   fn skip_then_retry<D, F>(self, classifier: D, stop: F) -> SkipThenRetry<Self, D, F>
   where

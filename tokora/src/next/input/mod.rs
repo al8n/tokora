@@ -309,6 +309,8 @@ struct Cold<'inp, C: Context<'inp>> {
   refused: u64,
   /// How often the emitter was told something, taken back or not.
   told: u64,
+  /// How many items rollbacks have gone back over, all together.
+  gone_back: u64,
   /// What is parsed now may be parsed once more: a list asks whether an element is there. A panic
   /// leaves it set, and the lists that come then are only slower.
   asked: bool,
@@ -429,6 +431,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         looked: 0,
         refused: refused_items,
         told: 0,
+        gone_back: 0,
         asked: false,
         looking: 0,
         unmet: NOBODY,
@@ -1075,6 +1078,13 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   #[inline]
   pub const fn refused_items(&self) -> u64 {
     self.cold.refused
+  }
+
+  /// How many items were read under a checkpoint so far, those that came again too. Without one they are
+  /// not counted.
+  #[inline]
+  pub(in crate::next) const fn reads(&self) -> u64 {
+    self.cold.next.wrapping_add(self.cold.gone_back)
   }
 
   /// Is this parsed to know whether it is there?

@@ -225,6 +225,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     }
     if c.branch == to.branch && c.first <= to.number && c.failure.is_none() && to.halt.is_none() {
       let last = mem::replace(&mut c.next, to.number);
+      c.gone_back = c.gone_back.wrapping_add(last.saturating_sub(to.number));
       // If nothing was read since, what lies aside is the head's.
       let gone = if last == to.number || self.aside.is_empty() {
         Aside::Empty
@@ -284,6 +285,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       _ => {}
     }
     let last = mem::replace(&mut c.next, to.number);
+    c.gone_back = c.gone_back.wrapping_add(last.saturating_sub(to.number));
     c.branch = to.branch;
     let mut aside = self.aside.take();
     let failure = mem::replace(&mut c.failure, to.halt.take().map(Failure::Halt));

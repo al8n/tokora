@@ -303,6 +303,64 @@ fn a_retry_goes_from_place_to_place() {
   );
 }
 
+/// A try that fails at the place where the parser began is not made twice, and does not end the search.
+#[test]
+fn a_retry_goes_on_from_where_the_parser_began() {
+  let item = |inp: &mut In<'static>| {
+    inp.expect(K::Semi)?;
+    inp.expect(K::Number)
+  };
+  let neutral = |_: &K| Balance::<()>::Neutral;
+  let at_semi = |token: Spanned<&Tok<'_>, &SimpleSpan>| token.data.0 == K::Semi;
+  let mut retry = item.skip_then_retry(neutral, at_semi);
+  // The first `;` is where the parser began, and two places may stand side by side.
+  for (src, at) in [("; a ; 7", 6), ("; ; 7", 4), ("a ; ; ; 7", 8)] {
+    let found = retry.parse_input(&mut input(src));
+    assert_eq!(found, Ok(SimpleSpan::new(at, at + 1)), "{src}");
+  }
+  let mut inp = input("; ; a");
+  let last = wrong("Some(\"a\") for Some(\"expected 'Number'\")");
+  assert_eq!(retry.parse_input(&mut inp), last);
+}
+
+/// A parser that gets to the end of the text from each place, and fails there: what its tries read
+/// grows as the text does, and no faster. Once enough was passed over, a place is tried again.
+#[test]
+fn what_retries_read_is_bounded_by_what_they_pass_over() {
+  let neutral = |_: &K| Balance::<()>::Neutral;
+  let at_semi = |token: Spanned<&Tok<'_>, &SimpleSpan>| token.data.0 == K::Semi;
+  // From a `;` to the next `)`, or to the end. A number behind that is what it wants.
+  fn late<'a>(inp: &mut In<'a>, read: &Cell<u64>) -> Out<'a, SimpleSpan> {
+    inp.expect(K::Semi)?;
+    while !inp.at(K::Close)? && inp.next()?.is_some() {
+      read.set(read.get() + 1);
+    }
+    inp.expect(K::Close)?;
+    inp.expect(K::Number)
+  }
+  let reads = |text: &str| {
+    let read = Cell::new(0_u64);
+    let mut retry = (|inp: &mut In<'_>| late(inp, &read)).skip_then_retry(neutral, at_semi);
+    let found = retry.parse_input(&mut input(text)).is_ok();
+    (found, read.get())
+  };
+  for places in [100_u64, 1_000, 2_000, 4_000] {
+    let text = format!("a {}", "; a ".repeat(places as usize));
+    let (found, read) = reads(&text);
+    let tokens = 2 * places + 1;
+    assert!(!found);
+    // The last try may begin just in time, and reads up to the end.
+    let most = RETRY_READS_PER_TOKEN * tokens + RETRY_READS_AT_FIRST + tokens;
+    assert!(read <= most, "{places} places: {read} read, {most} allowed");
+    if tokens * tokens / 4 < RETRY_READS_AT_FIRST {
+      assert_eq!(read, places * places, "so few are all tried");
+    }
+  }
+  // One try reads far, and what it has read is passed over then: the next place is tried.
+  let far = "a ".repeat(3 * RETRY_READS_AT_FIRST as usize);
+  assert!(reads(&format!("a ; {far} ) ; ) 7")).0);
+}
+
 #[test]
 fn names_and_words() {
   let mut name = ident_except::<_, Cx<'_>>(&["let", "in"]);
