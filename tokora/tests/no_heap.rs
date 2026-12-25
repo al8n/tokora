@@ -545,7 +545,7 @@ fn every_size_of_the_memory_gives_the_answer_or_a_stop() {
   for size in 0..needed {
     match run(size).0 {
       Ok(some) => assert_eq!(some, whole, "over {size} bytes"),
-      Err(Halt::Memory { at }) => places.push(at),
+      Err(Halt::Memory { at, .. }) => places.push(at),
       Err(other) => panic!("over {size} bytes: {other:?}"),
     }
   }
@@ -623,6 +623,7 @@ mod tree {
   use super::*;
   use tokora::next::{
     Limits,
+    combinator::node,
     cst::{CstProfile, FinishError, KindValidator, LosslessContext, parse_lossless_in},
   };
 
@@ -638,6 +639,16 @@ mod tree {
   {
     let mut all = 0;
     while !inp.is_end()? {
+      // A node around a whole expression is tried, and what has to come behind it never does: going
+      // back takes it out of the log, wherever in it the memory ran out.
+      let tried = inp.attempt(|inp| {
+        node(32, some_sum)
+          .try_parse_input(inp)
+          .ok()?
+          .into_option()?;
+        inp.eat(Kind::CloseBrace).ok()?
+      });
+      assert_eq!(tried, None);
       let mark = inp.cst_mark();
       let node = inp.cst_start(30);
       let item = inp.attempt_parse(call)?;
@@ -657,6 +668,16 @@ mod tree {
     Ok(all)
   }
 
+  fn some_sum<'inp, C>(inp: &mut Input<'inp, C>) -> PResult<'inp, ParseAttempt<i64>, C>
+  where
+    C: Lang<'inp>,
+  {
+    if inp.at(Kind::Number)? {
+      return sum(inp).map(ParseAttempt::Accept);
+    }
+    Ok(ParseAttempt::Decline)
+  }
+
   /// The tree itself is rowan's, and lies on the heap. What the parse writes down does not.
   #[test]
   fn the_log_of_a_tree_lies_in_the_arena() {
@@ -666,7 +687,7 @@ mod tree {
       ROOT - 1,
       ROOT - 2,
     );
-    let text = "(1,2),(3)(4,5,6)?,(7,8),,(9)";
+    let text = "(1,2),(3)(4,5,6)?,(7,8),,(9) 1+2+3+4+5+6+7+8+9+10+11+12+13+14+15+16";
     let mut arena = Arena::new();
     let mut run = |size| {
       arena.reset(size);
@@ -698,14 +719,17 @@ mod tree {
           assert_eq!(Ok(value), whole);
           without += 1;
         }
-        (Err(Failure::Halt(Halt::Memory { .. })), Err(FinishError::OutOfMemory), _) => stops += 1,
+        // It ends anywhere: a node may be open, and text left.
         (
           Err(Failure::Halt(Halt::Memory { .. })),
-          Ok(_) | Err(FinishError::UncoveredGap { .. }),
+          Ok(_)
+          | Err(
+            FinishError::OutOfMemory
+            | FinishError::UncoveredGap { .. }
+            | FinishError::UnclosedNodes { .. },
+          ),
           _,
-        ) => {
-          stops += 1;
-        }
+        ) => stops += 1,
         other => panic!("over {size} bytes: {other:?}"),
       }
     }

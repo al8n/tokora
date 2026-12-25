@@ -79,6 +79,31 @@ fn a_full_log_is_whole_again_before_the_place() {
   assert_eq!((log.len(), log.is_full()), (2, false));
 }
 
+/// A wrap that finds no room writes no link, so going back has none to take back.
+#[cfg(feature = "std")]
+#[test]
+fn a_wrap_without_room_leaves_no_link() {
+  use crate::next::alloc::few::Few;
+  for room_for in 0..8 {
+    let pieces = core::cell::Cell::new(1);
+    let mut log = Log::<SimpleSpan, u8, _>::new_in(Few(&pieces));
+    let to = log.checkpoint();
+    let mark = log.mark();
+    for at in 0..room_for {
+      log.token(0, SimpleSpan::new(at, at + 1));
+    }
+    let len = log.len();
+    log.start_at(mark, 7);
+    assert_eq!(
+      log.unlinked,
+      if log.len() > len { log.len() as u64 } else { 0 }
+    );
+    log.finish(7);
+    assert!(log.rewind(to));
+    assert_eq!((log.len(), log.depth), (0, 0), "{room_for}");
+  }
+}
+
 /// What a test of the sink reads of its log, and writes into it.
 impl<S: Span, K> Log<S, K> {
   pub(in crate::next::cst) fn seen(&self) -> &[Event<S, K>] {

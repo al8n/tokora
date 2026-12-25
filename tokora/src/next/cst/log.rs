@@ -106,17 +106,19 @@ impl<S: Span, K, A: Alloc> Log<S, K, A> {
     !self.is_full()
   }
 
+  /// `false`: there was no room, and the event is not there.
   #[inline]
-  fn push(&mut self, event: Event<S, K>) {
+  fn push(&mut self, event: Event<S, K>) -> bool {
     self.depth += event.depth_delta();
     let is_diag = matches!(event, Event::Diag { .. });
     if self.events.len() == self.events.capacity() && !self.has_grown() {
-      return;
+      return false;
     }
     self.events.push(event);
     if !is_diag {
       self.diag_tail = self.events.len() as u64;
     }
+    true
   }
 
   #[inline]
@@ -206,12 +208,13 @@ impl<S: Span, K, A: Alloc> Log<S, K, A> {
       Some(Event::StartNode { forward_parent, .. }) if relative.is_some() => *forward_parent,
       _ => None,
     };
-    self.push(Event::StartAt {
+    let is_there = self.push(Event::StartAt {
       kind,
       target,
       prev: before,
     });
-    if relative.is_some()
+    if is_there
+      && relative.is_some()
       && let Some(Event::StartNode { forward_parent, .. }) = self.events.get_mut(target as usize)
     {
       *forward_parent = relative;
