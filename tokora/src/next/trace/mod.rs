@@ -40,11 +40,17 @@ macro_rules! trace {
   ($($what:tt)+) => {};
 }
 
-pub use crate::trace::traced;
+mod line;
+
+pub use line::traced;
 
 #[cfg(feature = "trace")]
 #[cfg_attr(docsrs, doc(cfg(feature = "trace")))]
-pub use crate::trace::Traced;
+pub use line::Traced;
+#[cfg(all(test, feature = "trace"))]
+pub(crate) use line::capture;
+#[cfg(feature = "trace")]
+pub(crate) use line::write_line;
 
 #[cfg(feature = "trace")]
 mod on;
