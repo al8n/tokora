@@ -29,7 +29,8 @@ use crate::{
 ///   gets the text piece by piece gives all of it.
 /// - [`run_moved`](Self::run_moved): the same where the rest is read out of another buffer.
 ///
-/// It checks what a text shows. So give it texts that show something: a string that is not closed, a
+/// It checks what a text shows, and fails over a text on which every run stops at a limit before the
+/// first item. So give it texts that show something: a string that is not closed, a
 /// comment in a comment, a number that ends in a dot, a letter of several bytes, nothing at all.
 /// Tokens are compared, so one that is not equal to itself, as a `NaN` is not, cannot be in them.
 pub struct Harness<'inp, L: Lexer<'inp>> {
@@ -123,6 +124,17 @@ enum Ended<O> {
   Waits,
 }
 
+/// A run that stops at a limit before it gives an item has compared nothing.
+#[track_caller]
+fn compared_something<T, O>(items: &[T], ended: &Ended<O>) {
+  assert!(
+    !(items.is_empty() && matches!(ended, Ended::Halted(_))),
+    "lexer kit: every run over this text stops at a limit before it gives an item, so nothing was \
+     compared. Give it a text in which something comes first, or a state in which the limit is not yet \
+     met"
+  );
+}
+
 /// The grammar's error of the kit: what the lexer said.
 struct Refused<E>(E);
 
@@ -210,6 +222,7 @@ where
   #[track_caller]
   pub fn run(&self, src: &'inp L::Source) {
     let scanned = self.scans(src);
+    compared_something(&scanned.0, &scanned.1);
     for way in [Way::Straight, Way::Looking, Way::GoingBack] {
       let (given, _) = self.given(src, None, true, way);
       assert!(
@@ -260,6 +273,7 @@ where
   {
     let way = Way::Straight;
     let (all, ended) = self.given(copy, None, true, way).0;
+    compared_something(&all, &ended);
     for at in src.cuts() {
       let ((mut items, stop), resume) = self.given(src.cut(&at), None, false, way);
       let begins = items.len() <= all.len() && items == all[..items.len()];

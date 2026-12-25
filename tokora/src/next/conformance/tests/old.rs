@@ -107,7 +107,7 @@ fn a_lexer_that_stops_only_where_the_text_is_cut_is_told() {
 }
 
 /// The crate's adapter keeps the contract at a limit of the lexer's too, with a closer that nobody
-/// reads behind it, and in a state that is over its limit from the start.
+/// reads behind it. A state that is over its limit from the start gives the kit nothing to compare.
 #[cfg(feature = "logos_0_16")]
 #[test]
 fn a_logos_lexer_at_its_limit_keeps_its_contract() {
@@ -165,8 +165,8 @@ fn a_logos_lexer_at_its_limit_keeps_its_contract() {
   tripped.increase();
   tripped.increase();
   let kit = Harness::<LogosLexer<'_, Paren>>::starting_in(tripped);
-  kit.run(src);
-  kit.run_cut(src);
+  let told = told(|| kit.run(src));
+  assert!(told.contains("nothing was compared"), "{told}");
 }
 
 /// The same of a token that the scan does not leave aside, but that is made from its text.
