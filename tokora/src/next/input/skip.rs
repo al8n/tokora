@@ -173,8 +173,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       if depth == 0 && self.show(kind, &mut *stop)? {
         let hole = Hole::new(self.since(start), tokens);
         if tokens != 0 {
-          let told = self.tell_skipped(hole.span_ref().clone(), tokens);
-          told.map_err(Failure::Error)?;
+          self.skipped(hole.span_ref().clone(), tokens)?;
         }
         return Ok(Ok(hole));
       }
@@ -250,7 +249,8 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     Ok(tokens.into_iter().flatten().rfold(out, f))
   }
 
-  /// Takes at most `n` tokens, and folds them from the right. They are kept on the heap until then.
+  /// Takes at most `n` tokens, and folds them from the right. The [context's allocator](Context::Alloc)
+  /// keeps them until then.
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
   pub fn foldrn<O, I, F>(&mut self, init: I, f: F, n: usize) -> PResult<'inp, O, C>
@@ -260,11 +260,11 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   {
     let out = init();
     // `n` may be `usize::MAX`, so nothing is reserved.
-    let mut tokens = std::vec::Vec::new();
+    let mut tokens = std::vec::Vec::new_in(self.alloc());
     while tokens.len() < n
       && let Some(token) = self.next()?
     {
-      tokens.push(token);
+      self.push_into(&mut tokens, token)?;
     }
     Ok(tokens.into_iter().rfold(out, f))
   }

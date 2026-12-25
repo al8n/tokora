@@ -158,6 +158,12 @@ pub enum Halt<O = usize> {
     /// How much they may read: [`Budget::Bytes`](super::input::Budget::Bytes).
     limit: u32,
   },
+  /// There was no memory for something that the parse has to keep: an element of a list, a point, an
+  /// operator. The [context's allocator](Context::Alloc) says how much there is.
+  Memory {
+    /// The end of the last token.
+    at: O,
+  },
   /// The source may go on, and what comes decides about the item at `at`.
   ///
   /// A parse over a whole source never stops so. The source is whole unless
@@ -195,6 +201,7 @@ impl<O> Halt<O> {
       | Self::Depth { at, .. }
       | Self::Operators { at, .. }
       | Self::Bytes { at, .. }
+      | Self::Memory { at }
       | Self::Incomplete { at }
       | Self::Lexer { at }
       | Self::Stuck { at }
@@ -242,6 +249,7 @@ impl<O: fmt::Debug> fmt::Display for Halt<O> {
       Self::Depth { .. } => "the text is nested too deeply",
       Self::Operators { .. } => "too many operators wait for their operands",
       Self::Bytes { .. } => "the attempts to parse have used up their budget of bytes",
+      Self::Memory { .. } => "there is no memory left for the parse",
       Self::Incomplete { .. } => "the text is not complete",
       Self::Lexer { .. } => "the lexer has met a limit of its own",
       Self::Stuck { .. } => "the parse does not advance",

@@ -19,8 +19,9 @@ use crate::{
   error::{TooFew, UnexpectedEot, UnexpectedToken},
   input::Balance,
   next::{
+    alloc::DefaultAlloc,
     context::ParserContext,
-    emitter::Fatal,
+    emitter::{Answer, Fatal},
     fuzz::{Coverage, Op},
   },
   parse::ParseAttempt,
@@ -35,7 +36,7 @@ mod tests;
 type Off<S> = <S as Lexer<'static>>::Offset;
 type Span<S> = <S as Lexer<'static>>::Span;
 type Log<S> = Vec<(Span<S>, Oops)>;
-type Cx<S, M, W> = ParserContext<'static, S, Oops, M, (), W>;
+type Cx<S, M, W> = ParserContext<'static, S, Oops, M, (), DefaultAlloc, W>;
 type In<S, M, W> = Input<'static, Cx<S, M, W>>;
 type Failed<S> = Failure<Oops, Off<S>>;
 
@@ -236,7 +237,7 @@ impl<S: Subject> Oracle<S> {
 struct Hooked<S: Subject>(Log<S>);
 
 impl<S: Subject> Hooked<S> {
-  fn tell(&mut self, span: Span<S>, error: Oops) -> Result<(), Oops> {
+  fn tell(&mut self, span: Span<S>, error: Oops) -> Answer<'static, S, Oops> {
     self.0.push((span, error));
     hook();
     Ok(())
@@ -255,24 +256,29 @@ impl<S: Subject> Emitter<'static, S, Oops> for Hooked<S> {
     hook();
   }
 
-  fn error(&mut self, span: Span<S>, error: Oops) -> Result<(), Oops> {
+  fn error(&mut self, span: Span<S>, error: Oops) -> Answer<'static, S, Oops> {
     self.tell(span, error)
   }
 
-  fn lexer_error(&mut self, span: Span<S>, error: Bad) -> Result<(), Oops> {
+  fn lexer_error(&mut self, span: Span<S>, error: Bad) -> Answer<'static, S, Oops> {
     self.tell(span, error.into())
   }
 
-  fn warning(&mut self, span: Span<S>, warning: Oops) -> Result<(), Oops> {
+  fn warning(&mut self, span: Span<S>, warning: Oops) -> Answer<'static, S, Oops> {
     self.tell(span, warning)
   }
 
-  fn skipped(&mut self, span: Span<S>, tokens: usize) -> Result<(), Oops> {
+  fn skipped(&mut self, span: Span<S>, tokens: usize) -> Answer<'static, S, Oops> {
     self.tell(span, Oops::Skipped(tokens))
   }
 }
 
 impl<S: Subject> ReplaySafeEmitter for Hooked<S> {}
+
+/// A memory that the programs run over.
+pub trait Window<S: Subject>: Memory<Slot<'static, S>> + NewIn<DefaultAlloc> + 'static {}
+
+impl<S: Subject, W: Memory<Slot<'static, S>> + NewIn<DefaultAlloc> + 'static> Window<S> for W {}
 
 /// What an emitter holds, for the oracle to look at.
 trait Holds<S: Subject>: Emitter<'static, S, Oops> + 'static {
@@ -485,7 +491,7 @@ impl<S: Subject> Model<S> {
   fn steps<M, W>(&mut self, inp: &mut In<S, M, W>, rng: &mut Rng, depth: u32) -> Step
   where
     M: Holds<S>,
-    W: Memory<Slot<'static, S>> + 'static,
+    W: Window<S>,
   {
     for _ in 0..rng.below(7) {
       self.step(inp, rng, depth + 1)?;
@@ -496,7 +502,7 @@ impl<S: Subject> Model<S> {
   fn step<M, W>(&mut self, inp: &mut In<S, M, W>, rng: &mut Rng, depth: u32) -> Step
   where
     M: Holds<S>,
-    W: Memory<Slot<'static, S>> + 'static,
+    W: Window<S>,
   {
     // Kept when a panic passes: the operation may not have begun.
     self.places.push(self.stands());
@@ -513,7 +519,7 @@ impl<S: Subject> Model<S> {
   fn op<M, W>(&mut self, inp: &mut In<S, M, W>, rng: &mut Rng, depth: u32) -> Step
   where
     M: Holds<S>,
-    W: Memory<Slot<'static, S>> + 'static,
+    W: Window<S>,
   {
     let op = rng.below(38);
     if std::env::var_os("TOKORA_SEED").is_some() {
@@ -836,7 +842,7 @@ impl<S: Subject> Model<S> {
   fn asks<M, W>(&mut self, inp: &mut In<S, M, W>, rng: &mut Rng, kind: K) -> Step
   where
     M: Holds<S>,
-    W: Memory<Slot<'static, S>> + 'static,
+    W: Window<S>,
   {
     let way = rng.below(5);
     self.did(match way {
@@ -914,7 +920,7 @@ impl<S: Subject> Model<S> {
   fn guard<M, W>(&mut self, inp: &mut In<S, M, W>, rng: &mut Rng, depth: u32) -> Step
   where
     M: Holds<S>,
-    W: Memory<Slot<'static, S>> + 'static,
+    W: Window<S>,
   {
     let made = self.begin();
     self.guards.push(made);
@@ -1017,7 +1023,7 @@ impl<S: Subject> Model<S> {
   ) -> Step
   where
     M: Holds<S>,
-    W: Memory<Slot<'static, S>> + 'static,
+    W: Window<S>,
     P: DropPolicy,
   {
     let made = self.begin();
@@ -1105,7 +1111,7 @@ impl<S: Subject> Model<S> {
   fn settle_point<M, W>(&mut self, inp: &mut In<S, M, W>, rng: &mut Rng)
   where
     M: Holds<S>,
-    W: Memory<Slot<'static, S>> + 'static,
+    W: Window<S>,
   {
     let Some(point) = self.points.last() else {
       return;
@@ -1140,7 +1146,7 @@ impl<S: Subject> Model<S> {
   fn further<M, W>(&mut self, inp: &mut In<S, M, W>, rng: &mut Rng) -> Step
   where
     M: Holds<S>,
-    W: Memory<Slot<'static, S>> + 'static,
+    W: Window<S>,
   {
     self.did(Op::Ahead);
     let far = rng.below(7);
@@ -1242,7 +1248,7 @@ impl<S: Subject> Model<S> {
   fn folds<M, W>(&mut self, inp: &mut In<S, M, W>, rng: &mut Rng, kind: K) -> Step
   where
     M: Holds<S>,
-    W: Memory<Slot<'static, S>> + 'static,
+    W: Window<S>,
   {
     let kinds = [kind, K::Name, K::Raw, K::Int];
     let fits = |token: Spanned<&Lexeme, &Span<S>>| kinds.contains(&token.data.kind());
@@ -1285,7 +1291,7 @@ impl<S: Subject> Model<S> {
   fn sync<M, W>(&mut self, inp: &mut In<S, M, W>, rng: &mut Rng, kind: K) -> Step
   where
     M: Holds<S>,
-    W: Memory<Slot<'static, S>> + 'static,
+    W: Window<S>,
   {
     let place = self.place();
     self.places.push(self.oracle.clone());
@@ -1403,7 +1409,7 @@ impl<S: Subject> Model<S> {
   fn log<M, W>(&mut self, inp: &mut In<S, M, W>) -> Step
   where
     M: Holds<S>,
-    W: Memory<Slot<'static, S>> + 'static,
+    W: Window<S>,
   {
     let theirs = self.look();
     self.agree(real(|| inp.peek()), theirs)?;
@@ -1418,7 +1424,7 @@ impl<S: Subject> Model<S> {
   fn survives<M, W>(&mut self, inp: &mut In<S, M, W>)
   where
     M: Holds<S>,
-    W: Memory<Slot<'static, S>> + 'static,
+    W: Window<S>,
   {
     let mut left = vec![];
     loop {
@@ -1489,7 +1495,7 @@ fn run<S, M, W>(seed: u64, bomb: bool) -> Coverage
 where
   S: Subject,
   M: Holds<S>,
-  W: Memory<Slot<'static, S>> + 'static,
+  W: Window<S>,
 {
   let mut rng = Rng::new(seed);
   let all = S::source(&mut rng);
@@ -1583,7 +1589,7 @@ where
 pub fn case<S, W>(seed: u64, bomb: bool) -> Coverage
 where
   S: Subject,
-  W: Memory<Slot<'static, S>> + 'static,
+  W: Window<S>,
 {
   let told = catch_unwind(|| {
     let mut coverage = run::<S, Hooked<S>, W>(seed, bomb);

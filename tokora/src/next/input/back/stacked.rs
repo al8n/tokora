@@ -1,6 +1,9 @@
 //! A branch with several places to come back to.
 
-use super::{points::Holder, *};
+use super::{
+  points::{Holder, NO_POINT},
+  *,
+};
 
 /// Names one savepoint of one [`StackedTransaction`].
 ///
@@ -78,6 +81,9 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
 
 impl<'t, 'inp, C: Context<'inp>, P: DropPolicy> StackedTransaction<'t, 'inp, C, P> {
   /// Marks this place.
+  ///
+  /// If there is no memory for it, the parse stops with [`Halt::Memory`]. The savepoint names nothing
+  /// then, and to go back to it or to release it does nothing.
   #[inline]
   pub fn savepoint(&mut self) -> SavepointId<'t> {
     SavepointId {
@@ -93,8 +99,11 @@ impl<'t, 'inp, C: Context<'inp>, P: DropPolicy> StackedTransaction<'t, 'inp, C, 
   ///
   /// When the savepoint is another input's, or is gone.
   pub fn rollback_to(&mut self, savepoint: SavepointId<'t>) {
-    let place = self.place_of(savepoint);
+    let Some(place) = self.place_of(savepoint) else {
+      return;
+    };
     self.guard.input.go_back_to(place);
+    // Its place is free again, so there is room.
     self
       .guard
       .input
@@ -107,18 +116,25 @@ impl<'t, 'inp, C: Context<'inp>, P: DropPolicy> StackedTransaction<'t, 'inp, C, 
   ///
   /// As [`rollback_to`](Self::rollback_to).
   pub fn release(&mut self, savepoint: SavepointId<'t>) {
-    let place = self.place_of(savepoint);
-    self.guard.input.release_from(place);
+    if let Some(place) = self.place_of(savepoint) {
+      self.guard.input.release_from(place);
+    }
   }
 
-  fn place_of(&self, savepoint: SavepointId<'t>) -> usize {
+  /// Where the savepoint is kept. `None` if there was no memory for it.
+  fn place_of(&self, savepoint: SavepointId<'t>) -> Option<usize> {
     assert!(
       savepoint.input == self.input(),
       "stacked transaction: savepoint belongs to a different transaction"
     );
-    let Some(place) = self.guard.input.place_of_save(savepoint.number) else {
-      panic!("stacked transaction: savepoint is stale: it was released, or an older one went back");
-    };
+    if savepoint.number == NO_POINT {
+      return None;
+    }
+    let place = self.guard.input.place_of_save(savepoint.number);
+    assert!(
+      place.is_some(),
+      "stacked transaction: savepoint is stale: it was released, or an older one went back"
+    );
     place
   }
 

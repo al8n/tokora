@@ -41,6 +41,7 @@ pub use session::{Budget, PartialSession, Resume};
 pub use skip::Missed;
 
 use super::{
+  alloc::NewIn,
   context::Context,
   emitter::Emitter,
   failure::{Failure, FailureOf, Halt, PResult, shown},
@@ -95,6 +96,76 @@ impl Limits {
     levels: crate::state::RecursionLimiter::PARSE_DEFAULT_DEPTH,
     is_final: true,
   };
+}
+
+/// All that an input is made of beside its source, by name: see [`Input::from_parts`].
+///
+/// ```ignore
+/// // The window lies in a buffer of the caller's, and all else in an arena.
+/// let parts = Parts {
+///   memory: Lent::new(&mut slots),
+///   limits: Limits { levels: 64, ..Limits::DEFAULT },
+///   ..Parts::new_in(emitter, &arena)
+/// };
+/// let mut inp = Input::from_parts(src, parts);
+/// ```
+pub struct Parts<'inp, C: Context<'inp>> {
+  /// Where the first scan starts.
+  pub at: Offset<'inp, C>,
+  /// The lexer's state there.
+  pub state: State<'inp, C>,
+  /// Where errors go.
+  pub emitter: C::Emitter,
+  /// What the parse may use, and whether its source is whole.
+  pub limits: Limits,
+  /// Where lexed items stay while something may ask for them again. It has to be empty.
+  pub memory: C::Memory,
+  /// Where all other memory comes from.
+  pub alloc: C::Alloc,
+}
+
+impl<'inp, C: Context<'inp>> Parts<'inp, C> {
+  /// The beginning of a source, the lexer's first state, [`Limits::DEFAULT`], and an allocator that
+  /// needs no value, as the heap of the program.
+  #[inline]
+  pub fn new(emitter: C::Emitter) -> Self
+  where
+    State<'inp, C>: Default,
+    C::Alloc: Default,
+  {
+    Self::new_in(emitter, C::Alloc::default())
+  }
+
+  /// The same with this allocator, which the window is made with, too.
+  #[inline]
+  pub fn new_in(emitter: C::Emitter, alloc: C::Alloc) -> Self
+  where
+    State<'inp, C>: Default,
+  {
+    Self::starting_in(State::<'inp, C>::default(), emitter, alloc)
+  }
+
+  /// The same in this state of the lexer.
+  #[inline]
+  pub fn starting_in(state: State<'inp, C>, emitter: C::Emitter, alloc: C::Alloc) -> Self {
+    Self {
+      at: Offset::<'inp, C>::default(),
+      state,
+      emitter,
+      limits: Limits::DEFAULT,
+      memory: C::Memory::new_in(alloc.clone()),
+      alloc,
+    }
+  }
+}
+
+impl<'inp, C: Context<'inp>> fmt::Debug for Parts<'inp, C> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("Parts")
+      .field("at", &self.at)
+      .field("limits", &self.limits)
+      .finish_non_exhaustive()
+  }
 }
 
 impl Default for Limits {
@@ -208,6 +279,7 @@ struct Cold<'inp, C: Context<'inp>> {
   wrong: Option<&'static str>,
   #[cfg(any(feature = "std", feature = "alloc"))]
   points: back::Points<'inp, C>,
+  alloc: C::Alloc,
   /// How many traced parsers are running.
   #[cfg(feature = "trace")]
   depth: usize,
@@ -219,8 +291,19 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   pub fn new(src: &'inp Src<'inp, C>, emitter: C::Emitter) -> Self
   where
     State<'inp, C>: Default,
+    C::Alloc: Default,
   {
-    Self::with(src, State::<'inp, C>::default(), emitter, Limits::DEFAULT)
+    Self::from_parts(src, Parts::new(emitter))
+  }
+
+  /// [`new`](Self::new) with an allocator: all that the parse keeps comes from there. See
+  /// [`alloc`](super::alloc).
+  #[inline]
+  pub fn new_in(src: &'inp Src<'inp, C>, emitter: C::Emitter, alloc: C::Alloc) -> Self
+  where
+    State<'inp, C>: Default,
+  {
+    Self::from_parts(src, Parts::new_in(emitter, alloc))
   }
 
   /// An input over `src` that begins in `state` and stays within `limits`.
@@ -230,17 +313,24 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     state: State<'inp, C>,
     emitter: C::Emitter,
     limits: Limits,
-  ) -> Self {
-    Self::starting_at(src, Offset::<'inp, C>::default(), state, emitter, limits)
+  ) -> Self
+  where
+    C::Alloc: Default,
+  {
+    let parts = Parts::starting_in(state, emitter, C::Alloc::default());
+    Self::from_parts(src, Parts { limits, ..parts })
   }
 
-  fn starting_at(
-    src: &'inp Src<'inp, C>,
-    at: Offset<'inp, C>,
-    state: State<'inp, C>,
-    mut emitter: C::Emitter,
-    limits: Limits,
-  ) -> Self {
+  /// An input over `src` of all that it is made of.
+  pub fn from_parts(src: &'inp Src<'inp, C>, parts: Parts<'inp, C>) -> Self {
+    let Parts {
+      at,
+      state,
+      mut emitter,
+      limits,
+      memory,
+      alloc,
+    } = parts;
     emitter.bind(src);
     let mut input = Self {
       src,
@@ -266,7 +356,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         is_final: limits.is_final,
         empties: Empties::NONE,
         open: back::Level::NONE,
-        window: C::Memory::default(),
+        window: memory,
         first: FIRST,
         next: FIRST,
         branch: 0,
@@ -283,13 +373,70 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         wrong: None,
         lost: false,
         #[cfg(any(feature = "std", feature = "alloc"))]
-        points: back::Points::default(),
+        points: back::Points::new_in(alloc.clone()),
+        alloc,
         #[cfg(feature = "trace")]
         depth: 0,
       },
     };
     input.heat();
     input
+  }
+
+  /// All that the input was made of, at the place where it stands: to go on over a source that has
+  /// grown, as with [`resume`](Self::resume), or to use the memory again for another source.
+  pub fn into_parts(self) -> Parts<'inp, C> {
+    let Resume { at, state } = self.resume();
+    let limits = Limits {
+      items: self.cold.items,
+      levels: self.cold.levels,
+      is_final: self.cold.is_final,
+    };
+    let mut memory = self.cold.window;
+    memory.truncate(0);
+    Parts {
+      at,
+      state,
+      emitter: self.emitter,
+      limits,
+      memory,
+      alloc: self.cold.alloc,
+    }
+  }
+
+  /// Where the parse takes its memory from, for a parser that builds something of its own:
+  /// `Vec::new_in(inp.alloc())`.
+  #[inline(always)]
+  pub fn alloc(&self) -> C::Alloc {
+    self.cold.alloc.clone()
+  }
+
+  /// Puts `item` behind the `items`. If there is no memory for it the parse stops.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+  #[inline]
+  pub fn push_into<T, A>(
+    &mut self,
+    items: &mut std::vec::Vec<T, A>,
+    item: T,
+  ) -> PResult<'inp, (), C>
+  where
+    A: core::alloc::Allocator,
+  {
+    if items.len() == items.capacity() && items.try_reserve(1).is_err() {
+      return Err(self.out_of_memory());
+    }
+    items.push(item);
+    Ok(())
+  }
+
+  /// Stops the parse, since there is no memory for something that it needs: for a parser that takes
+  /// memory itself. What tokora takes stops the parse by itself.
+  #[cold]
+  #[inline(never)]
+  pub fn out_of_memory(&mut self) -> FailureOf<'inp, C> {
+    let at = self.taken.clone();
+    self.stop_with(Halt::Memory { at })
   }
 
   // ── reading: the one place that lexes, counts and stops ─────────────────────────────────────
@@ -455,10 +602,13 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         let halt = Halt::Lexer { at: start.clone() };
         self.halt(halt.clone());
         if let Aside::Error(error) = self.aside.take()
-          && let Err(error) = self.report(error, start, end)
+          && let Err(failure) = self.report(error, start, end)
         {
-          self.cold.stop = Some(halt);
-          self.fail_with(Failure::Error(error));
+          // An error is given once, and the stop stands behind it.
+          if let Failure::Error(_) = failure {
+            self.cold.stop = Some(halt);
+          }
+          self.fail_with(failure);
         }
         return;
       }
@@ -538,9 +688,9 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       What::End => self.head = Head::End,
       What::Error => {
         if let Aside::Error(error) = self.aside.take()
-          && let Err(error) = self.report(error, self.start.clone(), self.end.clone())
+          && let Err(failure) = self.report(error, self.start.clone(), self.end.clone())
         {
-          self.fail_with(Failure::Error(error));
+          self.fail_with(failure);
         }
       }
     }
@@ -551,7 +701,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     error: LexError<'inp, C>,
     start: Offset<'inp, C>,
     end: Offset<'inp, C>,
-  ) -> Result<(), C::Error> {
+  ) -> PResult<'inp, (), C> {
     trace!(self, "error {start:?}..{end:?}, of the lexer: {error:?}");
     let span = LexerOf::<'inp, C>::span(self.src, start, end);
     self.emitter.lexer_error(span, error)

@@ -1,5 +1,5 @@
 use super::*;
-use crate::next::input::{Limits, Src, State};
+use crate::next::input::{Limits, Parts, Src, State};
 
 /// Runs `parser` over `src` in context `C`, whose emitter needs no setting up.
 ///
@@ -12,7 +12,7 @@ use crate::next::input::{Limits, Src, State};
 #[inline]
 pub fn parse<'inp, C, P>(mut parser: P, src: &'inp Src<'inp, C>) -> PResult<'inp, P::Output, C>
 where
-  C: Context<'inp, Emitter: Default>,
+  C: Context<'inp, Emitter: Default, Alloc: Default>,
   State<'inp, C>: Default,
   P: ParseInput<'inp, C>,
 {
@@ -30,10 +30,31 @@ pub fn parse_with<'inp, C, P>(
   limits: Limits,
 ) -> (PResult<'inp, P::Output, C>, C::Emitter)
 where
-  C: Context<'inp>,
+  C: Context<'inp, Alloc: Default>,
   P: ParseInput<'inp, C>,
 {
   let mut input = Input::with(src, state, emitter, limits);
   let out = parser.parse_input(&mut input);
   (out, input.into_emitter())
+}
+
+/// Runs `parser` over `src` with all that the parse needs by name, such as an
+/// [allocator](crate::next::alloc) of the caller's, and gives that back.
+///
+/// ```ignore
+/// let (out, parts) = parse_in::<Cx<'_>, _>(document, src, Parts::new_in(emitter, &arena));
+/// ```
+#[inline]
+pub fn parse_in<'inp, C, P>(
+  mut parser: P,
+  src: &'inp Src<'inp, C>,
+  parts: Parts<'inp, C>,
+) -> (PResult<'inp, P::Output, C>, Parts<'inp, C>)
+where
+  C: Context<'inp>,
+  P: ParseInput<'inp, C>,
+{
+  let mut input = Input::from_parts(src, parts);
+  let out = parser.parse_input(&mut input);
+  (out, input.into_parts())
 }

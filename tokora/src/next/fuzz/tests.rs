@@ -81,6 +81,19 @@ fn every_door_of_the_input_is_driven() {
       &["enter_label", "exit_label"],
     ),
     ("numbers that are handed on", &["with_limits", "limits"]),
+    (
+      "the ways in and out with an allocator of the caller's: see `tests/no_heap.rs`",
+      &[
+        "new_in",
+        "starting_in",
+        "from_parts",
+        "into_parts",
+        "parse_in",
+        "alloc",
+        "push_into",
+        "out_of_memory",
+      ],
+    ),
   ];
   let known: Vec<&str> = not_driven
     .iter()

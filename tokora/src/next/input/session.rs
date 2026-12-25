@@ -32,14 +32,29 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   }
 
   /// An input over `src` that goes on from `resume`.
+  ///
+  /// With an allocator or a memory of one's own it is
+  /// `from_parts(src, Parts { at: resume.at, state: resume.state, .. })`.
   #[inline]
   pub fn resume_at(
     src: &'inp Src<'inp, C>,
     resume: Resume<Offset<'inp, C>, State<'inp, C>>,
     emitter: C::Emitter,
     limits: Limits,
-  ) -> Self {
-    Self::starting_at(src, resume.at, resume.state, emitter, limits)
+  ) -> Self
+  where
+    C::Alloc: Default,
+  {
+    let Resume { at, state } = resume;
+    let parts = Parts::starting_in(state, emitter, C::Alloc::default());
+    Self::from_parts(
+      src,
+      Parts {
+        at,
+        limits,
+        ..parts
+      },
+    )
   }
 }
 
@@ -141,6 +156,7 @@ impl<S, O> PartialSession<S, O> {
   /// # Panics
   ///
   /// When `src` is shorter than what an earlier attempt took: a caller may only append.
+  #[inline]
   pub fn parse<'inp, C, T>(
     &mut self,
     src: &'inp Src<'inp, C>,
@@ -149,9 +165,37 @@ impl<S, O> PartialSession<S, O> {
     parser: impl FnOnce(&mut Input<'inp, C>) -> PResult<'inp, T, C>,
   ) -> PResult<'inp, T, C>
   where
+    C: Context<
+        'inp,
+        Lexer: Lexer<'inp, Offset = O, State = S>,
+        Emitter: ReplaySafeEmitter,
+        Alloc: Default,
+      >,
+    S: Clone,
+    O: Default + Ord + Clone + TryInto<u64>,
+  {
+    let parts = Parts::starting_in(self.state.clone(), emitter, C::Alloc::default());
+    self.parse_in(src, is_final, parts, parser)
+  }
+
+  /// [`parse`](Self::parse) with all that the attempt needs by name, such as an
+  /// [allocator](crate::next::alloc) of the caller's. Where the attempt begins, and what it may use,
+  /// is the session's to say.
+  ///
+  /// # Panics
+  ///
+  /// As [`parse`](Self::parse).
+  pub fn parse_in<'inp, C, T>(
+    &mut self,
+    src: &'inp Src<'inp, C>,
+    is_final: bool,
+    parts: Parts<'inp, C>,
+    parser: impl FnOnce(&mut Input<'inp, C>) -> PResult<'inp, T, C>,
+  ) -> PResult<'inp, T, C>
+  where
     C: Context<'inp, Lexer: Lexer<'inp, Offset = O, State = S>, Emitter: ReplaySafeEmitter>,
     S: Clone,
-    O: Ord + Clone + TryInto<u64>,
+    O: Default + Ord + Clone + TryInto<u64>,
   {
     let len: O = src.len();
     assert!(
@@ -178,7 +222,15 @@ impl<S, O> PartialSession<S, O> {
       is_final,
       ..self.limits
     };
-    let mut input = Input::<'inp, C>::with(src, self.state.clone(), emitter, limits);
+    let mut input = Input::<'inp, C>::from_parts(
+      src,
+      Parts {
+        at: O::default(),
+        state: self.state.clone(),
+        limits,
+        ..parts
+      },
+    );
     let out = parser(&mut input);
     self.committed = input.taken.clone();
     if let Err(Failure::Halt(halt)) = &out

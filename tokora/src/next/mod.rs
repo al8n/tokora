@@ -9,6 +9,7 @@
 //! | [`problem`] | what tokora itself can find wrong with a text, one type for each |
 //! | [`emitter`] | where errors go, and whether a parse goes on after one |
 //! | [`context`] | all of that under one name |
+//! | [`alloc`] | where the parse takes its memory from |
 //! | [`memory`] | where lexed items stay while something may ask for them again |
 //! | [`input`] | the next token, looks and takes, going back, looking further |
 //! | [`parse`] | what a parser is, and how to run one |
@@ -23,6 +24,7 @@
 #[macro_use]
 pub mod trace;
 
+pub mod alloc;
 pub mod combinator;
 #[cfg(feature = "conformance")]
 #[cfg_attr(docsrs, doc(cfg(feature = "conformance")))]
@@ -48,9 +50,12 @@ pub mod problem;
 pub mod punct;
 
 pub use context::{Context, FatalContext, ParserContext};
-pub use emitter::{CstEmitter, Emitter, Fatal, Silent};
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+pub use emitter::Verbose;
+pub use emitter::{Answer, CstEmitter, Emitter, Fatal, Silent};
 pub use failure::{Failure, FailureOf, Halt, PResult};
-pub use input::{Ahead, Input, Limits, Transaction};
+pub use input::{Ahead, Input, Limits, Parts, Transaction};
 pub use lexer::{Aside, KindOf, LexErrorOf, Lexer, OffsetOf, Scan, SliceOf, Tokens};
 pub use memory::{DefaultMemory, Memory, Ring, Slot};
 pub use parse::{ParseAttempt, ParseInput, ParseState, Parser, TryParseInput};

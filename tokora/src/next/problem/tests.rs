@@ -11,7 +11,8 @@ use crate::{
   ScanLookahead, SimpleSpan, Slice, Source, Token,
   next::{
     context::ParserContext,
-    emitter::{Emitter, Fatal},
+    emitter::{Answer, Emitter, Fatal},
+    failure::PResult,
     lexer::{Aside, LexErrorOf, Scan},
   },
 };
@@ -108,7 +109,7 @@ impl<'inp, L: Lexer<'inp>, S> Problem<'inp, L> for Reserved<S> {}
 
 // ── what stands for the combinators: each asks for what it can meet ──
 
-type Told<'inp, C> = Result<(), <C as Context<'inp>>::Error>;
+type Told<'inp, C> = PResult<'inp, (), C>;
 
 const AT: SimpleSpan = SimpleSpan::const_new(1, 2);
 
@@ -218,15 +219,15 @@ where
 
   fn rewind(&mut self, _: &L::Offset, (): ()) {}
 
-  fn error(&mut self, _: L::Span, _: E) -> Result<(), E> {
+  fn error(&mut self, _: L::Span, _: E) -> Answer<'inp, L, E> {
     Ok(())
   }
 
-  fn lexer_error(&mut self, _: L::Span, _: LexErrorOf<'inp, L>) -> Result<(), E> {
+  fn lexer_error(&mut self, _: L::Span, _: LexErrorOf<'inp, L>) -> Answer<'inp, L, E> {
     Ok(())
   }
 
-  fn problem<P: Problem<'inp, L>>(&mut self, span: L::Span, problem: P) -> Result<(), E>
+  fn problem<P: Problem<'inp, L>>(&mut self, span: L::Span, problem: P) -> Answer<'inp, L, E>
   where
     E: From<P>,
   {
@@ -243,7 +244,7 @@ where
 fn a_dialect_says_once_what_its_grammar_can_meet() {
   assert_eq!(
     production::<Cx<'_, Fatal>>(&mut Fatal, "select"),
-    Err(Wrong::Token)
+    Err(Wrong::Token.into())
   );
 }
 
@@ -281,7 +282,7 @@ fn a_position_is_a_type_and_a_value() {
   ];
   assert_eq!(
     told,
-    positions.map(|position| Err(Wrong::Separator(position)))
+    positions.map(|position| Err(Wrong::Separator(position).into()))
   );
   type Missing<At> = MissingSeparator<'static, Kind, usize, At>;
   type Unexpected<At> = UnexpectedSeparator<'static, (), Kind, SimpleSpan, At>;

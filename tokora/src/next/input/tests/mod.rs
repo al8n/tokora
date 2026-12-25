@@ -10,6 +10,7 @@ use super::{oracle::lexers::*, *};
 use crate::{
   ScanLookahead, SimpleSpan, Token,
   next::{
+    alloc::{DefaultAlloc, NewIn},
     context::{FatalContext, ParserContext},
     emitter::Fatal,
     memory::{Heap, Ring},
@@ -27,7 +28,7 @@ impl From<Bad> for Oops {
   }
 }
 
-type Cx<'a, W = Heap<Slot<'a, Lex>>> = ParserContext<'a, Lex, Oops, Fatal, (), W>;
+type Cx<'a, W = Heap<Slot<'a, Lex>>> = ParserContext<'a, Lex, Oops, Fatal, (), DefaultAlloc, W>;
 
 /// No place is scanned twice while the memory suffices, no token owns anything, and nothing is
 /// refused: neither by a rollback nor by a look ahead.
@@ -221,11 +222,11 @@ impl<'inp> Lexer<'inp> for Stands {
 #[test]
 fn a_lexer_that_stands_still_is_stopped() {
   const MOST: usize = 65_536;
-  type Cx<W> = ParserContext<'static, Stands, Oops, Fatal, (), W>;
+  type Cx<W> = ParserContext<'static, Stands, Oops, Fatal, (), DefaultAlloc, W>;
 
   fn ends<W>(name: &str, is_final: bool, step: impl Fn(&mut Input<'static, Cx<W>>, usize) -> bool)
   where
-    W: Memory<Slot<'static, Stands>> + 'static,
+    W: Memory<Slot<'static, Stands>> + NewIn<DefaultAlloc> + 'static,
   {
     let limits = Limits {
       is_final,
@@ -242,7 +243,7 @@ fn a_lexer_that_stands_still_is_stopped() {
     assert_eq!(inp.peek(), Err(Failure::Halt(Halt::Stuck { at: 0 })));
   }
 
-  fn each<W: Memory<Slot<'static, Stands>> + 'static>() {
+  fn each<W: Memory<Slot<'static, Stands>> + NewIn<DefaultAlloc> + 'static>() {
     for is_final in [true, false] {
       ends::<W>("next", is_final, |inp, _| inp.next().is_ok());
       ends::<W>("kept", is_final, |inp, _| {
@@ -277,7 +278,9 @@ fn a_lexer_that_stands_still_is_stopped() {
 /// be scanned anew is charged, and stops.
 #[test]
 fn a_spent_budget_gives_again_what_was_paid_for() {
-  fn go<W: Memory<Slot<'static, Lex>> + 'static>(items: usize) -> (usize, Option<Halt>) {
+  fn go<W: Memory<Slot<'static, Lex>> + NewIn<DefaultAlloc> + 'static>(
+    items: usize,
+  ) -> (usize, Option<Halt>) {
     let limits = Limits {
       items,
       ..Limits::DEFAULT
@@ -897,7 +900,7 @@ fn words<'inp, C: Words<'inp>>(inp: &mut Input<'inp, C>) -> PResult<'inp, Vec<&'
 
 #[test]
 fn two_dialects_share_a_grammar() {
-  fn go<'a, C: Words<'a>>(src: &'a str) -> PResult<'a, Vec<&'a str>, C> {
+  fn go<'a, C: Words<'a, Alloc: Default>>(src: &'a str) -> PResult<'a, Vec<&'a str>, C> {
     words(&mut Input::<C>::new(src, C::Emitter::default()))
   }
   type A<'a> = FatalContext<'a, LexA, Said, LangA>;

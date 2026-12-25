@@ -69,7 +69,7 @@ fn play<S, M, W>(
 ) where
   S: Subject,
   M: Holds<S>,
-  W: Memory<Slot<'static, S>> + 'static,
+  W: Window<S>,
 {
   for act in acts {
     let saw = match act {
@@ -172,13 +172,13 @@ fn play<S, M, W>(
 fn without_looks<S, W>()
 where
   S: Subject,
-  W: Memory<Slot<'static, S>> + 'static,
+  W: Window<S>,
 {
   fn once<S, M, W>(seed: u64)
   where
     S: Subject,
     M: Holds<S>,
-    W: Memory<Slot<'static, S>> + 'static,
+    W: Window<S>,
   {
     let mut rng = Rng::new(seed);
     let src = S::source(&mut rng);

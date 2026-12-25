@@ -12,7 +12,9 @@ use crate::next::{
 /// lexer's state.
 ///
 /// It takes no tokens. What it tells ends the parse if the emitter says so, by the `Err` that the
-/// callback hands on.
+/// callback hands on. A callback that gives a plain value, as that of
+/// [`map_with`](ParseInput::map_with), can hand none on, and is no place to tell from. If the emitter
+/// [stops](crate::next::Halt) the parse, the next read gives the stop in any case.
 ///
 /// A parser that is a function makes one with [`Input::parse_state`], for a helper that may read and
 /// tell, and may not move the input.
@@ -48,30 +50,30 @@ impl<'a, 'inp, C: Context<'inp>> ParseState<'a, 'inp, C> {
 
   /// Tells an error that the parse can go on after.
   #[inline]
-  pub fn emit(&mut self, span: Sp<'inp, C>, error: C::Error) -> Result<(), C::Error> {
-    self.inp.tell_error(span, error)
+  pub fn emit(&mut self, span: Sp<'inp, C>, error: C::Error) -> PResult<'inp, (), C> {
+    self.inp.emit(span, error)
   }
 
   /// Tells what is wrong with `span`.
   #[inline]
-  pub fn problem<P>(&mut self, span: Sp<'inp, C>, problem: P) -> Result<(), C::Error>
+  pub fn problem<P>(&mut self, span: Sp<'inp, C>, problem: P) -> PResult<'inp, (), C>
   where
     P: Problem<'inp, C::Lexer>,
     C::Error: From<P>,
   {
-    self.inp.tell_problem(span, problem)
+    self.inp.problem(span, problem)
   }
 
   /// Tells something that is no error.
   #[inline]
-  pub fn warn(&mut self, span: Sp<'inp, C>, warning: C::Error) -> Result<(), C::Error> {
-    self.inp.tell_warning(span, warning)
+  pub fn warn(&mut self, span: Sp<'inp, C>, warning: C::Error) -> PResult<'inp, (), C> {
+    self.inp.warn(span, warning)
   }
 
   /// Tells that `tokens` tokens in `span` were passed over: see [`Input::skipped`].
   #[inline]
-  pub fn skipped(&mut self, span: Sp<'inp, C>, tokens: usize) -> Result<(), C::Error> {
-    self.inp.tell_skipped(span, tokens)
+  pub fn skipped(&mut self, span: Sp<'inp, C>, tokens: usize) -> PResult<'inp, (), C> {
+    self.inp.skipped(span, tokens)
   }
 
   /// What is told from here on is told inside of a named part of the text.

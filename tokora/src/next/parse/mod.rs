@@ -13,7 +13,7 @@ mod state;
 
 pub use choice::{Branch, ParseChoice, ParseTokenChoice};
 pub use parser::{Begins, FirstState, Given, Parser};
-pub use run::{parse, parse_with};
+pub use run::{parse, parse_in, parse_with};
 pub use state::ParseState;
 
 pub use crate::parse::ParseAttempt;
@@ -151,11 +151,14 @@ pub trait ParseInput<'inp, C: Context<'inp>> {
   }
 
   /// [`and_then`](Self::and_then) with the view of [`map_with`](Self::map_with).
+  ///
+  /// The callback may tell an error and go on, so it answers as a parser does: an error of the grammar
+  /// is `Err(error.into())`.
   #[inline(always)]
   fn and_then_with<U, F>(self, f: F) -> AndThenWith<Self, F>
   where
     Self: Sized,
-    F: FnMut(Self::Output, ParseState<'_, 'inp, C>) -> Result<U, C::Error>,
+    F: FnMut(Self::Output, ParseState<'_, 'inp, C>) -> PResult<'inp, U, C>,
   {
     AndThenWith { parser: self, f }
   }
@@ -175,7 +178,7 @@ pub trait ParseInput<'inp, C: Context<'inp>> {
   fn filter_map_with<U, F>(self, f: F) -> AndThenWith<Self, F>
   where
     Self: Sized,
-    F: FnMut(Self::Output, ParseState<'_, 'inp, C>) -> Result<U, C::Error>,
+    F: FnMut(Self::Output, ParseState<'_, 'inp, C>) -> PResult<'inp, U, C>,
   {
     AndThenWith { parser: self, f }
   }
@@ -195,7 +198,7 @@ pub trait ParseInput<'inp, C: Context<'inp>> {
   fn validate_with<F>(self, f: F) -> ValidateWith<Self, F>
   where
     Self: Sized,
-    F: FnMut(&Self::Output, ParseState<'_, 'inp, C>) -> Result<(), C::Error>,
+    F: FnMut(&Self::Output, ParseState<'_, 'inp, C>) -> PResult<'inp, (), C>,
   {
     ValidateWith { parser: self, f }
   }
@@ -215,7 +218,7 @@ pub trait ParseInput<'inp, C: Context<'inp>> {
   fn filter_with<F>(self, f: F) -> ValidateWith<Self, F>
   where
     Self: Sized,
-    F: FnMut(&Self::Output, ParseState<'_, 'inp, C>) -> Result<(), C::Error>,
+    F: FnMut(&Self::Output, ParseState<'_, 'inp, C>) -> PResult<'inp, (), C>,
   {
     ValidateWith { parser: self, f }
   }
@@ -429,7 +432,7 @@ pub trait ParseInput<'inp, C: Context<'inp>> {
     Self: Sized,
     D: Decide<'inp, C>,
     I: FnMut() -> A,
-    F: FnMut(A, Self::Output, ParseState<'_, 'inp, C>) -> Result<A, C::Error>,
+    F: FnMut(A, Self::Output, ParseState<'_, 'inp, C>) -> PResult<'inp, A, C>,
   {
     let parser = AsLong {
       parser: self,
@@ -517,7 +520,7 @@ pub trait ParseInput<'inp, C: Context<'inp>> {
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
   #[inline(always)]
-  fn list_until<F>(self, until: F) -> List<Self, F, Self::Output>
+  fn list_until<F>(self, until: F) -> List<Self, F, Self::Output, C::Alloc>
   where
     Self: Sized,
     F: FnMut(&Tok<'inp, C>) -> bool,
@@ -529,7 +532,7 @@ pub trait ParseInput<'inp, C: Context<'inp>> {
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
   #[inline(always)]
-  fn separated1_by<Sep, F>(self, peek: F) -> Separated1<Self, Sep, F, Self::Output>
+  fn separated1_by<Sep, F>(self, peek: F) -> Separated1<Self, Sep, F, Self::Output, C::Alloc>
   where
     Self: Sized,
     F: FnMut(&Tok<'inp, C>) -> bool,
@@ -771,7 +774,7 @@ pub trait TryParseInput<'inp, C: Context<'inp>> {
   where
     Self: Sized,
     I: FnMut() -> A,
-    F: FnMut(A, Self::Output, ParseState<'_, 'inp, C>) -> Result<A, C::Error>,
+    F: FnMut(A, Self::Output, ParseState<'_, 'inp, C>) -> PResult<'inp, A, C>,
   {
     TryFoldWith {
       parser: self,

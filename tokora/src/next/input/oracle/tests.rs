@@ -9,7 +9,7 @@ use crate::next::{
 fn every<S, W>(bomb: bool)
 where
   S: Subject,
-  W: Memory<Slot<'static, S>> + 'static,
+  W: Window<S>,
 {
   for seed in seeds(4_000) {
     case::<S, W>(seed, bomb);
@@ -41,8 +41,8 @@ fn a_text_with_the_heap() {
 /// A memory of a user's own, through the trait alone: two places, and a refusal of the rest.
 struct Own<T>(Vec<T>);
 
-impl<T> Default for Own<T> {
-  fn default() -> Self {
+impl<T, A> NewIn<A> for Own<T> {
+  fn new_in(_: A) -> Self {
     Self(Vec::new())
   }
 }
@@ -103,7 +103,7 @@ fn a_panic_skips_no_token() {
 /// Raw checkpoints settled in any order, or never: a place is always a place.
 #[test]
 fn raw_checkpoints_in_any_order() {
-  fn each<S: Subject, W: Memory<Slot<'static, S>> + 'static>() {
+  fn each<S: Subject, W: Window<S>>() {
     for seed in seeds(4_000) {
       let mut rng = Rng::new(seed ^ 0xD6E8_FEB8_6659_FD93);
       let src = S::source(&mut rng);

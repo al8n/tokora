@@ -14,8 +14,8 @@ impl Rng {
 }
 
 /// It is a queue of at most `cap` items, against one from the standard library.
-fn is_a_queue<W: Memory<u32>>(cap: usize) {
-  let mut memory = W::default();
+fn is_a_queue<W: Memory<u32> + NewIn<DefaultAlloc>>(cap: usize) {
+  let mut memory = W::new_in(DefaultAlloc::default());
   let mut model = VecDeque::new();
   let mut rng = Rng(77);
   for i in 0..20_000 {
@@ -84,10 +84,10 @@ mod unwinding {
   }
 
   /// An item whose `Drop` panics is gone, and those that stay are the right ones.
-  fn stays_right<W: Memory<Bomb>>(items: usize) {
+  fn stays_right<W: Memory<Bomb> + NewIn<DefaultAlloc>>(items: usize) {
     for keep in 0..items {
       for armed in keep..items {
-        let mut memory = W::default();
+        let mut memory = W::new_in(DefaultAlloc::default());
         let fuses: Vec<_> = (0..items).map(|_| Rc::new(Cell::new(false))).collect();
         for fuse in &fuses {
           assert!(memory.push(|| Bomb(fuse.clone())));

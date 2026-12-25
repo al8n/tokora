@@ -238,17 +238,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       // The rest of the source came in the meantime.
       (to.halt, to.head) = (None, Head::Unread);
     }
-    let last = mem::replace(&mut c.next, to.number);
-    let same = mem::replace(&mut c.branch, to.branch) == to.branch;
-    let mut aside = self.aside.take();
-    let failure = mem::replace(&mut c.failure, to.halt.take().map(Failure::Halt));
-    let untold = c.stop.take();
-    let mut window = None;
-    if same && last == to.number {
-      self.aside = aside.take();
-    } else if same && !aside.is_empty() {
-      aside = c.give_to(last, aside);
-    }
+    let same = c.branch == to.branch;
     match c.away {
       // Back before the change of the state: the window is as it was.
       Some(first) if to.branch == c.home && first <= to.number => {
@@ -257,14 +247,25 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       // Not yet.
       Some(_) if to.branch != c.home => {}
       _ if !same || c.first > to.number => {
-        // Lexed again from the place.
+        // Lexed again from the place. The items go before the numbers change: the `Drop` of a token may
+        // panic, and what is left has to be in its place then.
+        c.window.truncate(0);
         (c.first, c.away) = (to.number, None);
         c.unmet = if c.looking == 0 { NOBODY } else { to.number };
-        window = Some(mem::take(&mut c.window));
       }
       _ => {}
     }
-    self.install(to, (aside, failure, untold, window));
+    let last = mem::replace(&mut c.next, to.number);
+    c.branch = to.branch;
+    let mut aside = self.aside.take();
+    let failure = mem::replace(&mut c.failure, to.halt.take().map(Failure::Halt));
+    let untold = c.stop.take();
+    if same && last == to.number {
+      self.aside = aside.take();
+    } else if same && !aside.is_empty() {
+      aside = c.give_to(last, aside);
+    }
+    self.install(to, (aside, failure, untold));
     if let Some(stop) = stop {
       self.stop_with(stop);
     }
@@ -357,12 +358,15 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     self.cool();
     self.cold.open = self.cold.open.min(began.open);
     #[cfg(any(feature = "std", feature = "alloc"))]
-    let points = {
+    let left = {
       let older = mem::replace(&mut self.cold.points.older, began.older);
-      self.take_younger(older)
+      self.leave_younger(older)
     };
     let aside = self.aside.take();
     let c = &mut self.cold;
+    // A panic is on its way, and a second one in the `Drop` of a token would end the program here as it
+    // would later.
+    c.window.truncate(0);
     // What was read has no numbers that a place could be found by.
     c.branches += 1;
     c.branch = c.branches;
@@ -370,7 +374,6 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     c.empties = began.empties;
     c.lost = false;
     let gone = (
-      mem::take(&mut c.window),
       c.failure.take(),
       c.stop.take(),
       mem::replace(&mut self.state, began.state),
@@ -385,7 +388,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     self.emitter.rewind(&self.taken, began.mark);
     drop(gone);
     #[cfg(any(feature = "std", feature = "alloc"))]
-    drop(points);
+    self.let_go(left);
   }
 }
 

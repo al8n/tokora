@@ -1,7 +1,7 @@
 //! What the input itself keeps to come back to: session points, for a driver whose steps are
 //! separate calls, and the savepoints of a stacked transaction.
 
-use std::{boxed::Box, vec::Vec};
+use std::vec::Vec;
 
 use super::*;
 
@@ -10,6 +10,9 @@ use super::*;
 /// It is a small copy and borrows nothing, so a driver can keep it beside its input. It names the
 /// point and no place in a stack: once the point is settled or went with an outer rollback, the name
 /// is refused.
+///
+/// If there was no memory for the point, the parse is stopped with [`Halt::Memory`], and this names
+/// none: to settle it does nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SessionPointId<'inp> {
   number: u64,
@@ -19,14 +22,17 @@ pub struct SessionPointId<'inp> {
 
 /// What an input keeps to come back to, oldest first.
 pub(in crate::next::input) struct Points<'inp, C: Context<'inp>> {
-  kept: Vec<Kept<'inp, C>>,
+  kept: Vec<Kept<'inp, C>, C::Alloc>,
   /// The last number given. None comes twice.
   numbers: u64,
   /// Numbers up to this are older than something that has to end whole, and is not over.
   pub(super) older: u64,
-  /// Its address tells this input from any other, wherever the input is moved.
-  identity: Option<Box<u8>>,
+  /// Tells this input from any other, wherever it is moved. Zero before the first point.
+  identity: usize,
 }
+
+/// What a point is called that there was no memory for. The numbers begin behind it.
+pub(super) const NO_POINT: u64 = 0;
 
 pub(super) struct Kept<'inp, C: Context<'inp>> {
   number: u64,
@@ -42,19 +48,17 @@ pub(super) enum Holder<'inp, C: Context<'inp>> {
   Nobody,
 }
 
-impl<'inp, C: Context<'inp>> Default for Points<'inp, C> {
+impl<'inp, C: Context<'inp>> Points<'inp, C> {
   #[inline(always)]
-  fn default() -> Self {
+  pub(in crate::next::input) fn new_in(alloc: C::Alloc) -> Self {
     Self {
-      kept: Vec::new(),
-      numbers: 0,
+      kept: Vec::new_in(alloc),
+      numbers: NO_POINT,
       older: 0,
-      identity: None,
+      identity: 0,
     }
   }
-}
 
-impl<'inp, C: Context<'inp>> Points<'inp, C> {
   /// Something begins that has to end whole: nobody goes back to a point that is open now before
   /// that. Gives what is to be set again then.
   #[cfg(feature = "pratt")]
@@ -74,8 +78,23 @@ impl<'inp, C: Context<'inp>> Points<'inp, C> {
   }
 }
 
-/// What is dropped once the input is whole, newest first.
-type Gone<'inp, C> = Vec<Kept<'inp, C>>;
+/// A number that no other input of this program has.
+fn new_identity() -> usize {
+  use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+  static LAST: AtomicUsize = AtomicUsize::new(0);
+  #[cfg(target_has_atomic = "ptr")]
+  let last = LAST.fetch_add(1, Relaxed);
+  // Such a target has one core. Two inputs share a number if an interrupt that begins a parse comes
+  // just here, and then a name of the one is not refused by the other.
+  #[cfg(not(target_has_atomic = "ptr"))]
+  let last = {
+    let last = LAST.load(Relaxed);
+    LAST.store(last.wrapping_add(1), Relaxed);
+    last
+  };
+  // Zero is none.
+  last.wrapping_add(1).max(1)
+}
 
 /// # Going back: session points
 impl<'inp, C: Context<'inp>> Input<'inp, C> {
@@ -90,7 +109,10 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   #[must_use = "a point is settled by its name"]
   pub fn begin_point(&mut self) -> SessionPointId<'inp> {
     let identity = &mut self.cold.points.identity;
-    let input = core::ptr::from_ref::<u8>(identity.get_or_insert_with(|| Box::new(0))).addr();
+    if *identity == 0 {
+      *identity = new_identity();
+    }
+    let input = *identity;
     SessionPointId {
       number: self.keep_place(None, Holder::Point),
       input,
@@ -104,7 +126,9 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   ///
   /// When `point` is not the newest open point of this input. The point is then as open as before.
   pub fn commit_point(&mut self, point: SessionPointId<'inp>) {
-    let place = self.place_of(point);
+    let Some(place) = self.place_of(point) else {
+      return;
+    };
     let gone = mem::replace(&mut self.cold.points.kept[place].by, Holder::Nobody);
     self.forget_the_settled();
     self.close();
@@ -118,7 +142,9 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// When `point` is not the newest open point of this input, or when a guard or an expression that
   /// was begun after it is not over. The point is then as open as before.
   pub fn rollback_point(&mut self, point: SessionPointId<'inp>) {
-    let place = self.place_of(point);
+    let Some(place) = self.place_of(point) else {
+      return;
+    };
     let points = &self.cold.points;
     let kept = &points.kept[place];
     assert!(
@@ -140,13 +166,16 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       .count()
   }
 
-  fn place_of(&self, point: SessionPointId<'inp>) -> usize {
+  /// Where the point is kept. `None` if there was no memory for it.
+  fn place_of(&self, point: SessionPointId<'inp>) -> Option<usize> {
     let points = &self.cold.points;
-    let identity = points.identity.as_deref();
     assert!(
-      identity.is_some_and(|identity| core::ptr::from_ref(identity).addr() == point.input),
+      points.identity == point.input,
       "foreign session point: it belongs to another input"
     );
+    if point.number == NO_POINT {
+      return None;
+    }
     let mut is_newest = true;
     for (place, kept) in points.kept.iter().enumerate().rev() {
       if !matches!(kept.by, Holder::Point(_)) {
@@ -157,7 +186,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
           is_newest,
           "session point settled out of order: a newer one is open"
         );
-        return place;
+        return Some(place);
       }
       is_newest = false;
     }
@@ -166,13 +195,17 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
 
   // ── what is kept, whatever its kind ──
 
-  /// Keeps this place, under a number of its own or under `number`.
+  /// Keeps this place, under a number of its own or under `number`. If there is no memory for it, the
+  /// parse stops.
   pub(super) fn keep_place(
     &mut self,
     number: Option<u64>,
     by: fn(Checkpoint<'inp, C>) -> Holder<'inp, C>,
   ) -> u64 {
-    self.cold.points.kept.reserve(1);
+    if self.cold.points.kept.try_reserve(1).is_err() {
+      self.out_of_memory();
+      return NO_POINT;
+    }
     let to = self.save_as(Level::BY_HAND);
     let points = &mut self.cold.points;
     points.numbers += u64::from(number.is_none());
@@ -204,15 +237,17 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
 
   /// Stays here. The savepoint at `place` is gone, and newer ones.
   pub(super) fn release_from(&mut self, place: usize) {
-    let mut gone = Vec::new();
-    for kept in self.cold.points.kept[place..].iter_mut().rev() {
-      if matches!(kept.by, Holder::Save(_)) {
-        gone.push(mem::replace(&mut kept.by, Holder::Nobody));
-      }
+    // One by one, the newest first: each is let go of when all that is left is in order.
+    while let Some(kept) = self.cold.points.kept.get_mut(place..)
+      && let Some(save) = kept
+        .iter_mut()
+        .rfind(|kept| matches!(kept.by, Holder::Save(_)))
+    {
+      let gone = mem::replace(&mut save.by, Holder::Nobody);
+      self.forget_the_settled();
+      self.close();
+      drop(gone);
     }
-    self.forget_the_settled();
-    self.close();
-    drop(gone);
   }
 
   /// The checkpoint at `level` is over, and something younger is not.
@@ -232,19 +267,34 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       level,
       by: Holder::Nobody,
     };
+    if kept.try_reserve(1).is_err() {
+      self.out_of_memory();
+      return;
+    }
     kept.insert(place, over);
   }
 
   /// The levels of what was settled go, as far as nothing younger is open.
   fn forget_the_settled(&mut self) {
+    let left = self.cold.points.kept.len();
+    let left = self.settled_from(left);
+    // They hold nothing.
+    self.cold.points.kept.truncate(left);
+  }
+
+  /// Of the first `kept` places the last ones may be settled already. Closes their levels, and says
+  /// where they begin.
+  fn settled_from(&mut self, mut kept: usize) -> usize {
     let c = &mut self.cold;
-    while let Some(last) = c.points.kept.last()
-      && matches!(last.by, Holder::Nobody)
-      && last.level == c.open
+    while let Some(last) = kept.checked_sub(1)
+      && let Some(place) = c.points.kept.get(last)
+      && matches!(place.by, Holder::Nobody)
+      && place.level == c.open
     {
-      c.open = last.level.without(Level::BY_HAND);
-      c.points.kept.pop();
+      c.open = place.level.without(Level::BY_HAND);
+      kept = last;
     }
+    kept
   }
 
   /// A guard is over, and the input stays: the points that were begun inside of it stay open, and
@@ -253,46 +303,51 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   #[inline(never)]
   pub(super) fn stay_with_points(&mut self, to: Checkpoint<'inp, C>) {
     let c = &mut self.cold;
-    let inside = c.points.kept.partition_point(|kept| kept.level <= c.open);
-    let inside = c.points.kept.split_off(inside);
-    let (points, mut gone): (Vec<_>, Gone<'inp, C>) = inside
-      .into_iter()
-      .partition(|kept| matches!(kept.by, Holder::Point(_)));
-    gone.reverse();
-    for mut point in points {
-      c.open = c.open.and(Level::BY_HAND);
-      point.level = c.open;
-      c.points.kept.push(point);
+    let kept = &mut c.points.kept;
+    // The points come to the front, in their order.
+    let mut left = kept.partition_point(|kept| kept.level <= c.open);
+    for i in left..kept.len() {
+      if matches!(kept[i].by, Holder::Point(_)) {
+        c.open = c.open.and(Level::BY_HAND);
+        kept[i].level = c.open;
+        kept.swap(left, i);
+        left += 1;
+      }
     }
-    self.forget_the_settled();
+    let left = self.settled_from(left);
     self.close();
-    drop((gone, to));
+    self.let_go(left);
+    drop(to);
   }
 
   /// A checkpoint is over, and the input goes back to it: what was begun after it goes.
   #[cold]
   #[inline(never)]
   pub(super) fn leave_with_points(&mut self, to: Checkpoint<'inp, C>, stays: bool) {
-    let gone = self.take_younger(u64::MAX);
+    let left = self.leave_younger(u64::MAX);
     self.go_back(to, stays);
-    drop(gone);
+    self.let_go(left);
   }
 
-  /// Takes out what is younger than all that is open, and what has a number above `older`.
-  pub(super) fn take_younger(&mut self, older: u64) -> Gone<'inp, C> {
+  /// What is younger than all that is open, or has a number above `older`, is open no more. It is kept
+  /// until the input is whole and [`let_go`](Self::let_go) comes: from the place on that this gives.
+  pub(super) fn leave_younger(&mut self, older: u64) -> usize {
     let c = &mut self.cold;
     let place = c
       .points
       .kept
       .partition_point(|kept| kept.level <= c.open && kept.number <= older);
-    let mut gone = c.points.kept.split_off(place);
-    if let Some(oldest) = gone.first()
+    if let Some(oldest) = c.points.kept.get(place)
       && c.open >= oldest.level
     {
       c.open = oldest.level.without(Level::BY_HAND);
     }
-    gone.reverse();
-    self.forget_the_settled();
-    gone
+    self.settled_from(place)
+  }
+
+  /// Drops what is kept from the place `left` on. Nobody can come back to it, and what the drops run is
+  /// the user's: so the input is whole before.
+  pub(super) fn let_go(&mut self, left: usize) {
+    self.cold.points.kept.truncate(left);
   }
 }
