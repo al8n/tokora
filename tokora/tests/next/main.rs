@@ -125,6 +125,7 @@ mod separator_position;
 mod session_points;
 mod shape_unclosed;
 mod small;
+mod source_gates;
 mod state_machine;
 #[cfg(any(
   feature = "heapless_0_9",
