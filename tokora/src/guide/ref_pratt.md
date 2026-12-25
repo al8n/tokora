@@ -42,7 +42,7 @@ two powers, so anything `Default + Clone + Ord` can be a ladder. tokora implemen
 standard integer type, so a plain `i64` — the default — works with no newtype. Implement it
 yourself when you want *named* levels and a type-checked ladder.
 
-<!-- api-digest: PrattPower; complete -->
+<!-- api-digest: PrattPower @ next/pratt/types.rs; complete -->
 ```text
 trait PrattPower: Default + Clone + Ord {}
 ```

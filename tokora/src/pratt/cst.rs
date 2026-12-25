@@ -32,28 +32,10 @@ use crate::{
   cst::EventMark,
   emitter::CstEmitter,
   input::{Complete, Completeness},
-  pratt::PrattInfix,
+  pratt::PrattFoldOp,
 };
 
 use super::sealed;
-
-/// The operator a pratt fold is about to apply, by reference — the input of the
-/// [`with_cst_kinds`](super::Pratt::with_cst_kinds) classifier.
-///
-/// One variant per fold shape, borrowing the operator the driver parsed, so the classifier
-/// can pick a node kind per operator (or return `None` to record no node for that fold —
-/// exotic dialects can then wrap manually through the raw
-/// [`CstEmitter`] surface inside their fold hooks instead).
-#[derive(Debug)]
-pub enum PrattFoldOp<'op, PreOp, LeftAssoc, RightAssoc, NeitherAssoc, PostOp> {
-  /// A prefix application is about to fold; borrows the prefix operator.
-  Prefix(&'op PreOp),
-  /// An infix application is about to fold; borrows the infix operator with its
-  /// associativity.
-  Infix(&'op PrattInfix<LeftAssoc, RightAssoc, NeitherAssoc>),
-  /// A postfix application is about to fold; borrows the postfix operator.
-  Postfix(&'op PostOp),
-}
 
 /// The classifier [`with_cst_kinds`](super::Pratt::with_cst_kinds) takes: maps each fold's
 /// operator to the node kind that should wrap the folded region, or `None` for no node.

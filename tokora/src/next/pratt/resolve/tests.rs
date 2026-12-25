@@ -17,7 +17,7 @@ use hybrid_arraydeque::{
 };
 
 use super::*;
-use crate::{container::Container, pratt::segment::Segment};
+use crate::{container::Container, next::pratt::segment::Segment};
 
 /// The frame the cells' machines hold: values are `u32`, every operator payload is a `u8` tag, and
 /// a power is an `i8`, so that a floor can sit below every power.
@@ -1771,7 +1771,7 @@ fn a_random_drive_over_chains_of_segments_answers_as_over_one_wide_storage() {
 #[cfg(not(any(feature = "std", feature = "alloc")))]
 #[test]
 fn without_an_allocator_the_default_storage_refuses_the_fifth_pending_operator() {
-  use crate::pratt::PrattStack;
+  use crate::next::pratt::PrattStack;
   use hybrid_arraydeque::typenum::U16;
 
   let mut m: Machine<DefaultPrattStack<Frame>> = PrattResolver::new();

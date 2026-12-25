@@ -11,14 +11,14 @@ use super::{
   *,
 };
 #[cfg(any(test, not(any(feature = "std", feature = "alloc"))))]
-use crate::pratt::segment::Segment;
+use crate::next::pratt::segment::Segment;
 use crate::{
   container::Stack,
+  next::pratt::resolve::{Closed, ResolverState},
   next::{
     input::HeadMark,
     problem::{NonAssociativeChainOf, UnexpectedEndOfLhsOf, UnexpectedEndOfRhsOf},
   },
-  pratt::resolve::{Closed, ResolverState},
 };
 
 #[cfg(test)]
