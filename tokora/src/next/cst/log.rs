@@ -8,12 +8,11 @@ use rowan::GreenNode;
 use super::{EventMark, FinishError, KindValidator, TOMBSTONE};
 use crate::next::alloc::{Alloc, DefaultAlloc};
 use crate::{
-  cst::sink::{
-    event_capacity_for,
+  cst::sink::{event_capacity_for, next_sink_witness},
+  next::cst::{
+    event::{Event, TruncationLedger},
     finish::{canonicalize_demotes, replay},
-    next_sink_witness,
   },
-  next::cst::event::{Event, TruncationLedger},
   span::Span,
 };
 
