@@ -684,6 +684,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// If the emitter stops the parse, every read from here on gives that stop.
   #[inline(always)]
   fn heed(&mut self, answer: Answer<C::Error>) -> PResult<'inp, (), C> {
+    self.cold.told += 1;
     let Err(ending) = answer else {
       return Ok(());
     };

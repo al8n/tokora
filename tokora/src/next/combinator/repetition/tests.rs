@@ -35,6 +35,8 @@ enum K {
   Bad,
   /// An element that is broken where it stands: its parser takes nothing and fails.
   Stands,
+  /// An element that tells something itself.
+  Loud,
   Comma,
   Open,
   Close,
@@ -47,6 +49,7 @@ impl K {
       b'w' => Self::Word,
       b'b' => Self::Bad,
       b's' => Self::Stands,
+      b'l' => Self::Loud,
       b',' => Self::Comma,
       b'(' => Self::Open,
       b')' => Self::Close,
@@ -97,7 +100,8 @@ impl<'a> Token<'a> for Tok<'a> {
   }
 }
 
-/// A token is one byte, and blanks are skipped. In state `true` each token is an [`K::Other`].
+/// A token is one byte, blanks are skipped, and `!` is refused. In state `true` each token is an
+/// [`K::Other`].
 struct Lex;
 
 impl<'inp> Lexer<'inp> for Lex {
@@ -112,7 +116,7 @@ impl<'inp> Lexer<'inp> for Lex {
     src: &'inp str,
     mut at: usize,
     others: &mut bool,
-    _: &mut Aside<Tok<'inp>, ()>,
+    out: &mut Aside<Tok<'inp>, ()>,
     (): &mut (),
   ) -> Scan<K> {
     while src.as_bytes().get(at) == Some(&b' ') {
@@ -120,6 +124,7 @@ impl<'inp> Lexer<'inp> for Lex {
     }
     match src.as_bytes().get(at) {
       None => Scan::End { at },
+      Some(b'!') => out.error((), at, at + 1),
       Some(byte) => Scan::Token {
         kind: if *others { K::Other } else { K::of(*byte) },
         start: at,
@@ -141,6 +146,7 @@ enum Told {
   Lexer,
   /// An element's own.
   Broken(At),
+  Loud(At),
   Unexpected(K, Option<K>, At),
   End(usize),
   Unclosed(String, At),
@@ -244,7 +250,7 @@ fn told<'a>(inp: &Input<'a, Lenient<'a>>) -> Vec<Told> {
     .collect()
 }
 
-/// A word gives the place where it starts. A broken one is taken and fails.
+/// A word gives the place where it starts, and may tell something. A broken one fails.
 fn word<'a, C>(inp: &mut Input<'a, C>) -> PResult<'a, usize, C>
 where
   C: Context<'a, Lexer = Lex, Error = Told, Lang = ()>,
@@ -252,6 +258,11 @@ where
   let start = inp.here()?;
   match inp.peek()? {
     Some(K::Word) => Ok(inp.take().start()),
+    Some(K::Loud) => {
+      let span = inp.take();
+      inp.emit(span, Told::Loud(at(&span)))?;
+      Ok(span.start())
+    }
     Some(K::Bad) => Err(Failure::Error(Told::Broken(at(&inp.take())))),
     _ => Err(Failure::Error(Told::Broken((start, start)))),
   }
@@ -263,7 +274,7 @@ where
   C: Context<'a, Lexer = Lex, Error = Told, Lang = ()>,
 {
   match inp.peek()? {
-    Some(K::Word | K::Bad | K::Stands) => word(inp).map(ParseAttempt::Accept),
+    Some(K::Word | K::Loud | K::Bad | K::Stands) => word(inp).map(ParseAttempt::Accept),
     _ => Ok(ParseAttempt::Decline),
   }
 }
@@ -319,7 +330,7 @@ fn read(rules: Rules, text: &[K]) -> Read {
   // The elements and separators are one run of tokens, and each has one before it. An element that is
   // broken where it stands is the last one, and its token is none of the run.
   let belongs = |kind: &&K| match kind {
-    K::Word | K::Bad => true,
+    K::Word | K::Loud | K::Bad => true,
     K::Comma => rules.separated.is_some(),
     _ => false,
   };
@@ -350,16 +361,11 @@ fn read(rules: Rules, text: &[K]) -> Read {
         told.push(Told::Separator(Leading, COMMA.into(), found, (start, end)));
       }
       (K::Comma, Some(K::Comma), _) => told.push(Told::NoElement(start)),
-      (K::Word, None, Some((End::Required, _))) => {
+      (K::Comma, ..) => {}
+      (_, None, Some((End::Required, _))) => {
         told.push(Told::NoSeparator(Leading, COMMA.into(), start));
       }
-      (K::Word, Some(K::Word), Some(_)) => {
-        told.push(Told::NoSeparator(Element, COMMA.into(), start));
-      }
-      (K::Bad | K::Stands, None, Some((End::Required, _))) if rules.looks => {
-        told.push(Told::NoSeparator(Leading, COMMA.into(), start));
-      }
-      (K::Bad | K::Stands, Some(K::Word), Some(_)) if rules.looks => {
+      (_, Some(K::Word), Some(_)) => {
         told.push(Told::NoSeparator(Element, COMMA.into(), start));
       }
       _ => {}
@@ -374,7 +380,10 @@ fn read(rules: Rules, text: &[K]) -> Read {
         told.push(Told::Broken((start, end)));
         broken += 1;
       }
-      K::Word => {
+      K::Word | K::Loud => {
+        if kind == K::Loud {
+          told.push(Told::Loud((start, end)));
+        }
         if elements.len() == rules.max {
           told.push(Told::TooMany(rules.max + 1, rules.max, whole(i + 1)));
         }
@@ -382,22 +391,10 @@ fn read(rules: Rules, text: &[K]) -> Read {
       }
       _ => {}
     }
-    before = Some(if is_broken { K::Word } else { kind });
+    before = Some(if kind == K::Comma { kind } else { K::Word });
   }
   let behind = begin + run;
   let mut taken = behind;
-  if rules.within {
-    match (text.get(behind), begin) {
-      (Some(K::Close), _) => taken += 1,
-      // It was told already, where the opening mark is wanted.
-      (Some(_), 0) if run == 0 => {}
-      (Some(other), _) => {
-        told.push(Told::Unexpected(K::Close, Some(*other), place(behind)));
-      }
-      (None, 0) => {}
-      (None, _) => told.push(Told::Unclosed("()".into(), place(0))),
-    }
-  }
   let commas = text[begin..behind].iter().filter(|kind| **kind == K::Comma);
   let last = (begin..behind)
     .rev()
@@ -424,6 +421,18 @@ fn read(rules: Rules, text: &[K]) -> Read {
     }
     _ => {}
   }
+  if rules.within {
+    match (text.get(behind), begin) {
+      (Some(K::Close), _) => taken += 1,
+      // It was told already, where the opening mark is wanted.
+      (Some(_), 0) if run == 0 => {}
+      (Some(other), _) => {
+        told.push(Told::Unexpected(K::Close, Some(*other), place(behind)));
+      }
+      (None, 0) => {}
+      (None, _) => told.push(Told::Unclosed("()".into(), place(0))),
+    }
+  }
   if elements.len() + broken < rules.min {
     let n = elements.len() + broken;
     told.push(Told::TooFew(n, rules.min, whole(taken)));
@@ -432,8 +441,8 @@ fn read(rules: Rules, text: &[K]) -> Read {
   Read { told, out }
 }
 
-/// Each text of up to four tokens, and each with an element that is broken where it stands in the place
-/// of one that is taken.
+/// Each text of up to four tokens, and each with an element that is broken where it stands, or that
+/// tells something, in the place of a broken one that is taken.
 fn texts() -> Vec<Vec<K>> {
   let kinds = [K::Word, K::Comma, K::Close, K::Other, K::Bad];
   let mut all = vec![vec![]];
@@ -450,9 +459,12 @@ fn texts() -> Vec<Vec<K>> {
     from = to;
   }
   for i in 0..all.len() {
-    if let Some(place) = all[i].iter().position(|kind| *kind == K::Bad) {
+    let Some(place) = all[i].iter().position(|kind| *kind == K::Bad) else {
+      continue;
+    };
+    for other in [K::Stands, K::Loud] {
       let mut text = all[i].clone();
-      text[place] = K::Stands;
+      text[place] = other;
       all.push(text);
     }
   }
@@ -473,6 +485,7 @@ fn written(text: &[K]) -> String {
     K::Word => "w",
     K::Bad => "b",
     K::Stands => "s",
+    K::Loud => "l",
     K::Comma => ",",
     K::Open => "(",
     K::Close => ")",
@@ -565,7 +578,7 @@ fn prepared() -> Vec<(Vec<K>, String)> {
 }
 
 fn is_element(token: &Tok<'_>) -> bool {
-  matches!(token.0, K::Word | K::Bad | K::Stands)
+  matches!(token.0, K::Word | K::Loud | K::Bad | K::Stands)
 }
 
 #[test]
@@ -593,6 +606,32 @@ fn each_rule_with_each_other_with_a_separator_and_a_look() {
     ..PLAIN
   };
   rules!(@leading texts, looks, [word.separated_by_comma_while(while_head(is_element))]);
+}
+
+/// A text that the lexer refuses in an element is told behind the separator that is missing in front of
+/// that element. So a parse that does not go on ends with the separator.
+#[test]
+fn a_missing_separator_is_told_before_what_the_element_meets() {
+  /// A word, and another one if it comes.
+  fn words<'a, C>(inp: &mut Input<'a, C>) -> PResult<'a, ParseAttempt<usize>, C>
+  where
+    C: Context<'a, Lexer = Lex, Error = Told, Lang = ()>,
+  {
+    let Some(first) = inp.eat(K::Word)? else {
+      return Ok(ParseAttempt::Decline);
+    };
+    inp.eat(K::Word)?;
+    Ok(ParseAttempt::Accept(first.start()))
+  }
+  let src = "w w w ! w";
+  let missing = Told::NoSeparator(SeparatorPosition::Element, "COMMA".into(), 4);
+  let mut inp = Input::<Lenient<'_>>::new(src, Verbose::new());
+  let out = words.separated_by_comma().collect().parse_input(&mut inp);
+  assert_eq!(out, Ok(vec![0, 4]));
+  assert_eq!(told(&inp), [missing.clone(), Told::Lexer]);
+  let mut inp = Input::<Strict<'_>>::new(src, Fatal);
+  let mut list = words.separated_by_comma().collect::<Vec<_>>();
+  assert_eq!(list.parse_input(&mut inp), Err(Failure::Error(missing)));
 }
 
 // ── what a type says ───────────────────────────────────────────────────────────────────────────

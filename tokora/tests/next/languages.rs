@@ -74,8 +74,8 @@ fn pairs_and_lists_of_the_language() {
       2,
       vec![
         Said("no separator", "COMMA".into()),
-        Said("unclosed", "Bracket []".into()),
         Said("separator", "COMMA".into()),
+        Said("unclosed", "Bracket []".into()),
       ],
     ),
     (
