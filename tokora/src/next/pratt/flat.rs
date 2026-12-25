@@ -302,12 +302,15 @@ impl<Expr: ?Sized, Power, Operand, Mode, Cst> Flat<Expr, Power, Operand, Mode, C
     Mode: FlatMode<Power, C::Alloc>,
     Cst: FlatCst<'inp, C>,
   {
-    let node = self.cst.open(inp)?;
-    let mut run = self.mode.begin(inp.alloc());
-    let out = Self::items(&mut self.operand, &mut run, inp, handler);
-    run.end();
-    self.cst.close(node, out.is_ok(), inp);
-    out
+    let Self {
+      operand, mode, cst, ..
+    } = self;
+    cst.around(inp, |inp| {
+      let mut run = mode.begin(inp.alloc());
+      let out = Self::items(operand, &mut run, inp, handler);
+      run.end();
+      out
+    })
   }
 
   #[cfg_attr(not(tokora_unoptimized), inline(always))]

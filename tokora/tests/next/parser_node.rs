@@ -306,6 +306,49 @@ fn node_decline_leaves_no_node() {
   );
 }
 
+/// A panic takes a node back whole: the input stands where the node began, and what is parsed then has
+/// its tokens once in the tree, and no node.
+#[test]
+fn a_node_whose_parser_panics_was_never_begun() {
+  fn dies<'inp>(inp: &mut Ir<'inp>) -> PResult<'inp, (), Ctx<'inp>> {
+    take_one(inp)?;
+    std::panic::resume_unwind(Box::new("the grammar's own mistake"))
+  }
+  fn maybe_dies<'inp>(inp: &mut Ir<'inp>) -> PResult<'inp, ParseAttempt<()>, Ctx<'inp>> {
+    dies(inp).map(ParseAttempt::Accept)
+  }
+  type Form = for<'a, 'inp> fn(&'a mut Ir<'inp>) -> PResult<'inp, (), Ctx<'inp>>;
+  let forms: [Form; 5] = [
+    |inp| node(K_NODE, dies).parse_input(inp),
+    |inp| node(K_NODE, maybe_dies).try_parse_input(inp).map(drop),
+    |inp| node_opt(K_NODE, maybe_dies).parse_input(inp).map(drop),
+    |inp| {
+      let mark = inp.cst_mark();
+      node_at(mark, K_NODE, dies).parse_input(inp)
+    },
+    |inp| {
+      let mark = inp.cst_mark();
+      node_at(mark, K_NODE, maybe_dies)
+        .try_parse_input(inp)
+        .map(drop)
+    },
+  ];
+  for (i, form) in forms.into_iter().enumerate() {
+    let (res, green) = run("abc", |inp| {
+      take_one(inp)?;
+      let went = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| form(inp)));
+      assert!(went.is_err(), "form {i}");
+      assert_eq!(inp.offset(), 1, "form {i}");
+      node(K_INNER, take_two).parse_input(inp)
+    });
+    assert_eq!(res, Ok(()), "form {i}");
+    let root = tree(green.expect("each node is ended"));
+    assert_eq!(root.text().to_string(), "abc", "form {i}");
+    let nodes: Vec<_> = root.descendants().map(|node| node.kind()).collect();
+    assert_eq!(nodes, [K_ROOT, K_INNER], "form {i}");
+  }
+}
+
 /// An error-path unwind leaves no dangling start: the buffer stays balanced. `finish`'s
 /// balance check precedes its gap-coverage check, so a dangling start would surface as
 /// `UnclosedNodes`; instead the only complaint is the unconsumed `b` — `UncoveredGap`. That

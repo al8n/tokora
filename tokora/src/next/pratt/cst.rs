@@ -86,30 +86,25 @@ where
 }
 
 /// Whether an expression of [`flat()`] is one node: not with [`NoCst`], and with [`WithCstKind`] it is.
-pub trait FlatCst<'inp, C: Context<'inp>>: Sealed {
-  /// A node that was begun.
+pub trait FlatCst<'inp, C: Context<'inp>>: Sealed + Copy {
+  /// Runs the parser of the whole expression.
   #[doc(hidden)]
-  type Open;
-
-  /// The expression begins.
-  #[doc(hidden)]
-  fn open(&self, inp: &mut Input<'inp, C>) -> PResult<'inp, Self::Open, C>;
-
-  /// The expression is over.
-  #[doc(hidden)]
-  fn close(&self, open: Self::Open, is_ok: bool, inp: &mut Input<'inp, C>);
+  fn around<T>(
+    &self,
+    inp: &mut Input<'inp, C>,
+    expression: impl FnOnce(&mut Input<'inp, C>) -> PResult<'inp, T, C>,
+  ) -> PResult<'inp, T, C>;
 }
 
 impl<'inp, C: Context<'inp>> FlatCst<'inp, C> for NoCst {
-  type Open = ();
-
   #[inline(always)]
-  fn open(&self, _: &mut Input<'inp, C>) -> PResult<'inp, (), C> {
-    Ok(())
+  fn around<T>(
+    &self,
+    inp: &mut Input<'inp, C>,
+    expression: impl FnOnce(&mut Input<'inp, C>) -> PResult<'inp, T, C>,
+  ) -> PResult<'inp, T, C> {
+    expression(inp)
   }
-
-  #[inline(always)]
-  fn close(&self, (): (), _: bool, _: &mut Input<'inp, C>) {}
 }
 
 impl<'inp, C> FlatCst<'inp, C> for WithCstKind
@@ -117,20 +112,24 @@ where
   C: Context<'inp>,
   C::Emitter: CstEmitter<'inp, C::Lexer, C::Error>,
 {
-  type Open = EventMark;
-
+  /// As [`node()`](crate::next::combinator::node) does it: if the expression panics, the input goes back
+  /// to where it began.
   #[inline]
-  fn open(&self, inp: &mut Input<'inp, C>) -> PResult<'inp, EventMark, C> {
+  fn around<T>(
+    &self,
+    inp: &mut Input<'inp, C>,
+    expression: impl FnOnce(&mut Input<'inp, C>) -> PResult<'inp, T, C>,
+  ) -> PResult<'inp, T, C> {
     inp.skip_while(|token| token.data.is_trivia())?;
-    Ok(inp.cst_start(self.0))
-  }
-
-  #[inline]
-  fn close(&self, open: EventMark, is_ok: bool, inp: &mut Input<'inp, C>) {
-    if is_ok {
-      inp.cst_finish(self.0);
-    } else {
-      inp.cst_demote(open, self.0);
-    }
+    inp.whole(|inp| {
+      let mark = inp.cst_start(self.0);
+      let out = expression(inp);
+      if out.is_ok() {
+        inp.cst_finish(self.0);
+      } else {
+        inp.cst_demote(mark, self.0);
+      }
+      out
+    })
   }
 }

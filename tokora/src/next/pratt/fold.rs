@@ -125,10 +125,8 @@ where
 
   #[inline]
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, Operand::Output, C> {
-    let node = self.cst.open(inp)?;
-    let out = self.parse_at::<U4, C>(inp);
-    self.cst.close(node, out.is_ok(), inp);
-    out
+    let cst = self.cst;
+    cst.around(inp, |inp| self.parse_at::<U4, C>(inp))
   }
 }
 

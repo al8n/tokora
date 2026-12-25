@@ -422,6 +422,35 @@ fn an_error_of_a_fold_leaves_no_node() {
   );
 }
 
+/// A panic out of a fold, or out of the operand parser, takes the node back whole, as with
+/// [`node()`](tokora::next::combinator::node): the input stands in front of the expression.
+#[test]
+fn a_panic_takes_the_node_back_with_the_input() {
+  fn dies<'inp>(
+    _: &mut Ir<'inp>,
+    _: String,
+    _: String,
+    _: InfixOp,
+  ) -> PResult<'inp, String, Ctx<'inp>> {
+    std::panic::resume_unwind(Box::new("the grammar's own mistake"))
+  }
+  let src = "1+2;";
+  let (result, green, _) = run(src, |input| {
+    let went = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+      flat(TABLE, PLAIN)
+        .with_cst_kind(K_EXPR)
+        .folding(read_prefix, dies, read_postfix)
+        .parse_input(input)
+        .map(drop)
+    }));
+    assert!(went.is_err());
+    assert_eq!(input.offset(), 0);
+    checked(input, PLAIN, 0)
+  });
+  assert_eq!(result, Ok(Ok(())));
+  assert_eq!(rendered(src, green), both(src).1);
+}
+
 /// An error out of the operand parser leaves no node either.
 #[test]
 fn an_error_of_the_operand_parser_leaves_no_node() {

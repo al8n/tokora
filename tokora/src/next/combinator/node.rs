@@ -1,4 +1,7 @@
 //! Parsers whose tokens become one node of a tree.
+//!
+//! What runs inside of a node runs whole: if it panics, the input goes back to where the node began, and
+//! the tree with it. And nobody goes back from there to a point that was begun outside.
 
 use super::*;
 use crate::{cst::EventMark, next::emitter::CstEmitter};
@@ -68,13 +71,15 @@ where
 
   #[inline]
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, P::Output, C> {
-    let mark = inp.cst_start(self.kind);
-    let out = self.parser.parse_input(inp);
-    match out {
-      Ok(_) => inp.cst_finish(self.kind),
-      Err(_) => inp.cst_demote(mark, self.kind),
-    }
-    out
+    inp.whole(|inp| {
+      let mark = inp.cst_start(self.kind);
+      let out = self.parser.parse_input(inp);
+      match out {
+        Ok(_) => inp.cst_finish(self.kind),
+        Err(_) => inp.cst_demote(mark, self.kind),
+      }
+      out
+    })
   }
 }
 
@@ -91,12 +96,14 @@ where
     &mut self,
     inp: &mut Input<'inp, C>,
   ) -> PResult<'inp, ParseAttempt<P::Output>, C> {
-    let mark = inp.cst_mark();
-    let out = self.parser.try_parse_input(inp);
-    if matches!(out, Ok(ParseAttempt::Accept(_))) {
-      wrap(inp, mark, self.kind);
-    }
-    out
+    inp.whole(|inp| {
+      let mark = inp.cst_mark();
+      let out = self.parser.try_parse_input(inp);
+      if matches!(out, Ok(ParseAttempt::Accept(_))) {
+        wrap(inp, mark, self.kind);
+      }
+      out
+    })
   }
 }
 
@@ -110,11 +117,13 @@ where
 
   #[inline]
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, P::Output, C> {
-    let out = self.parser.parse_input(inp);
-    if out.is_ok() {
-      wrap(inp, self.mark, self.kind);
-    }
-    out
+    inp.whole(|inp| {
+      let out = self.parser.parse_input(inp);
+      if out.is_ok() {
+        wrap(inp, self.mark, self.kind);
+      }
+      out
+    })
   }
 }
 
@@ -131,11 +140,13 @@ where
     &mut self,
     inp: &mut Input<'inp, C>,
   ) -> PResult<'inp, ParseAttempt<P::Output>, C> {
-    let out = self.parser.try_parse_input(inp);
-    if matches!(out, Ok(ParseAttempt::Accept(_))) {
-      wrap(inp, self.mark, self.kind);
-    }
-    out
+    inp.whole(|inp| {
+      let out = self.parser.try_parse_input(inp);
+      if matches!(out, Ok(ParseAttempt::Accept(_))) {
+        wrap(inp, self.mark, self.kind);
+      }
+      out
+    })
   }
 }
 
