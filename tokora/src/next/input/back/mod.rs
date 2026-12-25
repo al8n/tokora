@@ -693,6 +693,8 @@ struct Looking<'a, 'inp, C: Context<'inp>> {
 struct Had<'inp, C: Context<'inp>> {
   /// What it had spent.
   spent: usize,
+  /// The number of the item behind its head: it has met all in front of that one.
+  next: u64,
   /// Was the head read?
   read: bool,
   /// What the head left aside was given away.
@@ -724,6 +726,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     let read = matches!(self.head, Head::Token(_) | Head::End);
     let mut had = Had {
       spent: self.spent() - self.cold.looked,
+      next: self.cold.next,
       read,
       lost: self.cold.lost,
       aside: Aside::Empty,
@@ -795,6 +798,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       gone
     };
     let c = &mut self.cold;
+    c.unmet = c.unmet.max(had.next);
     if c.unmet >= c.first + c.window.len() as u64 {
       c.unmet = NOBODY;
     }
