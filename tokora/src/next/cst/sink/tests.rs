@@ -3061,9 +3061,9 @@ fn a_parse_of_another_text_does_not_begin_with_a_sink_that_was_used() {
   }
 
   for (first, tokens, second) in [
-    ("ab", 2, "xb"),
+    ("ab", 2, "ax"),
     ("ab", 2, "a"),
-    ("a!", 1, "x!"),
+    ("!a", 1, "!!"),
     ("!a", 1, ""),
   ] {
     let why = after(first, tokens, second).expect_err("it is another text");

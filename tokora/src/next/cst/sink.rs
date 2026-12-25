@@ -39,10 +39,12 @@ mod tests;
 ///
 /// # Panics
 ///
-/// Where an input over another text begins with a sink that has heard one already: the tree would have
-/// the nodes of the first text and the words of the second. Each parse has a sink of its own. A parse
-/// that [goes on](crate::next::Input::from_parts) keeps its own, over a text that begins with what was
-/// read.
+/// Where an input begins with a sink that has heard another text: the tree would have the nodes of the
+/// one and the words of the other. Each parse has a sink of its own. A parse that
+/// [goes on](crate::next::Input::from_parts) keeps its own, over a text that begins with what was read.
+///
+/// What is compared is the last piece that was heard, which costs the same however long the text is. So
+/// it tells a sink that was used by mistake, and is no proof.
 pub struct Sink<'inp, L: Lexer<'inp>, E, A: Alloc = DefaultAlloc> {
   inner: E,
   log: Log<Borders<'inp, L>, KindOf<'inp, L>, A>,
@@ -263,10 +265,12 @@ where
   /// of it.
   #[inline]
   fn bind(&mut self, src: &'inp L::Source) {
-    if let Some(end) = self.log.known_to()
+    if let Some(last) = self.log.last_piece()
       && let Some(heard) = self.source
     {
-      let is_the_same = src.slice(..end.clone()) == heard.slice(..end.clone());
+      // `None` where the text is shorter than what was heard.
+      let last = || last.start_ref().clone()..last.end_ref().clone();
+      let is_the_same = src.slice(last()) == heard.slice(last());
       assert!(
         is_the_same,
         "a parse of another text begins with the sink of an earlier one, whose events it holds: each \

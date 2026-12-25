@@ -97,14 +97,13 @@ impl<S: Span, K, A: Alloc> Log<S, K, A> {
     self.full_at != NOT_FULL
   }
 
-  /// Up to where the log knows of the text: the end of the last token, or of the last text that the
-  /// lexer refused.
-  pub(super) fn known_to(&self) -> Option<&S::Offset> {
+  /// The last piece of the text that the log knows of: a token, or what the lexer refused.
+  pub(super) fn last_piece(&self) -> Option<&S> {
     self.events.iter().rev().find_map(|event| match event {
       Event::Token { span, .. }
       | Event::Diag {
         error_span: Some(span),
-      } => Some(span.end_ref()),
+      } => Some(span),
       _ => None,
     })
   }
