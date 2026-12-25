@@ -29,8 +29,8 @@
 //!
 //! # What makes it work here: a zero-width `Operand` is legal
 //!
-//! An [`Operand`](tokora::next::pratt::PrattLHS::Operand) does not have to take what it names.
-//! Only a [`Prefix`](tokora::next::pratt::PrattLHS::Prefix) does, because only a prefix makes the
+//! An [`Operand`](tokora::pratt::PrattLHS::Operand) does not have to take what it names.
+//! Only a [`Prefix`](tokora::pratt::PrattLHS::Prefix) does, because only a prefix makes the
 //! driver enter the expression again at the same place. An operand costs the driver no recursion
 //! and no fold, so one that took nothing costs it nothing — which is exactly the licence an error
 //! node needs.
@@ -39,7 +39,7 @@
 //!
 //! * an ordinary `Err` out of a parser of a side or out of a fold **keeps** what the expression
 //!   told the emitter, so a parse can carry several diagnostics;
-//! * [`End`](tokora::next::pratt::PrattRHS::End) gives back what the deciding read took, so the
+//! * [`End`](tokora::pratt::PrattRHS::End) gives back what the deciding read took, so the
 //!   recovery set can be tested by *looking*, and the token is left for whoever wants it;
 //! * the driver's own errors (`UnexpectedEoLhs` / `UnexpectedEoRhs`) come only from a grammar
 //!   bug or a missing operand that this grammar reports itself, so recovery never has to tell
@@ -48,7 +48,7 @@
 //! # Where the error node comes from
 //!
 //! Not from the driver. The parser of the left side writes it itself, through
-//! [`Input::cst_mark`](tokora::next::Input) before anything is taken, and `cst_start_at` and
+//! [`Input::cst_mark`](tokora::Input) before anything is taken, and `cst_start_at` and
 //! `cst_finish` after. The retro-wrap shape is used for both widths on purpose: a `?` between the
 //! mark and the wrap leaves *no* node rather than an unclosed one.
 //!
@@ -61,10 +61,10 @@
 //! * a **stop** ends the parse, and no recovery point can spend it.
 //!
 //! There is one stop that this file can meet: the **depth budget**. Every nested group and every
-//! prefix `-` goes one level down, the default is [`Limits::DEFAULT`](tokora::next::Limits)
+//! prefix `-` goes one level down, the default is [`Limits::DEFAULT`](tokora::Limits)
 //! (`parse_with_depth` is this file's demonstration of choosing otherwise), and one level too many
-//! is [`Halt::Depth`](tokora::next::Halt). A stop is not an error, so no
-//! [`inplace_recover`](tokora::next::ParseInput::inplace_recover) takes it. Deliberately: a budget
+//! is [`Halt::Depth`](tokora::Halt). A stop is not an error, so no
+//! [`inplace_recover`](tokora::ParseInput::inplace_recover) takes it. Deliberately: a budget
 //! whose purpose is to end a parse before the native stack is exhausted would be worthless if a
 //! recovery point could swallow it and go on descending. A stop stays: every read from then on
 //! gives it again.
@@ -82,15 +82,13 @@
 
 use tokora::rowan::{Language, NodeOrToken, SyntaxNode};
 use tokora::{
-  SimpleSpan, Token as TokenT,
+  Context, CstEmitter, Failure, Halt, Input, Limits, PResult, ParseInput, SimpleSpan,
+  Token as TokenT,
+  cst::{CstProfile, KindValidator, LosslessContext, parse_lossless},
+  emitter::{DiagnosticKind, Verbose},
   error::{NonAssociativeChain, UnexpectedEoLhs, UnexpectedEoRhs, UnexpectedEot, UnexpectedToken},
   logos::{self, Logos},
-  next::{
-    Context, CstEmitter, Failure, Halt, Input, Limits, PResult, ParseInput,
-    cst::{CstProfile, KindValidator, LosslessContext, parse_lossless},
-    emitter::{DiagnosticKind, Verbose},
-    pratt::{PrattFoldOp, PrattInfix, PrattLHS, PrattPower, PrattRHS, Precedenced, pratt},
-  },
+  pratt::{PrattFoldOp, PrattInfix, PrattLHS, PrattPower, PrattRHS, Precedenced, pratt},
   state::RecursionLimiter,
 };
 
@@ -165,7 +163,7 @@ impl TokenT<'_> for Token {
   }
 }
 
-pub(crate) type ExprLexer<'a> = tokora::next::lexer::logos::LogosLexer<'a, Token>;
+pub(crate) type ExprLexer<'a> = tokora::lexer::LogosLexer<'a, Token>;
 
 // ── Diagnostics ─────────────────────────────────────────────────────────────────
 //
@@ -480,7 +478,7 @@ where
 /// The recovery arm is the whole point of the file, and it is a plain `Ok`: the driver is told
 /// "here is your operand", the operand happens to be an error node, and nothing about the parse
 /// is aborted. Note it returns [`PrattLHS::Operand`], never
-/// [`Prefix`](tokora::next::pratt::PrattLHS::Prefix) — the zero-width report is legal precisely
+/// [`Prefix`](tokora::pratt::PrattLHS::Prefix) — the zero-width report is legal precisely
 /// because it is an operand.
 fn parse_lhs<'inp, Ctx>(
   inp: &mut ExprIn<'inp, Ctx>,
@@ -657,8 +655,8 @@ where
 /// The enclosing recovery point: swallow whatever is left into one error node and hand back a
 /// hole.
 ///
-/// [`inplace_recover`](tokora::next::ParseInput::inplace_recover), not
-/// [`recover`](tokora::next::ParseInput::recover) — the input must stay where the driver handed it
+/// [`inplace_recover`](tokora::ParseInput::inplace_recover), not
+/// [`recover`](tokora::ParseInput::recover) — the input must stay where the driver handed it
 /// back, since that position is what the error is *about*. `recover` would go back to where the
 /// parser began and parse the same bytes again; this goes on.
 ///

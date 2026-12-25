@@ -1,7 +1,7 @@
 //! The lossless-CST twin of `s_expression.rs`.
 //!
 //! Same Lisp grammar as its twin, but instead of reducing to an [`Atom`] value it builds a
-//! **lossless** rowan concrete syntax tree through a [`cst::Sink`](tokora::next::cst::Sink) — every
+//! **lossless** rowan concrete syntax tree through a [`cst::Sink`](tokora::cst::Sink) — every
 //! byte of the source, whitespace and `;` comments included, survives into the tree. This is
 //! the canonical [`node`](tokora::combinator::node) pattern from the guide's chapter 16: a
 //! recursive-descent parser whose structure is declared by wrapping sub-parses in `node(...)`
@@ -17,15 +17,12 @@
 
 use tokora::rowan::{Language, NodeOrToken, SyntaxNode};
 use tokora::{
-  Token as TokenT,
+  Context, CstEmitter, Fatal, Input, Limits, PResult, ParseInput, Token as TokenT,
+  combinator::node,
+  cst::{CstProfile, KindValidator, LosslessContext, parse_lossless},
   error::UnexpectedToken,
+  lexer::LogosLexer,
   logos::{self, Logos},
-  next::{
-    Context, CstEmitter, Fatal, Input, Limits, PResult, ParseInput,
-    combinator::node,
-    cst::{CstProfile, KindValidator, LosslessContext, parse_lossless},
-    lexer::logos::LogosLexer,
-  },
 };
 
 // ── Lossless lexer ──────────────────────────────────────────────────────────────

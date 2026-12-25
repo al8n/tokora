@@ -1,4 +1,4 @@
-//! A Lisp-style S-expression parser and evaluator over an [`Input`](tokora::next::Input).
+//! A Lisp-style S-expression parser and evaluator over an [`Input`](tokora::Input).
 //!
 //! Demonstrates pure recursive-descent parsing with `Input::next` and
 //! `Input::try_expect` — no Pratt parsing is involved. The evaluator
@@ -17,10 +17,11 @@
 //! | Function application       | `(func args...)`    |
 
 use tokora::{
-  Token as TokenT,
+  Context, FatalContext, Input, PResult, Token as TokenT,
   error::UnexpectedToken,
+  lexer::LogosLexer,
   logos::{self, Logos},
-  next::{Context, FatalContext, Input, PResult, lexer::logos::LogosLexer, parse::parse},
+  parse::parse,
 };
 
 // ── Lexer ─────────────────────────────────────────────────────────────────────

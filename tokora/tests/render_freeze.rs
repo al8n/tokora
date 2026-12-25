@@ -39,27 +39,12 @@
 use std::format;
 
 use tokora::SimpleSpan;
-use tokora::error::{
-  FullContainer, RecursionLimitReached, TooFew, TooMany, Unclosed, UnexpectedEot,
-};
-use tokora::error::{MissingToken, SeparatedError, SeparatorPosition, UnexpectedToken};
 #[cfg(feature = "pratt")]
-use tokora::error::{NonAssociativeChain, PrattStackFull};
+use tokora::error::NonAssociativeChain;
+use tokora::error::{FullContainer, TooFew, TooMany, Unclosed, UnexpectedEot};
+use tokora::error::{MissingToken, SeparatedError, SeparatorPosition, UnexpectedToken};
 use tokora::punct::Paren;
-use tokora::state::{RecursionLimiter, RecursionTracker};
 use tokora::utils::CowStr;
-
-/// The tracker's own report, built the one way a caller can build one: exceed a limiter.
-///
-/// `RecursionLimitReached` stores it whole and renders two of its numbers, so freezing the outer
-/// type's `Display` means going through this.
-fn exceeded(limitation: usize, depth: usize) -> tokora::state::RecursionLimitExceeded {
-  let mut limiter = RecursionLimiter::with_limitation(limitation);
-  for _ in 0..depth {
-    limiter.increase();
-  }
-  RecursionTracker::check(&limiter).expect_err("the depth was walked past the limitation")
-}
 
 /// A `Display` shim for the carriers that render through an inherent `display_fmt` rather than
 /// a `Display` impl. Freezing them needs the same wrapper a consumer would write.
@@ -213,24 +198,6 @@ fn display_renders_are_frozen() {
     "non-associative operator cannot be chained at its own power; input handed back at 5, at or \
      before the operator"
   );
-
-  // The trip's number is the other kind: committed consumption at the frame that could not be
-  // entered, which is where the limit was reached and is not a claim about any construct.
-  let trip: RecursionLimitReached = RecursionLimitReached::of(15, exceeded(8, 9));
-  assert_eq!(
-    format!("{trip}"),
-    "recursion limit reached at 15: depth 9, maximum 8"
-  );
-
-  // The full expression stack: committed consumption after the operator that could not be
-  // stacked, and the bound that refused it.
-  #[cfg(feature = "pratt")]
-  let full: PrattStackFull = PrattStackFull::of(12, 32);
-  #[cfg(feature = "pratt")]
-  assert_eq!(
-    format!("{full}"),
-    "expression operator stack is full at 12: capacity 32"
-  );
 }
 
 // ── Debug ───────────────────────────────────────────────────────────────────
@@ -285,21 +252,6 @@ fn debug_renders_are_frozen() {
   assert_eq!(
     format!("{chain:?}"),
     "NonAssociativeChain { at: 5, _lang: PhantomData<()> }"
-  );
-
-  let trip: RecursionLimitReached = RecursionLimitReached::of(15, exceeded(8, 9));
-  assert_eq!(
-    format!("{trip:?}"),
-    "RecursionLimitReached { at: 15, exceeded: RecursionLimitExceeded(RecursionLimiter { max: 8, \
-     current: 9 }), _lang: PhantomData<()> }"
-  );
-
-  #[cfg(feature = "pratt")]
-  let full: PrattStackFull = PrattStackFull::of(12, 32);
-  #[cfg(feature = "pratt")]
-  assert_eq!(
-    format!("{full:?}"),
-    "PrattStackFull { at: 12, capacity: 32, _lang: PhantomData<()> }"
   );
 }
 
@@ -362,16 +314,5 @@ fn the_freeze_can_fail() {
     format!("{}", NonAssociativeChain::<usize>::of(6)),
     "the handback offset must reach Display — it is the only thing this render carries, and \
      naming it wrongly is exactly the defect the pin above exists for"
-  );
-  assert_ne!(
-    format!("{}", RecursionLimitReached::<usize>::of(15, exceeded(8, 9))),
-    format!("{}", RecursionLimitReached::<usize>::of(15, exceeded(4, 5))),
-    "the tracker's report must reach Display, and not only the offset in front of it"
-  );
-  #[cfg(feature = "pratt")]
-  assert_ne!(
-    format!("{}", PrattStackFull::<usize>::of(12, 32)),
-    format!("{}", PrattStackFull::<usize>::of(12, 8)),
-    "the bound that refused must reach Display, and not only the offset in front of it"
   );
 }

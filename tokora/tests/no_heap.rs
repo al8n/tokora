@@ -1,9 +1,4 @@
-#![cfg(all(
-  feature = "std",
-  feature = "combinators",
-  feature = "pratt",
-  not(feature = "trace")
-))]
+#![cfg(all(feature = "std", feature = "pratt", not(feature = "trace")))]
 
 //! A parse takes its memory where its context says, and nothing from the heap of the program.
 //!
@@ -25,17 +20,14 @@ use core::{
 use std::alloc::{GlobalAlloc, System};
 
 use tokora::{
-  ScanLookahead, SimpleSpan, Token,
+  Aside, Context, Failure, Fatal, Halt, Input, Lexer, PResult, ParseAttempt, ParseInput,
+  ParserContext, Parts, Scan, ScanLookahead, SimpleSpan, Token, TryParseInput, Verbose,
+  alloc::{DefaultAlloc, NewIn, NoHeap},
+  combinator::{braces, just, labelled, parens, until},
   error::{MissingSyntax, NonAssociativeChain, Unclosed, UnexpectedEnd, UnexpectedToken},
-  next::{
-    Aside, Context, Failure, Fatal, Halt, Input, Lexer, PResult, ParseAttempt, ParseInput,
-    ParserContext, Parts, Scan, TryParseInput, Verbose,
-    alloc::{DefaultAlloc, NewIn, NoHeap},
-    combinator::{braces, just, labelled, parens, until},
-    parse::parse_in,
-    pratt::{PrattInfix, PrattLHS, PrattRHS, PrattTable, Precedenced, Spelled, flat},
-    problem::{MissingSeparator, UnexpectedSeparator},
-  },
+  parse::parse_in,
+  pratt::{PrattInfix, PrattLHS, PrattRHS, PrattTable, Precedenced, Spelled, flat},
+  problem::{MissingSeparator, UnexpectedSeparator},
   punct::{CloseBrace, CloseParen, Comma, OpenBrace, OpenParen},
   token::PrattToken,
 };
@@ -501,7 +493,7 @@ type InArena<'inp, 'a> =
 /// The document and what was told, as texts.
 type Answer = Result<(String, Vec<String>), Halt>;
 
-fn answer<'inp, A: Allocator, B: tokora::next::alloc::Alloc>(
+fn answer<'inp, A: Allocator, B: tokora::alloc::Alloc>(
   out: Result<Vec<Item<'inp, A>, A>, Failure<Wrong>>,
   told: &Verbose<Wrong, SimpleSpan, B>,
 ) -> Answer {
@@ -649,7 +641,7 @@ fn a_list_may_lie_elsewhere() {
 #[cfg(feature = "rowan_0_17")]
 mod tree {
   use super::*;
-  use tokora::next::{
+  use tokora::{
     Limits,
     combinator::node,
     cst::{CstProfile, FinishError, KindValidator, LosslessContext, parse_lossless_in},
@@ -663,7 +655,7 @@ mod tree {
   fn nodes<'inp, C>(inp: &mut Input<'inp, C>) -> PResult<'inp, i64, C>
   where
     C: Lang<'inp>,
-    C::Emitter: tokora::next::CstEmitter<'inp, Lex, Wrong>,
+    C::Emitter: tokora::CstEmitter<'inp, Lex, Wrong>,
   {
     let mut all = 0;
     while !inp.is_end()? {

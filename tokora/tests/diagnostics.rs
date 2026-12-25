@@ -7,14 +7,12 @@
 // the crate at all. Nothing here has a UB surface for miri to have an opinion about.
 #![cfg(not(miri))]
 
-//! The bundle's failure messages stay useful.
+//! What does not compile, and what the compiler says then.
 //!
-//! Three `#[diagnostic::on_unimplemented]` attributes carry the curated text a consumer
-//! reads when a type is not yet usable with tokora: [`FromTokenErrors`] (the five
-//! token-level conversions), [`FromUnclosed`] (the delimiter half, which is also a root
-//! obligation wherever an emitter names it directly), and [`Dialect`] (user-implemented,
-//! never blanket). Each `tests/ui/*.rs` case fails to compile on purpose; the committed
-//! `.stderr` beside it is the message, byte for byte.
+//! Each `tests/ui/*.rs` case fails to compile on purpose; the `.stderr` beside it is the message, byte
+//! for byte. Most of them hold something that no test at run time can: that a rule of the types is there.
+//! One of them, [`CASES`], holds a message that is written by hand, with
+//! `#[diagnostic::on_unimplemented]`.
 //!
 //! **The `.stderr` files are generated, never hand-edited.** Regenerate with
 //! `TRYBUILD=overwrite cargo +<MSRV> test -p tokora --all-features --test diagnostics` (the
@@ -144,143 +142,44 @@ fn every_ui_case_file_is_registered() {
   );
 }
 
-/// Cases that pin a **bound**, or a lint, rather than a curated message.
+/// The cases whose message is rustc's own.
 ///
-/// No `on_unimplemented` attribute is involved, so these are compiled by the trybuild half
-/// above and are deliberately **not** in [`CASES`] — the curated-headline check below asks a
-/// question about attributes that does not apply to them.
-///
-/// `session_sink` pins the fact `PartialSession::parse`'s emitter bound leans on: a recording
-/// `Sink` is not a `ReplaySafeEmitter`. Scope worth stating, because it is narrower than it
-/// looks: this fails if somebody makes `Sink` replay-safe, which would silently re-open the
-/// session-plus-sink pairing. It does **not** fail if somebody deletes the bound from `parse`
-/// itself — pinning that needs a case that drives the method through its whole where-clause,
-/// whose failure would name a pile of unsatisfied obligations rather than this one.
-/// `bundle1_policy` pins the lattice between the two emitter bundles: `ComposableEmitter` is
-/// the default-policy surface and does NOT reach `TooManyEmitter`. Its teeth are inverted from
-/// the usual shape — if someone widens bundle-1, the snippet starts compiling and the case
-/// FAILS, which is precisely when the two-tier documentation must be revisited.
-/// `descent_dropped_early` pins an **attribute**, not a bound: `Descent` is `#[must_use]`, and
-/// that lint is the only thing standing between a downstream recursive combinator and
-/// `inp.descend()?;` — a line that releases the recursion level before the frame it bounds and
-/// silently restores the unbounded descent. Its subject can be deleted by a one-line edit; the
-/// only other thing that would notice is `src/input/input_ref/descent/tests.rs`'s
-/// `#[expect(unused_must_use, …)]`, which is the same rail on every toolchain rather than only on
-/// the pinned one. That file also carries the runtime half: this attribute catches **one** of the
-/// five ways a caller can release the level early, and the recommended shape,
-/// `InputRef::descending`, cannot express any of them.
-///
-/// The two `session_point_cannot_cross_into_a_bracket*` cases pin a **reachability wall**, which
-/// is a different kind of subject again: nothing in the crate reads them, and their whole value
-/// is that the code inside them does not compile. `node()`'s up-front bracket spends its start
-/// mark on the failing exit through an assert that fires in **every** build, and the only thing
-/// keeping that assert unreachable from safe code is that a `SessionPointId` cannot be carried
-/// across the bracket boundary — an invariant brand meeting `ParseInput`'s universally
-/// quantified handle lifetime. The runtime settle scan is *not* a second wall: `take_point`'s
-/// newest-first check would accept a pre-bracket point, because no younger point is open above
-/// it. So the type system is the whole defence, and an untested type-system guarantee is one
-/// signature change away from silently ceasing to hold. The closure case is the shape a grammar
-/// would actually write; the `_impl` case closes the "that is just closure inference" reading by
-/// attacking the trait boundary directly.
-///
-/// `cst_demote_cannot_be_inherited` pins a **missing default**, which is a subject with no runtime
-/// shadow at all: `CstEmitter::cst_demote` has no default body, so a wrapper that forwards the four
-/// 0.8 CST methods and stops fails with `E0046` instead of inheriting an empty failing exit. The
-/// case's teeth point forward rather than back — the day someone re-adds that default "for
-/// convenience", this file starts compiling and a `compile_fail` case that compiles is a failing
-/// test. That is the *only* signal there would be: an inherited demote is silent on every success
-/// path, byte-perfect in the buffer, and its error-path residue is byte-identical to an escaped
-/// panic's, so no sink-side check and no other gate can see it. Same reason the two session-point
-/// cases exist — the guarantee lives entirely in the type system, so it needs a test that compiles
-/// nothing.
-///
-/// `tracker_combined_check_cannot_be_narrowed` pins a **removed customization point**, the mirror
-/// image of that missing default: `TrackerExt`'s five update-and-check operations come from one
-/// blanket impl over every `Tracker`, so coherence — not review — is what stops a tracker
-/// supplying a combined method that checks less than `Tracker::check` does. That is the repair
-/// for #265, where `Limiter` overrode two of them (then `Tracker`'s own provided methods) and
-/// disambiguated to `TokenTracker::check`, so a recursion depth already past its maximum answered
-/// `Ok(())` while the token count held. A narrowed combined check has no runtime shadow either —
-/// it is indistinguishable from a tracker that was within its limits — so the only thing that can
-/// hold the guarantee is a case that compiles nothing, and its teeth point forward the same way:
-/// swap the blanket impl for per-type ones and this file starts compiling.
-///
-/// The last two pin **removed capability**, where a compile failure is not a proxy for the
-/// guarantee but *is* the guarantee. `emitter_ref_cannot_checkpoint` holds the receiver on
-/// `Emitter::checkpoint`: capturing a mark is a capability, so it must not travel on the shared
-/// reference `InputRef::emitter_ref` hands a parser (#257). It is written against a generic
-/// `Ctx::Emitter` on purpose — the wall is not the recording sink's, even though the sink is where
-/// the corruption was found. `errors_has_no_structural_mutation_door` holds **both** halves of
-/// #247's removal, `DerefMut` and the derived `AsMut<C>`, in one file: they were the same door
-/// under two names, and a case pinning one would go green over a re-derived other. Neither has a
-/// runtime shadow — that is what "unreachable" means — so the sibling tests in
-/// `src/cst/sink/tests.rs` and `src/error/errors/tests.rs` cover what still compiles, and these
-/// two cover what must not.
-///
-/// The two `next_problem_*` cases pin that a grammar's error is checked **exactly**: a combinator
-/// asks by std's `From` for each problem that it can meet, a dialect lists them once in its
-/// supertrait, and nothing converts a problem that no impl names. `without_from` is the user's half,
-/// a listed problem without a conversion. `not_listed` is the dialect's half, a production that uses
-/// a combinator beyond the list. Both messages have to name the problem, which is why the types are
-/// spelled out in the committed `.stderr`.
-///
-/// The two `next_repetition_*` cases pin the same for the rules of a list: a maximum asks for its own
-/// problem and a list without one does not, and a rule is said once.
-///
-/// `next_list_elsewhere` pins that no list goes to the heap of the program unseen: in a context with an
-/// allocator of its own, a `Vec` without that allocator is refused.
-///
-/// `next_pair_of_other_tokens` pins what keeps the marks of two languages apart: their types of token.
+/// - `problem_without_from`, `problem_not_listed`: the error of a grammar is checked exactly. A
+///   combinator asks by std's `From` for each problem that it can meet, and a dialect lists them once.
+///   The first is the user's half, a listed problem without a conversion, and the second the dialect's,
+///   a production that uses a combinator beyond the list. Both messages name the problem.
+/// - `repetition_problem`, `repetition_twice`: a maximum asks for its own problem, a list without one
+///   does not, and a rule is said once.
+/// - `pair_of_other_tokens`: what keeps the marks of two languages apart is their types of token.
+/// - `cst_demote_cannot_be_inherited`: an emitter that builds a tree says itself how a node is taken
+///   back. A default would be silent wherever a parser succeeds.
+/// - `tracker_combined_check_cannot_be_narrowed`: what updates and checks at once comes from one blanket
+///   impl, so no tracker can check less there than its `check` does (#265).
+/// - `errors_has_no_structural_mutation_door`: nobody takes the container out of an `Errors` (#247).
+/// - `diagnose_adapters_are_not_exact_size`: the iterators over a diagnostic do not claim a length.
+/// - `node_brand_mismatch`: a node of one language is none of another.
 const BOUND_CASES: &[&str] = &[
-  "tests/ui/session_sink.rs",
-  "tests/ui/bundle1_policy.rs",
-  "tests/ui/node_brand_mismatch.rs",
-  "tests/ui/descent_dropped_early.rs",
-  "tests/ui/session_point_cannot_cross_into_a_bracket.rs",
-  "tests/ui/session_point_cannot_cross_into_a_bracket_impl.rs",
+  "tests/ui/problem_without_from.rs",
+  "tests/ui/problem_not_listed.rs",
+  "tests/ui/repetition_problem.rs",
+  "tests/ui/repetition_twice.rs",
+  "tests/ui/pair_of_other_tokens.rs",
   "tests/ui/cst_demote_cannot_be_inherited.rs",
-  "tests/ui/emitter_ref_cannot_checkpoint.rs",
+  "tests/ui/tracker_combined_check_cannot_be_narrowed.rs",
   "tests/ui/errors_has_no_structural_mutation_door.rs",
   "tests/ui/diagnose_adapters_are_not_exact_size.rs",
-  "tests/ui/tracker_combined_check_cannot_be_narrowed.rs",
-  "tests/ui/next_problem_without_from.rs",
-  "tests/ui/next_problem_not_listed.rs",
-  "tests/ui/next_repetition_problem.rs",
-  "tests/ui/next_repetition_twice.rs",
-  "tests/ui/next_list_elsewhere.rs",
-  "tests/ui/next_pair_of_other_tokens.rs",
+  "tests/ui/node_brand_mismatch.rs",
 ];
 
-/// Per case: the ui file, the curated headline its trait's attribute must produce, and
-/// rustc's default phrasing for the same obligation — the text that appears the moment
-/// the attribute is gone.
-const CASES: &[(&str, &str, &str)] = &[
-  (
-    "tests/ui/from_token_errors.rs",
-    "cannot yet be a tokora parse error for lexer",
-    "the trait bound `MyError: FromTokenErrors",
-  ),
-  (
-    "tests/ui/from_unclosed.rs",
-    "cannot absorb an unclosed-delimiter diagnostic for lexer",
-    "the trait bound `MyError: FromUnclosed",
-  ),
-  (
-    "tests/ui/dialect.rs",
-    "is not a tokora dialect",
-    "the trait bound `NotADialect: Dialect",
-  ),
-  (
-    "tests/ui/composable_emitter.rs",
-    "is not a composable emitter for lexer",
-    "the trait bound `MyEmitter: ComposableEmitter",
-  ),
-  (
-    "tests/ui/separated_emitter.rs",
-    "cannot report separator diagnostics for lexer",
-    "the trait bound `MyEmitter: SeparatedEmitter",
-  ),
-];
+/// For each: the case, what the message says, and what rustc would say without the attribute.
+///
+/// `list_elsewhere`: no list goes to the heap of the program unseen. In a context with an allocator of
+/// its own, a `Vec` without that allocator is refused.
+const CASES: &[(&str, &str, &str)] = &[(
+  "tests/ui/list_elsewhere.rs",
+  "is not made with the allocator",
+  "the trait bound `Vec",
+)];
 
 /// The half of this suite that does not need the pinned toolchain — and the half that closes the
 /// golden-file rail's own hole.

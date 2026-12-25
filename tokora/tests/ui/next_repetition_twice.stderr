@@ -1,9 +1,0 @@
-error[E0599]: no method named `at_least` found for struct `tokora::next::combinator::Repetition<tokora::next::combinator::Just<Kind, tokora::next::context::ParserContext<'_, Words, (), tokora::next::emitter::Fatal, (), std::alloc::Global, tokora::next::memory::Heap<tokora::next::memory::Slot<'_, Words>, 4096>>>, tokora::next::combinator::repetition::Adjacent, tokora::next::combinator::repetition::AtLeast>` in the current scope
-  --> tests/ui/next_repetition_twice.rs:68:64
-   |
-68 |   let _ = just::<_, Cx<'_>>(Kind::Word).repeated().at_least(1).at_least(2);
-   |                                                                ^^^^^^^^ method not found in `tokora::next::combinator::Repetition<tokora::next::combinator::Just<Kind, tokora::next::context::ParserContext<'_, Words, (), tokora::next::emitter::Fatal, (), std::alloc::Global, tokora::next::memory::Heap<tokora::next::memory::Slot<'_, Words>, 4096>>>, tokora::next::combinator::repetition::Adjacent, tokora::next::combinator::repetition::AtLeast>`
-   |
-   = note: the method was found for
-           - `tokora::next::combinator::Repetition<P, S, tokora::next::combinator::repetition::AtMost, L, T, U, D>`
-           - `tokora::next::combinator::Repetition<P, S, tokora::next::combinator::repetition::Unbounded, L, T, U, D>`

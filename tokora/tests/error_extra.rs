@@ -6,7 +6,6 @@ mod common;
 use common::TestLexer;
 use tokora::SimpleSpan;
 use tokora::delimiter::DelimiterKind;
-use tokora::emitter::FromUnclosed;
 use tokora::error::*;
 use tokora::utils::{CowStr, Expected, Lexeme, PositionedChar, knowledge::*};
 
@@ -325,19 +324,6 @@ fn unclosed_into_components() {
   let (span, name) = err.into_components();
   assert_eq!(span, SimpleSpan::new(10, 11));
   assert_eq!(name, CowStr::from("\""));
-}
-
-// The blackhole error type absorbs the unclosed diagnostic through the umbrella
-// (`FromUnclosed`), which quantifies over the delimiter pair; the per-pair
-// `From<Unclosed<D, …>> for ()` it replaced is gone.
-#[test]
-fn unclosed_from_into_unit() {
-  let err = Unclosed::<char, SimpleSpan>::new(
-    SimpleSpan::new(5, 6),
-    DelimiterKind::Custom("probe"),
-    "{".into(),
-  );
-  let _: () = <() as FromUnclosed<'_, TestLexer<'_>>>::from_unclosed(err);
 }
 
 #[test]

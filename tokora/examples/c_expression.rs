@@ -1,4 +1,4 @@
-//! A C-style expression parser using [`pratt`](tokora::next::pratt::pratt).
+//! A C-style expression parser using [`pratt`](tokora::pratt::pratt).
 //!
 //! Demonstrates the high-level `pratt` combinator API where `parse_lhs` and
 //! `parse_rhs` are full parser functions with access to [`Input`](tokora::Input),
@@ -26,15 +26,12 @@
 //! | `++` `--` `[i]` `(args)`     | postfix | left   | 14   |
 
 use tokora::{
-  Token as TokenT,
+  Context, FatalContext, Input, PResult, ParseInput, Token as TokenT,
   error::UnexpectedToken,
+  lexer::LogosLexer,
   logos::{self, Logos},
-  next::{
-    Context, FatalContext, Input, PResult, ParseInput,
-    lexer::logos::LogosLexer,
-    parse::parse,
-    pratt::{PrattInfix, PrattLHS, PrattPower, PrattRHS, Precedenced, pratt},
-  },
+  parse::parse,
+  pratt::{PrattInfix, PrattLHS, PrattPower, PrattRHS, Precedenced, pratt},
 };
 
 // ── Lexer ─────────────────────────────────────────────────────────────────────

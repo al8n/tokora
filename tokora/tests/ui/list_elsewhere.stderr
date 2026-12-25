@@ -1,0 +1,20 @@
+error[E0277]: `Vec<()>` is not made with the allocator `System`
+  --> tests/ui/list_elsewhere.rs:75:41
+   |
+75 |   word.repeated().collect().parse_input(inp)
+   |                             ----------- ^^^ it takes its memory from elsewhere
+   |                             |
+   |                             required by a bound introduced by this call
+   |
+   = note: a list in the context's allocator is a `Vec<_, _>`; with `Vec<_>` it is one from the program's heap
+   = note: a grammar that keeps its lists there says so once, in its dialect: `trait MyLang<'inp>: Context<'inp, Alloc = DefaultAlloc>`
+   = note: `collect_in(allocator)` takes another allocator for one list, and `collect_with(|inp| ..)` makes any container
+help: the trait `NewIn<System>` is not implemented for `Vec<()>`
+      but trait `NewIn<std::alloc::Global>` is implemented for it
+  --> src/alloc.rs
+   |
+   | impl<O, A: core::alloc::Allocator> NewIn<A> for std::vec::Vec<O, A> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: for that trait implementation, expected `std::alloc::Global`, found `System`
+   = note: required for `FromContext` to implement `Make<'_, ParserContext<'_, Words, (), Fatal, (), System>, Vec<()>>`
+   = note: required for `Collect<Repetition<for<'a, 'inp> fn(&'a mut Input<'inp, ParserContext<'inp, Words, (), Fatal, (), System>>) -> Result<ParseAttempt<()>, Failure<<ParserContext<'inp, Words, (), Fatal, (), System> as tokora::Context<'inp>>::Error, <<ParserContext<'inp, Words, (), Fatal, (), System> as tokora::Context<'inp>>::Lexer as tokora::Lexer<'inp>>::Offset>> {word}>, Vec<()>>` to implement `ParseInput<'_, ParserContext<'_, Words, (), Fatal, (), System>>`

@@ -1,0 +1,19 @@
+error[E0599]: the method `parse_input` exists for struct `Collect<Repetition<for<'a, 'inp> fn(&'a mut Input<'inp, ParserContext<'inp, Words, MyError>>) -> Result<ParseAttempt<()>, Failure<<ParserContext<'inp, Words, MyError> as tokora::Context<'inp>>::Error, <<ParserContext<'inp, Words, MyError> as tokora::Context<'inp>>::Lexer as tokora::Lexer<'inp>>::Offset>> {word}, tokora::combinator::repetition::Adjacent, AtMost>, _>`, but its trait bounds were not satisfied
+  --> tests/ui/repetition_problem.rs:78:40
+   |
+59 | struct MyError;
+   | -------------- doesn't satisfy `MyError: From<tokora::error::TooMany>`
+...
+78 |   word.repeated().at_most(2).collect().parse_input(inp)
+   |                                        ^^^^^^^^^^^ method cannot be called due to unsatisfied trait bounds
+   |
+  ::: src/combinator/repetition/collect.rs
+   |
+   | pub struct Collect<R, K, M = FromContext> {
+   | ----------------------------------------- doesn't satisfy `_: ParseInput<'_, ParserContext<'_, Words, MyError>>`
+   |
+   = note: the following trait bounds were not satisfied:
+           `MyError: From<tokora::error::TooMany>`
+           which is required by `Collect<Repetition<for<'a, 'inp> fn(&'a mut Input<'inp, ParserContext<'inp, Words, MyError>>) -> Result<ParseAttempt<()>, Failure<<ParserContext<'inp, Words, MyError> as tokora::Context<'inp>>::Error, <<ParserContext<'inp, Words, MyError> as tokora::Context<'inp>>::Lexer as tokora::Lexer<'inp>>::Offset>> {word}, tokora::combinator::repetition::Adjacent, AtMost>, _>: ParseInput<'_, ParserContext<'_, Words, MyError>>`
+note: the trait `From` must be implemented
+  --> $RUST/core/src/convert/mod.rs

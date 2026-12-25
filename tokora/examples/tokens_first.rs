@@ -14,12 +14,10 @@
 use core::{fmt, ops::RangeBounds};
 
 use tokora::{
-  ReadFrontier, ScanLookahead, SimpleSpan, Source,
-  next::{
-    Aside, Failure, Fatal, FatalContext, Input, Lexer, PResult, Scan,
-    problem::{UnexpectedEndOf, UnexpectedTokenOf},
-  },
+  Aside, Failure, Fatal, FatalContext, Input, Lexer, PResult, ReadFrontier, Scan, ScanLookahead,
+  SimpleSpan, Source,
   parse::ParseAttempt,
+  problem::{UnexpectedEndOf, UnexpectedTokenOf},
   utils::Expected,
 };
 
@@ -300,7 +298,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-  use tokora::next::{Halt, Limits};
+  use tokora::{Halt, Limits};
 
   use super::*;
 

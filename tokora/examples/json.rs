@@ -7,18 +7,16 @@
 //! Run: `cargo run --example json --features logos`
 
 use tokora::{
-  Token as TokenT,
+  Ahead, Context, FatalContext, Input, PResult, ParseAttempt, ParseInput, Token as TokenT,
+  TryParseInput,
+  alloc::DefaultAlloc,
+  combinator::{expect, punct},
   delimiter::DelimiterKind,
   error::{MissingSyntax, Unclosed, UnexpectedEot, UnexpectedToken},
+  lexer::LogosLexer,
   logos::{self, Logos},
-  next::{
-    Ahead, Context, FatalContext, Input, PResult, ParseAttempt, ParseInput, TryParseInput,
-    alloc::DefaultAlloc,
-    combinator::{Action, expect, punct},
-    lexer::logos::LogosLexer,
-    parse::{Branch, ParseChoice, parse},
-    problem::{Leading, MissingSeparator, Trailing, UnexpectedSeparator},
-  },
+  parse::{Action, Branch, ParseChoice, parse},
+  problem::{Leading, MissingSeparator, Trailing, UnexpectedSeparator},
   punct::{Brace, Bracket, CloseBrace, CloseBracket, Colon, Comma, OpenBrace, OpenBracket},
   span::{SimpleSpan, Spanned},
   token::PunctuatorToken,

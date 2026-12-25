@@ -1,6 +1,6 @@
 #![cfg(all(
   feature = "std",
-  feature = "combinators",
+  feature = "pratt",
   feature = "logos_0_16",
   not(feature = "trace")
 ))]
@@ -14,26 +14,31 @@
 //!
 //! A checked driver, and a driver made by `folding`, keep their first four pending operators
 //! inline, and allocate nothing while no more than four are pending. A bare driver keeps no stack
-//! and never allocates. A kept driver keeps the storage it grew: its first parse past four
-//! allocates, and the same parse again does not. A driver built afresh for each call grows afresh,
-//! and allocates each time.
+//! and never allocates. Each parse has a new stack, which allocates past four. A driver that is given
+//! one to keep has it from parse to parse: its first parse past four allocates, and the same parse
+//! again does not.
 //!
 //! Only the parse is counted. The operand parser, the handler and the folds allocate nothing, and
 //! the lexer's log is given room before each parse.
+//!
+//! Moved from `tests/pratt_flat_alloc.rs`. It counts through a global allocator, so it stays a test
+//! binary of its own.
 
+#![allow(dead_code, unused_imports, clippy::unit_arg)]
+
+#[path = "common/mod.rs"]
+mod common;
+#[path = "parsers/flat_fixture.rs"]
 mod flat_fixture;
+#[path = "parsers/support.rs"]
+mod support;
 
 use core::cell::Cell;
 use std::alloc::{GlobalAlloc, Layout, System};
 
-use tokora::{
-  Emitter, InputRef, Parse, ParseAttempt, ParseContext, ParseInput, Parser, ParserContext,
-  TryParseInput,
-  emitter::Fatal,
-  pratt::{PrattHandler, Precedenced, flat},
-};
-
 use flat_fixture::{Fail, FatalIr, InfixOp, Skip, TABLE, Tk, reserve_lexes};
+use support::*;
+use tokora::pratt::{PrattHandler, flat};
 
 // ── The counting allocator ────────────────────────────────────────────────────────────────────
 
@@ -84,21 +89,25 @@ fn allocations(body: impl FnOnce()) -> u64 {
 
 // ── An operand parser and a handler that allocate nothing ─────────────────────────────────────
 
-type ErrorIn<'inp, Ctx> =
-  <<Ctx as ParseContext<'inp, Skip<'inp>>>::Emitter as Emitter<'inp, Skip<'inp>>>::Error;
+/// What the parsers below ask: the lexer that skips trivia.
+trait SkipCx<'inp>: Context<'inp, Lexer = Skip<'inp>, Lang = ()> {}
+
+impl<'inp, C> SkipCx<'inp> for C where C: Context<'inp, Lexer = Skip<'inp>, Lang = ()> {}
 
 /// A digit, as its byte.
 #[derive(Debug, Clone, Copy)]
 struct Digit;
 
-impl<'inp, Ctx> TryParseInput<'inp, Skip<'inp>, u8, Ctx> for Digit
+impl<'inp, Ctx> TryParseInput<'inp, Ctx> for Digit
 where
-  Ctx: ParseContext<'inp, Skip<'inp>>,
+  Ctx: SkipCx<'inp>,
 {
+  type Output = u8;
+
   fn try_parse_input(
     &mut self,
-    input: &mut InputRef<'inp, '_, Skip<'inp>, Ctx>,
-  ) -> Result<ParseAttempt<u8>, ErrorIn<'inp, Ctx>> {
+    input: &mut Input<'inp, Ctx>,
+  ) -> PResult<'inp, ParseAttempt<u8>, Ctx> {
     Ok(
       match input.try_expect(|tok| tok.data().0.is_ascii_digit())? {
         Some(tok) => ParseAttempt::Accept(tok.into_data().0),
@@ -112,42 +121,38 @@ where
 #[derive(Debug, Default)]
 struct Count(usize);
 
-impl<'inp, Ctx> PrattHandler<'inp, u8, Skip<'inp>, u8, Ctx> for Count
+impl<'inp, Ctx> PrattHandler<'inp, u8, u8, Ctx> for Count
 where
-  Ctx: ParseContext<'inp, Skip<'inp>>,
+  Ctx: SkipCx<'inp>,
 {
   fn on_prefix(
     &mut self,
-    _input: &mut InputRef<'inp, '_, Skip<'inp>, Ctx>,
+    _input: &mut Input<'inp, Ctx>,
     _operator: Precedenced<Tk, u8>,
-  ) -> Result<(), ErrorIn<'inp, Ctx>> {
+  ) -> PResult<'inp, (), Ctx> {
     self.0 += 1;
     Ok(())
   }
 
-  fn on_operand(
-    &mut self,
-    _input: &mut InputRef<'inp, '_, Skip<'inp>, Ctx>,
-    _operand: u8,
-  ) -> Result<(), ErrorIn<'inp, Ctx>> {
+  fn on_operand(&mut self, _input: &mut Input<'inp, Ctx>, _operand: u8) -> PResult<'inp, (), Ctx> {
     self.0 += 1;
     Ok(())
   }
 
   fn on_infix(
     &mut self,
-    _input: &mut InputRef<'inp, '_, Skip<'inp>, Ctx>,
+    _input: &mut Input<'inp, Ctx>,
     _operator: InfixOp,
-  ) -> Result<(), ErrorIn<'inp, Ctx>> {
+  ) -> PResult<'inp, (), Ctx> {
     self.0 += 1;
     Ok(())
   }
 
   fn on_postfix(
     &mut self,
-    _input: &mut InputRef<'inp, '_, Skip<'inp>, Ctx>,
+    _input: &mut Input<'inp, Ctx>,
     _operator: Precedenced<Tk, u8>,
-  ) -> Result<(), ErrorIn<'inp, Ctx>> {
+  ) -> PResult<'inp, (), Ctx> {
     self.0 += 1;
     Ok(())
   }
@@ -155,25 +160,25 @@ where
 
 /// A prefix or a postfix operator's fold: its operand's value.
 fn keep<'inp, Ctx>(
-  _input: &mut InputRef<'inp, '_, Skip<'inp>, Ctx>,
+  _input: &mut Input<'inp, Ctx>,
   operand: u8,
   _operator: Precedenced<Tk, u8>,
-) -> Result<u8, ErrorIn<'inp, Ctx>>
+) -> PResult<'inp, u8, Ctx>
 where
-  Ctx: ParseContext<'inp, Skip<'inp>>,
+  Ctx: SkipCx<'inp>,
 {
   Ok(operand)
 }
 
 /// An infix operator's fold: the sum of its operands, wrapping.
 fn add<'inp, Ctx>(
-  _input: &mut InputRef<'inp, '_, Skip<'inp>, Ctx>,
+  _input: &mut Input<'inp, Ctx>,
   left: u8,
   right: u8,
   _operator: InfixOp,
-) -> Result<u8, ErrorIn<'inp, Ctx>>
+) -> PResult<'inp, u8, Ctx>
 where
-  Ctx: ParseContext<'inp, Skip<'inp>>,
+  Ctx: SkipCx<'inp>,
 {
   Ok(left.wrapping_add(right))
 }
@@ -202,18 +207,14 @@ fn prefixes(n: usize) -> String {
 /// many allocations the parse made.
 fn measured<'inp>(
   src: &'inp str,
-  mut parse: impl FnMut(&mut FatalIr<'inp, '_, true>, &mut Count) -> Result<(), Fail>,
+  mut parse: impl FnMut(&mut FatalIr<'inp, true>, &mut Count) -> Result<(), Failure<Fail>>,
 ) -> (Result<(), Fail>, usize, u64) {
   reserve_lexes(1 << 12);
-  Parser::with_context(ParserContext::new(Fatal::new()))
-    .apply(|input: &mut FatalIr<'inp, '_, true>| {
-      let mut count = Count::default();
-      let mut result = Ok(());
-      let allocated = allocations(|| result = parse(input, &mut count));
-      Ok((result, count.0, allocated))
-    })
-    .parse_str(src)
-    .expect("the parse's own error is caught")
+  let mut input: FatalIr<'inp, true> = Input::new(src, Fatal);
+  let mut count = Count::default();
+  let mut result = Ok(());
+  let allocated = allocations(|| result = parse(&mut input, &mut count));
+  (result.map_err(Failure::into_error), count.0, allocated)
 }
 
 // ── The cells ─────────────────────────────────────────────────────────────────────────────────
@@ -248,12 +249,12 @@ fn a_bare_driver_never_allocates() {
   }
 }
 
-/// One kept checked driver parses a chain that keeps nine operators pending, twice. The first
-/// parse grows its storage, and the second finds it grown.
+/// One checked driver, over a stack that is kept with it, parses a chain that keeps nine operators
+/// pending, twice. The first parse grows the stack, and the second finds it grown.
 #[test]
 fn a_kept_checked_driver_allocates_on_its_first_parse_alone() {
   let nine = chain('^', 9);
-  let mut driver = flat(TABLE, Digit);
+  let mut driver = flat(TABLE, Digit).with_stack(tokora::pratt::DefaultPrattStack::new());
   let (result, items, first) = measured(&nine, |input, count| driver.parse_into(input, count));
   assert_eq!((result, items), (Ok(()), 19));
   assert!(first > 0, "the first parse grows the storage");
@@ -297,12 +298,14 @@ fn a_folding_driver_allocates_nothing_while_four_are_pending() {
   }
 }
 
-/// One kept driver made by `folding` parses a chain that keeps nine operators pending, twice. The
-/// first parse grows its storage, and the second finds it grown.
+/// One kept driver made by `folding`, over a stack that is kept with it, parses a chain that keeps
+/// nine operators pending, twice. The first parse grows the stack, and the second finds it grown.
 #[test]
 fn a_kept_folding_driver_allocates_on_its_first_parse_alone() {
   let nine = chain('^', 9);
-  let mut driver = flat(TABLE, Digit).folding(keep, add, keep);
+  let mut driver = flat(TABLE, Digit)
+    .with_stack(tokora::pratt::DefaultPrattStack::new())
+    .folding(keep, add, keep);
   let (result, _, first) = measured(&nine, |input, _| driver.parse_input(input).map(|_| ()));
   assert_eq!(result, Ok(()));
   assert!(first > 0, "the first parse grows the storage");

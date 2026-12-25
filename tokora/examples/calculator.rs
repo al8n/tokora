@@ -1,4 +1,4 @@
-//! A simple arithmetic expression evaluator using [`Input::pratt`](tokora::next::Input::pratt).
+//! A simple arithmetic expression evaluator using [`Input::pratt`](tokora::Input::pratt).
 //!
 //! Demonstrates the token-level Pratt API where the token type implements
 //! [`PrattToken`](tokora::token::PrattToken) to classify itself as an operand, prefix,
@@ -21,15 +21,12 @@
 //! parser, on the flat driver.
 
 use tokora::{
-  SimpleSpan, Token as TokenT,
+  Context, FatalContext, Input, PResult, SimpleSpan, Token as TokenT,
   error::{NonAssociativeChain, UnexpectedEoLhs, UnexpectedEoRhs, UnexpectedToken},
+  lexer::LogosLexer,
   logos::{self, Logos},
-  next::{
-    Context, FatalContext, Input, PResult,
-    lexer::logos::LogosLexer,
-    parse::parse,
-    pratt::{PrattInfix, PrattLHS, PrattPower, PrattRHS, PrattTable, Precedenced},
-  },
+  parse::parse,
+  pratt::{PrattInfix, PrattLHS, PrattPower, PrattRHS, PrattTable, Precedenced},
   span::Spanned,
   token::PrattToken,
 };

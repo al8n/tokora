@@ -1,10 +1,10 @@
 //! The lossless-CST twin of `calculator.rs`.
 //!
 //! The twin evaluates arithmetic with the **token-level** Pratt API
-//! ([`Input::pratt`](tokora::next::Input::pratt)), which folds into synthetic tokens and is
+//! ([`Input::pratt`](tokora::Input::pratt)), which folds into synthetic tokens and is
 //! documented CST-unsupported. So this twin uses the **typed** Pratt driver
-//! ([`pratt`](tokora::next::pratt::pratt)) and its CST seam,
-//! [`with_cst_kinds`](tokora::next::pratt::Pratt::with_cst_kinds): the driver holds one mark per
+//! ([`pratt`](tokora::pratt::pratt)) and its CST seam,
+//! [`with_cst_kinds`](tokora::pratt::Pratt::with_cst_kinds): the driver holds one mark per
 //! expression and wraps each fold in a node whose kind a classifier picks from the operator.
 //! No evaluation happens — the lossless tree is the whole product, and the fold functions do
 //! nothing but satisfy the driver.
@@ -16,15 +16,12 @@
 
 use tokora::rowan::{Language, NodeOrToken, SyntaxNode};
 use tokora::{
-  Token as TokenT,
+  Context, CstEmitter, Fatal, Input, Limits, PResult, ParseInput, Token as TokenT,
+  cst::{CstProfile, KindValidator, LosslessContext, parse_lossless},
   error::UnexpectedToken,
+  lexer::LogosLexer,
   logos::{self, Logos},
-  next::{
-    Context, CstEmitter, Fatal, Input, Limits, PResult, ParseInput,
-    cst::{CstProfile, KindValidator, LosslessContext, parse_lossless},
-    lexer::logos::LogosLexer,
-    pratt::{PrattFoldOp, PrattInfix, PrattLHS, PrattPower, PrattRHS, Precedenced, pratt},
-  },
+  pratt::{PrattFoldOp, PrattInfix, PrattLHS, PrattPower, PrattRHS, Precedenced, pratt},
 };
 
 // ── Lossless lexer ──────────────────────────────────────────────────────────────
