@@ -1008,3 +1008,36 @@ fn a_reserved_word_names_the_language() {
   };
   assert_eq!(*word.span(), SimpleSpan::new(0, 2));
 }
+
+// ── Marks that have a type of their own ─────────────────────────────────────────
+
+mod marks {
+  tokora::punctuator! {
+    (End, "END", ";"),
+  }
+}
+use marks::End;
+
+impl From<End> for KwTokenKind {
+  fn from(_: End) -> Self {
+    Self::Semi
+  }
+}
+
+/// A mark that `punctuator!` has made is parsed, separates and is named like a ready one.
+#[test]
+fn a_mark_of_ones_own_is_given_as_its_type() {
+  let mark: Result<End<SimpleSpan>, NoWord> = of_words(punct::<End, _>(), " ;");
+  assert_eq!(mark, Ok(End::new(SimpleSpan::new(1, 2))));
+  let mark = of_words(punct::<End, _>(), ",");
+  assert_eq!(mark, Err(NoWord::Found(Some(KwTokenKind::Comma))));
+  let mark = of_words(punct::<End, _>().opt(), ",");
+  assert_eq!(mark, Ok(None));
+
+  assert_eq!(<End as Punct<'_, KwToken>>::name().as_str(), "END");
+  let said = <End as Punct<'_, KwToken>>::description();
+  assert_eq!(
+    said.as_ref().map(CowStr::as_str),
+    Some("The `;` punctuator.")
+  );
+}

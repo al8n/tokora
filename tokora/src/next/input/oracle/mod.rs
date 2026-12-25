@@ -1441,6 +1441,11 @@ impl<S: Subject> Model<S> {
     // where the mending was taken back.
     let mut met = vec![self.met(), self.met_before.take()];
     met.extend(self.places.iter().map(|place| place.stopped.clone()));
+    // Whoever goes back to a point that stood at a stop has met it again.
+    met.extend(self.points.iter().map(|point| match &point.place {
+      (_, Some((Seen::Fail(Failure::Halt(halt)), ..))) => Some(halt.clone()),
+      (oracle, _) => oracle.stopped.clone(),
+    }));
     if let Some(began) = self.whole {
       // Nothing that lies behind its beginning.
       self.places.truncate(began);

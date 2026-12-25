@@ -106,12 +106,14 @@ pub fn run_seeds(seeds: Range<u64>) -> Coverage {
   coverage
 }
 
-/// The seeds of a test: `count` of them, more with `TOKORA_ORACLE`, one alone with `TOKORA_SEED`.
+/// The seeds of a test: `count` of them, more with `TOKORA_ORACLE`, others with `TOKORA_FROM`, one
+/// alone with `TOKORA_SEED`.
 #[cfg(test)]
 pub(super) fn seeds(count: u64) -> Range<u64> {
-  let number = |name| std::env::var(name).ok().and_then(|n| n.parse().ok());
-  match number("TOKORA_SEED") {
-    Some(seed) => seed..seed + 1,
-    None => 0..number("TOKORA_ORACLE").unwrap_or(count),
+  let number = |name| std::env::var(name).ok().and_then(|n| n.parse::<u64>().ok());
+  if let Some(seed) = number("TOKORA_SEED") {
+    return seed..seed + 1;
   }
+  let from = number("TOKORA_FROM").unwrap_or(0);
+  from..from + number("TOKORA_ORACLE").unwrap_or(count)
 }

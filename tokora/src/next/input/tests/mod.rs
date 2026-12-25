@@ -123,6 +123,31 @@ fn a_panic_while_the_state_changes_moves_nothing() {
   assert_eq!(inp.kinds(), Ok(kinds));
 }
 
+/// Inside of something that ends whole, the parse goes back by hand to a point that stood at a stop,
+/// and a token's `Drop` panics on the way. What was begun as a whole is as if it had not been, and the
+/// stop is one again.
+#[cfg(feature = "pratt")]
+#[test]
+fn a_panic_on_the_way_back_to_a_stop_leaves_the_stop() {
+  // Without a memory the token goes with the branch.
+  let mut inp = Input::<Cx<'_, ()>>::new("a \"one\" b", Fatal);
+  let went = catch_unwind(AssertUnwindSafe(|| {
+    inp.whole(|inp| {
+      inp.stop();
+      let point = inp.begin_point();
+      assert_eq!(inp.lift_stop(), Some(Halt::Stopped { at: 0 }));
+      assert!(matches!(inp.next(), Ok(Some(_))));
+      assert_eq!(inp.peek(), Ok(Some(K::Str)));
+      arm(1);
+      real(|| inp.rollback_point(point));
+    });
+  }));
+  assert!(disarm() && went.is_err());
+  assert_eq!(inp.peek(), Err(Failure::Halt(Halt::Stopped { at: 0 })));
+  assert_eq!(inp.lift_stop(), Some(Halt::Stopped { at: 0 }));
+  assert_eq!(inp.kinds(), Ok([K::Name, K::Str, K::Name].map(Some)));
+}
+
 /// Gives an empty token for ever.
 struct Stands;
 

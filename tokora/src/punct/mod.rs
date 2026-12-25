@@ -3,7 +3,11 @@ use crate::{Lexer, Token, error::UnexpectedToken, span::Spanned, utils::CowStr};
 /// The carriage return newline (`\r\n`) punctuator.
 pub type Crnl<S, C = (), Lang = ()> = CarriageReturnNewline<S, C, Lang>;
 
-/// Defines the punctuators.
+/// Defines punctuation marks: a type for each, with its name in errors and how it is written.
+///
+/// Such a mark is a [`Punct`](crate::next::punct::Punct) of every language whose kinds can be made of
+/// it, by `impl From<LAngle> for Kind`. A mark that several kinds stand for is a type of one's own
+/// that implements the trait.
 ///
 /// # Examples
 /// ```rust
@@ -104,6 +108,37 @@ macro_rules! punctuator {
           #[inline]
           pub const fn content(&self) -> &C {
             &self.source
+          }
+        }
+
+        impl<'inp, T, S, C, Lang> $crate::next::punct::Punct<'inp, T> for $name<S, C, Lang>
+        where
+          T: $crate::Token<'inp>,
+          T::Kind: ::core::convert::From<$name>,
+          Lang: ?::core::marker::Sized,
+        {
+          type At<Where, Of: ?::core::marker::Sized> = $name<Where, (), Of>;
+
+          #[inline]
+          fn name() -> $crate::__private::utils::CowStr {
+            $crate::__private::utils::CowStr::from_static($syntax_tree_display)
+          }
+
+          #[inline]
+          fn description() -> ::core::option::Option<$crate::__private::utils::CowStr> {
+            ::core::option::Option::Some($crate::__private::utils::CowStr::from_static(
+              ::core::concat!("The `", $punct, "` punctuator."),
+            ))
+          }
+
+          #[inline(always)]
+          fn kind() -> T::Kind {
+            <T::Kind as ::core::convert::From<$name>>::from($name::UNIT)
+          }
+
+          #[inline(always)]
+          fn at<Where, Of: ?::core::marker::Sized>(span: Where) -> $name<Where, (), Of> {
+            $name::new(span).change_language()
           }
         }
 
@@ -304,9 +339,9 @@ punctuator! {
   (SarEqual, "SAR_EQUAL", ">>>="),
 
 
-  (ShiftLeft, "SHIFT_LEFT", "<<"),
-  (ShiftRight, "SHIFT_RIGHT", ">>"),
-  (ShiftArithmeticRight, "SHIFT_ARITHMETIC_RIGHT", ">>>"),
+  (ShiftLeft, "SHL", "<<"),
+  (ShiftRight, "SHR", ">>"),
+  (ShiftArithmeticRight, "SAR", ">>>"),
 
   (Increment, "INCREMENT", "++"),
   (Decrement, "DECREMENT", "--"),
@@ -326,7 +361,7 @@ punctuator! {
   (Tab, "TAB", "\t"),
   (Newline, "NEWLINE", "\n"),
   (CarriageReturn, "CARRIAGE_RETURN", "\r"),
-  (CarriageReturnNewline, "CARRIAGE_RETURN_NEWLINE", "\r\n"),
+  (CarriageReturnNewline, "CRLF", "\r\n"),
   (Space, "SPACE", " "),
   (Trivia, "TRIVIA", "any trivia characters"),
 }

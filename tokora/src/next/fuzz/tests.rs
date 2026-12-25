@@ -59,6 +59,7 @@ fn every_door_of_the_input_is_driven() {
   ];
   let driver = [
     include_str!("../input/oracle/mod.rs"),
+    include_str!("../input/oracle/tests/looks.rs"),
     #[cfg(feature = "rowan_0_17")]
     include_str!("../cst/programs.rs"),
   ];
