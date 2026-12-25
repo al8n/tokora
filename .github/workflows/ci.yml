@@ -538,11 +538,12 @@ jobs:
       # name, so a release-only regression in any of them passed CI.
       - name: cargo test --release -p tokora --all-features --tests
         run: cargo test --release -p tokora --all-features --tests
-      # The `#[ignore]`d deep fuzz sweep, seeds 0..50_000, which nothing else in CI runs. Per-PR
-      # rather than on a cron because it is not throughput-bound — ~0.1s in release, on top of a
-      # build this job has already paid for two steps above.
-      - name: cargo test --release --all-features -- --ignored fuzz_deep_run
-        run: cargo test --release -p tokora --all-features --lib -- --ignored --exact fuzz::tests::fuzz_deep_run
+      # The random programs over the input, the trees and the kits, more of them than an ordinary test
+      # runs: this build is there already. `oracle.yml` runs a million.
+      - name: the oracles, 100,000 programs each
+        env:
+          TOKORA_ORACLE: "100000"
+        run: cargo test --release -p tokora --all-features --lib -- oracle a_tree_is_what_the_programs_say
 
   # ── Gate: mechanical public-API diff against the last published version ─────
   # `continue-on-error` is deliberate and the reason is written down because "advisory" usually

@@ -90,6 +90,7 @@ mod failure
 mod fuzz
 mod guide
 mod input
+mod keyword
 mod lexer
 mod memory
 mod parse

@@ -1,4 +1,4 @@
-//! The rows of `pratt_rows.rs` over the engines of `tokora::next`: the same sources, the same table
+//! The rows of `pratt_rows.rs` over the engines of 0.14: the same sources, the same table
 //! and the same folds. The build script picks this file if the sibling `tokora/` has them.
 
 use std::hint::black_box;

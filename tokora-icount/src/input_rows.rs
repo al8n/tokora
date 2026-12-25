@@ -1,10 +1,8 @@
 //! The input alone, with no combinator: what a look, a take, an attempt and a wide look cost a
 //! token.
 //!
-//! tokora has a new input in `tokora::next`, beside the one that it replaces. Each row is written
-//! once for either, and the build script picks the new one if the sibling `tokora/` has it. So in
-//! the pull request that brings the new input, a row compares it with today's: the base side is
-//! today's. In every later one both sides are the new input.
+//! The input layer is a new one in 0.14. Each row is written once for either, and the build script
+//! picks the one that the sibling `tokora/` has. So a base side from before 0.14 can be compared.
 //!
 //! The two spell the same loop, over the same tokens, and answer the same number.
 

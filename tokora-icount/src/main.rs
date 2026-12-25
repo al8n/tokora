@@ -62,6 +62,7 @@ mod pratt_rows;
 #[cfg(not(since_0_14))]
 mod workloads;
 /// The repetitions of the layer before 0.14 have no rows here: `list_rows` has them.
+#[cfg_attr(feature = "cst", allow(dead_code))]
 #[cfg(since_0_14)]
 mod workloads {
   pub(crate) const NAMES: &[&str] = &[];

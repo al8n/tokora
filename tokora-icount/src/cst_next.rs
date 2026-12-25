@@ -1,5 +1,5 @@
-//! The rows of `cst_rows.rs` over the trees of `tokora::next`: the same sources and the same
-//! programs. The build script picks this file if the sibling `tokora/` has them.
+//! The rows of `cst_rows.rs` over the trees of 0.14: the same sources and the same programs. The build
+//! script picks this file if the sibling `tokora/` has them.
 
 use std::hint::black_box;
 

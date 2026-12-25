@@ -1,5 +1,5 @@
-//! Lists of integers through the repetition combinators: today's drivers against the one loop of
-//! `tokora::next`.
+//! Lists of integers through the repetition combinators: the drivers before 0.14 against its one
+//! loop.
 //!
 //! As in `input_rows.rs`, each row is written for either side, and the build script picks the new
 //! one if the sibling `tokora/` has it. The chains are the ones that grammars write most.
