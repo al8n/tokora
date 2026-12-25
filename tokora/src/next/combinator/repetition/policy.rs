@@ -398,7 +398,7 @@ pub trait Separation<'inp, C: Context<'inp>, L, T, K>: Rule {
 
   /// Tells that separator. The element begins at `at`.
   #[doc(hidden)]
-  fn tell(lack: Lack, at: &Offset<'inp, C>, inp: &mut Input<'inp, C>) -> PResult<'inp, (), C>;
+  fn tell(lack: Lack, at: Offset<'inp, C>, inp: &mut Input<'inp, C>) -> PResult<'inp, (), C>;
 
   /// An element was here.
   #[doc(hidden)]
@@ -453,7 +453,7 @@ impl<'inp, C: Context<'inp>, L, T, K> Separation<'inp, C, L, T, K> for Adjacent 
   }
 
   #[inline(always)]
-  fn tell(_: Lack, _: &Offset<'inp, C>, _: &mut Input<'inp, C>) -> PResult<'inp, (), C> {
+  fn tell(_: Lack, _: Offset<'inp, C>, _: &mut Input<'inp, C>) -> PResult<'inp, (), C> {
     Ok(())
   }
 
@@ -548,10 +548,10 @@ where
   }
 
   #[cold]
-  fn tell(lack: Lack, at: &Offset<'inp, C>, inp: &mut Input<'inp, C>) -> PResult<'inp, (), C> {
+  fn tell(lack: Lack, at: Offset<'inp, C>, inp: &mut Input<'inp, C>) -> PResult<'inp, (), C> {
     match lack {
-      Lack::Leading => L::is_missing(called::<C, Sep>(), at.clone(), inp),
-      Lack::Between => missing::<C, problem::Between>(called::<C, Sep>(), at.clone(), inp),
+      Lack::Leading => L::is_missing(called::<C, Sep>(), at, inp),
+      Lack::Between => missing::<C, problem::Between>(called::<C, Sep>(), at, inp),
     }
   }
 

@@ -912,6 +912,19 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     })
   }
 
+  /// [`here`](Self::here) and [`step`](Self::step), and the head is asked once.
+  #[inline(always)]
+  pub(in crate::next) fn stand(
+    &mut self,
+  ) -> PResult<'inp, (Offset<'inp, C>, Step<Offset<'inp, C>>), C> {
+    let at = self.here()?;
+    let step = Step {
+      taken: self.taken.clone(),
+      empties: self.cold.empties,
+    };
+    Ok((at, step))
+  }
+
   /// Does the input stand where it stood then, or before that place?
   #[cfg(feature = "pratt")]
   #[inline(always)]

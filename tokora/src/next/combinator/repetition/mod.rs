@@ -42,7 +42,7 @@ use crate::{
   error::Unclosed,
   next::{
     alloc::NewIn,
-    input::{HeadMark, Kind, LexerOf, Offset, Sp, Step, Tok},
+    input::{HeadMark, Kind, LexerOf, Offset, Sp, Tok},
     lexer::Lexer,
     problem::{UnclosedOf, UnexpectedEndOf, UnexpectedTokenOf},
     punct::{Pair, Punct},
@@ -374,10 +374,13 @@ impl<P, S, N, L, T, U, D> Repetition<P, S, N, L, T, U, D> {
     let open = D::open(into, inp)?;
     let mut row = S::begin();
     let mut tally = Tally::default();
+    // What the row says, as a value that need not be loaded for each element.
+    let mut lack = S::lacks(&row);
     loop {
       match inp.peek()? {
         Some(kind) if S::is(kind) => {
           S::separator(&mut row, kind, into, inp)?;
+          lack = None;
           continue;
         }
         Some(kind) if D::closes(kind) => break,
@@ -387,31 +390,50 @@ impl<P, S, N, L, T, U, D> Repetition<P, S, N, L, T, U, D> {
       if !self.elements.goes_on(inp)? {
         break;
       }
-      let (at, before) = (inp.here()?, inp.step()?);
-      if let Some(lack) = S::lacks(&row) {
+      let (at, before) = inp.stand()?;
+      if let Some(missing) = lack {
+        core::hint::cold_path();
         if U::DECIDES {
-          S::tell(lack, &at, inp)?;
+          S::tell(missing, at.clone(), inp)?;
         } else {
-          let Some(found) = self.behind_none::<C, K>(lack, &at, inp)? else {
+          let Some(found) = self.behind_none::<C, K>(missing, at.clone(), inp)? else {
             break;
           };
+          let moved = inp.moved(&before);
           S::found(&mut row);
-          let goes_on;
-          (tally, goes_on) = self.keep_aside(found, tally, at, before, &start, into, inp)?;
-          if goes_on {
-            continue;
+          lack = S::lacks(&row);
+          match found {
+            Ok(element) => self.keep(element, &mut tally, &start, into, inp)?,
+            Err(error) => {
+              tally.broken += 1;
+              inp.emit(inp.since(at), error)?;
+            }
           }
-          break;
+          if !moved {
+            break;
+          }
+          continue;
         }
       }
-      let found = match self.elements.element(&mut self.parser, inp) {
-        Ok(ParseAttempt::Accept(element)) => Ok(element),
+      let moved;
+      match self.elements.element(&mut self.parser, inp) {
+        Ok(ParseAttempt::Accept(element)) => {
+          moved = inp.moved(&before);
+          S::found(&mut row);
+          lack = S::lacks(&row);
+          self.keep(element, &mut tally, &start, into, inp)?;
+        }
         Ok(ParseAttempt::Decline) => break,
-        Err(Failure::Error(error)) if !U::DECIDES => Err(error),
+        Err(Failure::Error(error)) if !U::DECIDES => {
+          moved = inp.moved(&before);
+          S::found(&mut row);
+          lack = S::lacks(&row);
+          tally.broken += 1;
+          inp.emit(inp.since(at), error)?;
+        }
         Err(failure) => return Err(failure),
-      };
-      S::found(&mut row);
-      if !self.keep(found, &mut tally, at, &before, &start, into, inp)? {
+      }
+      if !moved {
         break;
       }
     }
@@ -421,68 +443,29 @@ impl<P, S, N, L, T, U, D> Repetition<P, S, N, L, T, U, D> {
     Ok(inp.since(start))
   }
 
-  /// Counts an element that was found and puts it into the container, or tells that it is broken. Says
-  /// whether another one may come: not behind one that took no token.
-  ///
-  /// What is broken was an element, whether it took a token or not. It is told as broken, and leads to
-  /// no other report: no separator lacks an element for it, and no list has too few of them.
+  /// Counts an element, and puts it into the container.
   #[inline(always)]
-  #[allow(clippy::too_many_arguments)]
   fn keep<'inp, C, K>(
     &self,
-    found: Result<U::Output, C::Error>,
+    element: U::Output,
     tally: &mut Tally,
-    at: Offset<'inp, C>,
-    before: &Step<Offset<'inp, C>>,
     start: &Offset<'inp, C>,
     into: &mut K,
     inp: &mut Input<'inp, C>,
-  ) -> PResult<'inp, bool, C>
+  ) -> PResult<'inp, (), C>
   where
     C: Context<'inp>,
     N: Count<'inp, C>,
     U: Elements<'inp, C, P>,
     K: Container<U::Output> + Capacity<Room: Room<'inp, C>>,
   {
-    let moved = inp.moved(before);
-    match found {
-      Ok(element) => {
-        self.count.element(tally.parsed, start, inp)?;
-        tally.parsed += 1;
-        if into.push(element).is_err() && !tally.is_full {
-          tally.is_full = true;
-          K::Room::is_full(tally.parsed, into.max_capacity(), start, inp)?;
-        }
-      }
-      Err(error) => {
-        tally.broken += 1;
-        inp.emit(inp.since(at), error)?;
-      }
+    self.count.element(tally.parsed, start, inp)?;
+    tally.parsed += 1;
+    if into.push(element).is_err() && !tally.is_full {
+      tally.is_full = true;
+      K::Room::is_full(tally.parsed, into.max_capacity(), start, inp)?;
     }
-    Ok(moved)
-  }
-
-  /// [`keep`](Self::keep) off the path of the loop, whose numbers stay in their registers.
-  #[inline(never)]
-  #[allow(clippy::too_many_arguments)]
-  fn keep_aside<'inp, C, K>(
-    &self,
-    found: Result<U::Output, C::Error>,
-    mut tally: Tally,
-    at: Offset<'inp, C>,
-    before: Step<Offset<'inp, C>>,
-    start: &Offset<'inp, C>,
-    into: &mut K,
-    inp: &mut Input<'inp, C>,
-  ) -> PResult<'inp, (Tally, bool), C>
-  where
-    C: Context<'inp>,
-    N: Count<'inp, C>,
-    U: Elements<'inp, C, P>,
-    K: Container<U::Output> + Capacity<Room: Room<'inp, C>>,
-  {
-    let goes_on = self.keep(found, &mut tally, at, &before, start, into, inp)?;
-    Ok((tally, goes_on))
+    Ok(())
   }
 
   /// The next element, where a separator is missing in front of it if there is one: `None`, or what the
@@ -500,7 +483,7 @@ impl<P, S, N, L, T, U, D> Repetition<P, S, N, L, T, U, D> {
   fn behind_none<'inp, C, K>(
     &mut self,
     lack: Lack,
-    at: &Offset<'inp, C>,
+    at: Offset<'inp, C>,
     inp: &mut Input<'inp, C>,
   ) -> PResult<'inp, Option<Result<U::Output, C::Error>>, C>
   where
@@ -537,7 +520,7 @@ impl<P, S, N, L, T, U, D> Repetition<P, S, N, L, T, U, D> {
   fn behind_none_in_order<'inp, C, K>(
     &mut self,
     lack: Lack,
-    at: &Offset<'inp, C>,
+    at: Offset<'inp, C>,
     inp: &mut Input<'inp, C>,
   ) -> PResult<'inp, Option<Result<U::Output, C::Error>>, C>
   where
@@ -547,7 +530,7 @@ impl<P, S, N, L, T, U, D> Repetition<P, S, N, L, T, U, D> {
   {
     let mut branch = inp.begin();
     // The emitter may end the parse with it, but only if there is an element.
-    let told = S::tell(lack, at, &mut branch);
+    let told = S::tell(lack, at.clone(), &mut branch);
     if let Err(Failure::Halt(_)) = &told {
       // It has stopped the parse, and nothing more is read. That goes back with the branch.
       branch.rollback();
