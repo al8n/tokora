@@ -31,7 +31,7 @@ pub use crate::cst::{CstText, FinishError, MAX_TREE_DEPTH, MIN_SUPPORTED_STACK, 
 pub use crate::cst::{EventMark, KindValidator, TOMBSTONE};
 #[cfg(feature = "rowan_0_17")]
 #[cfg_attr(docsrs, doc(cfg(feature = "rowan_0_17")))]
-pub use handle::{Cst, LosslessContext, parse_lossless};
+pub use handle::{Cst, LosslessContext, parse_lossless, parse_lossless_in};
 pub use profile::CstProfile;
 #[cfg(feature = "rowan_0_17")]
 #[cfg_attr(docsrs, doc(cfg(feature = "rowan_0_17")))]

@@ -350,25 +350,42 @@ impl EventMark {
 /// rising positions subsumes nothing, and leaves one entry each: the ledger is as long as that
 /// run, not small.
 #[cfg(feature = "rowan_0_17")]
-#[derive(Debug, Clone, Default)]
-pub(crate) struct TruncationLedger {
+#[derive(Debug, Clone)]
+pub(crate) struct TruncationLedger<A: core::alloc::Allocator = std::alloc::Global> {
   /// The monotone era source: the era stamped into marks issued *now*. Bumped by every
   /// recorded truncation, never rewound.
   era: u64,
   /// The merged truncation stack: `(era_after, low)` — after the bump to `era_after`, the
   /// buffer was truncated to length `low`. Strictly increasing in `era_after` (append
   /// order) and in `low` (the merge invariant).
-  entries: std::vec::Vec<(u64, u64)>,
+  entries: std::vec::Vec<(u64, u64), A>,
 }
 
 #[cfg(feature = "rowan_0_17")]
 impl TruncationLedger {
   /// A fresh history: era 0, no truncations.
   #[inline(always)]
-  pub(crate) const fn new() -> Self {
+  pub(crate) fn new() -> Self {
+    Self::new_in(std::alloc::Global)
+  }
+}
+
+#[cfg(feature = "rowan_0_17")]
+impl Default for TruncationLedger {
+  #[inline]
+  fn default() -> Self {
+    Self::new()
+  }
+}
+
+#[cfg(feature = "rowan_0_17")]
+impl<A: core::alloc::Allocator> TruncationLedger<A> {
+  /// [`new`](TruncationLedger::new), in this allocator.
+  #[inline(always)]
+  pub(crate) fn new_in(alloc: A) -> Self {
     Self {
       era: 0,
-      entries: std::vec::Vec::new(),
+      entries: std::vec::Vec::new_in(alloc),
     }
   }
 
@@ -404,12 +421,19 @@ impl TruncationLedger {
   /// the merged `(era, low)` entry. Entries whose low-water mark is `>= low` are subsumed
   /// (every index they invalidate for older marks, this entry invalidates too) and popped,
   /// keeping the stack strictly increasing in `low`.
-  pub(crate) fn record_truncation(&mut self, low: u64) {
+  ///
+  /// `false` if there is no memory for the entry. Then no mark can be told from a dead one, and the
+  /// buffer gives no tree.
+  pub(crate) fn record_truncation(&mut self, low: u64) -> bool {
     self.era = self.next_era();
     while matches!(self.entries.last(), Some((_, l)) if *l >= low) {
       self.entries.pop();
     }
+    if self.entries.len() == self.entries.capacity() && self.entries.try_reserve(1).is_err() {
+      return false;
+    }
     self.entries.push((self.era, low));
+    true
   }
 
   /// Whether a mark issued under `mark_era` for buffer index `index` has been invalidated

@@ -7,7 +7,8 @@ type Words = Log<SimpleSpan, u8>;
 
 /// A log of these tokens, each one byte.
 fn of(tokens: usize) -> Words {
-  let mut log = Words::new(tokens);
+  let mut log = Words::new_in(DefaultAlloc::default());
+  log.make_room(tokens);
   for at in 0..tokens {
     log.token(0, SimpleSpan::new(at, at + 1));
   }

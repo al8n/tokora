@@ -37,6 +37,7 @@
 //! is exempt — it tiles every gap, tolerating an incomplete parse the way it tolerates open
 //! nodes (see its own boundary note on the fail-fast emitter case).
 
+use core::alloc::Allocator;
 use std::vec::Vec;
 
 use rowan::{GreenNode, GreenNodeBuilder, SyntaxKind};
@@ -333,6 +334,23 @@ pub enum FinishError {
     len: u64,
   },
 
+  /// The sink was never told which source is read.
+  ///
+  /// An input tells its emitter so before anything else. So the sink was in no input, or an emitter
+  /// around it does not pass on `bind`.
+  #[error(
+    "the sink was never told its source (was it in an input, and does each emitter around it pass \
+     on `bind`?)"
+  )]
+  NoSource,
+
+  /// There was no memory for the log of the parse, or for the lists that the tree is made with.
+  ///
+  /// The allocator that these come from is the caller's to choose. The tree itself is rowan's, and comes
+  /// from the heap of the program.
+  #[error("there is no memory left for the log of the tree, or for making the tree of it")]
+  OutOfMemory,
+
   /// A `FinishNode` names a different kind than the frame it would close — the leaked-finish
   /// shape, where the intended start was rolled back and the finish lands on an ancestor
   /// instead.
@@ -408,9 +426,9 @@ pub enum FinishError {
 /// exactly what the Pratt CST hook emits for an `n`-operator expression. A ceiling on the
 /// recorded depth would leave the abort reachable through this crate's own blessed path.
 #[inline]
-fn open_frame(
+fn open_frame<A: Allocator>(
   builder: &mut GreenNodeBuilder<'_>,
-  stack: &mut Vec<Frame>,
+  stack: &mut Vec<Frame, A>,
   kind: u16,
   frame: Frame,
 ) -> Result<(), FinishError> {
@@ -420,7 +438,16 @@ fn open_frame(
     });
   }
   builder.start_node(SyntaxKind(kind));
-  stack.push(frame);
+  put(stack, frame)
+}
+
+/// Puts `item` behind the others, if there is memory for it.
+#[inline(always)]
+fn put<T, A: Allocator>(items: &mut Vec<T, A>, item: T) -> Result<(), FinishError> {
+  if items.len() == items.capacity() && items.try_reserve(1).is_err() {
+    return Err(FinishError::OutOfMemory);
+  }
+  items.push(item);
   Ok(())
 }
 
@@ -558,6 +585,7 @@ where
         profile.validator(),
         source,
         close_open_nodes,
+        std::alloc::Global,
       ),
       Err(err) => Err(FinishError::NonUtf8Source {
         valid_up_to: u32::try_from(err.valid_up_to()).unwrap_or(u32::MAX),
@@ -746,7 +774,7 @@ fn ceil_log2(k: u64) -> u64 {
 /// deleting the gather pass won.
 #[inline]
 #[allow(clippy::too_many_arguments)]
-fn tile_pending_run<S, K>(
+fn tile_pending_run<S, K, A: Allocator>(
   events: &[Event<S, K>],
   source: &str,
   source_len: u32,
@@ -754,9 +782,9 @@ fn tile_pending_run<S, K>(
   from: usize,
   probe: usize,
   covered: u32,
-  tiled: &mut Vec<(u32, u32)>,
+  tiled: &mut Vec<(u32, u32), A>,
   builder: &mut GreenNodeBuilder<'_>,
-) -> (usize, u32)
+) -> Result<(usize, u32), FinishError>
 where
   S: Span,
   S::Offset: TryInto<u32>,
@@ -773,14 +801,14 @@ where
     }
   };
   let Some(run_end) = run_end.filter(|&end| end > covered) else {
-    return (at, covered);
+    return Ok((at, covered));
   };
   let Some(gap) = source.get(covered as usize..run_end as usize) else {
-    return (at, covered);
+    return Ok((at, covered));
   };
-  tiled.push((covered, run_end));
+  put(tiled, (covered, run_end))?;
   builder.token(SyntaxKind(gap_kind), gap);
-  (at, run_end)
+  Ok((at, run_end))
 }
 
 /// The validating replay: **one pass — linear in events, plus one `k log k` ordering of
@@ -836,7 +864,9 @@ where
 /// open in. That replaces a `BTreeMap<target, Vec<…>>` rebuilt on every `finish`. A flat
 /// reachability bitset keeps the integrity the unconditional rebuild used to give for free: a
 /// `StartAt` no chain reaches is refused, never silently dropped.
-pub(crate) fn replay<S, K>(
+///
+/// Its own lists come from `alloc`. The tree is rowan's, and comes from the heap of the program.
+pub(crate) fn replay<S, K, A>(
   events: &[Event<S, K>],
   kind_of: impl Fn(&K, &str) -> Result<u16, u16>,
   root_kind: u16,
@@ -844,10 +874,12 @@ pub(crate) fn replay<S, K>(
   validator: KindValidator,
   source: &str,
   close_open_nodes: bool,
+  alloc: A,
 ) -> Result<GreenNode, FinishError>
 where
   S: Span,
   S::Offset: TryInto<u32>,
+  A: Allocator + Clone,
 {
   // The root kind is validated in every build: it is one check per materialization, not per
   // event, so it costs nothing measurable.
@@ -896,12 +928,12 @@ where
   // The recorded lexer-error spans, gathered by the `Diag` arm below and merged into the
   // coverage set *after* the walk — the order-independence the two-pass shape used to buy
   // with a whole pass (see this function's own docs).
-  let mut error_spans: Vec<(u32, u32)> = Vec::new();
+  let mut error_spans: Vec<(u32, u32), A> = Vec::new_in(alloc.clone());
 
   // Every uncovered run the walk actually tiled, in source order. The coverage verdict is
   // decided against this list once the walk is done; it is empty for a source every token
   // covers, which is the ordinary case — one `(u32, u32)` per gap, nothing per event.
-  let mut tiled: Vec<(u32, u32)> = Vec::new();
+  let mut tiled: Vec<(u32, u32), A> = Vec::new_in(alloc.clone());
 
   // The monotone lookahead cursor into `events` — see `tile_pending_run`.
   let mut probe: usize = 0;
@@ -912,7 +944,7 @@ where
 
   // ── The walk ────────────────────────────────────────────────────────────────
   let mut builder = GreenNodeBuilder::new();
-  let mut stack: Vec<Frame> = Vec::new();
+  let mut stack: Vec<Frame, A> = Vec::new_in(alloc.clone());
   open_frame(&mut builder, &mut stack, root_kind, Frame::Root)?;
 
   // The tiling cursor: the end of the last covered source byte, in u32 space.
@@ -935,7 +967,7 @@ where
   // `ceil(events / 64)` words: no per-event iteration and no keyed structure, which is why
   // it is a *justified* row of the `W` inventory rather than a ticked one, and why it is
   // not the allocation class the chain exists to delete.
-  let mut reached: Vec<u64> = Vec::new();
+  let mut reached: Vec<u64, A> = Vec::new_in(alloc.clone());
 
   for (index, event) in events.iter().enumerate() {
     w_tick(); // W row 1
@@ -964,7 +996,7 @@ where
             covered,
             &mut tiled,
             &mut builder,
-          );
+          )?;
         }
         let mut link = *forward_parent;
         let mut previous: Option<u32> = None;
@@ -987,7 +1019,11 @@ where
           }
 
           if reached.is_empty() {
-            reached = std::vec![0u64; events.len().div_ceil(64)];
+            let words = events.len().div_ceil(64);
+            if reached.try_reserve_exact(words).is_err() {
+              return Err(FinishError::OutOfMemory);
+            }
+            reached.resize(words, 0u64);
           }
           if let Some(word) = reached.get_mut((at / 64) as usize) {
             *word |= 1u64 << (at % 64);
@@ -1013,7 +1049,7 @@ where
             covered,
             &mut tiled,
             &mut builder,
-          );
+          )?;
         }
         saw_structure = true;
         open_frame(&mut builder, &mut stack, *kind, Frame::Start(*kind))?;
@@ -1037,7 +1073,7 @@ where
           let gap = source
             .get(covered as usize..start as usize)
             .ok_or(FinishError::SpanOutOfBounds { index })?;
-          tiled.push((covered, start));
+          put(&mut tiled, (covered, start))?;
           builder.token(SyntaxKind(gap_kind), gap);
         }
         let text = source
@@ -1076,7 +1112,7 @@ where
             covered,
             &mut tiled,
             &mut builder,
-          );
+          )?;
         }
         // Precedence is deliberate and unchanged at the top: the two STRUCTURAL walls first
         // (a finish with nothing to close; a wrap closed before it was declared), then the
@@ -1181,7 +1217,7 @@ where
         // rest are merged into the coverage set AFTER the walk, which is what keeps the
         // verdict a function of the set rather than of the arrival order.
         if start < end {
-          error_spans.push((start, end));
+          put(&mut error_spans, (start, end))?;
         }
       }
       Event::Diag { error_span: None } => {}
@@ -1202,7 +1238,7 @@ where
       .ok_or(FinishError::SpanOutOfBounds {
         index: events.len() as u64,
       })?;
-    tiled.push((covered, source_len));
+    put(&mut tiled, (covered, source_len))?;
     builder.token(SyntaxKind(gap_kind), gap);
   }
 
@@ -1221,14 +1257,21 @@ where
   let k = error_spans.len() as u64;
   w_tick_n(k * ceil_log2(k)); // W row 4
   error_spans.sort_unstable();
-  let mut error_cover: Vec<(u32, u32)> = Vec::with_capacity(error_spans.len());
-  for (s, e) in error_spans {
+  // Merged in place: the merged ones are never more than those read.
+  let mut merged = 0;
+  for at in 0..error_spans.len() {
     w_tick(); // W row 5
-    match error_cover.last_mut() {
+    let (s, e) = error_spans[at];
+    match error_spans[..merged].last_mut() {
       Some((_, last_end)) if s <= *last_end => *last_end = (*last_end).max(e),
-      _ => error_cover.push((s, e)),
+      _ => {
+        error_spans[merged] = (s, e);
+        merged += 1;
+      }
     }
   }
+  error_spans.truncate(merged);
+  let error_cover = error_spans;
 
   // The leftmost source run no committed token covers and no lexer error explains — the
   // dropped-committed-token signature (see `UncoveredGap`). The tiled runs arrive in source

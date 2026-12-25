@@ -14,10 +14,9 @@ use rowan::NodeOrToken;
 use super::*;
 use crate::{
   ScanLookahead, SimpleSpan, Token,
-  emitter::Verbose,
   input::Balance,
   next::{
-    Limits, PResult, ParseAttempt, ParseInput, Silent, TryParseInput,
+    Limits, PResult, ParseAttempt, ParseInput, Silent, TryParseInput, Verbose,
     combinator::{node, node_at, node_opt},
     fuzz::{Coverage, Op},
     lexer::{Aside, Lexer, Scan},

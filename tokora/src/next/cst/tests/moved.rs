@@ -10,9 +10,8 @@ use rowan::GreenNode;
 use super::super::{CstProfile, FinishError, KindValidator, Sink, SinkMark, TOMBSTONE};
 use crate::{
   SimpleSpan, Token,
-  emitter::Verbose,
   error::UnexpectedToken,
-  next::{Aside, CstEmitter, Emitter, Fatal, Lexer, Scan},
+  next::{Answer, Aside, CstEmitter, Emitter, Fatal, Lexer, Scan, Verbose},
 };
 
 // ── A tiny real lexer: one byte per token, `!` is a lexer error ─────────────────
@@ -128,6 +127,20 @@ fn map_tok(_: u8, _: &str) -> u16 {
 type VerboseSink<'inp> = Sink<'inp, MiniLexer<'inp>, Verbose<TestErr>>;
 type Moment = <Verbose<TestErr> as Emitter<'static, MiniLexer<'static>, TestErr>>::Mark;
 
+/// A sink that was told its source, as an input does it.
+fn sink_over<'inp, M>(
+  src: &'inp str,
+  inner: M,
+  profile: CstProfile<u8>,
+) -> Sink<'inp, MiniLexer<'inp>, M>
+where
+  M: Emitter<'inp, MiniLexer<'inp>, TestErr>,
+{
+  let mut sink = Sink::new(inner, profile);
+  Emitter::<MiniLexer<'inp>, TestErr>::bind(&mut sink, src);
+  sink
+}
+
 fn in_kind_space(kind: u16) -> bool {
   matches!(
     kind,
@@ -140,7 +153,7 @@ fn profile() -> CstProfile<u8> {
 }
 
 fn verbose_sink(src: &str) -> VerboseSink<'_> {
-  Sink::new(src, Verbose::new(), profile())
+  sink_over(src, Verbose::new(), profile())
 }
 
 fn span(start: usize, end: usize) -> SimpleSpan {
@@ -584,16 +597,15 @@ fn rewind_recovers_the_inner_mark_from_the_sinks_own() {
   let ckp = Emitter::<MiniLexer<'_>, TestErr>::mark(&mut sink);
   emit_error(&mut sink, 1, 2);
   emit_error(&mut sink, 2, 3);
-  assert_eq!(sink.inner_ref().errors().len(), 3);
+  assert_eq!(sink.inner_ref().errors().count(), 3);
 
   rewind(&mut sink, ckp);
-  let errors = sink.inner_ref().errors();
+  let errors: Vec<_> = sink.inner_ref().errors().map(|(span, _)| *span).collect();
   assert_eq!(
-    errors.values().map(|group| group.len()).sum::<usize>(),
-    1,
+    errors,
+    [span(0, 1)],
     "exactly the pre-mark diagnostic survives"
   );
-  assert!(errors.contains_key(&span(0, 1)));
 }
 
 /// A raw-u16 language: kinds pass through untouched, so tests assert on the dialect
@@ -706,7 +718,7 @@ fn round_trip_with_a_lexer_error_is_structural() {
   let root = tree(green);
   let kinds: std::vec::Vec<u16> = root.children_with_tokens().map(|el| el.kind()).collect();
   assert_eq!(kinds, std::vec![K_TOK, K_GAP, K_TOK]);
-  assert_eq!(emitter.errors().len(), 1);
+  assert_eq!(emitter.errors().count(), 1);
 }
 
 /// **The gap-placement law.** A gap is tiled where it *opens* — immediately after the token it
@@ -1796,7 +1808,7 @@ fn a_mapper_that_leaks_the_reserved_kind_is_refused_in_every_build() {
   }
   let profile = CstProfile::new(bad_map, KindValidator::new(in_kind_space), K_ERR, K_GAP);
   for partial in [false, true] {
-    let mut sink: VerboseSink<'_> = Sink::new("a", Verbose::new(), profile);
+    let mut sink: VerboseSink<'_> = sink_over("a", Verbose::new(), profile);
     sink.record_token(&MiniTok(b'a'), &span(0, 1));
     let (green, _emitter) = if partial {
       sink.finish_partial(K_ROOT)
@@ -1995,7 +2007,7 @@ fn diag_slots_and_inert_tombstones_are_invisible() {
     "one token, nothing else"
   );
   assert_eq!(
-    emitter.errors().len(),
+    emitter.errors().count(),
     1,
     "the diagnostics survive materialization"
   );

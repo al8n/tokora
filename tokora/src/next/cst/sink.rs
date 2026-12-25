@@ -10,7 +10,9 @@ use super::{
 };
 use crate::{
   next::{
-    emitter::{CstEmitter, Emitter},
+    alloc::{Alloc, DefaultAlloc},
+    emitter::{Answer, CstEmitter, Emitter},
+    failure::{Failure, Halt},
     lexer::{KindOf, LexErrorOf, Lexer, OffsetOf},
     problem::Problem,
   },
@@ -27,12 +29,19 @@ mod tests;
 /// An emitter around an emitter: what it is told goes on to the inner one, and it writes down the
 /// tokens and nodes besides.
 ///
-/// [`parse_lossless`](super::parse_lossless) makes it, over the source that the parse reads, and gives
-/// a [`Cst`](super::Cst) when the parse has ended.
-pub struct Sink<'inp, L: Lexer<'inp>, E> {
+/// [`parse_lossless`](super::parse_lossless) makes it, and gives a [`Cst`](super::Cst) when the parse
+/// has ended. By hand, it is handed to an input as every emitter is, and hears there which source is
+/// read; [`Cst::new`](super::Cst::new) takes it when the input gives it back.
+///
+/// `A` is where its log comes from. If that has no more, there is no tree:
+/// [`Cst::finish`](super::Cst::finish) says [`FinishError::OutOfMemory`]. A token is taken without an
+/// answer, so the parse goes on up to the next thing that is told, and stops there with
+/// [`Halt::Memory`].
+pub struct Sink<'inp, L: Lexer<'inp>, E, A: Alloc = DefaultAlloc> {
   inner: E,
-  log: Log<Borders<'inp, L>, KindOf<'inp, L>>,
-  source: &'inp L::Source,
+  log: Log<Borders<'inp, L>, KindOf<'inp, L>, A>,
+  /// Told by the input, before anything else.
+  source: Option<&'inp L::Source>,
   profile: CstProfile<KindOf<'inp, L>>,
   trivia: TriviaPolicy,
 }
@@ -44,7 +53,7 @@ pub struct SinkMark<M> {
   inner: M,
 }
 
-impl<'inp, L: Lexer<'inp>, E: fmt::Debug> fmt::Debug for Sink<'inp, L, E> {
+impl<'inp, L: Lexer<'inp>, E: fmt::Debug, A: Alloc> fmt::Debug for Sink<'inp, L, E, A> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.debug_struct("Sink")
       .field("inner", &self.inner)
@@ -56,11 +65,18 @@ impl<'inp, L: Lexer<'inp>, E: fmt::Debug> fmt::Debug for Sink<'inp, L, E> {
 }
 
 impl<'inp, L: Lexer<'inp>, E> Sink<'inp, L, E> {
-  pub(in crate::next) fn new(
-    source: &'inp L::Source,
-    inner: E,
-    profile: CstProfile<KindOf<'inp, L>>,
-  ) -> Self {
+  /// An empty log around `inner`. `profile` says what the dialect calls things in the tree.
+  #[inline]
+  pub fn new(inner: E, profile: CstProfile<KindOf<'inp, L>>) -> Self {
+    Self::new_in(inner, profile, std::alloc::Global)
+  }
+}
+
+impl<'inp, L: Lexer<'inp>, E, A: Alloc> Sink<'inp, L, E, A> {
+  /// [`new`](Sink::new) with the allocator that the log comes from.
+  ///
+  /// The lexer has to give trivia as tokens; that is checked when it is compiled.
+  pub fn new_in(inner: E, profile: CstProfile<KindOf<'inp, L>>, alloc: A) -> Self {
     const {
       assert!(
         L::SURFACES_TRIVIA,
@@ -71,8 +87,8 @@ impl<'inp, L: Lexer<'inp>, E> Sink<'inp, L, E> {
     };
     Self {
       inner,
-      log: Log::new(source.as_slice().len()),
-      source,
+      log: Log::new_in(alloc),
+      source: None,
       profile,
       trivia: TriviaPolicy::AsEmitted,
     }
@@ -118,15 +134,17 @@ impl<'inp, L: Lexer<'inp>, E> Sink<'inp, L, E> {
         Err(raw)
       }
     };
-    let tree = match self.source.cst_text() {
-      Ok(source) => {
-        let gap = profile.gap_kind();
-        self.log.tree(source, root, gap, validator, kind_of, close)
-      }
-      Err(error) => Err(FinishError::NonUtf8Source {
+    let source = match self.source.map(CstText::cst_text) {
+      None => Err(FinishError::NoSource),
+      Some(Ok(source)) => Ok(source),
+      Some(Err(error)) => Err(FinishError::NonUtf8Source {
         valid_up_to: u32::try_from(error.valid_up_to()).unwrap_or(u32::MAX),
       }),
     };
+    let tree = source.and_then(|source| {
+      let gap = profile.gap_kind();
+      self.log.tree(source, root, gap, validator, kind_of, close)
+    });
     (tree, self.inner)
   }
 
@@ -138,17 +156,28 @@ impl<'inp, L: Lexer<'inp>, E> Sink<'inp, L, E> {
     );
   }
 
+  /// Notes that something was told at `at`, and what the inner emitter answered. A log without memory
+  /// stops the parse here: there is no tree any more.
   #[inline]
-  fn told<R>(&mut self, out: R) -> R {
-    self.log.diag(None);
-    out
+  fn told<X>(
+    &mut self,
+    at: L::Offset,
+    refused: Option<Borders<'inp, L>>,
+    out: Answer<'inp, L, X>,
+  ) -> Answer<'inp, L, X> {
+    self.log.diag(refused);
+    match out {
+      Ok(()) if self.log.is_full() => Err(Failure::Halt(Halt::Memory { at })),
+      out => out,
+    }
   }
 }
 
-impl<'inp, L, E, M> Emitter<'inp, L, E> for Sink<'inp, L, M>
+impl<'inp, L, E, M, A> Emitter<'inp, L, E> for Sink<'inp, L, M, A>
 where
   L: Lexer<'inp>,
   M: Emitter<'inp, L, E>,
+  A: Alloc,
 {
   type Mark = SinkMark<M::Mark>;
 
@@ -167,44 +196,47 @@ where
   }
 
   #[inline]
-  fn error(&mut self, span: L::Span, error: E) -> Result<(), E> {
+  fn error(&mut self, span: L::Span, error: E) -> Answer<'inp, L, E> {
+    let at = span.start();
     let out = self.inner.error(span, error);
-    self.told(out)
+    self.told(at, None, out)
   }
 
   /// The text that the lexer refused lies in the tree as a gap, also if the inner emitter ends the
   /// parse there.
   #[inline]
-  fn lexer_error(&mut self, span: L::Span, error: LexErrorOf<'inp, L>) -> Result<(), E> {
+  fn lexer_error(&mut self, span: L::Span, error: LexErrorOf<'inp, L>) -> Answer<'inp, L, E> {
     let refused = Borders::<'inp, L>::new(span.start(), span.end());
     let out = self.inner.lexer_error(span, error);
-    self.log.diag(Some(refused));
-    out
+    self.told(refused.start_ref().clone(), Some(refused), out)
   }
 
   #[inline]
-  fn problem<P: Problem<'inp, L>>(&mut self, span: L::Span, problem: P) -> Result<(), E>
+  fn problem<P: Problem<'inp, L>>(&mut self, span: L::Span, problem: P) -> Answer<'inp, L, E>
   where
     E: From<P>,
   {
+    let at = span.start();
     let out = self.inner.problem(span, problem);
-    self.told(out)
+    self.told(at, None, out)
   }
 
   #[inline]
-  fn warning(&mut self, span: L::Span, warning: E) -> Result<(), E> {
+  fn warning(&mut self, span: L::Span, warning: E) -> Answer<'inp, L, E> {
+    let at = span.start();
     let out = self.inner.warning(span, warning);
-    self.told(out)
+    self.told(at, None, out)
   }
 
   /// What was passed over lies in one node of the dialect's error kind.
-  fn skipped(&mut self, span: L::Span, tokens: usize) -> Result<(), E> {
+  fn skipped(&mut self, span: L::Span, tokens: usize) -> Answer<'inp, L, E> {
     if tokens > 0 {
       let hole = Borders::<'inp, L>::new(span.start(), span.end());
       self.log.wrap(&hole, self.profile.error_kind());
     }
+    let at = span.start();
     let out = self.inner.skipped(span, tokens);
-    self.told(out)
+    self.told(at, None, out)
   }
 
   #[inline]
@@ -221,7 +253,8 @@ where
   /// of it.
   #[inline]
   fn bind(&mut self, src: &'inp L::Source) {
-    self.source = src;
+    self.source = Some(src);
+    self.log.make_room(src.as_slice().len());
     self.inner.bind(src);
   }
 
@@ -233,10 +266,11 @@ where
   }
 }
 
-impl<'inp, L, E, M> CstEmitter<'inp, L, E> for Sink<'inp, L, M>
+impl<'inp, L, E, M, A> CstEmitter<'inp, L, E> for Sink<'inp, L, M, A>
 where
   L: Lexer<'inp>,
   M: Emitter<'inp, L, E>,
+  A: Alloc,
 {
   fn cst_start(&mut self, kind: u16) -> EventMark {
     self.check_kind(kind);

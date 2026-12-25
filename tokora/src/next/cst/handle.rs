@@ -4,19 +4,27 @@ use rowan::GreenNode;
 
 use super::{CstProfile, CstText, FinishError, TriviaPolicy, sink::Sink};
 use crate::next::{
+  alloc::{Alloc, DefaultAlloc},
   context::{Context, ParserContext},
   emitter::Emitter,
   failure::PResult,
-  input::{Input, Limits, Src, State},
+  input::{Limits, Parts, Src, State},
   lexer::{KindOf, Lexer},
   memory::DefaultMemory,
-  parse::ParseInput,
+  parse::{ParseInput, parse_in},
 };
 
 /// The context of a lossless parse: `E` is the grammar's error, and `M` the emitter that hears of
 /// errors.
-pub type LosslessContext<'inp, L, E, M, Lang = (), W = DefaultMemory<'inp, L>> =
-  ParserContext<'inp, L, E, Sink<'inp, L, M>, Lang, W>;
+pub type LosslessContext<
+  'inp,
+  L,
+  E,
+  M,
+  Lang = (),
+  A = DefaultAlloc,
+  W = DefaultMemory<'inp, L, A>,
+> = ParserContext<'inp, L, E, Sink<'inp, L, M, A>, Lang, A, W>;
 
 /// Runs `parser` over `src`, and gives the tree that it has built, whatever came of the parse.
 ///
@@ -41,29 +49,68 @@ pub fn parse_lossless<'inp, C, M, P>(
   emitter: M,
   profile: CstProfile<KindOf<'inp, C::Lexer>>,
   limits: Limits,
-  mut parser: P,
-) -> (Cst<'inp, C::Lexer, M>, PResult<'inp, P::Output, C>)
+  parser: P,
+) -> (
+  Cst<'inp, C::Lexer, M, C::Alloc>,
+  PResult<'inp, P::Output, C>,
+)
 where
-  C: Context<'inp, Emitter = Sink<'inp, <C as Context<'inp>>::Lexer, M>>,
+  C: Context<
+      'inp,
+      Emitter = Sink<'inp, <C as Context<'inp>>::Lexer, M, <C as Context<'inp>>::Alloc>,
+      Alloc: Default,
+    >,
   M: Emitter<'inp, C::Lexer, C::Error>,
   P: ParseInput<'inp, C>,
 {
-  let sink = Sink::new(src, emitter, profile);
-  let mut inp = Input::<'inp, C>::with(src, state, sink, limits);
-  let out = parser.parse_input(&mut inp);
-  let cst = Cst {
-    sink: inp.into_emitter(),
+  let alloc = C::Alloc::default();
+  parse_lossless_in(src, state, emitter, profile, limits, parser, alloc)
+}
+
+/// [`parse_lossless`] with the allocator that all of its memory comes from, but for the tree, which is
+/// rowan's and lies on the heap of the program.
+///
+/// Where the log is to lie elsewhere than the rest, a [`Sink`] is made by hand, given to
+/// [`parse_in`](crate::next::parse_in) as every emitter is, and taken back with [`Cst::new`].
+pub fn parse_lossless_in<'inp, C, M, P>(
+  src: &'inp Src<'inp, C>,
+  state: State<'inp, C>,
+  emitter: M,
+  profile: CstProfile<KindOf<'inp, C::Lexer>>,
+  limits: Limits,
+  parser: P,
+  alloc: C::Alloc,
+) -> (
+  Cst<'inp, C::Lexer, M, C::Alloc>,
+  PResult<'inp, P::Output, C>,
+)
+where
+  C: Context<'inp, Emitter = Sink<'inp, <C as Context<'inp>>::Lexer, M, <C as Context<'inp>>::Alloc>>,
+  M: Emitter<'inp, C::Lexer, C::Error>,
+  P: ParseInput<'inp, C>,
+{
+  let sink = Sink::new_in(emitter, profile, alloc.clone());
+  let parts = Parts {
+    limits,
+    ..Parts::starting_in(state, sink, alloc)
   };
-  (cst, out)
+  let (out, parts) = parse_in::<C, _>(parser, src, parts);
+  (Cst::new(parts.emitter), out)
 }
 
 /// What a lossless parse has written down.
 #[derive(Debug)]
-pub struct Cst<'inp, L: Lexer<'inp>, M> {
-  sink: Sink<'inp, L, M>,
+pub struct Cst<'inp, L: Lexer<'inp>, M, A: Alloc = DefaultAlloc> {
+  sink: Sink<'inp, L, M, A>,
 }
 
-impl<'inp, L: Lexer<'inp>, M> Cst<'inp, L, M> {
+impl<'inp, L: Lexer<'inp>, M, A: Alloc> Cst<'inp, L, M, A> {
+  /// What `sink` has written down, once the input has given it back.
+  #[inline(always)]
+  pub const fn new(sink: Sink<'inp, L, M, A>) -> Self {
+    Self { sink }
+  }
+
   /// Says where trivia go in the tree.
   #[inline(always)]
   #[must_use]
@@ -96,6 +143,8 @@ impl<'inp, L: Lexer<'inp>, M> Cst<'inp, L, M> {
   /// The text of the tree is the source, byte for byte. What the lexer refused is a token of the gap
   /// kind; what the parser never came to is [`FinishError::UncoveredGap`], and a node that was not
   /// ended is [`FinishError::UnclosedNodes`].
+  ///
+  /// The tree is rowan's, and lies on the heap of the program whatever the allocator is.
   #[inline]
   pub fn finish(self, root: u16) -> (Result<GreenNode, FinishError>, M)
   where

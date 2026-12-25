@@ -3,8 +3,9 @@
 //!
 //! Not moved: `sink_bound_to_a_foreign_source_is_refused`,
 //! `sink_bound_to_a_prefix_of_the_parsed_source_is_refused` and
-//! `sink_bound_to_a_longer_extent_than_the_parse_is_accepted_at_the_seam`, since the input hands its
-//! source to the sink and nothing is compared.
+//! `sink_bound_to_a_longer_extent_than_the_parse_is_accepted_at_the_seam` and
+//! `a_second_reference_to_one_buffer_is_not_refused`, since the sink has no source but the one that
+//! the input hands to it.
 
 use std::{vec, vec::Vec};
 
@@ -38,11 +39,19 @@ macro_rules! forwards {
       self.0.rewind(to, mark);
     }
 
-    fn error(&mut self, span: SimpleSpan, error: TestErr) -> Result<(), TestErr> {
+    fn error(
+      &mut self,
+      span: SimpleSpan,
+      error: TestErr,
+    ) -> Answer<'inp, MiniLexer<'inp>, TestErr> {
       self.0.error(span, error)
     }
 
-    fn lexer_error(&mut self, span: SimpleSpan, error: MiniErr) -> Result<(), TestErr> {
+    fn lexer_error(
+      &mut self,
+      span: SimpleSpan,
+      error: MiniErr,
+    ) -> Answer<'inp, MiniLexer<'inp>, TestErr> {
       Emitter::<MiniLexer<'inp>, TestErr>::lexer_error(&mut self.0, span, error)
     }
   };
@@ -197,7 +206,7 @@ fn every_way_to_go_back_over_a_wrapper() {
     assert_eq!(alone.0.diagnostics().count(), 1 + kept, "{way}, alone");
     let sink = after(
       way,
-      Sink::new("!a!b!c!d", Passing(Verbose::<TestErr>::new()), profile()),
+      sink_over("!a!b!c!d", Passing(Verbose::<TestErr>::new()), profile()),
     );
     assert_eq!(
       sink.inner_ref().0.diagnostics().count(),
@@ -356,15 +365,19 @@ impl<'inp> Emitter<'inp, MiniLexer<'inp>, TestErr> for Watch<'inp> {
     self.0.rewind(to, mark);
   }
 
-  fn error(&mut self, span: SimpleSpan, error: TestErr) -> Result<(), TestErr> {
+  fn error(&mut self, span: SimpleSpan, error: TestErr) -> Answer<'inp, MiniLexer<'inp>, TestErr> {
     self.0.error(span, error)
   }
 
-  fn lexer_error(&mut self, span: SimpleSpan, error: MiniErr) -> Result<(), TestErr> {
+  fn lexer_error(
+    &mut self,
+    span: SimpleSpan,
+    error: MiniErr,
+  ) -> Answer<'inp, MiniLexer<'inp>, TestErr> {
     Emitter::<MiniLexer<'inp>, TestErr>::lexer_error(&mut self.0, span, error)
   }
 
-  fn skipped(&mut self, span: SimpleSpan, tokens: usize) -> Result<(), TestErr> {
+  fn skipped(&mut self, span: SimpleSpan, tokens: usize) -> Answer<'inp, MiniLexer<'inp>, TestErr> {
     Emitter::<MiniLexer<'inp>, TestErr>::skipped(&mut self.0, span, tokens)
   }
 
@@ -476,12 +489,12 @@ impl<'inp> Emitter<'inp, MiniLexer<'inp>, TestErr> for Journal {
     self.journal.truncate(mark.min(self.journal.len()));
   }
 
-  fn error(&mut self, _: SimpleSpan, _: TestErr) -> Result<(), TestErr> {
+  fn error(&mut self, _: SimpleSpan, _: TestErr) -> Answer<'inp, MiniLexer<'inp>, TestErr> {
     self.journal.push(JEntry::Diag);
     Ok(())
   }
 
-  fn lexer_error(&mut self, _: SimpleSpan, _: MiniErr) -> Result<(), TestErr> {
+  fn lexer_error(&mut self, _: SimpleSpan, _: MiniErr) -> Answer<'inp, MiniLexer<'inp>, TestErr> {
     self.journal.push(JEntry::Diag);
     Ok(())
   }
@@ -490,7 +503,7 @@ impl<'inp> Emitter<'inp, MiniLexer<'inp>, TestErr> for Journal {
     &mut self,
     _: SimpleSpan,
     _: P,
-  ) -> Result<(), TestErr>
+  ) -> Answer<'inp, MiniLexer<'inp>, TestErr>
   where
     TestErr: From<P>,
   {
@@ -506,7 +519,7 @@ impl<'inp> Emitter<'inp, MiniLexer<'inp>, TestErr> for Journal {
 #[test]
 fn decline_rewinds_inner_to_checkpoint_reading_across_diag() {
   let mut inp =
-    Input::<Sinking<'_, Journal>>::new("a!bc", Sink::new("a!bc", Journal::default(), profile()));
+    Input::<Sinking<'_, Journal>>::new("a!bc", sink_over("a!bc", Journal::default(), profile()));
 
   inp.next().expect("collects").expect("a token");
   inp
@@ -573,7 +586,8 @@ fn record_byte(sink: &mut ByteSink<'_>, kind: u8, start: usize, end: usize) {
 #[test]
 fn utf8_byte_source_materializes() {
   let src: &[u8] = "aé".as_bytes(); // 3 bytes: 'a', then a 2-byte 'é'
-  let mut sink: ByteSink<'_> = Sink::new(src, Verbose::new(), profile());
+  let mut sink: ByteSink<'_> = Sink::new(Verbose::new(), profile());
+  Emitter::<ByteSrcLexer<'_>, TestErr>::bind(&mut sink, src);
   record_byte(&mut sink, b'a', 0, 1);
   record_byte(&mut sink, 0xC3, 1, 3);
   let (green, _emitter) = sink.into_tree(K_ROOT, false);
@@ -586,7 +600,8 @@ fn utf8_byte_source_materializes() {
 #[test]
 fn non_utf8_byte_source_refused() {
   let src: &[u8] = &[b'a', 0x80, b'c'];
-  let mut sink: ByteSink<'_> = Sink::new(src, Verbose::new(), profile());
+  let mut sink: ByteSink<'_> = Sink::new(Verbose::new(), profile());
+  Emitter::<ByteSrcLexer<'_>, TestErr>::bind(&mut sink, src);
   record_byte(&mut sink, b'a', 0, 1);
   let (green, _emitter) = sink.into_tree(K_ROOT, false);
   assert_eq!(
@@ -686,8 +701,8 @@ fn profile_is_reusable_with_a_non_copy_token() {
   // The profile is over the kind now, which is `Copy`: the token does not stand in it.
   let profile: CstProfile<u8> = profile();
 
-  let first: VerboseSink<'_> = Sink::new("a", Verbose::new(), profile);
-  let second: VerboseSink<'_> = Sink::new("b", Verbose::new(), profile);
+  let first: VerboseSink<'_> = sink_over("a", Verbose::new(), profile);
+  let second: VerboseSink<'_> = sink_over("b", Verbose::new(), profile);
 
   assert_eq!(first.profile().error_kind(), K_ERR);
   assert_eq!(second.profile().gap_kind(), K_GAP);
@@ -717,7 +732,7 @@ fn sink_and_parse_over_one_buffer_agree_on_identity() {
   let buf = std::string::String::from("ab");
   let src: &str = &buf;
 
-  let sink: VerboseSink<'_> = Sink::new(src, Verbose::new(), profile());
+  let sink: VerboseSink<'_> = sink_over(src, Verbose::new(), profile());
   let mut inp = Ir::<VerboseSink<'_>>::new(src, sink);
   drain(&mut inp);
   let (green, _emitter) = inp.into_emitter().finish(K_ROOT);
@@ -726,22 +741,6 @@ fn sink_and_parse_over_one_buffer_agree_on_identity() {
     text(green),
     "ab",
     "the tree's text is the one buffer both sides hold"
-  );
-}
-
-#[test]
-fn a_second_reference_to_one_buffer_is_not_refused() {
-  let buf = std::string::String::from("ab");
-  let sink_view: &str = &buf;
-  let parse_view: &str = &buf[..];
-
-  let sink: VerboseSink<'_> = Sink::new(sink_view, Verbose::new(), profile());
-  let mut inp = Ir::<VerboseSink<'_>>::new(parse_view, sink);
-  drain(&mut inp);
-  let (green, _emitter) = inp.into_emitter().finish(K_ROOT);
-  assert_eq!(
-    text(green.expect("two views of one buffer are one source")),
-    "ab"
   );
 }
 
@@ -760,7 +759,11 @@ macro_rules! sink_forwards {
 
     forwards!();
 
-    fn skipped(&mut self, span: SimpleSpan, tokens: usize) -> Result<(), TestErr> {
+    fn skipped(
+      &mut self,
+      span: SimpleSpan,
+      tokens: usize,
+    ) -> Answer<'inp, MiniLexer<'inp>, TestErr> {
       Emitter::<MiniLexer<'inp>, TestErr>::skipped(&mut self.0, span, tokens)
     }
   };
@@ -825,61 +828,21 @@ impl<'inp> Emitter<'inp, MiniLexer<'inp>, TestErr> for PartialForward<'inp> {
   }
 }
 
+/// Three cells of today, which gave a tree over a source of the sink's own: whether tokens were read,
+/// or errors alone, with a node around them or without one.
 #[test]
-fn a_non_forwarding_wrapper_is_not_caught() {
-  let sink: VerboseSink<'_> = Sink::new("XY", Verbose::new(), profile());
-  let mut inp = Ir::<NonForwarding<'_>>::new("ab", NonForwarding(sink));
-  drain(&mut inp);
-  let (green, _emitter) = inp.into_emitter().0.finish(K_ROOT);
-  assert_eq!(
-    text(green.expect("the wrapper hid the binding, so nothing refused the pairing")),
-    "XY",
-    "the residue: an emitter wrapper that does not forward the binding leaves the sink's own \
-     source, and no bound can see the omission"
-  );
-}
-
-#[test]
-fn an_all_diagnostic_parse_through_a_non_forwarding_wrapper_is_not_caught() {
-  let sink: VerboseSink<'_> = Sink::new("XY", Verbose::new(), profile());
-  let mut inp = Ir::<NonForwarding<'_>>::new("!!", NonForwarding(sink));
-  drain(&mut inp);
-  let (green, _emitter) = inp.into_emitter().0.finish(K_ROOT);
-  let green = green.expect(
-    "today: a diagnostics-only parse arms no parse witness, so the wall stays silent and the \
-     gap-licensed tree materializes over the sink's own buffer",
-  );
-  assert_eq!(
-    text(green),
-    "XY",
-    "the residue, stated exactly: the parse read \"!!\" and the tree's text is the sink's \"XY\""
-  );
-}
-
-#[test]
-fn a_structured_all_diagnostic_parse_through_a_non_forwarding_wrapper_is_not_caught() {
-  let sink: VerboseSink<'_> = Sink::new("XY", Verbose::new(), profile());
-  let mut inp = Ir::<NonForwarding<'_>>::new("!!", NonForwarding(sink));
-  inp.cst_start(K_NODE);
-  drain(&mut inp);
-  inp.cst_finish(K_NODE);
-  let (green, _emitter) = inp.into_emitter().0.finish(K_ROOT);
-  let green = green.expect(
-    "today: the diagnostics explain every byte, so the qualified zero-token wall stays silent \
-     and the gap-licensed tree materializes",
-  );
-  let root = tree(green.clone());
-  let node = root
-    .first_child()
-    .expect("the node the wrapper forwarded survives");
-  assert_eq!(node.kind(), K_NODE);
-  assert_eq!(
-    shape(&green),
-    r#"Root[Node[] Gap"XY"]"#,
-    "no token ever settled at all, so the run trails nothing and tiles beside the forwarded \
-     node rather than inside it"
-  );
-  assert_eq!(text(green), "XY");
+fn a_wrapper_that_keeps_the_source_to_itself_gives_no_tree() {
+  for (src, in_a_node) in [("ab", false), ("!!", false), ("!!", true), ("", false)] {
+    let sink: VerboseSink<'_> = Sink::new(Verbose::new(), profile());
+    let mut inp = Ir::<NonForwarding<'_>>::new(src, NonForwarding(sink));
+    let node = in_a_node.then(|| inp.cst_start(K_NODE));
+    drain(&mut inp);
+    if node.is_some() {
+      inp.cst_finish(K_NODE);
+    }
+    let (green, _emitter) = inp.into_emitter().0.finish(K_ROOT);
+    assert_eq!(green, Err(FinishError::NoSource), "{src:?}");
+  }
 }
 
 #[test]
@@ -899,7 +862,7 @@ fn a_recorded_span_with_no_settle_behind_it_materializes_like_any_other() {
 fn a_wrapper_forwards_the_node_brackets_failing_exit() {
   let buf = std::string::String::from("a");
   let src: &str = &buf;
-  let sink: VerboseSink<'_> = Sink::new(src, Verbose::new(), profile());
+  let sink: VerboseSink<'_> = sink_over(src, Verbose::new(), profile());
   let mut inp = Ir::<NonForwarding<'_>>::new(src, NonForwarding(sink));
   let mark = inp.cst_start(K_NODE);
   drain(&mut inp);
@@ -927,7 +890,7 @@ where
 
 #[test]
 fn half_forwarding_wrapper_is_refused_at_finish() {
-  let sink: VerboseSink<'_> = Sink::new("ab", Verbose::new(), profile());
+  let sink: VerboseSink<'_> = sink_over("ab", Verbose::new(), profile());
   let mut inp = Ir::<HalfForward<'_>>::new("ab", HalfForward(sink));
   let res = two_in_a_node(&mut inp);
   assert!(res.is_ok(), "the parse itself succeeds — that is the trap");
@@ -948,7 +911,7 @@ fn half_forwarding_wrapper_is_refused_at_finish() {
 
 #[test]
 fn partial_forwarding_wrapper_is_refused_at_finish() {
-  let sink: VerboseSink<'_> = Sink::new("ab", Verbose::new(), profile());
+  let sink: VerboseSink<'_> = sink_over("ab", Verbose::new(), profile());
   let mut inp = Ir::<PartialForward<'_>>::new("ab", PartialForward(sink, 0));
   let res = two_in_a_node(&mut inp);
   assert!(res.is_ok(), "the parse itself succeeds — that is the trap");
@@ -1004,7 +967,7 @@ fn parse_lossless_mints_the_sink_from_the_source_it_parses() {
 
   let (green, emitter) = cst.finish(K_ROOT);
   assert_eq!(text(green.expect("a covered parse materializes")), src);
-  assert!(emitter.errors().is_empty());
+  assert!(emitter.is_empty());
 }
 
 #[test]
@@ -1029,7 +992,7 @@ fn cst_carries_the_trivia_policy_to_materialization() {
   assert_eq!(cst.trivia_policy(), TriviaPolicy::AsEmitted);
   assert_eq!(cst.profile().error_kind(), K_ERR);
   assert_eq!(cst.profile().gap_kind(), K_GAP);
-  assert!(cst.inner_ref().errors().is_empty());
+  assert!(cst.inner_ref().is_empty());
 
   let (green, _emitter) = cst.finish(K_ROOT);
   assert_eq!(

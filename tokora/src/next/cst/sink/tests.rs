@@ -19,12 +19,11 @@ use super::*;
 use crate::{
   SimpleSpan, Token,
   cst::event::Event,
-  emitter::Verbose,
   emitter::counted_mark::{CountedMark, MarkCount},
   error::UnexpectedToken,
   input::Balance,
   next::{
-    Aside, CstEmitter, Emitter, Fatal, Input, Lexer, ParserContext, Scan,
+    Answer, Aside, CstEmitter, Emitter, Fatal, Input, Lexer, ParserContext, Scan, Verbose,
     cst::{CstProfile, FinishError, KindValidator, SinkMark, TOMBSTONE},
     input::Commit,
     problem::Problem,
@@ -288,8 +287,22 @@ where
 type VerboseSink<'inp> = Sink<'inp, MiniLexer<'inp>, Verbose<TestErr>>;
 type Moment = <Verbose<TestErr> as Emitter<'static, MiniLexer<'static>, TestErr>>::Mark;
 
+/// A sink that was told its source, as an input does it.
+fn sink_over<'inp, M>(
+  src: &'inp str,
+  inner: M,
+  profile: CstProfile<u8>,
+) -> Sink<'inp, MiniLexer<'inp>, M>
+where
+  M: Emitter<'inp, MiniLexer<'inp>, TestErr>,
+{
+  let mut sink = Sink::new(inner, profile);
+  Emitter::<MiniLexer<'inp>, TestErr>::bind(&mut sink, src);
+  sink
+}
+
 fn verbose_sink(src: &str) -> VerboseSink<'_> {
-  Sink::new(src, Verbose::new(), profile())
+  sink_over(src, Verbose::new(), profile())
 }
 
 fn span(start: usize, end: usize) -> SimpleSpan {
@@ -1092,7 +1105,7 @@ fn rewind_to_the_origin_empties_the_inner() {
   emit_error(&mut sink, 0, 1);
   emit_error(&mut sink, 1, 2);
   rewind(&mut sink, start);
-  assert!(sink.inner_ref().errors().is_empty());
+  assert!(sink.inner_ref().is_empty());
   assert_eq!(sink.events().len(), 0);
 }
 
@@ -1100,7 +1113,7 @@ fn rewind_to_the_origin_empties_the_inner() {
 /// guard-driven rewind still sees an exact log.
 #[test]
 fn diag_slot_lands_on_the_err_edge_too() {
-  let mut sink: FatalSink<'_> = Sink::new("a", Fatal, profile());
+  let mut sink: FatalSink<'_> = sink_over("a", Fatal, profile());
   let verdict = Emitter::<MiniLexer<'_>, TestErr>::error(&mut sink, span(0, 1), TestErr::Custom(9));
   assert!(verdict.is_err(), "fatal emitters reject");
   assert_eq!(
@@ -1120,8 +1133,8 @@ fn labels_forward_without_diag_slots() {
   assert_eq!(sink.events().len(), 0, "a label is not an emission");
   emit_error(&mut sink, 0, 1);
   Emitter::<MiniLexer<'_>, TestErr>::exit_label(&mut sink);
-  let labels = sink.inner_ref().labels();
-  assert_eq!(labels[&span(0, 1)][0], std::vec!["field"]);
+  let told: Vec<_> = sink.inner_ref().diagnostics().collect();
+  assert_eq!((told.len(), told[0].labels()), (1, &["field"][..]));
 }
 
 /// A rewind to the current length truncates nothing — the
@@ -1246,7 +1259,7 @@ fn hole_wrap_rewinds_with_the_log() {
 }
 
 /// The capped inner's kept records and refused errors, read off the sink.
-fn inner_tally(sink: &VerboseSink<'_>) -> (usize, usize) {
+fn inner_tally(sink: &VerboseSink<'_>) -> (usize, u64) {
   (
     sink.inner_ref().diagnostics().len(),
     sink.inner_ref().refused_errors(),
@@ -1259,7 +1272,7 @@ fn inner_tally(sink: &VerboseSink<'_>) -> (usize, usize) {
 /// were, and a kept one leaves them moved.
 #[test]
 fn a_capped_inner_rewinds_its_refused_errors_with_the_log() {
-  let mut sink: VerboseSink<'_> = Sink::new("", Verbose::with_max_diagnostics(2), profile());
+  let mut sink: VerboseSink<'_> = sink_over("", Verbose::with_max_diagnostics(2), profile());
   emit_error(&mut sink, 0, 1);
   emit_error(&mut sink, 1, 2);
   emit_error(&mut sink, 2, 3);
@@ -1298,7 +1311,7 @@ fn a_capped_inner_rewinds_its_refused_errors_with_the_log() {
 /// inner keeps nothing and counts nothing.
 #[test]
 fn a_refused_hole_still_wraps_its_tokens() {
-  let mut sink: VerboseSink<'_> = Sink::new("xab", Verbose::with_max_diagnostics(0), profile());
+  let mut sink: VerboseSink<'_> = sink_over("xab", Verbose::with_max_diagnostics(0), profile());
   sink.record_token(&MiniTok(b'x'), &span(0, 1));
   sink.record_token(&MiniTok(b'a'), &span(1, 2));
   sink.record_token(&MiniTok(b'b'), &span(2, 3));
@@ -1881,7 +1894,7 @@ fn out_of_language_kind_refused() {
 
   // A dialect that names only the low kinds — and a stream that leaks one far above them.
   let narrow = CstProfile::new(map_tok, KindValidator::new(|k| k < 100), K_ERR, K_GAP);
-  let mut sink: VerboseSink<'_> = Sink::new("a", Verbose::new(), narrow);
+  let mut sink: VerboseSink<'_> = sink_over("a", Verbose::new(), narrow);
   sink.push_raw_event_for_tests(Event::Token {
     kind: OUT_OF_LANGUAGE,
     span: span(0, 1),
@@ -1897,7 +1910,7 @@ fn out_of_language_kind_refused() {
 
   // The node channel is walled by the same predicate, from the same one call.
   let narrow = CstProfile::new(map_tok, KindValidator::new(|k| k < 100), K_ERR, K_GAP);
-  let mut sink: VerboseSink<'_> = Sink::new("a", Verbose::new(), narrow);
+  let mut sink: VerboseSink<'_> = sink_over("a", Verbose::new(), narrow);
   sink.push_raw_event_for_tests(Event::StartNode {
     kind: OUT_OF_LANGUAGE,
     forward_parent: None,
@@ -2528,11 +2541,11 @@ impl<'inp> Emitter<'inp, MiniLexer<'inp>, TestErr> for CountingEmitter {
     self.committed = mark.spend();
   }
 
-  fn error(&mut self, _: SimpleSpan, _: TestErr) -> Result<(), TestErr> {
+  fn error(&mut self, _: SimpleSpan, _: TestErr) -> Answer<'inp, MiniLexer<'inp>, TestErr> {
     Ok(())
   }
 
-  fn lexer_error(&mut self, _: SimpleSpan, _: MiniErr) -> Result<(), TestErr> {
+  fn lexer_error(&mut self, _: SimpleSpan, _: MiniErr) -> Answer<'inp, MiniLexer<'inp>, TestErr> {
     Ok(())
   }
 
@@ -2540,7 +2553,7 @@ impl<'inp> Emitter<'inp, MiniLexer<'inp>, TestErr> for CountingEmitter {
     &mut self,
     _: SimpleSpan,
     _: P,
-  ) -> Result<(), TestErr>
+  ) -> Answer<'inp, MiniLexer<'inp>, TestErr>
   where
     TestErr: From<P>,
   {
@@ -2574,12 +2587,12 @@ impl<'inp> Emitter<'inp, MiniLexer<'inp>, TestErr> for JournalingEmitter {
     self.journal.truncate(mark.min(self.journal.len()));
   }
 
-  fn error(&mut self, _: SimpleSpan, _: TestErr) -> Result<(), TestErr> {
+  fn error(&mut self, _: SimpleSpan, _: TestErr) -> Answer<'inp, MiniLexer<'inp>, TestErr> {
     self.journal.push(JEntry::Diag);
     Ok(())
   }
 
-  fn lexer_error(&mut self, _: SimpleSpan, _: MiniErr) -> Result<(), TestErr> {
+  fn lexer_error(&mut self, _: SimpleSpan, _: MiniErr) -> Answer<'inp, MiniLexer<'inp>, TestErr> {
     self.journal.push(JEntry::Diag);
     Ok(())
   }
@@ -2605,7 +2618,7 @@ fn every_way_to_go_back_over_a_sink() {
   for (way, kept) in WAYS {
     let sink = after(
       way,
-      Sink::new("!a!b!c!d", CountingEmitter::default(), profile()),
+      sink_over("!a!b!c!d", CountingEmitter::default(), profile()),
     );
     let tokens = tokens_of(&sink);
     assert_eq!(tokens, 1 + kept, "{way}: the sink's log");
@@ -2616,7 +2629,7 @@ fn every_way_to_go_back_over_a_sink() {
 
 #[test]
 fn auto_emission_settle_fatal_emits_no_token_event() {
-  let mut inp = Ir::<Sink<'_, MiniLexer<'_>, Fatal>>::new("!a", Sink::new("!a", Fatal, profile()));
+  let mut inp = Ir::<Sink<'_, MiniLexer<'_>, Fatal>>::new("!a", sink_over("!a", Fatal, profile()));
 
   let res = inp.next();
   assert!(res.is_err(), "the fatal emitter rejects the lexer error");
@@ -2639,7 +2652,7 @@ fn counting_pairs(kind: &u8) -> Balance<u8> {
 
 #[test]
 fn commit_token_forwards_to_the_inner_emitter_recovery_skips_included() {
-  let sink = Sink::new("a(b)c;d", CountingEmitter::default(), profile());
+  let sink = sink_over("a(b)c;d", CountingEmitter::default(), profile());
   let mut inp = Ir::<Sink<'_, MiniLexer<'_>, CountingEmitter>>::new("a(b)c;d", sink);
 
   inp.next().expect("collects").expect("a token");
@@ -2673,7 +2686,7 @@ fn commit_token_forwards_to_the_inner_emitter_recovery_skips_included() {
 fn decline_rewinds_inner_to_checkpoint_reading_no_diag() {
   let mut inp = Ir::<Sink<'_, MiniLexer<'_>, JournalingEmitter>>::new(
     "abc",
-    Sink::new("abc", JournalingEmitter::default(), profile()),
+    sink_over("abc", JournalingEmitter::default(), profile()),
   );
 
   inp.next().expect("collects").expect("a token");
@@ -2775,7 +2788,7 @@ fn a_borrowed_inner_composes_like_an_owned_one() {
   {
     let mut inp = Ir::<Sink<'_, MiniLexer<'_>, &mut Verbose<TestErr>>>::new(
       "abcdef",
-      Sink::new("abcdef", &mut verbose, profile()),
+      sink_over("abcdef", &mut verbose, profile()),
     );
     let committed: Option<()> = inp.attempt(|inp| inp.next().ok().flatten().map(|_| ()));
     assert!(committed.is_some());
@@ -2787,7 +2800,7 @@ fn a_borrowed_inner_composes_like_an_owned_one() {
     assert_eq!(inp.emitter().events().len(), 1, "one attempt was kept");
   }
   assert_eq!(
-    verbose.errors().len(),
+    verbose.errors().count(),
     0,
     "the borrowed inner is still the one the sink forwarded to"
   );
@@ -2808,11 +2821,11 @@ impl<'inp> Emitter<'inp, MiniLexer<'inp>, TestErr> for Told {
     self.0.truncate(mark);
   }
 
-  fn error(&mut self, _: SimpleSpan, _: TestErr) -> Result<(), TestErr> {
+  fn error(&mut self, _: SimpleSpan, _: TestErr) -> Answer<'inp, MiniLexer<'inp>, TestErr> {
     Ok(())
   }
 
-  fn lexer_error(&mut self, _: SimpleSpan, _: MiniErr) -> Result<(), TestErr> {
+  fn lexer_error(&mut self, _: SimpleSpan, _: MiniErr) -> Answer<'inp, MiniLexer<'inp>, TestErr> {
     Ok(())
   }
 
@@ -2825,7 +2838,7 @@ impl<'inp> Emitter<'inp, MiniLexer<'inp>, TestErr> for Told {
 #[test]
 fn the_inner_emitter_is_told_the_offsets_of_each_token() {
   let mut inp =
-    Ir::<Sink<'_, MiniLexer<'_>, Told>>::new("a!bc", Sink::new("a!bc", Told::default(), profile()));
+    Ir::<Sink<'_, MiniLexer<'_>, Told>>::new("a!bc", sink_over("a!bc", Told::default(), profile()));
   while inp.next().expect("collects").is_some() {}
 
   assert_eq!(
@@ -2840,7 +2853,7 @@ type ToldSink<'inp> = Sink<'inp, MiniLexer<'inp>, Told>;
 type ToldMark = SinkMark<usize>;
 
 fn told_sink(src: &str) -> ToldSink<'_> {
-  Sink::new(src, Told::default(), profile())
+  sink_over(src, Told::default(), profile())
 }
 
 fn mark(sink: &mut ToldSink<'_>) -> ToldMark {

@@ -6,6 +6,7 @@ use std::vec::Vec;
 use rowan::GreenNode;
 
 use super::{EventMark, FinishError, KindValidator, TOMBSTONE};
+use crate::next::alloc::{Alloc, DefaultAlloc};
 use crate::{
   cst::{
     event::{Event, TruncationLedger},
@@ -25,8 +26,8 @@ mod tests;
 ///
 /// Going back cuts the log. All that the events behind the cut wrote into older ones is undone then:
 /// each holds what it wrote over.
-pub(super) struct Log<S, K> {
-  events: Vec<Event<S, K>>,
+pub(super) struct Log<S, K, A: Alloc = DefaultAlloc> {
+  events: Vec<Event<S, K>, A>,
   /// Was a node ever taken back? If not, the pass that looks for them is left out. It is never set
   /// back: too much of it costs one pass.
   demotes: bool,
@@ -39,7 +40,10 @@ pub(super) struct Log<S, K> {
   /// Where the newest checkpoint was taken: no wrap reaches behind it.
   floor: u64,
   /// Which places were cut away, to know a dead mark.
-  ledger: TruncationLedger,
+  ledger: TruncationLedger<A>,
+  /// There was no memory for something, so there is no tree. What is told from then on may be written
+  /// or not. Only `depth` is still right.
+  is_full: bool,
   /// A rewind that could not be done while a panic was on its way: there is no right tree any more.
   refused: Option<(u64, u64)>,
   /// Which log this is: a mark of another one is refused.
@@ -56,19 +60,29 @@ pub(super) struct LogMark {
   diag_tail: u64,
 }
 
-impl<S: Span, K> Log<S, K> {
-  /// An empty log for a source of `len` bytes.
-  pub(super) fn new(len: usize) -> Self {
+impl<S: Span, K, A: Alloc> Log<S, K, A> {
+  /// An empty log.
+  pub(super) fn new_in(alloc: A) -> Self {
     Self {
-      events: Vec::with_capacity(event_capacity_for(len)),
+      events: Vec::new_in(alloc.clone()),
       demotes: false,
       unlinked: 0,
       depth: 0,
       diag_tail: 0,
       floor: 0,
-      ledger: TruncationLedger::new(),
+      ledger: TruncationLedger::new_in(alloc),
+      is_full: false,
       refused: None,
       witness: next_sink_witness(),
+    }
+  }
+
+  /// The source is there, of `len` bytes: room for as many events as it has at most, if there is
+  /// memory for them. If not, the log grows as it is written.
+  pub(super) fn make_room(&mut self, len: usize) {
+    let room = event_capacity_for(len);
+    if let Some(more) = room.checked_sub(self.events.len()) {
+      let _ = self.events.try_reserve_exact(more);
     }
   }
 
@@ -76,10 +90,24 @@ impl<S: Span, K> Log<S, K> {
     self.events.len()
   }
 
+  pub(super) const fn is_full(&self) -> bool {
+    self.is_full
+  }
+
+  #[cold]
+  #[inline(never)]
+  fn has_grown(&mut self) -> bool {
+    self.is_full |= self.events.try_reserve(1).is_err();
+    !self.is_full
+  }
+
   #[inline]
   fn push(&mut self, event: Event<S, K>) {
     self.depth += event.depth_delta();
     let is_diag = matches!(event, Event::Diag { .. });
+    if self.events.len() == self.events.capacity() && !self.has_grown() {
+      return;
+    }
     self.events.push(event);
     if !is_diag {
       self.diag_tail = self.events.len() as u64;
@@ -113,6 +141,7 @@ impl<S: Span, K> Log<S, K> {
       kind,
       forward_parent: None,
     });
+    // In a log that is full, it names a place that is not there.
     self.place(index)
   }
 
@@ -132,6 +161,10 @@ impl<S: Span, K> Log<S, K> {
   /// The node that began at `mark` was none.
   pub(super) fn demote(&mut self, mark: EventMark, kind: u16) {
     self.check_owner(&mark);
+    if self.is_full {
+      self.depth -= 1;
+      return;
+    }
     assert!(
       kind != TOMBSTONE,
       "cst_demote with the reserved TOMBSTONE kind: no node has it. What cst_mark gives is spent by \
@@ -157,7 +190,10 @@ impl<S: Span, K> Log<S, K> {
   /// A node of `kind` began at `mark`. The newest one around a mark is its outermost: the events
   /// link them from there inwards.
   pub(super) fn start_at(&mut self, mark: EventMark, kind: u16) {
-    self.check_mark(&mark);
+    if !self.is_live(&mark) {
+      self.depth += 1;
+      return;
+    }
     let target = mark.index();
     let at = self.events.len() as u64;
     let relative = Self::link(at, target);
@@ -222,7 +258,10 @@ impl<S: Span, K> Log<S, K> {
     };
     // All behind it moves by one. There are only tokens and diagnostics, so no link names one of
     // them; a mark that does is dead.
-    self.ledger.record_truncation(at as u64);
+    self.is_full |= !self.ledger.record_truncation(at as u64);
+    if self.is_full || (self.events.len() == self.events.capacity() && !self.has_grown()) {
+      return;
+    }
     let start = Event::StartNode {
       kind,
       forward_parent: None,
@@ -267,7 +306,7 @@ impl<S: Span, K> Log<S, K> {
       self.unlink(mark.len);
       self.events.truncate(mark.len as usize);
       (self.depth, self.diag_tail) = (mark.depth, mark.diag_tail);
-      self.ledger.record_truncation(mark.len);
+      self.is_full |= !self.ledger.record_truncation(mark.len);
     }
     true
   }
@@ -293,13 +332,21 @@ impl<S: Span, K> Log<S, K> {
     );
   }
 
-  fn check_mark(&self, mark: &EventMark) {
+  /// Does the mark name a place where a node may begin? Not in a log that is full.
+  ///
+  /// # Panics
+  ///
+  /// If it does not, and the log has everything.
+  fn is_live(&self, mark: &EventMark) -> bool {
     self.check_owner(mark);
     let index = mark.index();
     let slot = self.events.get(index as usize);
     let is_current = !self.ledger.is_stale(mark.era(), index);
     if is_current && slot.is_some_and(Event::is_tombstone) {
-      return;
+      return true;
+    }
+    if self.is_full {
+      return false;
     }
     let why = match slot {
       _ if !is_current => {
@@ -356,12 +403,25 @@ impl<S: Span, K> Log<S, K> {
   where
     S::Offset: TryInto<u32>,
   {
+    if self.is_full {
+      return Err(FinishError::OutOfMemory);
+    }
     if let Some((mark, len)) = self.refused {
       return Err(FinishError::UnpairedSettle { mark, len });
     }
     if self.demotes {
       canonicalize_demotes(&mut self.events)?;
     }
-    replay(&self.events, kind_of, root, gap, validator, source, close)
+    let alloc = self.events.allocator().clone();
+    replay(
+      &self.events,
+      kind_of,
+      root,
+      gap,
+      validator,
+      source,
+      close,
+      alloc,
+    )
   }
 }
