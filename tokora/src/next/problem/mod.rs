@@ -35,14 +35,15 @@ use super::{
 #[cfg(feature = "pratt")]
 use crate::error::{NonAssociativeChain, PrattLhsHint, PrattRhsHint};
 use crate::{
+  delimiter::DelimiterKind,
   error::{
     FullContainer, MissingSyntax, MissingToken, SeparatedError, SeparatorPosition, TokenHint,
     TooFew, TooMany, Unclosed, UnexpectedEnd, UnexpectedToken,
   },
-  utils::CowStr,
+  utils::{CowStr, Expected},
 };
 
-/// Something that a parser can find wrong with a text.
+/// Something that a parser can find wrong with a text that lexer `L` reads.
 ///
 /// tokora has a type for each thing that its combinators can meet, and those are the implementors
 /// here. A dialect, or a combinator of somebody else's, implements it for its own:
@@ -50,16 +51,171 @@ use crate::{
 /// ```ignore
 /// struct Reserved(SimpleSpan);
 ///
-/// impl Problem for Reserved {}
+/// impl<'inp, L: Lexer<'inp>> Problem<'inp, L> for Reserved {}
 /// ```
 ///
 /// A problem becomes the grammar's error by [`From`], and goes to the
 /// [`Emitter`](super::Emitter) through [`problem`](super::Emitter::problem).
-pub trait Problem {
+pub trait Problem<'inp, L: Lexer<'inp>> {
   /// Which of tokora's own problems it is. An emitter that treats one of them in its own way looks
   /// here.
   const KIND: Option<ProblemKind> = None;
+
+  /// What it says, if it is one of tokora's own. An emitter that has words of its own for it reads
+  /// it here, whatever the grammar's error is.
+  #[inline]
+  fn view(&self) -> Option<ProblemView<'_, 'inp, L>> {
+    None
+  }
 }
+
+/// One of tokora's own problems, whatever lexer reads the text.
+///
+/// An error that does not tell them apart, or only by their [`KIND`](Self::KIND), takes them all at
+/// once:
+///
+/// ```ignore
+/// enum MyError {
+///   Lexer(LexError),
+///   Syntax(ProblemKind),
+/// }
+///
+/// impl<P: BuiltIn> From<P> for MyError {
+///   fn from(_: P) -> Self {
+///     Self::Syntax(P::KIND)
+///   }
+/// }
+/// ```
+pub trait BuiltIn: sealed::Sealed {
+  /// Which one it is.
+  const KIND: ProblemKind;
+}
+
+/// What one of tokora's own problems says, in the words of lexer `L`: see [`Problem::view`].
+///
+/// ```ignore
+/// fn problem<P: Problem<'inp, L>>(&mut self, span: L::Span, problem: P) -> Result<(), E>
+/// where
+///   E: From<P>,
+/// {
+///   if let Some(ProblemView::MissingSeparator { expected: Some(comma), .. }) = problem.view() {
+///     writeln!(self.0, "{comma} between two arguments"); // expected ',' between two arguments
+///   }
+///   ..
+/// }
+/// ```
+#[non_exhaustive]
+pub enum ProblemView<'a, 'inp, L: Lexer<'inp>> {
+  /// A token stands where the grammar wants another: [`UnexpectedToken`].
+  #[non_exhaustive]
+  UnexpectedToken {
+    /// The token that stands there, if it is known.
+    found: Option<&'a L::Token>,
+    /// What the grammar wants, if it said so.
+    expected: Option<&'a Expected<'inp, KindOf<'inp, L>>>,
+  },
+  /// The text ends where the grammar wants more: [`UnexpectedEot`](crate::error::UnexpectedEot).
+  #[non_exhaustive]
+  UnexpectedEnd {
+    /// Where it ends.
+    at: &'a L::Offset,
+    /// What the grammar wants, if it said so.
+    expected: Option<&'a Expected<'static, KindOf<'inp, L>>>,
+  },
+  /// An opening delimiter has no partner: [`Unclosed`].
+  #[non_exhaustive]
+  Unclosed {
+    /// The mark that opens.
+    open: &'a L::Span,
+    /// Which pair it is.
+    pair: DelimiterKind,
+    /// How the pair is called.
+    name: &'a str,
+  },
+  /// A list has fewer items than it needs: [`TooFew`].
+  #[non_exhaustive]
+  TooFew {
+    /// How many it has.
+    found: usize,
+    /// How many it needs.
+    least: usize,
+  },
+  /// A list has more items than it may have: [`TooMany`].
+  #[non_exhaustive]
+  TooMany {
+    /// How many it has.
+    found: usize,
+    /// How many it may have.
+    most: usize,
+  },
+  /// A list has more items than its container holds: [`FullContainer`].
+  #[non_exhaustive]
+  FullContainer {
+    /// How many it holds.
+    capacity: usize,
+  },
+  /// A separator has no item beside it: [`MissingSyntax`].
+  #[non_exhaustive]
+  MissingElement {
+    /// Where the item is missing.
+    at: &'a L::Offset,
+  },
+  /// A separator is wanted and not there: [`MissingSeparator`].
+  #[non_exhaustive]
+  MissingSeparator {
+    /// Between two items, before the first, or behind the last.
+    position: SeparatorPosition,
+    /// Where it is missing.
+    at: &'a L::Offset,
+    /// How it is called.
+    name: &'a str,
+    /// Its kind.
+    expected: Option<&'a Expected<'inp, KindOf<'inp, L>>>,
+  },
+  /// A separator stands at an end of a list where none may stand: [`UnexpectedSeparator`].
+  #[non_exhaustive]
+  UnexpectedSeparator {
+    /// Before the first item, or behind the last.
+    position: SeparatorPosition,
+    /// How it is called.
+    name: &'a str,
+    /// Its token.
+    found: Option<&'a L::Token>,
+  },
+  /// An operator has nothing on its left, or an expression nothing at all: `UnexpectedEoLhs`.
+  #[cfg(feature = "pratt")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "pratt")))]
+  #[non_exhaustive]
+  UnexpectedEndOfLhs {
+    /// Where the operand is missing.
+    at: &'a L::Offset,
+  },
+  /// An operator has nothing on its right: `UnexpectedEoRhs`.
+  #[cfg(feature = "pratt")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "pratt")))]
+  #[non_exhaustive]
+  UnexpectedEndOfRhs {
+    /// Where the operand is missing.
+    at: &'a L::Offset,
+  },
+  /// Two operators that do not associate stand side by side: `NonAssociativeChain`.
+  #[cfg(feature = "pratt")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "pratt")))]
+  #[non_exhaustive]
+  NonAssociativeChain {
+    /// Where the second one stands.
+    at: &'a L::Offset,
+  },
+}
+
+impl<'inp, L: Lexer<'inp>> Clone for ProblemView<'_, 'inp, L> {
+  #[inline]
+  fn clone(&self) -> Self {
+    *self
+  }
+}
+
+impl<'inp, L: Lexer<'inp>> Copy for ProblemView<'_, 'inp, L> {}
 
 /// The problems that tokora's combinators can meet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -97,29 +253,114 @@ pub enum ProblemKind {
   NonAssociativeChain,
 }
 
-macro_rules! problems {
-  ($($(#[$attr:meta])* $kind:ident: [$($generics:tt)*] $ty:ty $(where $($bound:tt)*)?;)+) => {$(
+macro_rules! built_in {
+  ($($(#[$attr:meta])* $kind:path => [$($generics:tt)*] $ty:ty;)+) => {$(
     $(#[$attr])*
-    impl<$($generics)*> Problem for $ty $(where $($bound)*)? {
-      const KIND: Option<ProblemKind> = Some(ProblemKind::$kind);
+    impl<$($generics)*> sealed::Sealed for $ty {}
+
+    $(#[$attr])*
+    impl<$($generics)*> BuiltIn for $ty {
+      const KIND: ProblemKind = $kind;
+    }
+  )+};
+}
+
+built_in! {
+  ProblemKind::UnexpectedToken => [T, K: Clone, S, Lang: ?Sized] UnexpectedToken<'_, T, K, S, Lang>;
+  ProblemKind::UnexpectedEnd => [O, Lang: ?Sized, Set: Clone + 'static] UnexpectedEnd<TokenHint, O, Lang, Set>;
+  ProblemKind::Unclosed => [Delimiter, S, Lang: ?Sized] Unclosed<Delimiter, S, Lang>;
+  ProblemKind::TooFew => [S, Lang: ?Sized] TooFew<S, Lang>;
+  ProblemKind::TooMany => [S, Lang: ?Sized] TooMany<S, Lang>;
+  ProblemKind::FullContainer => [S, Lang: ?Sized] FullContainer<S, Lang>;
+  ProblemKind::MissingElement => [O, Lang: ?Sized] MissingSyntax<O, Lang>;
+  At::MISSING => [K: Clone, O, At: Position, Lang: ?Sized] MissingSeparator<'_, K, O, At, Lang>;
+  At::UNEXPECTED => [T, K: Clone, S, At: Edge, Lang: ?Sized] UnexpectedSeparator<'_, T, K, S, At, Lang>;
+  #[cfg(feature = "pratt")]
+  ProblemKind::UnexpectedEndOfLhs => [O, Lang: ?Sized, Set: Clone + 'static] UnexpectedEnd<PrattLhsHint, O, Lang, Set>;
+  #[cfg(feature = "pratt")]
+  ProblemKind::UnexpectedEndOfRhs => [O, Lang: ?Sized, Set: Clone + 'static] UnexpectedEnd<PrattRhsHint, O, Lang, Set>;
+  #[cfg(feature = "pratt")]
+  ProblemKind::NonAssociativeChain => [O, Lang: ?Sized] NonAssociativeChain<O, Lang>;
+}
+
+macro_rules! problems {
+  ($($(#[$attr:meta])* [$($generics:tt)*] $ty:ty, $problem:ident => $view:expr;)+) => {$(
+    $(#[$attr])*
+    impl<'inp, L: Lexer<'inp>, $($generics)*> Problem<'inp, L> for $ty {
+      const KIND: Option<ProblemKind> = Some(<Self as BuiltIn>::KIND);
+
+      #[inline]
+      fn view(&self) -> Option<ProblemView<'_, 'inp, L>> {
+        let $problem = self;
+        Some($view)
+      }
     }
   )+};
 }
 
 problems! {
-  UnexpectedToken: [T, K: Clone, S, Lang: ?Sized] UnexpectedToken<'_, T, K, S, Lang>;
-  UnexpectedEnd: [O, Lang: ?Sized, Set: Clone + 'static] UnexpectedEnd<TokenHint, O, Lang, Set>;
-  Unclosed: [Delimiter, S, Lang: ?Sized] Unclosed<Delimiter, S, Lang>;
-  TooFew: [S, Lang: ?Sized] TooFew<S, Lang>;
-  TooMany: [S, Lang: ?Sized] TooMany<S, Lang>;
-  FullContainer: [S, Lang: ?Sized] FullContainer<S, Lang>;
-  MissingElement: [O, Lang: ?Sized] MissingSyntax<O, Lang>;
+  [Lang: ?Sized] UnexpectedToken<'inp, L::Token, KindOf<'inp, L>, L::Span, Lang>,
+    problem => ProblemView::UnexpectedToken {
+      found: problem.found(),
+      expected: problem.expected(),
+    };
+  [Lang: ?Sized] UnexpectedEnd<TokenHint, L::Offset, Lang, KindOf<'inp, L>>,
+    problem => ProblemView::UnexpectedEnd {
+      at: problem.offset_ref(),
+      expected: problem.expected(),
+    };
+  [Delimiter, Lang: ?Sized] Unclosed<Delimiter, L::Span, Lang>,
+    problem => ProblemView::Unclosed {
+      open: problem.span_ref(),
+      pair: problem.kind(),
+      name: problem.name_ref(),
+    };
+  [Lang: ?Sized] TooFew<L::Span, Lang>,
+    problem => ProblemView::TooFew {
+      found: problem.nums(),
+      least: problem.limit(),
+    };
+  [Lang: ?Sized] TooMany<L::Span, Lang>,
+    problem => ProblemView::TooMany {
+      found: problem.nums(),
+      most: problem.limit(),
+    };
+  [Lang: ?Sized] FullContainer<L::Span, Lang>,
+    problem => ProblemView::FullContainer {
+      capacity: problem.capacity(),
+    };
+  [Lang: ?Sized] MissingSyntax<L::Offset, Lang>,
+    problem => ProblemView::MissingElement {
+      at: problem.offset_ref(),
+    };
   #[cfg(feature = "pratt")]
-  UnexpectedEndOfLhs: [O, Lang: ?Sized, Set: Clone + 'static] UnexpectedEnd<PrattLhsHint, O, Lang, Set>;
+  [Lang: ?Sized, Set: Clone + 'static] UnexpectedEnd<PrattLhsHint, L::Offset, Lang, Set>,
+    problem => ProblemView::UnexpectedEndOfLhs {
+      at: problem.offset_ref(),
+    };
   #[cfg(feature = "pratt")]
-  UnexpectedEndOfRhs: [O, Lang: ?Sized, Set: Clone + 'static] UnexpectedEnd<PrattRhsHint, O, Lang, Set>;
+  [Lang: ?Sized, Set: Clone + 'static] UnexpectedEnd<PrattRhsHint, L::Offset, Lang, Set>,
+    problem => ProblemView::UnexpectedEndOfRhs {
+      at: problem.offset_ref(),
+    };
   #[cfg(feature = "pratt")]
-  NonAssociativeChain: [O, Lang: ?Sized] NonAssociativeChain<O, Lang>;
+  [Lang: ?Sized] NonAssociativeChain<L::Offset, Lang>,
+    problem => ProblemView::NonAssociativeChain {
+      at: problem.offset_ref(),
+    };
+  [At: Position, Lang: ?Sized] MissingSeparator<'inp, KindOf<'inp, L>, L::Offset, At, Lang>,
+    problem => ProblemView::MissingSeparator {
+      position: At::POSITION,
+      at: problem.token.offset_ref(),
+      name: problem.name.as_str(),
+      expected: problem.token.expected(),
+    };
+  [At: Edge, Lang: ?Sized] UnexpectedSeparator<'inp, L::Token, KindOf<'inp, L>, L::Span, At, Lang>,
+    problem => ProblemView::UnexpectedSeparator {
+      position: At::POSITION,
+      name: problem.name.as_str(),
+      found: problem.token.found(),
+    };
 }
 
 // ── separators ─────────────────────────────────────────────────────────────────────────────────
@@ -225,10 +466,6 @@ impl<'a, K: Clone, O, At: Position, Lang: ?Sized> MissingSeparator<'a, K, O, At,
   }
 }
 
-impl<K: Clone, O, At: Position, Lang: ?Sized> Problem for MissingSeparator<'_, K, O, At, Lang> {
-  const KIND: Option<ProblemKind> = Some(At::MISSING);
-}
-
 impl<K: Clone, O: fmt::Debug, At: Position, Lang: ?Sized> fmt::Debug
   for MissingSeparator<'_, K, O, At, Lang>
 {
@@ -286,12 +523,6 @@ impl<'a, T, K: Clone, S, At: Edge, Lang: ?Sized> UnexpectedSeparator<'a, T, K, S
   pub fn into_components(self) -> (CowStr, UnexpectedToken<'a, T, K, S, Lang>) {
     (self.name, self.token)
   }
-}
-
-impl<T, K: Clone, S, At: Edge, Lang: ?Sized> Problem
-  for UnexpectedSeparator<'_, T, K, S, At, Lang>
-{
-  const KIND: Option<ProblemKind> = Some(At::UNEXPECTED);
 }
 
 impl<T, K: Clone, S: fmt::Debug, At: Edge, Lang: ?Sized> fmt::Debug

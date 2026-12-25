@@ -124,13 +124,36 @@ pub enum Halt<O = usize> {
   Budget {
     /// Where the next item would have been read.
     at: O,
+    /// How many items the parse may have: [`Limits::items`](super::Limits::items).
+    limit: usize,
   },
   /// The budget of levels is spent.
   Depth {
     /// The end of the last token.
     at: O,
+    /// How many levels may be open at once: [`Limits::levels`](super::Limits::levels).
+    limit: usize,
+  },
+  /// More operators of one expression wait for their operands than there is room for.
+  Operators {
+    /// The end of the one too many.
+    at: O,
+    /// How many may wait at once: what the stack of the expression holds, or its `max_depth`.
+    limit: usize,
+  },
+  /// The attempts of a [`PartialSession`](super::input::PartialSession) would read more than they
+  /// may together.
+  Bytes {
+    /// How far the session came.
+    at: O,
+    /// How much they may read: [`Budget::Bytes`](super::input::Budget::Bytes).
+    limit: u64,
   },
   /// The source may go on, and what comes decides about the item at `at`.
+  ///
+  /// A parse over a whole source never stops so. The source is whole unless
+  /// [`Limits::is_final`](super::Limits::is_final) says otherwise, so a grammar for whole files has
+  /// nothing to do about it.
   Incomplete {
     /// Where that item begins to be read.
     at: O,
@@ -158,12 +181,26 @@ impl<O> Halt<O> {
   #[inline]
   pub const fn at(&self) -> &O {
     match self {
-      Self::Budget { at }
-      | Self::Depth { at }
+      Self::Budget { at, .. }
+      | Self::Depth { at, .. }
+      | Self::Operators { at, .. }
+      | Self::Bytes { at, .. }
       | Self::Incomplete { at }
       | Self::Lexer { at }
       | Self::Stuck { at }
       | Self::Stopped { at } => at,
+    }
+  }
+
+  /// The number that the parse was not to go beyond, if it was one.
+  #[inline]
+  pub const fn limit(&self) -> Option<u64> {
+    match self {
+      Self::Budget { limit, .. } | Self::Depth { limit, .. } | Self::Operators { limit, .. } => {
+        Some(*limit as u64)
+      }
+      Self::Bytes { limit, .. } => Some(*limit),
+      _ => None,
     }
   }
 
@@ -176,15 +213,24 @@ impl<O> Halt<O> {
 
 impl<O: fmt::Debug> fmt::Display for Halt<O> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    let what = match self {
-      Self::Budget { .. } => "the parse has used up its budget of items",
-      Self::Depth { .. } => "the text is nested too deeply",
-      Self::Incomplete { .. } => "the text is not complete",
-      Self::Lexer { .. } => "the lexer has met a limit of its own",
-      Self::Stuck { .. } => "the parse does not advance",
-      Self::Stopped { .. } => "the parse was stopped",
-    };
-    write!(f, "{what} at {:?}", self.at())
+    match self {
+      Self::Budget { limit, .. } => write!(f, "the parse has used up its budget of {limit} items"),
+      Self::Depth { limit, .. } => write!(f, "the text is nested deeper than {limit} levels"),
+      Self::Operators { limit, .. } => {
+        write!(f, "more than {limit} operators wait for their operands")
+      }
+      Self::Bytes { limit, .. } => {
+        write!(
+          f,
+          "the attempts to parse have used up their budget of {limit} bytes"
+        )
+      }
+      Self::Incomplete { .. } => f.write_str("the text is not complete"),
+      Self::Lexer { .. } => f.write_str("the lexer has met a limit of its own"),
+      Self::Stuck { .. } => f.write_str("the parse does not advance"),
+      Self::Stopped { .. } => f.write_str("the parse was stopped"),
+    }?;
+    write!(f, " at {:?}", self.at())
   }
 }
 

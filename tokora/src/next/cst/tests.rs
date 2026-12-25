@@ -749,7 +749,7 @@ fn a_stopped_parse_leaves_its_tree() {
     ..Limits::DEFAULT
   };
   let (cst, out) = lossless("ab ( c", Fatal, limits, all::<Fatal>);
-  assert_eq!(out, Err(Failure::Halt(Halt::Budget { at: 3 })));
+  assert_eq!(out, Err(Failure::Halt(Halt::Budget { at: 3, limit: 2 })));
   let tree = cst.finish_partial(ROOT).0.expect("a tree");
   assert_eq!(tree.to_string(), "ab ( c");
   let limits = Limits {

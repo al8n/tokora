@@ -154,8 +154,8 @@ impl<Expr: ?Sized, Power, Operand, Folds, Cst> FlatFold<Expr, Power, Operand, Fo
 }
 
 impl<Expr: ?Sized, Power, Operand, Folds, S, Cst> FlatFold<Expr, Power, Operand, Folds, S, Cst> {
-  /// Keeps the pending operators in `stack`, and the stack from parse to parse. An operator that finds no room there stops the parse with
-  /// [`Halt::Depth`](crate::next::Halt::Depth).
+  /// Keeps the pending operators in `stack`, and the stack from parse to parse. An operator that finds
+  /// no room there stops the parse with [`Halt::Operators`](crate::next::Halt::Operators).
   ///
   /// What the stack holds is dropped by the first parse.
   #[must_use]
@@ -442,7 +442,7 @@ where
                 }
               }
               drop(operator);
-              return Err(inp.too_deep());
+              return Err(inp.too_many_operators(machine.depth()));
             }
           }
           _ => {
@@ -516,7 +516,7 @@ where
                     }
                   }
                   drop(operator);
-                  return Err(inp.too_deep());
+                  return Err(inp.too_many_operators(machine.depth()));
                 }
                 break;
               }

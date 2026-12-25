@@ -144,8 +144,8 @@ pub struct Flat<Expr: ?Sized, Power, Operand, Mode = Checked<Power>, Cst = NoCst
 ///   all, or none behind a prefix operator, is [`UnexpectedEoLhs`].
 /// - Two operators that do not associate, side by side and of one precedence, are the error
 ///   [`NonAssociativeChain`].
-/// - More pending operators than there is room for are nested too deeply, and stop the parse with
-///   [`Halt::Depth`](crate::next::Halt::Depth).
+/// - More pending operators than there is room for stop the parse with
+///   [`Halt::Operators`](crate::next::Halt::Operators).
 #[inline]
 pub fn flat<Expr, Power, Operand>(
   table: PrattTable<Expr, Power>,
@@ -322,8 +322,8 @@ impl<Expr: ?Sized, Power, Operand, Mode, Cst> Flat<Expr, Power, Operand, Mode, C
       }
       (Term::Prefix, power) => {
         let operator = inp.take_token(kind)?;
-        if run.prefix(&power).is_err() {
-          return Err(inp.too_deep());
+        if let Err(limit) = run.prefix(&power) {
+          return Err(inp.too_many_operators(limit));
         }
         handler.on_prefix(inp, Precedenced::new(operator, power))
       }
@@ -372,8 +372,8 @@ impl<Expr: ?Sized, Power, Operand, Mode, Cst> Flat<Expr, Power, Operand, Mode, C
         PrattRHS::Infix(infix) => {
           let (how, power) = infix.into_components();
           let operator = inp.take_token(kind)?;
-          if run.infix(&how, &power).is_err() {
-            return Err(inp.too_deep());
+          if let Err(limit) = run.infix(&how, &power) {
+            return Err(inp.too_many_operators(limit));
           }
           handler.on_infix(inp, Precedenced::new(sign.infix(operator), power))?;
           return Ok(false);

@@ -316,6 +316,7 @@ struct Model<S: Subject> {
   accepting: bool,
   /// How many levels can still be opened.
   levels: usize,
+  most_levels: usize,
   budget: bool,
   bomb: bool,
   /// Raw checkpoints are settled in no order: then there are no points.
@@ -348,6 +349,7 @@ impl<S: Subject> Model<S> {
       by_hand: vec![],
       accepting: false,
       levels: usize::MAX,
+      most_levels: usize::MAX,
       budget: false,
       bomb: false,
       raw: false,
@@ -651,7 +653,8 @@ impl<S: Subject> Model<S> {
         let deep = self.levels == 0;
         let theirs = if deep {
           let at = self.oracle.taken.clone();
-          Err(self.stop(Halt::Depth { at }))
+          let limit = self.most_levels;
+          Err(self.stop(Halt::Depth { at, limit }))
         } else {
           Ok(())
         };
@@ -1244,7 +1247,8 @@ where
   };
   let mut inp = In::<S, M, W>::with(src, Mode::default(), M::new(), limits);
   let mut model = Model::<S>::new(src, whole, M::VERBOSE);
-  (model.budget, model.bomb, model.levels) = (budget, bomb, limits.levels);
+  (model.budget, model.bomb) = (budget, bomb);
+  (model.levels, model.most_levels) = (limits.levels, limits.levels);
   for _ in 0..rng.below(30) {
     if bomb {
       arm(1 + rng.below(12) as u32);
@@ -1408,7 +1412,9 @@ fn raw_checkpoints_in_any_order() {
       let src = S::source(&mut rng);
       let mut inp = In::<S, Fatal, W>::new(src, Fatal);
       let mut model = Model::<S>::new(src, true, false);
-      (model.raw, model.levels) = (true, Limits::DEFAULT.levels);
+      model.raw = true;
+      model.levels = Limits::DEFAULT.levels;
+      model.most_levels = Limits::DEFAULT.levels;
       let mut open = vec![];
       for _ in 0..rng.below(40) {
         match rng.below(8) {

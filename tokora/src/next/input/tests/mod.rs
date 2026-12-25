@@ -241,7 +241,7 @@ fn a_spent_budget_gives_again_what_was_paid_for() {
   // The memory holds them: they come again, and the fourth is one too many.
   assert_eq!(
     go::<Heap<Slot<'static, Lex>>>(3),
-    (3, Some(Halt::Budget { at: 5 }))
+    (3, Some(Halt::Budget { at: 5, limit: 3 }))
   );
   assert_eq!(
     go::<Heap<Slot<'static, Lex>>>(5),
@@ -249,8 +249,8 @@ fn a_spent_budget_gives_again_what_was_paid_for() {
     "the end is no item"
   );
   // No memory: each of the three is scanned and paid for once more.
-  assert_eq!(go::<()>(3), (0, Some(Halt::Budget { at: 0 })));
-  assert_eq!(go::<()>(5), (2, Some(Halt::Budget { at: 3 })));
+  assert_eq!(go::<()>(3), (0, Some(Halt::Budget { at: 0, limit: 3 })));
+  assert_eq!(go::<()>(5), (2, Some(Halt::Budget { at: 3, limit: 5 })));
   assert_eq!(go::<()>(8), (5, None));
 }
 
@@ -292,7 +292,7 @@ fn levels_come_back() {
   };
   let mut inp = Input::<Cx<'_>>::with("a b c", Mode::default(), Fatal, limits);
   assert_eq!(deep(&mut inp, 2), Ok(0));
-  let too_deep = Failure::Halt(Halt::Depth { at: 0 });
+  let too_deep = Failure::Halt(Halt::Depth { at: 0, limit: 2 });
   let mut branch = inp.begin();
   assert_eq!(deep(&mut branch, 3), Err(too_deep.clone()));
   assert_eq!(branch.kinds::<1>(), Err(too_deep));
@@ -599,7 +599,10 @@ fn a_session_adds_up_what_its_attempts_read() {
   assert!(short.is_err(), "a caller may only append");
 
   let refused = session.parse::<Cx<'_>, _>("ab cd e f", true, Fatal, names);
-  assert_eq!(refused, Err(Failure::Halt(Halt::Budget { at: 7 })));
+  assert_eq!(
+    refused,
+    Err(Failure::Halt(Halt::Bytes { at: 7, limit: 20 }))
+  );
   assert_eq!(
     (session.spent(), session.latched()),
     (12, None),
@@ -613,6 +616,36 @@ fn a_session_adds_up_what_its_attempts_read() {
   assert_eq!(again, stopped, "more text does not lift it");
 }
 
+/// Cut anywhere, a source that is said to be whole ends where it ends: no read, no look and no
+/// search says that more may come.
+#[test]
+fn a_whole_source_is_never_incomplete() {
+  let text = "ab.c 12 \"d e\" f";
+  for end in 0..=text.len() {
+    let cut = &text[..end];
+    for way in 0..3 {
+      let mut inp = Input::<Cx<'_>>::new(cut, Fatal);
+      let stop = loop {
+        let out = match way {
+          0 => inp.next().map(|token| token.is_some()),
+          1 => {
+            let kinds = inp.kinds::<4>();
+            kinds.and_then(|_| inp.next().map(|token| token.is_some()))
+          }
+          _ => inp.skip_while(|_| true).map(|tokens| tokens > 0),
+        };
+        match out {
+          Ok(true) => {}
+          Ok(false) => break None,
+          Err(Failure::Error(_)) => {}
+          Err(Failure::Halt(halt)) => break Some(halt),
+        }
+      };
+      assert_eq!(stop, None, "{cut:?}, way {way}");
+    }
+  }
+}
+
 /// The limits of a session hold for each attempt.
 #[test]
 fn a_session_has_limits() {
@@ -624,8 +657,16 @@ fn a_session_has_limits() {
   for (src, is_final, out) in [
     ("a b", false, Err(Failure::Halt(Halt::Incomplete { at: 1 }))),
     ("a b", true, Ok(2)),
-    ("a b c", true, Err(Failure::Halt(Halt::Budget { at: 3 }))),
-    ("a b", true, Err(Failure::Halt(Halt::Budget { at: 3 }))),
+    (
+      "a b c",
+      true,
+      Err(Failure::Halt(Halt::Budget { at: 3, limit: 2 })),
+    ),
+    (
+      "a b",
+      true,
+      Err(Failure::Halt(Halt::Budget { at: 3, limit: 2 })),
+    ),
   ] {
     let mine = session.parse::<Cx<'_>, _>(src, is_final, Fatal, |inp| inp.skip_while(|_| true));
     assert_eq!(mine, out, "{src:?}");

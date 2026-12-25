@@ -38,7 +38,7 @@ pub use cst::CstEmitter;
 /// An emitter that treats one class of problem in its own way looks at [`Problem::KIND`], a constant:
 ///
 /// ```ignore
-/// fn problem<P: Problem>(&mut self, span: L::Span, problem: P) -> Result<(), E>
+/// fn problem<P: Problem<'inp, L>>(&mut self, span: L::Span, problem: P) -> Result<(), E>
 /// where
 ///   E: From<P>,
 /// {
@@ -49,8 +49,9 @@ pub use cst::CstEmitter;
 /// }
 /// ```
 ///
-/// What more a policy wants to know of a problem, it reads from the error that the grammar made of
-/// it: a policy is written for one error type, or for each that says what it needs.
+/// What more it wants to know of one, it reads from [`Problem::view`]: the name of a separator that is
+/// missing, what was expected, the mark that was never closed. So a policy is written once, for the
+/// error of any grammar.
 #[diagnostic::on_unimplemented(
   message = "`{Self}` is no emitter of `{E}` for lexer `{L}`",
   label = "this type has no `Emitter` impl for these",
@@ -74,7 +75,7 @@ pub trait Emitter<'inp, L: Lexer<'inp>, E> {
 
   /// What a combinator found wrong with `span`. `Err` ends the parse.
   #[inline]
-  fn problem<P: Problem>(&mut self, span: L::Span, problem: P) -> Result<(), E>
+  fn problem<P: Problem<'inp, L>>(&mut self, span: L::Span, problem: P) -> Result<(), E>
   where
     E: From<P>,
   {
@@ -143,7 +144,7 @@ where
   }
 
   #[inline(always)]
-  fn problem<P: Problem>(&mut self, span: L::Span, problem: P) -> Result<(), E>
+  fn problem<P: Problem<'inp, L>>(&mut self, span: L::Span, problem: P) -> Result<(), E>
   where
     E: From<P>,
   {
@@ -234,7 +235,7 @@ impl<'inp, L: Lexer<'inp>, E> Emitter<'inp, L, E> for Silent {
 
   /// Not even converted.
   #[inline(always)]
-  fn problem<P: Problem>(&mut self, _: L::Span, _: P) -> Result<(), E>
+  fn problem<P: Problem<'inp, L>>(&mut self, _: L::Span, _: P) -> Result<(), E>
   where
     E: From<P>,
   {
@@ -264,7 +265,7 @@ impl<'inp, L: Lexer<'inp>, E> Emitter<'inp, L, E> for Ignored<()> {
 
   /// Not even converted.
   #[inline(always)]
-  fn problem<P: Problem>(&mut self, _: L::Span, _: P) -> Result<(), E>
+  fn problem<P: Problem<'inp, L>>(&mut self, _: L::Span, _: P) -> Result<(), E>
   where
     E: From<P>,
   {

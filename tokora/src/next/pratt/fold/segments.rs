@@ -248,14 +248,23 @@ fn a_cap_holds_what_it_says_in_every_build() {
     .max_depth(100)
     .folding(on_prefix, on_infix, on_postfix);
   let came = over!(text(&more), inp => driver.parse_input(inp));
-  let full = Fail::Halted(Halt::Depth { at: 101 });
+  let full = Fail::Halted(Halt::Operators {
+    at: 101,
+    limit: 100,
+  });
   assert_eq!(came, (Err(full), 101));
 }
 
 /// A stack that the caller gave is the caller's to size.
 #[test]
 fn a_stack_of_the_caller_is_not_grown() {
-  for (n, came) in [(16, None), (17, Some(Fail::Halted(Halt::Depth { at: 17 })))] {
+  for (n, came) in [
+    (16, None),
+    (
+      17,
+      Some(Fail::Halted(Halt::Operators { at: 17, limit: 16 })),
+    ),
+  ] {
     let bytes = prefixed::<40>();
     let mut driver = flat(TABLE, one)
       .max_depth(100)
@@ -329,7 +338,7 @@ fn a_stack_that_grows_comes_to_what_one_with_room_does() {
 #[test]
 fn without_an_allocator_32_operators_wait_and_no_more() {
   let (all, more) = (prefixed::<34>(), prefixed::<35>());
-  let full = |at| Err::<u64, _>(Fail::Halted(Halt::Depth { at }));
+  let full = |at| Err::<u64, _>(Fail::Halted(Halt::Operators { at, limit: 32 }));
   let mut driver = flat(TABLE, one).folding(on_prefix, on_infix, on_postfix);
   assert!(over!(text(&all), inp => driver.parse_input(inp)).0.is_ok());
   assert_eq!(driver.growth.deepest, 7);

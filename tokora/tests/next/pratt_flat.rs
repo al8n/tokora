@@ -336,15 +336,17 @@ fn an_operator_below_the_floor_ends_the_expression() {
   assert_eq!(got.landing.next, Some((b'+', 3)));
 }
 
-/// The operator past the cap stops the parse at the end of that operator, which is consumed: the
-/// text is nested too deeply.
+/// The operator past the cap stops the parse at the end of that operator, which is consumed.
 #[test]
 fn the_operator_past_the_cap_is_a_full_stack() {
   let got = fatal::<true, _>("1^2^3^4;", |input| {
     let outcome = checked(input, Operand::STRICT, 0, 2)?;
     Ok(outcome)
   });
-  assert_eq!(got.result, Err(Fail::Halted(Halt::Depth { at: 6 })));
+  assert_eq!(
+    got.result,
+    Err(Fail::Halted(Halt::Operators { at: 6, limit: 2 }))
+  );
   assert_eq!(got.landing.handback, 6);
 }
 

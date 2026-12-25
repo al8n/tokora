@@ -486,7 +486,11 @@ impl<'inp> Emitter<'inp, MiniLexer<'inp>, TestErr> for Journal {
     Ok(())
   }
 
-  fn problem<P: Problem>(&mut self, _: SimpleSpan, _: P) -> Result<(), TestErr>
+  fn problem<P: Problem<'inp, MiniLexer<'inp>>>(
+    &mut self,
+    _: SimpleSpan,
+    _: P,
+  ) -> Result<(), TestErr>
   where
     TestErr: From<P>,
   {

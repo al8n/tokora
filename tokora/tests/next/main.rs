@@ -84,6 +84,7 @@ mod pratt_recovery;
 mod pratt_table_channels;
 mod pratt_txn_retention;
 mod pratt_unsized_lang;
+mod problem_view;
 mod punct;
 mod recover;
 mod repeated_delim_extra;

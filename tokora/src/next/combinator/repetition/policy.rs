@@ -184,6 +184,27 @@ where
 
 // ── a separator at an end of the list ──────────────────────────────────────────────────────────
 
+/// What a rule needs of a separator to speak of it.
+#[derive(Debug, Clone, Copy)]
+pub struct Called<K> {
+  /// How it is called in an error.
+  pub name: fn() -> CowStr,
+  /// The kind of its token.
+  pub kind: fn() -> K,
+}
+
+#[inline(always)]
+const fn called<'inp, C, Sep>() -> Called<Kind<'inp, C>>
+where
+  C: Context<'inp>,
+  Sep: Punct<'inp, Tok<'inp, C>>,
+{
+  Called {
+    name: Sep::name,
+    kind: Sep::kind,
+  }
+}
+
 /// Whether a separator stands at the end `At` of a list, which is [`Leading`](problem::Leading) or
 /// [`Trailing`](problem::Trailing): [`Refuse`], [`Allow`] or [`Require`].
 #[diagnostic::on_unimplemented(
@@ -197,22 +218,22 @@ pub trait AtEdge<'inp, C: Context<'inp>, At: Edge> {
   /// A separator stands there.
   #[inline(always)]
   fn stands(
-    name: fn() -> CowStr,
+    called: Called<Kind<'inp, C>>,
     separator: Mark<'inp, C>,
     inp: &mut Input<'inp, C>,
   ) -> PResult<'inp, (), C> {
-    let _ = (name, separator, inp);
+    let _ = (called, separator, inp);
     Ok(())
   }
 
   /// None stands there, and `at` is where it would.
   #[inline(always)]
   fn is_missing(
-    name: fn() -> CowStr,
+    called: Called<Kind<'inp, C>>,
     at: Offset<'inp, C>,
     inp: &mut Input<'inp, C>,
   ) -> PResult<'inp, (), C> {
-    let _ = (name, at, inp);
+    let _ = (called, at, inp);
     Ok(())
   }
 }
@@ -236,14 +257,14 @@ where
 
   #[inline(always)]
   fn stands(
-    name: fn() -> CowStr,
+    called: Called<Kind<'inp, C>>,
     separator: Mark<'inp, C>,
     inp: &mut Input<'inp, C>,
   ) -> PResult<'inp, (), C> {
     let token = UnexpectedToken::of(separator.span.clone()).maybe_found(separator.data);
     inp.problem(
       separator.span,
-      UnexpectedSeparatorOf::<C, At>::new(name(), token),
+      UnexpectedSeparatorOf::<C, At>::new((called.name)(), token),
     )
   }
 }
@@ -258,18 +279,18 @@ where
 {
   #[inline(always)]
   fn is_missing(
-    name: fn() -> CowStr,
+    called: Called<Kind<'inp, C>>,
     at: Offset<'inp, C>,
     inp: &mut Input<'inp, C>,
   ) -> PResult<'inp, (), C> {
-    missing::<C, At>(name, at, inp)
+    missing::<C, At>(called, at, inp)
   }
 }
 
 /// Tells that a separator is missing.
 #[inline]
 fn missing<'inp, C, At>(
-  name: fn() -> CowStr,
+  called: Called<Kind<'inp, C>>,
   at: Offset<'inp, C>,
   inp: &mut Input<'inp, C>,
 ) -> PResult<'inp, (), C>
@@ -279,9 +300,10 @@ where
   At: Position,
 {
   let span = LexerOf::<'inp, C>::span(inp.source(), at.clone(), at.clone());
+  let token = MissingToken::expected_one(at, (called.kind)());
   inp.problem(
     span,
-    MissingSeparatorOf::<C, At>::new(name(), MissingToken::of(at)),
+    MissingSeparatorOf::<C, At>::new((called.name)(), token),
   )
 }
 
@@ -424,7 +446,7 @@ where
     };
     match row {
       Row::Element => {}
-      Row::Nothing => L::stands(Sep::name, mark.clone(), inp)?,
+      Row::Nothing => L::stands(called::<C, Sep>(), mark.clone(), inp)?,
       Row::Leading(_) | Row::Separator(_) => {
         no_element::<C>(mark.span.start_ref().clone(), inp)?;
       }
@@ -449,8 +471,8 @@ where
   ) -> PResult<'inp, (), C> {
     match core::mem::replace(row, Row::Element) {
       Row::Leading(_) | Row::Separator(_) => Ok(()),
-      Row::Nothing => L::is_missing(Sep::name, at.clone(), inp),
-      Row::Element => missing::<C, problem::Between>(Sep::name, at.clone(), inp),
+      Row::Nothing => L::is_missing(called::<C, Sep>(), at.clone(), inp),
+      Row::Element => missing::<C, problem::Between>(called::<C, Sep>(), at.clone(), inp),
     }
   }
 
@@ -463,8 +485,8 @@ where
   fn end(row: Self::Row, at: Offset<'inp, C>, inp: &mut Input<'inp, C>) -> PResult<'inp, (), C> {
     match row {
       Row::Nothing => Ok(()),
-      Row::Element => T::is_missing(Sep::name, at, inp),
-      Row::Separator(mark) => T::stands(Sep::name, mark, inp),
+      Row::Element => T::is_missing(called::<C, Sep>(), at, inp),
+      Row::Separator(mark) => T::stands(called::<C, Sep>(), mark, inp),
       // Where none may lead, this one was told already.
       Row::Leading(_) if L::REFUSES => Ok(()),
       Row::Leading(_) => no_element::<C>(at, inp),

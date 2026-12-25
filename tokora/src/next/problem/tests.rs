@@ -92,7 +92,7 @@ trait Dialect<'inp>:
 /// The dialect's own problem.
 struct Reserved<S>(S);
 
-impl<S> Problem for Reserved<S> {}
+impl<'inp, L: Lexer<'inp>, S> Problem<'inp, L> for Reserved<S> {}
 
 // ── what stands for the combinators: each asks for what it can meet ──
 
@@ -214,7 +214,7 @@ where
     Ok(())
   }
 
-  fn problem<P: Problem>(&mut self, span: L::Span, problem: P) -> Result<(), E>
+  fn problem<P: Problem<'inp, L>>(&mut self, span: L::Span, problem: P) -> Result<(), E>
   where
     E: From<P>,
   {
@@ -251,6 +251,10 @@ fn an_emitter_treats_one_kind_in_its_own_way() {
   assert_eq!(lenient.kinds, told, "the dialect's own has no kind");
 }
 
+const fn of<P: BuiltIn>() -> ProblemKind {
+  P::KIND
+}
+
 #[test]
 fn a_position_is_a_type_and_a_value() {
   let told = [
@@ -270,11 +274,11 @@ fn a_position_is_a_type_and_a_value() {
   type Missing<At> = MissingSeparator<'static, Kind, usize, At>;
   type Unexpected<At> = UnexpectedSeparator<'static, (), Kind, SimpleSpan, At>;
   let kinds = [
-    Missing::<Between>::KIND,
-    Missing::<Leading>::KIND,
-    Missing::<Trailing>::KIND,
-    Unexpected::<Leading>::KIND,
-    Unexpected::<Trailing>::KIND,
+    of::<Missing<Between>>(),
+    of::<Missing<Leading>>(),
+    of::<Missing<Trailing>>(),
+    of::<Unexpected<Leading>>(),
+    of::<Unexpected<Trailing>>(),
   ];
   let expected = [
     ProblemKind::MissingSeparator,
@@ -283,7 +287,7 @@ fn a_position_is_a_type_and_a_value() {
     ProblemKind::UnexpectedLeadingSeparator,
     ProblemKind::UnexpectedTrailingSeparator,
   ];
-  assert_eq!(kinds, expected.map(Some));
+  assert_eq!(kinds, expected);
 }
 
 #[test]
@@ -313,28 +317,37 @@ fn a_separator_s_problem_keeps_its_parts() {
 #[test]
 fn each_problem_of_this_crate_has_a_kind_of_its_own() {
   type C = Cx<'static, Fatal>;
+
+  /// The same whether the lexer is known or not.
+  fn kind<P: BuiltIn + Problem<'static, Words<str>>>() -> ProblemKind {
+    assert_eq!(
+      <P as Problem<'static, Words<str>>>::KIND,
+      Some(<P as BuiltIn>::KIND)
+    );
+    <P as BuiltIn>::KIND
+  }
+
   #[allow(unused_mut)]
   let mut kinds = vec![
-    UnexpectedTokenOf::<'static, C>::KIND,
-    UnexpectedEndOf::<'static, C>::KIND,
-    UnclosedOf::<'static, C>::KIND,
-    TooFewOf::<'static, C>::KIND,
-    TooManyOf::<'static, C>::KIND,
-    FullContainerOf::<'static, C>::KIND,
-    MissingElementOf::<'static, C>::KIND,
-    MissingSeparatorOf::<'static, C>::KIND,
-    MissingSeparatorOf::<'static, C, Leading>::KIND,
-    MissingSeparatorOf::<'static, C, Trailing>::KIND,
-    UnexpectedSeparatorOf::<'static, C, Leading>::KIND,
-    UnexpectedSeparatorOf::<'static, C, Trailing>::KIND,
+    kind::<UnexpectedTokenOf<'static, C>>(),
+    kind::<UnexpectedEndOf<'static, C>>(),
+    kind::<UnclosedOf<'static, C>>(),
+    kind::<TooFewOf<'static, C>>(),
+    kind::<TooManyOf<'static, C>>(),
+    kind::<FullContainerOf<'static, C>>(),
+    kind::<MissingElementOf<'static, C>>(),
+    kind::<MissingSeparatorOf<'static, C>>(),
+    kind::<MissingSeparatorOf<'static, C, Leading>>(),
+    kind::<MissingSeparatorOf<'static, C, Trailing>>(),
+    kind::<UnexpectedSeparatorOf<'static, C, Leading>>(),
+    kind::<UnexpectedSeparatorOf<'static, C, Trailing>>(),
   ];
   #[cfg(feature = "pratt")]
   kinds.extend([
-    UnexpectedEndOfLhsOf::<'static, C>::KIND,
-    UnexpectedEndOfRhsOf::<'static, C>::KIND,
-    NonAssociativeChainOf::<'static, C>::KIND,
+    kind::<UnexpectedEndOfLhsOf<'static, C>>(),
+    kind::<UnexpectedEndOfRhsOf<'static, C>>(),
+    kind::<NonAssociativeChainOf<'static, C>>(),
   ]);
-  assert!(kinds.iter().all(Option::is_some));
   for (i, kind) in kinds.iter().enumerate() {
     assert!(!kinds[..i].contains(kind), "{kind:?}");
   }
