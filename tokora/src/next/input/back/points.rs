@@ -81,12 +81,6 @@ impl<'inp, C: Context<'inp>> Points<'inp, C> {
     }
   }
 
-  /// The number of the last one that was begun.
-  #[inline(always)]
-  pub(super) const fn begun(&self) -> u64 {
-    self.numbers
-  }
-
   /// Something begins that has to end whole: nobody goes back to a point that is open now before
   /// that. Gives what is to be set again then.
   #[inline(always)]

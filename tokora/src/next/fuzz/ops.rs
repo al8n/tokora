@@ -127,9 +127,6 @@ define_ops! {
   /// [`Input::rollback_point`](crate::next::Input::rollback_point), and one that is refused, since a
   /// younger branch is open.
   RollbackPoint => "rollback_point",
-  /// The same once more, as a list does it with an element that tells something, and in front of which a
-  /// separator is missing.
-  Again => "again",
   #[cfg(any(feature = "unstable-raw", test))]
   /// A raw checkpoint that is gone back to.
   Restore => "restore",

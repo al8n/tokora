@@ -310,13 +310,8 @@ struct Cold<'inp, C: Context<'inp>> {
   looking: usize,
   /// How often the window refused an item.
   refused: u64,
-  /// How often the emitter was told something, taken back or not.
-  told: u64,
   /// How many items rollbacks have gone back over, all together.
   gone_back: u64,
-  /// What is parsed now may be parsed once more: a list asks whether an element is there. A panic
-  /// leaves it set, and the lists that come then are only slower.
-  asked: bool,
   /// The number of the window's first item that the parse has not come to: only a look-ahead has read
   /// it. [`NOBODY`] if there is none.
   unmet: u64,
@@ -433,9 +428,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         changes: 0,
         looked: 0,
         refused: refused_items,
-        told: 0,
         gone_back: 0,
-        asked: false,
         looking: 0,
         unmet: NOBODY,
         home: 0,
@@ -874,7 +867,6 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     end: Offset<'inp, C>,
   ) -> Answer<C::Error> {
     trace!(self, "error {start:?}..{end:?}, of the lexer: {error:?}");
-    self.cold.told += 1;
     let span = LexerOf::<'inp, C>::span(self.src, start, end);
     self.emitter.lexer_error(span, error)
   }
@@ -944,7 +936,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// raised, as what was told there does.
   #[cold]
   #[inline(never)]
-  fn raise(&mut self, halt: Halt<Offset<'inp, C>>) -> FailureOf<'inp, C> {
+  pub(in crate::next) fn raise(&mut self, halt: Halt<Offset<'inp, C>>) -> FailureOf<'inp, C> {
     if self.head == Head::Broken
       && let Some(met) = self.stopped()
     {
@@ -1088,17 +1080,6 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   #[inline]
   pub(in crate::next) const fn reads(&self) -> u64 {
     self.cold.next.wrapping_add(self.cold.gone_back)
-  }
-
-  /// Is this parsed to know whether it is there?
-  #[inline(always)]
-  pub(in crate::next) const fn is_asked(&self) -> bool {
-    self.cold.asked
-  }
-
-  #[inline(always)]
-  pub(in crate::next) const fn set_asked(&mut self, asked: bool) {
-    self.cold.asked = asked;
   }
 
   // ── the window ──────────────────────────────────────────────────────────────────────────────

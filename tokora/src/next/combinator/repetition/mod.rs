@@ -24,9 +24,10 @@
 //! was one: it is told as broken, and leads to no report that there are too few, or that a separator
 //! has none.
 //!
-//! Whether a separator is missing is known only once an element was found. Where the element's own parser
-//! is the one who says so, and the element tells something itself, it is parsed once more: the separator
-//! comes first.
+//! Whether a separator is missing is known only once an element was found, and it is told before all that
+//! the element tells. Where the element's own parser is the one who says so, the separator is told on
+//! trial, in a branch. So such an element is parsed in a branch, too, and as every other one it is parsed
+//! once.
 //!
 //! # Where it ends
 //!
@@ -475,48 +476,12 @@ impl<P, S, N, L, T, U, D> Repetition<P, S, N, L, T, U, D> {
   /// The next element, where a separator is missing in front of it if there is one: `None`, or what the
   /// element is, or its error. The separator is told, and before all that the element tells.
   ///
-  /// Only the element's own parser knows whether there is one. Mostly there is none: a list that no mark
-  /// closes ends here. So the parser is asked first, and nothing is told. If it finds an element that
-  /// tells something, that comes too early, and the parser runs once more behind the separator.
-  ///
-  /// A list within that element does not ask, but tells first, and takes that back if there is no
-  /// element. If each list ran its element again, lists in lists would cost two to the power of their
-  /// depth: every level runs twice what lies in it.
+  /// Only the element's own parser knows whether there is one, and mostly there is none: a list that no
+  /// mark closes ends here. So the separator is told in a branch, which goes back if no element comes.
+  /// The element is parsed once. Asked first and parsed again behind the report, it would do twice what
+  /// it does beside the input, and lists in lists would cost two to the power of their depth.
   #[inline(never)]
   fn behind_none<'inp, C, K>(
-    &mut self,
-    lack: Lack,
-    at: Offset<'inp, C>,
-    inp: &mut Input<'inp, C>,
-  ) -> PResult<'inp, Option<Result<U::Output, C::Error>>, C>
-  where
-    C: Context<'inp>,
-    S: Separation<'inp, C, L, T, K>,
-    U: Elements<'inp, C, P>,
-  {
-    if inp.is_asked() {
-      return self.behind_none_in_order::<C, K>(lack, at, inp);
-    }
-    let place = inp.remember();
-    inp.set_asked(true);
-    let found = self.found(inp);
-    inp.set_asked(false);
-    if matches!(found, Ok(None)) || !inp.has_told(&place) {
-      if let Ok(Some(_)) = found {
-        S::tell(lack, at, inp)?;
-      }
-      return found;
-    }
-    inp.go_again(place);
-    S::tell(lack, at, inp)?;
-    inp.set_asked(true);
-    let found = self.found(inp);
-    inp.set_asked(false);
-    found
-  }
-
-  /// See [`behind_none`](Self::behind_none): the separator is told, and taken back if no element comes.
-  fn behind_none_in_order<'inp, C, K>(
     &mut self,
     lack: Lack,
     at: Offset<'inp, C>,
@@ -530,17 +495,18 @@ impl<P, S, N, L, T, U, D> Repetition<P, S, N, L, T, U, D> {
     let mut branch = inp.begin();
     // The emitter may end the parse with it, but only if there is an element.
     let told = S::tell(lack, at.clone(), &mut branch);
-    if let Err(Failure::Halt(_)) = &told {
+    if let Err(Failure::Halt(halt)) = told {
       // It has stopped the parse, and nothing more is read. That goes back with the branch.
       branch.rollback();
-      branch = inp.begin();
-      let found = self.found(&mut branch);
-      let is_there = !matches!(found, Ok(None));
+      let mut branch = inp.begin();
+      let is_there = !matches!(self.found(&mut branch), Ok(None));
       branch.rollback();
-      if is_there {
-        S::tell(lack, at, inp)?;
+      if !is_there {
+        return Ok(None);
       }
-      return Ok(None);
+      // It hears of the separator again, and what it said first stands, whatever it says now.
+      S::tell(lack, at, inp)?;
+      return Err(inp.raise(halt));
     }
     let found = self.found(&mut branch);
     if let Ok(None) = found {

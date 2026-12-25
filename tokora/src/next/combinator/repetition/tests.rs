@@ -672,6 +672,51 @@ fn who_declines_behind_a_token_is_told() {
   }
 }
 
+/// The emitter stops the parse at a separator that is missing. It is asked in a branch, and once more when
+/// the element is known to be there; what it says then changes nothing.
+#[test]
+fn a_stop_at_a_missing_separator_stands() {
+  /// Stops at the first thing that it is ever told, and takes all others.
+  #[derive(Default)]
+  struct First {
+    has_stopped: bool,
+    told: Vec<Told>,
+  }
+  impl Emitter<'_, Lex, Told> for First {
+    type Mark = usize;
+    fn mark(&mut self) -> usize {
+      self.told.len()
+    }
+    fn rewind(&mut self, _: &usize, mark: usize) {
+      self.told.truncate(mark);
+    }
+    fn error(&mut self, _: SimpleSpan, error: Told) -> Answer<Told> {
+      self.told.push(error);
+      if core::mem::replace(&mut self.has_stopped, true) {
+        return Ok(());
+      }
+      Err(Ending::Stopped(3))
+    }
+    fn lexer_error(&mut self, span: SimpleSpan, (): ()) -> Answer<Told> {
+      Emitter::<Lex, Told>::error(self, span, Told::Lexer)
+    }
+  }
+  type Cx<'a> = ParserContext<'a, Lex, Told, First>;
+  let list = |src| {
+    let mut inp = Input::<Cx<'_>>::new(src, First::default());
+    let out = maybe
+      .separated_by_comma()
+      .collect::<Vec<_>>()
+      .parse_input(&mut inp);
+    (out, inp.peek().err(), inp.into_emitter().told)
+  };
+  let missing = Told::NoSeparator(SeparatorPosition::Element, "COMMA".into(), 2);
+  let stop = Failure::Halt(crate::next::Halt::stopped(1, 3));
+  assert_eq!(list("w w"), (Err(stop.clone()), Some(stop), vec![missing]));
+  // No element, so nothing is missing.
+  assert_eq!(list("w )"), (Ok(vec![0]), None, vec![]));
+}
+
 /// Has heard enough when it was told so many things: it stops the parse, or ends it with the last of
 /// them, which it does not keep then.
 struct Enough {
@@ -710,7 +755,7 @@ impl Emitter<'_, Lex, Told> for Enough {
 
 /// Lists in lists, with separators missing at every level: each mistake is told once, in the order of
 /// the text. A parse that does not go on ends with the first, and one whose emitter ends it does so where
-/// that has heard enough. No element is parsed more than twice.
+/// that has heard enough. Each element is parsed once.
 #[test]
 fn lists_in_lists_tell_in_the_order_of_the_text() {
   struct Item<'r>(&'r core::cell::Cell<usize>);
@@ -732,9 +777,10 @@ fn lists_in_lists_tell_in_the_order_of_the_text() {
         }
         return Ok(ParseAttempt::Accept(open.start()));
       }
-      let word = maybe(inp)?;
-      self.0.set(self.0.get() + usize::from(word.is_accept()));
-      Ok(word)
+      let word = maybe(inp);
+      let is_one = !matches!(word, Ok(ParseAttempt::Decline));
+      self.0.set(self.0.get() + usize::from(is_one));
+      word
     }
   }
   fn whole<'a, C>(runs: &core::cell::Cell<usize>, inp: &mut Input<'a, C>) -> PResult<'a, (), C>
@@ -744,8 +790,9 @@ fn lists_in_lists_tell_in_the_order_of_the_text() {
     let list = TryParseInput::<C>::separated_by_comma(Item(runs));
     list.collect().parse_input(inp)
   }
-  /// What a list tells that begins at token `i`, and the token that it ends at.
-  fn read(text: &[u8], mut i: usize, told: &mut Vec<Told>) -> usize {
+  /// What a list tells that begins at token `i`, how many elements it has with those of the lists in it,
+  /// and the token that it ends at.
+  fn read(text: &[u8], mut i: usize, told: &mut Vec<Told>, items: &mut usize) -> usize {
     use SeparatorPosition::{Element, Leading, Trailing};
     const COMMA: &str = "COMMA";
     let place = |i: usize| (2 * i, 2 * i + 1);
@@ -772,11 +819,12 @@ fn lists_in_lists_tell_in_the_order_of_the_text() {
       comma = None;
       let open = i;
       i += 1;
+      *items += 1;
       match text[open] {
         b'l' => told.push(Told::Loud(place(open))),
         b'b' => told.push(Told::Broken(place(open))),
         b'(' => {
-          i = read(text, i, told);
+          i = read(text, i, told, items);
           if text.get(i) == Some(&b')') {
             i += 1;
           } else {
@@ -795,19 +843,14 @@ fn lists_in_lists_tell_in_the_order_of_the_text() {
   }
   let runs = core::cell::Cell::new(0);
   let check = |src: &str| {
-    let items = src.bytes().filter(|byte| b"wlb(".contains(byte)).count();
     runs.set(0);
     let mut inp = Input::<Lenient<'_>>::new(src, Verbose::new());
     let out = whole(&runs, &mut inp);
     out.expect("the emitter goes on");
-    assert!(
-      runs.get() <= 2 * items,
-      "{src:?}: {} for {items}",
-      runs.get()
-    );
     let text: Vec<_> = src.bytes().filter(|byte| *byte != b' ').collect();
-    let mut wanted = vec![];
-    read(&text, 0, &mut wanted);
+    let (mut wanted, mut items) = (vec![], 0);
+    read(&text, 0, &mut wanted, &mut items);
+    assert_eq!(runs.get(), items, "{src:?}: each is parsed once");
     assert_eq!(told(&inp), wanted, "{src:?}");
     let mut inp = Input::<Strict<'_>>::new(src, Fatal);
     let out = whole(&runs, &mut inp);
