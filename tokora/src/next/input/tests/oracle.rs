@@ -1503,30 +1503,6 @@ fn play<S, M, W>(
   W: Memory<Slot<'static, S>> + 'static,
 {
   for act in acts {
-    if std::env::var_os("TOKORA_SEED").is_some() && !inside {
-      let c = &inp.cold;
-      std::eprintln!(
-        "T{} {act:.60?} | {:?} tk {:?} m {:?} s {} l {} lost {} as {} w {}..{} open {:?} em {:?} hot {}",
-        u8::from(looks),
-        inp.head,
-        inp.taken,
-        (
-          inp.state().raw,
-          inp.state().half,
-          inp.state().dedents,
-          inp.state().depth
-        ),
-        inp.spent(),
-        inp.look_ahead_spent(),
-        c.lost,
-        !inp.aside.is_empty(),
-        c.first.wrapping_sub(FIRST) as i64,
-        c.next.wrapping_sub(FIRST) as i64,
-        c.open,
-        c.empties != Empties::NONE,
-        inp.fuel != 0
-      );
-    }
     let saw = match act {
       Act::Next => format!("{:?}", inp.next()),
       Act::Peek => format!("{:?}", inp.peek()),
