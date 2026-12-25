@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
   next::{
-    combinator::{Name, ident},
+    combinator::{AnyName, ident},
     input::Text,
   },
   types::IdentList,
@@ -63,7 +63,7 @@ where
 
 /// See [`try_ident_list()`].
 #[derive(Debug)]
-pub struct IdentLists<Sep, C, K>(Collect<Repetition<Name<'static, &'static str, C>, By<Sep>>, K>);
+pub struct IdentLists<Sep, C, K>(Collect<Repetition<AnyName<C>, By<Sep>>, K>);
 
 /// Names with a `Sep` between two of them, with the place of the whole: `a.b.c`.
 ///
@@ -76,7 +76,7 @@ pub fn try_ident_list<Sep, C, K: Default>() -> IdentLists<Sep, C, K> {
 impl<'inp, C, Sep, K> TryParseInput<'inp, C> for IdentLists<Sep, C, K>
 where
   C: Context<'inp>,
-  Collect<Repetition<Name<'static, &'static str, C>, By<Sep>>, K>: ParseInput<'inp, C, Output = K>,
+  Collect<Repetition<AnyName<C>, By<Sep>>, K>: ParseInput<'inp, C, Output = K>,
 {
   type Output = IdentList<Text<'inp, C>, Sp<'inp, C>, K, C::Lang>;
 

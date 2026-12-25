@@ -1,11 +1,8 @@
 //! A parser over each backing that a source may be: an attempt that is taken back, and slices that
 //! are there when the input is gone.
-//!
-//! A name is taken by its kind here, and its text asked of the input. `ident()` does not build over
-//! any of these backings: it wants their slices to compare with a `&str`, which only `str` and
-//! `[u8]` do, though it compares with no word.
 
 use crate::{support::*, surface_words::*};
+use tokora::next::combinator::repetition::try_ident_list;
 
 /// One lexer and one grammar, `name(name, ..)`, over one kind of source.
 ///
@@ -25,13 +22,6 @@ macro_rules! over {
 
       type Cx<'a> = FatalContext<'a, Backed, ()>;
 
-      fn name<'inp>(
-        inp: &mut Input<'inp, Cx<'inp>>,
-      ) -> PResult<'inp, ParseAttempt<tokora::next::SliceOf<'inp, Backed>>, Cx<'inp>> {
-        let token = inp.try_expect(|token| token.data.0 == K::Name)?;
-        Ok(token.map(|token| inp.text(&token.span)).into())
-      }
-
       #[test]
       fn an_attempt_goes_back_and_the_slices_stay() {
         let src = $make("call(alpha, beta)");
@@ -42,25 +32,23 @@ macro_rules! over {
           };
           let mut inp = Input::<Cx<'_>>::new(lent, Fatal);
           let assigned = inp.attempt(|inp| {
-            let target = name(inp).ok()?.into_option()?;
+            let target = ident().try_parse_input(inp).ok()?.into_option()?;
             inp.eat(K::Eq).ok()??;
             Some(target)
           });
           assert!(assigned.is_none(), "a call is no assignment");
           assert_eq!(inp.offset(), 0);
 
-          let head = name(&mut inp)
-            .expect("no error")
-            .into_option()
-            .expect("the name");
-          let args = name
+          let head = ident().parse_input(&mut inp).expect("the name");
+          let args = ident()
             .separated_by_comma()
             .delimited_by_parens()
             .collect::<Vec<_>>()
             .parse_input(&mut inp)
             .expect("the arguments");
           assert_eq!(inp.is_end(), Ok(true));
-          (head, args)
+          let args: Vec<_> = args.iter().map(|arg| arg.source_ref().clone()).collect();
+          (head.source_ref().clone(), args)
         };
         over!(@$after src);
         let show = $show;
@@ -68,6 +56,36 @@ macro_rules! over {
         assert_eq!(args.len(), 2);
         assert_eq!(show(&args[0]), b"alpha");
         assert_eq!(show(&args[1]), b"beta");
+      }
+
+      /// The words that a name may not be, and a list of names as one value: what compares a
+      /// slice of this backing with a `&str`.
+      #[test]
+      fn a_name_is_compared_with_words_and_listed() {
+        let src = $make("alpha, beta");
+        let lent: &$source = {
+          let $whole = &src;
+          $lent
+        };
+
+        let mut inp = Input::<Cx<'_>>::new(lent, Fatal);
+        let refused = ident_except(&["gamma", "alpha"]).try_parse_input(&mut inp);
+        assert!(matches!(refused, Ok(ParseAttempt::Decline)));
+        let taken = ident_except(&["beta"]).try_parse_input(&mut inp);
+        assert!(matches!(taken, Ok(ParseAttempt::Accept(_))));
+
+        let mut inp = Input::<Cx<'_>>::new(lent, Fatal);
+        let list = try_ident_list::<Comma, _, Vec<_>>().try_parse_input(&mut inp);
+        let Ok(ParseAttempt::Accept(list)) = list else {
+          panic!("two names");
+        };
+        let show = $show;
+        let names: Vec<_> = list
+          .identifiers_slice()
+          .iter()
+          .map(|name| show(name.source_ref()))
+          .collect();
+        assert_eq!(names, [&b"alpha"[..], b"beta"]);
       }
     }
   };

@@ -39,8 +39,8 @@ pub use repetition::{Collect, Repetition, try_ident_list};
 pub use repetition::{list, separated1};
 pub use then::{ByRef, IgnoreThen, Then, ThenIgnore, ThenValue};
 pub use token::{
-  Any, Expect, Just, Mark, Name, Word, any, dispatch_take, expect, ident, ident_except, just,
-  keyword, keyword_exact, peek_kind, punct, try_dispatch_take, try_expect,
+  Any, AnyName, Expect, Just, Mark, Name, Word, any, dispatch_take, expect, ident, ident_except,
+  just, keyword, keyword_exact, peek_kind, punct, try_dispatch_take, try_expect,
 };
 
 use super::{
