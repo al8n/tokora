@@ -15,6 +15,10 @@
 //! Memory that runs out stops the parse with [`Halt::Memory`](super::Halt::Memory). It does not end
 //! the program. The window alone does without: see
 //! [`refused_items`](super::Input::refused_items).
+//!
+//! What tokora does not take it cannot refuse. So two things still end the program when there is no
+//! memory: a token or an error of the grammar's that owns some, and a list in a container that knows
+//! the heap of the program alone, as `VecDeque` does.
 
 #[cfg(all(test, feature = "std"))]
 pub(in crate::next) mod few;

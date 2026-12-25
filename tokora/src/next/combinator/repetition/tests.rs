@@ -741,7 +741,7 @@ fn a_container_may_look_at_the_marks() {
   let all = vec![('(', 0), ('w', 2), (',', 4), ('w', 6), (',', 8), (')', 10)];
   assert_eq!(
     list()
-      .collect_with(|_| Seen::default())
+      .collect_with(|_| Ok(Seen::default()))
       .parse_input(&mut inp),
     Ok(Seen(all.clone()))
   );
@@ -757,7 +757,7 @@ fn a_container_may_look_at_the_marks() {
 
 #[test]
 fn a_container_is_made_for_each_run() {
-  let mut list = maybe.repeated().at_most(2).collect_with(|_| vec![7]);
+  let mut list = maybe.repeated().at_most(2).collect_with(|_| Ok(vec![7]));
   let mut inp = Input::<Strict<'_>>::new("w x w", Fatal);
   assert_eq!(list.parse_input(&mut inp), Ok(vec![7, 0]));
   drop(inp.next());
@@ -766,7 +766,7 @@ fn a_container_is_made_for_each_run() {
   // One that is there once is taken out of its place by the first run.
   let mut once = vec![7];
   let list = maybe.repeated().at_most(2);
-  let mut list = list.collect_with(|_| core::mem::take(&mut once));
+  let mut list = list.collect_with(|_| Ok(core::mem::take(&mut once)));
   let mut inp = Input::<Strict<'_>>::new("w x w", Fatal);
   assert_eq!(list.parse_input(&mut inp), Ok(vec![7, 0]));
   drop(inp.next());

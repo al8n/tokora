@@ -290,19 +290,20 @@ impl<P, S, N, L, T, U, D> Repetition<P, S, N, L, T, U, D> {
   }
 
   /// Puts the elements into the container that `make` gives, behind those that are in it. It is
-  /// called when a run begins, and has the input at hand:
+  /// called when a run begins, and has the input at hand. There may be no memory for what it makes, so
+  /// it answers as a parser does:
   ///
   /// ```ignore
-  /// row.repeated().collect_with(|inp| Vec::with_capacity_in(8, inp.alloc()))
+  /// row.repeated().collect_with(|inp| inp.list_with_capacity(8))
   /// ```
   ///
   /// A container that is there once, such as one over a borrowed buffer, is taken out of its place:
-  /// `|_| core::mem::take(&mut buffer)`.
+  /// `|_| Ok(core::mem::take(&mut buffer))`.
   #[inline(always)]
   pub const fn collect_with<'inp, C, K, F>(self, make: F) -> Collect<Self, K, MadeBy<F>>
   where
     C: Context<'inp>,
-    F: FnMut(&mut Input<'inp, C>) -> K,
+    F: FnMut(&mut Input<'inp, C>) -> PResult<'inp, K, C>,
   {
     Collect::with(self, make)
   }

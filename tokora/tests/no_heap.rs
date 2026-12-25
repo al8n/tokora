@@ -353,7 +353,7 @@ fn items<'inp, C: Lang<'inp>>(inp: &mut Input<'inp, C>) -> PResult<'inp, Items<'
   item
     .inplace_recover(broken)
     .separated_by_comma_while(until(Kind::CloseBrace))
-    .collect()
+    .collect_with(|inp| inp.list_with_capacity(2))
     .parse_input(inp)
 }
 
@@ -611,7 +611,11 @@ fn a_list_may_lie_elsewhere() {
     let mut inp = Input::<Cx<'_, '_>>::new_in("1,2,3,4,5,", Verbose::new_in(context), context);
     let list = argument
       .repeated()
-      .collect_with(|_| Vec::with_capacity_in(5, other))
+      .collect_with(|inp| {
+        let mut list = Vec::new_in(other);
+        let room = list.try_reserve_exact(5);
+        room.map_err(|_| inp.out_of_memory()).map(|()| list)
+      })
       .parse_input(&mut inp);
     list.map(|list| (list.capacity(), list.len()))
   });

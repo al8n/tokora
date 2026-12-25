@@ -407,7 +407,11 @@ let document = document(&mut inp)?;
 - The grammar is the same. `collect()` makes its list with the context's allocator, so what a
   production gives is a `Vec<Item, C::Alloc>` there. A parser that builds something of its own has
   [`inp.alloc()`](crate::next::Input::alloc) for it, and
-  [`inp.push_into(&mut list, item)`](crate::next::Input::push_into).
+  [`inp.push_into(&mut list, item)?`](crate::next::Input::push_into).
+- A list that is long enough from the beginning is made with
+  [`inp.list_with_capacity(n)?`](crate::next::Input::list_with_capacity):
+  `row.repeated().collect_with(|inp| inp.list_with_capacity(8))`. `Vec::with_capacity_in` would end the
+  program when there is no memory.
 - A tree that holds itself needs a box: `expr.boxed()`, or [`inp.boxed(expr)?`](crate::next::Input::boxed)
   in a parser that is a function, gives a `Box<Expr, C::Alloc>`. `Box::new_in` would end the program
   when there is no memory; this one stops the parse.

@@ -99,6 +99,7 @@ fn every_door_of_the_input_is_driven() {
         "alloc",
         "boxed",
         "boxed_in",
+        "list_with_capacity",
         "push_into",
         "out_of_memory",
       ],

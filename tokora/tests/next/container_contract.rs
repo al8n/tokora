@@ -144,7 +144,7 @@ where
   {
     let collected: C = try_num
       .repeated()
-      .collect_with(|_| C::default())
+      .collect_with(|_| Ok(C::default()))
       .parse_input(inp)?;
     let diags = inp
       .emitter()
@@ -187,7 +187,7 @@ fn a_repetition_parse_overflowing_a_slice_vec_reports_instead_of_unwinding() {
     let mut target = Some(SliceVec::from_slice_len(&mut storage, 0));
     let collected: SliceVec<'_, i64> = try_num
       .repeated()
-      .collect_with(|_| target.take().expect("one run"))
+      .collect_with(|_| Ok(target.take().expect("one run")))
       .parse_input(inp)?;
     assert_eq!(
       collected.as_slice(),
@@ -382,7 +382,7 @@ fn a_seeded_owning_destination_reports_the_refusal_at_its_first_element() {
   fn go<'inp>(inp: &mut Input<'inp, VCtx<'inp>>) -> PResult<'inp, Vec<Diag>, VCtx<'inp>> {
     let collected: Option<i64> = try_num
       .repeated()
-      .collect_with(|_| Some(100i64))
+      .collect_with(|_| Ok(Some(100i64)))
       .parse_input(inp)?;
     assert_eq!(
       collected,

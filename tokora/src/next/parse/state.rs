@@ -120,6 +120,17 @@ impl<'inp, C: Context<'inp>> ParseState<'_, 'inp, C> {
     self.inp.boxed(value)
   }
 
+  /// A list with room for `n` items, or the parse stops: see [`Input::list_with_capacity`].
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+  #[inline]
+  pub fn list_with_capacity<T>(
+    &mut self,
+    n: usize,
+  ) -> PResult<'inp, std::vec::Vec<T, C::Alloc>, C> {
+    self.inp.list_with_capacity(n)
+  }
+
   /// `item` behind the `items`, or the parse stops: see [`Input::push_into`].
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
