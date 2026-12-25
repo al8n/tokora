@@ -696,3 +696,80 @@ fn try_expect_comma_from_cache_no_match() {
   let result = ignored_parser!(parse, "42").unwrap();
   assert!(result);
 }
+
+// ── taking what a look gave: today's `consume_cached_*` ─────────────────────
+
+type TakeCx<'inp> = Cx<'inp, ()>;
+
+/// Gives tokens to a look while `wanted` likes the next one, then takes them.
+fn take_while<'inp>(inp: &mut Input<'inp, TakeCx<'inp>>, wanted: impl Fn(&Token) -> bool) -> usize {
+  let mut ahead = inp.ahead();
+  while ahead
+    .head()
+    .expect("a token")
+    .is_some_and(|head| wanted(&head.token()))
+  {
+    ahead.next().expect("a token");
+  }
+  let given = ahead.given();
+  ahead.accept(given).expect("a token");
+  given
+}
+
+fn number_next<'inp>(inp: &mut Input<'inp, TakeCx<'inp>>) -> Option<i64> {
+  match inp.next().expect("a token")?.into_data() {
+    Token::Num(n) => Some(n),
+    _ => None,
+  }
+}
+
+#[test]
+fn consume_cached_multiple_sequential() {
+  let mut inp = Input::<TakeCx<'_>>::new("1 2 3", Fatal);
+  let mut results = Vec::new();
+  for _ in 0..3 {
+    let mut ahead = inp.ahead();
+    ahead.next().expect("a token");
+    ahead.accept(1).expect("a token");
+    results.push(inp.text(&inp.span()));
+  }
+  assert_eq!(results, ["1", "2", "3"]);
+}
+
+#[test]
+fn consume_cached_to_stops_at_predicate() {
+  let mut inp = Input::<TakeCx<'_>>::new("1 2 3", Fatal);
+  take_while(&mut inp, |token| !matches!(token, Token::Num(3)));
+  assert_eq!(inp.text(&inp.span()), "2", "the last one taken");
+  assert_eq!(number_next(&mut inp), Some(3), "what stopped it stays");
+}
+
+#[test]
+fn consume_cached_while_consumes_matching() {
+  let mut inp = Input::<TakeCx<'_>>::new("1 , 3", Fatal);
+  assert_eq!(
+    take_while(&mut inp, |token| matches!(token, Token::Num(_))),
+    1
+  );
+  assert_eq!(inp.text(&inp.span()), "1");
+  assert_eq!(inp.peek().expect("a token"), Some(TokenKind::Comma));
+}
+
+#[test]
+fn consume_all_cached_multiple_tokens() {
+  let mut inp = Input::<TakeCx<'_>>::new("1 2 3", Fatal);
+  let mut ahead = inp.ahead();
+  while ahead.next().expect("a token").is_some() {}
+  let end = ahead.accept(usize::MAX).expect("a token");
+  assert_eq!(end, 5, "the end of the last one");
+  assert!(inp.is_end().expect("no stop"));
+}
+
+#[test]
+fn consume_all_cached_single_token() {
+  let mut inp = Input::<TakeCx<'_>>::new("42", Fatal);
+  let mut ahead = inp.ahead();
+  ahead.next().expect("a token");
+  assert_eq!(ahead.accept(usize::MAX).expect("a token"), 2);
+  assert_eq!(number_next(&mut inp), None, "nothing is left");
+}

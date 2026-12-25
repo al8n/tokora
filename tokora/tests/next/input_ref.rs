@@ -688,3 +688,122 @@ fn rewind_with_empty_remaining_input() {
   let r: Result<i64, _> = run(parse, "42");
   assert_eq!(r.unwrap(), 42);
 }
+
+// ── taking what a look gave: today's `consume_cached_*` ─────────────────────
+
+type TakeCx<'inp> = Cx<'inp, ()>;
+
+#[test]
+fn consume_cached_one_empty() {
+  let mut inp = Input::<TakeCx<'_>>::new("42", Fatal);
+  // A look that has given nothing takes nothing.
+  assert_eq!(inp.ahead().accept(1).expect("a token"), 0);
+}
+
+#[test]
+fn consume_cached_one_after_peek() {
+  let mut inp = Input::<TakeCx<'_>>::new("42", Fatal);
+  let mut ahead = inp.ahead();
+  ahead.next().expect("a token");
+  ahead.accept(1).expect("a token");
+  assert_eq!(inp.text(&inp.span()), "42");
+}
+
+#[test]
+fn consume_all_cached_empty() {
+  let mut inp = Input::<TakeCx<'_>>::new("1 2 3", Fatal);
+  assert_eq!(inp.ahead().accept(usize::MAX).expect("a token"), 0);
+}
+
+#[test]
+fn consume_all_cached_after_peek() {
+  let mut inp = Input::<TakeCx<'_>>::new("1 2 3", Fatal);
+  let mut ahead = inp.ahead();
+  ahead.next().expect("a token");
+  assert!(ahead.accept(usize::MAX).expect("a token") > 0);
+}
+
+// ── spans around a look and a failed skip ───────────────────────────────────
+
+/// The emitter of these: it hears what a skip passes over, and goes on.
+type SkipCx<'inp> = ParserContext<'inp, TestLexer<'inp>, (), Silent>;
+
+fn failed_sync<'inp, C: TestCx<'inp, ()>>(inp: &mut Input<'inp, C>) -> PResult<'inp, bool, C> {
+  Ok(inp.sync_through(|_| false, || None)?.is_ok())
+}
+
+#[test]
+fn spanning_clamps_to_empty_span_after_failed_sync_through_over_cached_front() {
+  let mut inp = Input::<SkipCx<'_>>::new(" a", Silent);
+  assert!(inp.peek().expect("a token").is_some());
+  let matched = inp.spanning(failed_sync).expect("no error");
+  assert_eq!(matched.span, SimpleSpan::new(1, 1));
+  assert!(!matched.data);
+  let next = inp.next().expect("a token").expect("`a` is not taken");
+  assert_eq!(next.data, Token::Ident);
+  assert_eq!(next.span, SimpleSpan::new(1, 2));
+}
+
+#[test]
+fn spanning_after_peek_reports_consumed_span_when_closure_consumes() {
+  let mut inp = Input::<SkipCx<'_>>::new(" a", Silent);
+  assert!(inp.peek().expect("a token").is_some());
+  let found = inp
+    .spanning(|inp| {
+      Ok(
+        inp
+          .sync_through(|t| matches!(t.data, Token::Ident), || None)?
+          .ok(),
+      )
+    })
+    .expect("no error");
+  assert_eq!(found.span, SimpleSpan::new(1, 2));
+  let token = found.data.expect("`a` is taken");
+  assert_eq!(token.span, SimpleSpan::new(1, 2));
+
+  let mut inp = Input::<SkipCx<'_>>::new(" a b", Silent);
+  assert!(inp.peek().expect("a token").is_some());
+  let taken = inp.spanning(|inp| inp.next()).expect("no error");
+  assert_eq!(taken.span, SimpleSpan::new(1, 2));
+}
+
+#[test]
+fn lookahead_span_and_slice_captures_clamp_after_failed_sync_through() {
+  let fresh = || {
+    let mut inp = Input::<SkipCx<'static>>::new(" a", Silent);
+    assert!(inp.peek().expect("a token").is_some());
+    inp
+  };
+
+  let mut inp = fresh();
+  let start = inp.here().expect("no stop");
+  assert!(!failed_sync(&mut inp).expect("no error"));
+  assert_eq!(inp.since(start), SimpleSpan::new(1, 1));
+  assert_eq!(inp.text_since(&start), "");
+
+  let spanned = failed_sync
+    .spanned()
+    .parse_input(&mut fresh())
+    .expect("no error");
+  assert_eq!((spanned.span, spanned.data), (SimpleSpan::new(1, 1), false));
+
+  let sliced = failed_sync
+    .sliced()
+    .parse_input(&mut fresh())
+    .expect("no error");
+  assert_eq!(*sliced.slice_ref(), "");
+
+  let located = failed_sync
+    .located()
+    .parse_input(&mut fresh())
+    .expect("no error");
+  assert_eq!(located.span(), SimpleSpan::new(1, 1));
+  assert_eq!(*located.slice_ref(), "");
+
+  // The same over a memory that keeps nothing.
+  type NoMemory<'inp> = ParserContext<'inp, TestLexer<'inp>, (), Silent, (), DefaultAlloc, ()>;
+  let mut inp = Input::<NoMemory<'_>>::new(" a", Silent);
+  assert!(inp.try_expect(|_| false).expect("a token").is_none());
+  let parked = inp.spanning(failed_sync).expect("no error");
+  assert_eq!(parked.span, SimpleSpan::new(1, 1));
+}

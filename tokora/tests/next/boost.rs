@@ -972,7 +972,7 @@ type BoostCx<'inp> = Cx<'inp, ()>;
 
 #[test]
 fn span_from_cursor_to_end() {
-  let mut inp = Input::<BoostCx<'_>>::new("42 55", Fatal);
+  let inp = Input::<BoostCx<'_>>::new("42 55", Fatal);
   let start = inp.offset();
   let span = SimpleSpan::new(start, inp.source().len());
   assert_eq!((span.start(), span.end()), (0, 5));
