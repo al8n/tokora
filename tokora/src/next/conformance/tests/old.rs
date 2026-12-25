@@ -61,7 +61,10 @@ impl<'inp> Lexer<'inp> for Odds {
 fn a_token_that_is_not_equal_to_itself_is_refused() {
   Harness::<Odds>::new().run("aa");
   let told = told(|| Harness::<Odds>::new().run("ana"));
-  assert!(told.contains("is not equal to itself"), "{told}");
+  assert!(
+    told.contains("is not equal to itself") && told.contains("`Eq`"),
+    "{told}"
+  );
 }
 
 /// Numbers that stop at the byte before the last one: a whole text that ends elsewhere does not.
@@ -173,7 +176,10 @@ fn a_logos_lexer_at_its_limit_keeps_its_contract() {
 #[test]
 fn a_token_made_from_its_text_that_is_not_equal_to_itself_is_refused() {
   let told = told(|| Harness::<Made>::new().run("ana"));
-  assert!(told.contains("is not equal to itself"), "{told}");
+  assert!(
+    told.contains("is not equal to itself") && told.contains("`Eq`"),
+    "{told}"
+  );
 }
 
 /// As `Odds`, with the tokens made by [`Lexer::token`].

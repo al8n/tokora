@@ -32,7 +32,8 @@ use crate::{
 /// It checks what a text shows, and fails over a text on which every run stops at a limit before the
 /// first item. So give it texts that show something: a string that is not closed, a
 /// comment in a comment, a number that ends in a dot, a letter of several bytes, nothing at all.
-/// Tokens are compared, so one that is not equal to itself, as a `NaN` is not, cannot be in them.
+/// Tokens and errors are compared, so their types have to be `Eq` in what a text shows: one that is
+/// not equal to itself, as a `NaN` is not, cannot be in the texts.
 pub struct Harness<'inp, L: Lexer<'inp>> {
   state: L::State,
   _source: PhantomData<&'inp ()>,
@@ -332,8 +333,8 @@ where
       let is_itself = once.1 == once.1;
       assert!(
         is_itself,
-        "lexer kit: {:?} is not equal to itself, so nothing can be compared with it. Leave it out of \
-         the text",
+        "lexer kit: {:?} is not equal to itself: its type is not `Eq` as it claims to compare, and the \
+         kit can compare nothing with it. Leave it out of the text",
         once.1
       );
       for scratch in [&mut L::Scratch::default(), &mut scratch] {
@@ -396,6 +397,13 @@ where
               panic!("lexer kit: the token at {start:?}..{end:?} left an error aside: {error:?}")
             }
           };
+          #[allow(clippy::eq_op)]
+          let is_itself = token == token;
+          assert!(
+            is_itself,
+            "lexer kit: the token {token:?} at {start:?}..{end:?} is not equal to itself: its type is \
+             not `Eq`, and the kit compares tokens. Leave it out of the text"
+          );
           assert!(
             token.kind() == kind,
             "lexer kit: the scan at {at:?} says {kind:?}, and its token is a {:?}: {token:?}",
