@@ -555,6 +555,20 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     })
   }
 
+  /// [`here`](Self::here), for the sake of a span alone. Where nothing can be read it is the end of the
+  /// last token taken, and why not is told whoever does read there: a parser that takes nothing has not
+  /// asked for the next token.
+  #[inline(always)]
+  pub(in crate::next) fn begins_at(&mut self) -> Offset<'inp, C> {
+    if self.head == Head::Unread {
+      self.read();
+    }
+    match self.head {
+      Head::Token(_) => self.start.clone(),
+      Head::Unread | Head::End | Head::Broken => self.taken.clone(),
+    }
+  }
+
   /// Where the source ends, if [`peek`](Self::peek) has just said that it does.
   #[inline(always)]
   pub(in crate::next) fn end_of_source(&self) -> Offset<'inp, C> {
@@ -609,13 +623,14 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     ParseState::new(self, start)
   }
 
-  /// What `f` gives, with the span from the first token that it takes to the last.
+  /// What `f` gives, with the span from the first token that it takes to the last. If it takes none,
+  /// the span is empty, and the next token need not be readable for that.
   #[inline]
   pub fn spanning<T>(
     &mut self,
     f: impl FnOnce(&mut Self) -> PResult<'inp, T, C>,
   ) -> PResult<'inp, Spanned<T, Sp<'inp, C>>, C> {
-    let start = self.here()?;
+    let start = self.begins_at();
     let out = f(self)?;
     Ok(Spanned::new(self.since(start), out))
   }

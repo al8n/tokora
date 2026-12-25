@@ -46,7 +46,7 @@ macro_rules! places {
 
       #[inline(always)]
       fn parse_input(&mut self, $inp: &mut Input<'inp, C>) -> PResult<'inp, Self::Output, C> {
-        let $start = $inp.here()?;
+        let $start = $inp.begins_at();
         let out = self.0.parse_input($inp)?;
         Ok($ty::new($($make),+, out))
       }
@@ -60,7 +60,7 @@ macro_rules! places {
         &mut self,
         $inp: &mut Input<'inp, C>,
       ) -> PResult<'inp, ParseAttempt<Self::Output>, C> {
-        let $start = $inp.here()?;
+        let $start = $inp.begins_at();
         let out = self.0.try_parse_input($inp)?;
         Ok(out.map(|out| $ty::new($($make),+, out)))
       }

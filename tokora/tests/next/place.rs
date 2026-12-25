@@ -137,14 +137,20 @@ fn a_token_that_was_declined_is_the_start() {
   assert_eq!(word.spanned().parse_input(&mut inp).unwrap().span, at(4, 5));
 }
 
-/// The start is a look, so an error of the lexer there ends the parser that is wrapped, also one that
-/// reads nothing by itself.
+/// An error of the lexer at the start ends a parser that reads there. One that reads nothing has not met
+/// it, with a place or without: whoever reads next does.
 #[test]
 fn an_error_of_the_lexer_at_the_start() {
   assert_eq!(place!("@ a", 0, word), Err(Failure::Error(Fail::Lex)));
-  assert_eq!(place!("@ a", 0, nothing), Err(Failure::Error(Fail::Lex)));
-  let mut alone = Input::<Strict<'_, ()>>::new("@ a", Fatal);
-  assert_eq!(nothing(&mut alone), Ok(()));
+  assert_eq!(place!("@ a", 0, nothing), Ok((at(0, 0), "")));
+  let mut inp = Input::<Strict<'_, ()>>::new("@ a", Fatal);
+  assert_eq!(nothing(&mut inp), Ok(()));
+  assert_eq!(
+    nothing.spanned().parse_input(&mut inp).unwrap().span,
+    at(0, 0)
+  );
+  assert_eq!(word(&mut inp), Err(Failure::Error(Fail::Lex)));
+  assert!(word(&mut inp).is_ok(), "it is met once");
 }
 
 #[test]
@@ -178,10 +184,10 @@ fn a_token_that_is_held_back_is_no_start() {
   }
   let stop = Halt::incomplete(0);
   assert_eq!(word(&mut new()), Err(Failure::Halt(stop)));
-  // Where it stands is not known yet: a place at 0 would be another one than that of the same text
-  // in one piece.
+  // Where the next token begins is not known yet, and a parser that takes none does not ask.
   let mut inp = new();
-  assert_eq!(place(&mut inp), Err(Failure::Halt(stop)));
+  assert_eq!(place(&mut inp), Ok(at(0, 0)));
+  assert_eq!(word(&mut inp), Err(Failure::Halt(stop)));
   inp = inp.seal();
   assert_eq!(place(&mut inp), Ok(at(2, 2)));
 }

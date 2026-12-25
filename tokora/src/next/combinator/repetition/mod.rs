@@ -370,7 +370,7 @@ impl<P, S, N, L, T, U, D> Repetition<P, S, N, L, T, U, D> {
     D: Enclosure<'inp, C, K>,
     K: Container<U::Output> + Capacity<Room: Room<'inp, C>>,
   {
-    let start = inp.here()?;
+    let start = inp.begins_at();
     let open = D::open(into, inp)?;
     let mut row = S::begin();
     let mut tally = Tally::default();

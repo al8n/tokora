@@ -235,6 +235,7 @@ where
 
   #[inline]
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, T, C> {
+    // It says what is wrong with what stands here: so that has to be known.
     let start = inp.here()?;
     Err(Failure::Error((self.error)(ParseState::new(inp, start))))
   }

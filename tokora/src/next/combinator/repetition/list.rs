@@ -100,7 +100,7 @@ where
     &mut self,
     inp: &mut Input<'inp, C>,
   ) -> PResult<'inp, ParseAttempt<Self::Output>, C> {
-    let start = inp.here()?;
+    let start = inp.begins_at();
     let names = self.0.parse_input(inp)?;
     Ok(ParseAttempt::Accept(IdentList::new(
       inp.since(start),

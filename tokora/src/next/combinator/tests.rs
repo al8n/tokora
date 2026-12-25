@@ -874,3 +874,83 @@ fn every_parser_is_copied_where_what_it_holds_is() {
   }
   assert!(found >= copied.len(), "{found} types were found");
 }
+
+/// A span asks for no token. A parser that takes none stands at a place, whether the next token can be
+/// read there or not; and who reads it hears why not, as if nobody had looked before.
+#[test]
+fn a_place_is_there_where_nothing_can_be_read() {
+  fn nothing<'a>(_: &mut In<'a>) -> Out<'a, ()> {
+    Ok(())
+  }
+  type Place = for<'a> fn(&mut In<'a>) -> Out<'a, SimpleSpan>;
+  let places: [Place; 8] = [
+    |inp| nothing.spanned().map(|it| it.span).parse_input(inp),
+    |inp| nothing.located().map(|it| it.span()).parse_input(inp),
+    |inp| nothing.map_with(|(), at| at.span()).parse_input(inp),
+    |inp| {
+      nothing
+        .and_then_with(|(), at| Ok(at.span()))
+        .parse_input(inp)
+    },
+    |inp| {
+      let mut place = None;
+      let mut look = nothing.validate_with(|(), at| {
+        place = Some(at.span());
+        Ok(())
+      });
+      look.parse_input(inp)?;
+      Ok(place.expect("it was asked"))
+    },
+    |inp| Ok(inp.spanning(|_| Ok(()))?.span),
+    |inp| {
+      let mut place = None;
+      let mut mends = (|_: &mut In<'_>| wrong("here")).inplace_recover(
+        |_: &mut In<'_>, start: usize, _: Wrong| {
+          place = Some(start);
+          Ok(())
+        },
+      );
+      mends.parse_input(inp)?;
+      let place = place.expect("it was asked");
+      Ok(SimpleSpan::new(place, place))
+    },
+    |inp| {
+      let text = nothing
+        .sliced()
+        .map(|it| it.slice().len())
+        .parse_input(inp)?;
+      let at = inp.offset();
+      Ok(SimpleSpan::new(at, at + text))
+    },
+  ];
+  let more = Limits::DEFAULT.with_is_final(false);
+  let one = Limits::DEFAULT.with_items(1);
+  let incomplete = |at| Failure::Halt(Halt::incomplete(at));
+  // A text, its limits, how much of it is taken, and what the next reader hears.
+  let cases: [(&str, Limits, usize, Failure<Wrong>); 4] = [
+    ("a", more, 0, incomplete(0)),
+    ("a b", more, 1, incomplete(1)),
+    ("a b", one, 1, Failure::Halt(Halt::budget(1, 1))),
+    (
+      "a ? b",
+      Limits::DEFAULT,
+      1,
+      Failure::Error(Wrong("lexer".into())),
+    ),
+  ];
+  for (text, limits, at, hears) in cases {
+    for (which, place) in places.iter().enumerate() {
+      let name = format!("place {which} in {text:?}");
+      let mut inp = In::with(text, 0, Fatal, limits);
+      if at != 0 {
+        assert!(inp.next().expect("the first is there").is_some());
+      }
+      for _ in 0..2 {
+        assert_eq!(place(&mut inp), Ok(SimpleSpan::new(at, at)), "{name}");
+      }
+      assert_eq!(inp.peek(), Err(hears.clone()), "{name}");
+      let goes_on = matches!(hears, Failure::Error(_));
+      assert_eq!(inp.peek().is_ok(), goes_on, "{name}: a stop stays");
+    }
+  }
+}

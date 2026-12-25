@@ -167,7 +167,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     D: DelimClass<Kind<'inp, C>>,
     P: FnMut(Shown<'_, 'inp, C>) -> bool,
   {
-    let start = self.here()?;
+    let start = self.begins_at();
     let (mut depth, mut tokens) = (0_usize, 0);
     while let Some(kind) = self.peek()? {
       if depth == 0 && self.show(kind, &mut *stop) {

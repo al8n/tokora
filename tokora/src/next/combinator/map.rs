@@ -107,7 +107,7 @@ where
 
   #[inline(always)]
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, U, C> {
-    let start = inp.here()?;
+    let start = inp.begins_at();
     let out = self.parser.parse_input(inp)?;
     Ok((self.f)(out, ParseState::new(inp, start)))
   }
@@ -123,7 +123,7 @@ where
 
   #[inline(always)]
   fn try_parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, ParseAttempt<U>, C> {
-    let start = inp.here()?;
+    let start = inp.begins_at();
     let out = self.parser.try_parse_input(inp)?;
     Ok(out.map(|out| (self.f)(out, ParseState::new(inp, start))))
   }
@@ -169,7 +169,7 @@ where
 
   #[inline(always)]
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, U, C> {
-    let start = inp.here()?;
+    let start = inp.begins_at();
     let out = self.parser.parse_input(inp)?;
     (self.f)(out, ParseState::new(inp, start))
   }
@@ -185,7 +185,7 @@ where
 
   #[inline(always)]
   fn try_parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, ParseAttempt<U>, C> {
-    let start = inp.here()?;
+    let start = inp.begins_at();
     let out = self.parser.try_parse_input(inp)?;
     out.and_then(|out| (self.f)(out, ParseState::new(inp, start)))
   }
@@ -217,7 +217,7 @@ where
 
   #[inline(always)]
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, P::Output, C> {
-    let start = inp.here()?;
+    let start = inp.begins_at();
     let out = self.parser.parse_input(inp)?;
     (self.f)(&out, ParseState::new(inp, start))?;
     Ok(out)
