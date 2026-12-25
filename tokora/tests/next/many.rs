@@ -176,3 +176,59 @@ fn every_pair_of_rules_composes() {
     (1, Some(10))
   );
 }
+
+// ── the closing mark stands before the item that the budget refuses ──────────
+
+/// A number, and a look at what is behind it.
+fn number_then_look<'inp>(
+  inp: &mut Input<'inp, Counted<'inp>>,
+) -> PResult<'inp, ParseAttempt<i64>, Counted<'inp>> {
+  let Some(token) = inp.try_expect(|t| matches!(t.data(), Token::Num(_)))? else {
+    return Ok(ParseAttempt::Decline);
+  };
+  inp.kinds::<2>()?;
+  Ok(match token.into_data() {
+    Token::Num(n) => ParseAttempt::Accept(n),
+    _ => ParseAttempt::Decline,
+  })
+}
+
+/// A look that meets the budget stops the parse, though the closing mark was scanned before it: the
+/// list does not close. (The rule of 2026-12-25: a stop met by a look is the parse's. Today's list
+/// closed with the mark that the memory held.)
+#[test]
+fn a_look_that_meets_the_budget_behind_the_closing_mark_stops_the_list() {
+  let limits = Limits {
+    items: 4,
+    ..Limits::DEFAULT
+  };
+  let mut inp = Input::<Counted<'_>>::with("(1 2) 9", Default::default(), Verbose::new(), limits);
+  let out = number_then_look
+    .repeated()
+    .delimited_by_parens()
+    .collect::<Vec<_>>()
+    .parse_input(&mut inp);
+  assert!(matches!(out, Err(Failure::Halt(Halt::Budget { .. }))));
+}
+
+/// A stop that is met in a branch which is given up is the parse's all the same: going back takes no
+/// stop back. (The rule of 2026-12-25: `rollback` keeps a stop.)
+#[test]
+fn a_stop_met_in_a_branch_that_is_rolled_back_is_kept() {
+  let limits = Limits {
+    items: 1,
+    ..Limits::DEFAULT
+  };
+  let mut inp = Input::<Counted<'_>>::with("1 2", Default::default(), Verbose::new(), limits);
+  let mut branch = inp.begin();
+  assert!(branch.next().is_ok());
+  assert!(matches!(
+    branch.next(),
+    Err(Failure::Halt(Halt::Budget { .. }))
+  ));
+  branch.rollback();
+  assert!(matches!(
+    inp.next(),
+    Err(Failure::Halt(Halt::Budget { .. }))
+  ));
+}

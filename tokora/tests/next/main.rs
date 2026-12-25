@@ -149,6 +149,7 @@ mod tree_of_modes;
 #[cfg(feature = "rowan_0_17")]
 mod tree_small;
 mod trimmed_span;
+mod tryshape_terminal_stop;
 mod typed_unclosed;
 mod unclosed_kind_dispatch;
 mod wapi_b;
