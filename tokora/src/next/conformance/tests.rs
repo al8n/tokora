@@ -20,6 +20,8 @@ use crate::{
   utils::Ignored,
 };
 
+mod old;
+
 /// What a check says when it fails. It has to.
 fn told(check: impl FnOnce()) -> String {
   let went = catch_unwind(AssertUnwindSafe(check));
