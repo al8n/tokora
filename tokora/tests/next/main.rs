@@ -52,6 +52,7 @@ mod handler_extra;
 mod input_ref;
 mod keyword;
 mod languages;
+mod many;
 mod misc;
 mod misc_parsers;
 mod misc_pratt;
