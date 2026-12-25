@@ -26,7 +26,7 @@ pub struct Between<D, P> {
 /// their spans, the output between them, and the span of the whole.
 ///
 /// - The opening mark is not there: an error. As a parser that may decline, it declines.
-/// - Another token stands where the closing mark is wanted: an [`UnexpectedToken`] is told, and if
+/// - Another token stands where the closing mark is wanted: an [`UnexpectedToken`](crate::error::UnexpectedToken) is told, and if
 ///   the emitter goes on, so does the parse: the token stays, and the closing mark has an empty span
 ///   in front of it.
 /// - The text ends there: an [`Unclosed`] at the opening mark is told, and the same holds.
