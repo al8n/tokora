@@ -194,6 +194,9 @@ pub enum Halt<O = usize> {
   },
   /// The parse does not advance: the lexer gives items without end that take nothing from the source,
   /// or a parser says that it took an operator, and took none.
+  ///
+  /// As with each stop, what was taken and told before it stays: an expression that ends so is not put
+  /// back.
   #[non_exhaustive]
   Stuck {
     /// Where it stands.

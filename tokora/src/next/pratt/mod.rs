@@ -9,8 +9,11 @@
 //! [`PrattTable`] makes the two parsers for [`pratt()`] out of [`PrattToken`].
 //!
 //! What an expression can find wrong is an operator without its operand, and two operators side by
-//! side that do not associate. A parser that names an operator and takes none has
-//! [`Halt::Stuck`](super::Halt::Stuck) as its answer: it would do so for ever.
+//! side that do not associate. A postfix operator does not part them: where `<` does not associate and
+//! `!` binds more weakly, `a < b !` is `(a < b) !`, and `a < b ! < c` is refused as `a < b < c` is.
+//!
+//! A parser that names an operator and takes none has [`Halt::Stuck`](super::Halt::Stuck) as its
+//! answer: it would do so for ever.
 
 use super::{
   context::Context,

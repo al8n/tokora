@@ -38,7 +38,9 @@ struct Parts<Lhs, Rhs, Prefix, Infix, Postfix, Cst> {
 ///   operand behind it has to take something.
 ///
 /// Each operand is one level of [`Input::descend`], so a text cannot use up the call stack. If a
-/// parser or a fold panics, the input goes back to where the expression began.
+/// parser or a fold panics, the input goes back to where the expression began. After an error or a
+/// [stop](crate::next::Halt) it stays where that was met, and so does what was told until then: nobody
+/// else reports it.
 ///
 /// Two operators that do not associate, side by side and of one precedence, are the error
 /// [`NonAssociativeChain`].
@@ -118,6 +120,9 @@ impl<Lhs, Rhs, Prefix, Infix, Postfix, Power, Cst>
   }
 
   /// Another fold for postfix operators.
+  ///
+  /// A fold does not part the operators at its sides: where `<` does not associate and `!` binds more
+  /// weakly, `a < b ! < c` is refused as `a < b < c` is.
   #[inline]
   pub fn postfix<F>(self, postfix: F) -> Pratt<Lhs, Rhs, Prefix, Infix, F, Power, Cst> {
     let Parts {

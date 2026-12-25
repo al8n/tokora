@@ -43,6 +43,10 @@ use crate::{
 /// refused, while the parse goes on. How many errors were refused is
 /// [counted](Self::refused_errors).
 ///
+/// It bounds the time, too. What is told in the order of the text is only appended. What stands in front
+/// of others is put in its place, past all of them: so a parser that tells from the end of the text to
+/// its beginning spends the square of what it tells, which for 20,000 errors is some 20 milliseconds.
+///
 /// # Its memory
 ///
 /// `A` is where it comes from: [`new_in`](Self::new_in). If there is none left for something that is
