@@ -1,4 +1,5 @@
-//! The test of today's `separator_delivery` whose name the next layer did not have yet.
+//! Today's `separator_delivery` tests: each separator that a repetition takes is shown to the
+//! container once, in the order of the text, and none to one that does not look.
 
 use tokora::next::combinator::repetition::{DelimiterHandler, SeparatorHandler};
 
@@ -85,3 +86,116 @@ fn opting_out_suppresses_delivery() {
     rec.seps
   );
 }
+
+/// A container that keeps the start of each separator.
+#[derive(Debug, Default)]
+struct Recording {
+  elems: Vec<i64>,
+  seps: Vec<usize>,
+}
+
+impl Container<i64> for Recording {
+  fn push(&mut self, item: i64) -> Result<(), i64> {
+    self.elems.push(item);
+    Ok(())
+  }
+
+  fn first(&self) -> Option<&i64> {
+    self.elems.first()
+  }
+
+  fn last(&self) -> Option<&i64> {
+    self.elems.last()
+  }
+
+  fn len(&self) -> usize {
+    self.elems.len()
+  }
+
+  fn max_capacity(&self) -> usize {
+    usize::MAX
+  }
+}
+
+impl Capacity for Recording {
+  type Room = Endless;
+}
+
+impl<'inp, C: Context<'inp, Lexer = TestLexer<'inp>>> SeparatorHandler<'inp, C> for Recording {
+  fn on_separator(&mut self, separator: Spanned<Token, SimpleSpan>) {
+    self.seps.push(separator.span.start());
+  }
+}
+
+impl<'inp, C: Context<'inp, Lexer = TestLexer<'inp>>> DelimiterHandler<'inp, C> for Recording {
+  fn on_open_delimiter(&mut self, _: Spanned<Token, SimpleSpan>) {}
+
+  fn on_close_delimiter(&mut self, _: Spanned<Token, SimpleSpan>) {}
+}
+
+fn parse_num<'inp>(inp: &mut Input<'inp, VerboseCx<'inp>>) -> PResult<'inp, i64, VerboseCx<'inp>> {
+  match inp.next()? {
+    None => Err(Failure::Error(E)),
+    Some(tok) => match tok.into_data() {
+      Token::Num(n) => Ok(n),
+      _ => Err(Failure::Error(E)),
+    },
+  }
+}
+
+fn decide_num<'inp>(
+  ahead: &mut Ahead<'_, 'inp, VerboseCx<'inp>>,
+) -> PResult<'inp, Action, VerboseCx<'inp>> {
+  Ok(if ahead.next()? == Some(TokenKind::Num) {
+    Action::Continue
+  } else {
+    Action::Stop
+  })
+}
+
+macro_rules! delivery {
+  ($name:ident, $src:literal, $expected:expr, $inp:ident => $build:expr) => {
+    #[test]
+    fn $name() {
+      let mut inp = Input::<VerboseCx<'_>>::new($src, Verbose::new());
+      let $inp = &mut inp;
+      let rec: Recording = $build.expect("a verbose emitter goes on");
+      let expected: Vec<usize> = $expected;
+      assert_eq!(
+        rec.seps, expected,
+        "{}: every separator that is taken is shown once, in the order of the text",
+        $src
+      );
+    }
+  };
+}
+
+delivery!(happy_sep, "1,2,3", vec![1, 3], inp =>
+  try_num.separated_by_comma().collect_with(|_| Recording::default()).parse_input(inp));
+
+delivery!(happy_sep_delim, "[1,2,3]", vec![2, 4], inp =>
+  try_num.separated_by_comma().delimited::<tokora::punct::Bracket>()
+    .collect_with(|_| Recording::default()).parse_input(inp));
+
+delivery!(happy_sep_while, "1,2,3+", vec![1, 3], inp =>
+  parse_num.separated_by_comma_while(decide_num)
+    .collect_with(|_| Recording::default()).parse_input(inp));
+
+delivery!(happy_sep_while_delim, "[1,2,3]", vec![2, 4], inp =>
+  parse_num.separated_by_comma_while(decide_num).delimited::<tokora::punct::Bracket>()
+    .collect_with(|_| Recording::default()).parse_input(inp));
+
+delivery!(every_position_sep, ",1,,2,", vec![0, 2, 3, 5], inp =>
+  try_num.separated_by_comma().collect_with(|_| Recording::default()).parse_input(inp));
+
+delivery!(every_position_sep_delim, "[,1,,2,]", vec![1, 3, 4, 6], inp =>
+  try_num.separated_by_comma().delimited::<tokora::punct::Bracket>()
+    .collect_with(|_| Recording::default()).parse_input(inp));
+
+delivery!(every_position_sep_while, ",1,,2,+", vec![0, 2, 3, 5], inp =>
+  parse_num.separated_by_comma_while(decide_num)
+    .collect_with(|_| Recording::default()).parse_input(inp));
+
+delivery!(every_position_sep_while_delim, "[,1,,2,]", vec![1, 3, 4, 6], inp =>
+  parse_num.separated_by_comma_while(decide_num).delimited::<tokora::punct::Bracket>()
+    .collect_with(|_| Recording::default()).parse_input(inp));
