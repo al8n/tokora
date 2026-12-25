@@ -13,7 +13,7 @@ keywords = ["parser", "combinator", "token", "logos", "error-recovery"]
 
 [features]
 default = ["std", "combinators"]
-alloc = ["hybrid-arraydeque/alloc", "mayber/alloc", "packvec_0_1?/alloc", "tinyvec_1?/alloc", "cower/alloc"]
+alloc = ["hybrid-arraydeque/alloc", "mayber/alloc", "packvec_0_2?/alloc", "tinyvec_1?/alloc", "cower/alloc"]
 std = [
   "hybrid-arraydeque/default",
   "thiserror/default",
@@ -21,7 +21,7 @@ std = [
   "bytes_1?/default",
   "hipstr_0_8?/default",
   "bstr_1?/default",
-  "packvec_0_1?/std",
+  "packvec_0_2?/std",
   "tinyvec_1?/alloc",
 
   "logos_0_16?/default",
@@ -136,8 +136,8 @@ bstr_1 = ["dep:bstr_1"]
 hipstr = ["hipstr_0_8"]
 hipstr_0_8 = ["dep:hipstr_0_8"]
 
-packvec = ["packvec_0_1"]
-packvec_0_1 = ["dep:packvec_0_1"]
+packvec = ["packvec_0_2"]
+packvec_0_2 = ["dep:packvec_0_2"]
 
 smallvec = ["smallvec_1"]
 smallvec_1 = ["dep:smallvec_1"]
@@ -174,7 +174,7 @@ thiserror = { version = "2", default-features = false }
 bstr_1 = { package = "bstr", version = "1", default-features = false, optional = true }
 bytes_1 = { package = "bytes", version = "1", default-features = false, optional = true }
 hipstr_0_8 = { package = "hipstr", version = "0.8", default-features = false, optional = true }
-packvec_0_1 = { package = "packvec", version = "0.1", default-features = false, optional = true }
+packvec_0_2 = { package = "packvec", version = "0.2", default-features = false, optional = true }
 
 # Third-party Container Types
 heapless_0_9 = { package = "heapless", version = "0.9", default-features = false, optional = true }

@@ -452,17 +452,20 @@ method by name.
   `RecursionLimitExceeded` to report. It is `const`, and it can take the call of a `with_depth` of
   your own: see
   [above](#unreleased-source-breaking-additions-that-can-change-behaviour-with-no-diagnostic-at-the-call-site).
-- **packvec 0.1: the `packvec_0_1` feature, with `packvec` as its alias** (#402). The byte vector
-  `packvec::Vec<u8, S>` and its UTF-8 twin `packvec::Utf8Vec<S>` implement `Source`, `Slice`,
-  `CstText` (with `rowan`) and `Equivalent`, generic over every inline budget `S`, so one impl set
-  covers what smol-bytes' `shared` and `compact` types did. A slice keeps its budget. Two
-  `Equivalent` operands may differ in budget, since the bytes decide. `ToEquivalent` and
+- **packvec 0.2: the `packvec_0_2` feature, with `packvec` as its alias** (#402). The byte vector
+  `packvec::Vec<u8, S, A>` and its UTF-8 twin `Utf8Vec<S, A>` implement `Source`, `Slice`, `CstText`
+  (with `rowan`) and `Equivalent`, generic over every inline budget `S` and every allocator `A`, so one
+  impl set covers what smol-bytes' `shared` and `compact` types did. A slice keeps its budget and
+  shares its allocator. `LocalVec<u8, S, A>`, `ThinVec<u8, A>`, `LocalThinVec<u8, A>`,
+  `VecMut<u8, S, A>` and `Utf8VecMut<S, A>` are sources that lend their text,
+  and `VecMut<T, S, A>` collects a list. Two `Equivalent` operands may differ in budget and
+  allocator, since the bytes decide. `ToEquivalent` and
   `IntoEquivalent` copy a borrowed input, so they are implemented for the budgets that are
   `packvec::SharedSize`, which take an input of any length and never panic for lack of capacity;
   a one-word budget such as `Utf8BytesN<8>` has no such impl. The feature turns on the dependency
   alone: tokora's `std` and `alloc` forward to packvec's, each weakly, and shared storage, which
   `SharedSize` needs, comes with either tier. packvec builds on a target without atomic
-  compare-and-swap, so CI checks `alloc,bstr_1,packvec_0_1` on `thumbv6m-none-eabi`, where no
+  compare-and-swap, so CI checks `alloc,bstr_1,packvec_0_2` on `thumbv6m-none-eabi`, where no
   budget is `SharedSize` and the two conversions have no impl.
 
 ### Fixed

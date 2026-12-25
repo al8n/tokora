@@ -310,7 +310,7 @@ examples compile and run their tests with
 
 ## Features
 
-An integration feature is the crate's own name plus its version (`rowan_0_17`, `packvec_0_1`). The unversioned name is an
+An integration feature is the crate's own name plus its version (`rowan_0_17`, `packvec_0_2`). The unversioned name is an
 alias that selects the supported version, or the newest where two are supported, and a versioned
 feature enables the matching optional dependency.
 
@@ -361,8 +361,8 @@ build on is unconditional: `Parser`, `Parse` and the `parse` drivers, the `Parse
 | `bstr_1` | Enables `bstr::BStr` as a `Source` and `Slice`. |
 | `hipstr` | Alias for `hipstr_0_8`. |
 | `hipstr_0_8` | Enables `HipStr` and `HipByt` from `hipstr@0.8` as sources and slices. |
-| `packvec` | Alias for `packvec_0_1`. |
-| `packvec_0_1` | Enables the byte vector `Vec<u8, S>` and its UTF-8 twin `Utf8Vec<S>` from `packvec@0.1` as sources and slices, for every inline budget `S`. `std` and `alloc` turn on packvec's own. |
+| `packvec` | Alias for `packvec_0_2`. |
+| `packvec_0_2` | Enables the vectors of `packvec@0.2`, for every inline budget `S` and allocator `A`: `Vec<u8, S, A>` and `Utf8Vec<S, A>` as sources and slices, the thin, the local and the mutable ones as sources, and `VecMut<T, S, A>` as a container. `std` and `alloc` turn on packvec's own. |
 | `smallvec` | Alias for `smallvec_1`. |
 | `smallvec_1` | Enables `SmallVec` as a `Container` in a build with `alloc` or `std`, and turns on neither. |
 | `heapless` | Alias for `heapless_0_9`. |
@@ -400,7 +400,7 @@ the ones the `cst` module is built over.
 
 ## Platform support
 
-Tokora's MSRV is Rust 1.95. The core supports allocator-free `no_std` (`no_std` without `alloc`)
+Tokora's MSRV is Rust 1.100, for `core::alloc::Allocator`. The core supports allocator-free `no_std` (`no_std` without `alloc`)
 and allocation-enabled `no_std` (`no_std` with `alloc`). Disable default features for core-only
 parsing over bounded caches and containers, and enable `alloc` when a parser, container or selected
 facility needs allocation. `rowan_0_17` (and so its `rowan` alias), `stacker`, `trace` and `fuzz` require `std`; `conformance`
@@ -427,7 +427,7 @@ in `features = ["alloc", "many", "map"]`.
 CI checks both `no_std` builds on `thumbv6m-none-eabi`, and builds the default features for Linux,
 Android, Windows (GNU), and WebAssembly targets. `bytes` and `hipstr` share buffers
 through atomic compare-and-swap, so they do not build on a target without it, such as
-`thumbv6m-none-eabi`; `bstr` and `packvec` do, and CI checks `alloc,bstr_1,packvec_0_1` there.
+`thumbv6m-none-eabi`; `bstr` and `packvec` do, and CI checks `alloc,bstr_1,packvec_0_2` there.
 
 ## Design notes
 
