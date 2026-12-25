@@ -108,19 +108,11 @@ impl<'inp> Emitter<'inp, TestLexer<'inp>, EmitterTestError> for FatalEmitter {
 
   fn rewind(&mut self, _: &usize, (): ()) {}
 
-  fn error(
-    &mut self,
-    _: SimpleSpan,
-    error: EmitterTestError,
-  ) -> Answer<EmitterTestError> {
+  fn error(&mut self, _: SimpleSpan, error: EmitterTestError) -> Answer<EmitterTestError> {
     Err(Ending::Error(error))
   }
 
-  fn lexer_error(
-    &mut self,
-    _: SimpleSpan,
-    (): (),
-  ) -> Answer<EmitterTestError> {
+  fn lexer_error(&mut self, _: SimpleSpan, (): ()) -> Answer<EmitterTestError> {
     Err(Ending::Error(EmitterTestError::LexerError))
   }
 }
@@ -727,10 +719,7 @@ fn silent_pratt_emitter_rhs() {
 #[test]
 fn fatal_full_container_emitter() {
   let told = tell(&mut Fatal, 0, 5, full_container());
-  assert!(matches!(
-    told,
-    Err(Ending::Error(TestError::FullContainer))
-  ));
+  assert!(matches!(told, Err(Ending::Error(TestError::FullContainer))));
 }
 
 #[test]
@@ -1225,4 +1214,20 @@ fn fatal_is_lang_generic_for_default_and_debug() {
   assert_eq!(std::format!("{fatal:?}"), "Fatal");
   let silent = <Silent as Default>::default();
   assert_eq!(std::format!("{silent:?}"), "Silent");
+}
+
+/// `Silent` is a value with nothing in it.
+#[test]
+fn silent_is_a_unit() {
+  let silent = Silent;
+  let copy = silent;
+  let _ = (copy, Clone::clone(&silent), <Silent as Default>::default());
+  assert_eq!(format!("{silent:?}"), "Silent");
+}
+
+#[test]
+fn verbose_default_is_empty() {
+  let told = Verbose::<String>::default();
+  assert!(told.is_empty() && !told.has_errors());
+  assert_eq!(told.max_diagnostics(), usize::MAX);
 }

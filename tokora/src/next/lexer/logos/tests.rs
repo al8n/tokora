@@ -9,6 +9,8 @@ use crate::{
   state::{Probe, RecursionLimitExceeded, RecursionLimiter},
 };
 
+mod old;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Kind {
   Word,
