@@ -99,7 +99,7 @@ pub trait BuiltIn: sealed::Sealed {
 /// What one of tokora's own problems says, in the words of lexer `L`: see [`Problem::view`].
 ///
 /// ```ignore
-/// fn problem<P: Problem<'inp, L>>(&mut self, span: L::Span, problem: P) -> Result<(), E>
+/// fn problem<P: Problem<'inp, L>>(&mut self, span: L::Span, problem: P) -> Answer<E>
 /// where
 ///   E: From<P>,
 /// {

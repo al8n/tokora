@@ -1,18 +1,20 @@
 error[E0277]: the trait bound `<C as tokora::next::context::Context<'_>>::Error: From<TooMany<<<C as tokora::next::context::Context<'_>>::Lexer as tokora::next::lexer::Lexer<'_>>::Span, <C as tokora::next::context::Context<'_>>::Lang>>` is not satisfied
-  --> tests/ui/next_problem_not_listed.rs:38:13
+  --> tests/ui/next_problem_not_listed.rs:33:11
    |
-38 |   at_most::<C>(emitter, span, problem)
-   |             ^ unsatisfied trait bound
+33 |   at_most(inp, problem)
+   |   ------- ^^^ unsatisfied trait bound
+   |   |
+   |   required by a bound introduced by this call
    |
    = help: the trait `From<TooMany<<<C as tokora::next::context::Context<'_>>::Lexer as tokora::next::lexer::Lexer<'_>>::Span, <C as tokora::next::context::Context<'_>>::Lang>>` is not implemented for `<C as tokora::next::context::Context<'_>>::Error`
 note: required by a bound in `at_most`
-  --> tests/ui/next_problem_not_listed.rs:27:13
+  --> tests/ui/next_problem_not_listed.rs:23:13
    |
-20 | fn at_most<'inp, C>(
+20 | fn at_most<'inp, C>(inp: &mut Input<'inp, C>, problem: TooManyOf<'inp, C>) -> PResult<'inp, (), C>
 ...
-27 |   C::Error: From<TooManyOf<'inp, C>>,
+23 |   C::Error: From<TooManyOf<'inp, C>>,
    |             ^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `at_most`
 help: consider further restricting the associated type
    |
-36 | ) -> PResult<'inp, (), C> where <C as tokora::next::context::Context<'_>>::Error: From<TooMany<<<C as tokora::next::context::Context<'_>>::Lexer as tokora::next::lexer::Lexer<'_>>::Span, <C as tokora::next::context::Context<'_>>::Lang>> {
+31 | ) -> PResult<'inp, (), C> where <C as tokora::next::context::Context<'_>>::Error: From<TooMany<<<C as tokora::next::context::Context<'_>>::Lexer as tokora::next::lexer::Lexer<'_>>::Span, <C as tokora::next::context::Context<'_>>::Lang>> {
    |                           ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++

@@ -3,13 +3,13 @@
 #![allow(dead_code)]
 
 use tokora::next::{
-  Context, Emitter, Lexer, PResult,
+  Context, Input, PResult,
   problem::{TooManyOf, UnclosedOf},
 };
 
 trait Dialect<'inp>: Context<'inp, Error: From<UnclosedOf<'inp, Self>>> {}
 
-fn delimited<'inp, C>(_: &mut C::Emitter) -> PResult<'inp, (), C>
+fn delimited<'inp, C>(_: &mut Input<'inp, C>) -> PResult<'inp, (), C>
 where
   C: Context<'inp>,
   C::Error: From<UnclosedOf<'inp, C>>,
@@ -17,25 +17,20 @@ where
   Ok(())
 }
 
-fn at_most<'inp, C>(
-  emitter: &mut C::Emitter,
-  span: <C::Lexer as Lexer<'inp>>::Span,
-  problem: TooManyOf<'inp, C>,
-) -> PResult<'inp, (), C>
+fn at_most<'inp, C>(inp: &mut Input<'inp, C>, problem: TooManyOf<'inp, C>) -> PResult<'inp, (), C>
 where
   C: Context<'inp>,
   C::Error: From<TooManyOf<'inp, C>>,
 {
-  emitter.problem(span, problem)
+  inp.problem(inp.span(), problem)
 }
 
 fn production<'inp, C: Dialect<'inp>>(
-  emitter: &mut C::Emitter,
-  span: <C::Lexer as Lexer<'inp>>::Span,
+  inp: &mut Input<'inp, C>,
   problem: TooManyOf<'inp, C>,
 ) -> PResult<'inp, (), C> {
-  delimited::<C>(emitter)?;
-  at_most::<C>(emitter, span, problem)
+  delimited(inp)?;
+  at_most(inp, problem)
 }
 
 fn main() {}
