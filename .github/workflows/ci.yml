@@ -18,7 +18,7 @@ name: CI
 #     RUSTDOCFLAGS="-D warnings" cargo doc -p tokora --no-deps --no-default-features
 #     RUSTDOCFLAGS="--cfg docsrs -D warnings" cargo +nightly doc --all-features --no-deps
 #     RUSTDOCFLAGS="-D warnings" cargo doc -p tokora --no-deps \
-#       --features std,logos,trace,rowan,combinators
+#       --features std,logos,trace,rowan,pratt
 #     python3 tokora/tools/validate_docs.py --source
 #     (cd tokora && mdbook build)                    # at pages.yml's pinned MDBOOK_VERSION
 #     python3 tokora/tools/validate_docs.py --book target/book
@@ -119,7 +119,7 @@ name: CI
 #     #340 put `assert_eq!(RecursionLimiter::SEGMENTED_PRATT_DEPTH, 1024)` in a guide fence and
 #     this leg is the one that went red — E0599, `909 passed; 1 failed`. A doctest is its own
 #     crate, so no `cfg` inside the fence could have saved it: the leg is the only witness.
-#   * the `std,logos,trace,rowan,combinators` rustdoc build — the `name-collision` job's own
+#   * the `std,logos,trace,rowan,pratt` rustdoc build — the `name-collision` job's own
 #     feature point — is the only leg that documents a `rowan`-gated chapter while `stacker` is
 #     off, and it refines the bare-config bullet above rather than repeating it. Bare config
 #     cannot see this class: `guide::ch16_lossless_cst` is itself `#[cfg(feature = "rowan_0_17")]`,
@@ -679,7 +679,7 @@ jobs:
           # merge, where base becomes `HEAD~1`. Resolving per side is the general form; a
           # transitional special case naming one feature would have to be written again for
           # the next one.
-          want="std,logos,trace,rowan,combinators"
+          want="std,logos,trace,rowan,pratt,combinators"
           mkdir -p /tmp/nc && git worktree add /tmp/nc/base "$base"
           # `Cargo.lock` is gitignored, and each side must resolve its OWN lock: one lock
           # generated from head and copied into base goes unsatisfiable the moment the PR
@@ -858,7 +858,7 @@ jobs:
   # them off rustdoc JSON instead, against `ci/layout/root.txt` and `ci/layout/allow.txt`.
   #
   # The dump is ALL features, unlike the `name-collision` job's
-  # (`std,logos,trace,rowan,combinators`): the root list is feature-dependent, and a narrower dump
+  # (`std,logos,trace,rowan,pratt`): the root list is feature-dependent, and a narrower dump
   # would hold a narrower layout. It is built the way that job builds its own — stable rustdoc
   # behind `RUSTC_BOOTSTRAP=1`, `--locked` against a lock generated here because `Cargo.lock` is
   # gitignored — so the census reads the same format `surface_diff.py` does. The self-test runs

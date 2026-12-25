@@ -7,9 +7,6 @@
 # not listed: the census skips a `use` whose target is outside the crate, since what lies under it
 # is that crate's layout.
 
-# A versioned integration module: `lexer::logos_0_16::{FromLogos, LogosLexer}`, aliased by the
-# unversioned `lexer::{FromLogos, LogosLexer}`.
-lexer::logos_0_16 versioned
 
 # The knowledge types for lexing and parsing (owner, 2026-10-29).
 utils::knowledge

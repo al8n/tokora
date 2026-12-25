@@ -6,38 +6,62 @@
 # Kinds: mod, trait, struct, enum, type (alias), fn, macro (#[macro_export]), extern (a re-exported
 # crate). The function `parse` and the module `parse` are two names in two namespaces.
 
-# The 29 names a production must have in scope.
+# The 53 names that a grammar has in scope, and what runs it.
 enum Action
+enum Aside
+enum Ending
+enum Failure
+enum Halt
 enum ParseAttempt
+enum ProblemKind
+enum ProblemView
 enum ReadFrontier
+enum Scan
 enum ScanLookahead
 fn parse
-fn parse_partial
 fn parse_with
-fn parse_with_state
-struct EmitterView
-struct InputRef
+fn try_box_in
+struct Ahead
+struct Checkpoint
+struct Fatal
+struct Heap
+struct Input
+struct Limits
+struct ParseState
 struct Parser
 struct ParserContext
+struct Parts
+struct Ring
+struct Silent
 struct SimpleSpan
-trait Accumulator
-trait ComposableParseContext
+struct Slot
+struct Tokens
+struct Transaction
+struct Verbose
+trait BuiltIn
+trait Context
+trait CstEmitter
 trait Emitter
 trait Lexer
-trait Parse
-trait ParseChoice
-trait ParseContext
+trait Memory
 trait ParseInput
-trait ParseTokenChoice
+trait Problem
 trait Slice
 trait Source
 trait Span
 trait Token
 trait TryParseInput
-type ErrorOf
+type Answer
+type DefaultMemory
+type FailureOf
 type FatalContext
+type KindOf
+type LexErrorOf
+type OffsetOf
+type PResult
+type SliceOf
 
-# The #[macro_export] macros, which always land at the root.
+# Macros.
 macro attempt
 macro keyword
 macro punctuator
@@ -45,30 +69,34 @@ macro select
 macro syntax_kinds
 macro try_select
 
-# The logos and rowan re-exports and their versioned names (rule 6).
+# Re-exported crates.
 extern logos
 extern logos_0_16
 extern rowan
 extern rowan_0_17
 
-# The public modules.
-mod cache
+# Modules.
+mod alloc
 mod combinator
 mod conformance
 mod container
+mod context
 mod cst
 mod delimiter
 mod diagnostic
-mod dialect
 mod emitter
 mod error
+mod failure
 mod fuzz
 mod guide
 mod input
 mod lexer
+mod memory
 mod parse
 mod pratt
+mod problem
 mod punct
+mod repetition
 mod slice
 mod source
 mod span

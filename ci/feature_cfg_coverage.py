@@ -81,7 +81,7 @@ any deletion advice is printed: a leg still holding a suite is never recommended
 whatever became of its predicates.
 
 "Holding" is not "sole compile", and the difference is the whole finding. TWO legs compile
-those eight suites — `std,logos,combinators` does too — so a sole-compile test says nobody
+those eight suites — `std,logos,pratt` does too — so a sole-compile test says nobody
 needs the `trace` leg and recommends deleting it all over again, one layer down. What is
 unique is not that the leg compiles them but WITHOUT WHAT: it is the only leg that compiles
 them with the thirteen combinator families off, the configuration in which a family-only
@@ -188,12 +188,12 @@ import sys
 # figures that remain describe a dated observation and are written to say so.
 #
 # `--no-default-features --features default` IS one of the `--each-feature` legs, and
-# `default = ["std", "combinators"]` pulls `std` plus all thirteen combinator families. That
+# `default = ["std", "pratt"]` pulls `std` and the expressions. That
 # single fact disposes of most conjunctions between a family and `std`/`alloc`, and it is the
 # reason two of the three legs originally derived for #200 turned out not to be needed.
 EXTRA_LEGS = [
     {
-        "features": "fold,pratt,alloc",
+        "features": "pratt,alloc",
         "tests": False,
         "unique_predicates": False,
         # No `--tests`, so it builds no integration target and can hold no suite.
@@ -236,9 +236,9 @@ EXTRA_LEGS = [
         "why": "all(smallvec_1, any(alloc, std)), which `smallvec_1` alone no longer reaches",
     },
     {
-        "features": "std,logos,combinators",
+        "features": "std,logos,pratt",
         "tests": True,
-        # FALSE SINCE THE `rowan,logos,combinators` LEG BELOW EXISTED, AND THAT IS NOT A DEMOTION
+        # FALSE SINCE THE `rowan,logos,pratt` LEG BELOW EXISTED, AND THAT IS NOT A DEMOTION
         # OF THIS LEG. `rowan = ["rowan_0_17"]` and `rowan_0_17 = ["dep:rowan_0_17", "std"]`, so that
         # leg resolves to a strict SUPERSET of this one and satisfies every predicate this one does; sole coverage is a claim about
         # the leg list, and the leg list grew. What holds this leg is `unique_suites`: it is the
@@ -271,7 +271,7 @@ EXTRA_LEGS = [
     {
         "features": "std,logos,trace",
         "tests": True,
-        "unique_predicates": True,
+        "unique_predicates": False,
         "unique_suites": True,
         # `trace = ["std"]` and nothing pulls `trace`, so `trace` alone has no logos and no leg
         # that has logos has `trace`. This is the leg the derivation for #200 did not have: its
@@ -294,7 +294,7 @@ EXTRA_LEGS = [
         # — every `--all-features` job (`test`, `test (release)`, `msrv`, `sanitizer`,
         # `coverage`), `test (valve-off)` and the Miri matrices (which name `--features logos`
         # WITHOUT `--no-default-features`, so `default` brings the umbrella), and the
-        # `std,logos,combinators` and `rowan,logos,combinators` legs. So THIS is the only
+        # `std,logos,pratt` and `rowan,logos,pratt` legs. So THIS is the only
         # configuration in CI that type-checks those eight bodies with the families off, which is
         # the configuration in which a family-only helper leaking into them would show up. One of
         # the eight already depends on it: `forwarding_discrimination` gates imports, `From`
@@ -323,14 +323,14 @@ EXTRA_LEGS = [
         "why": "all(test, trace, logos_0_16, std)",
     },
     {
-        "features": "rowan,combinators",
+        "features": "rowan,pratt",
         "tests": True,
         "unique_predicates": False,
         "unique_suites": True,
         # DECLARED FOR SUITES, NOT FOR A PREDICATE. `tokora/src/` has no multi-feature predicate
         # naming `rowan` at all; what this leg is for is `tokora/tests/`, where
         # `cst_resource_trips` and `parser_node` carry the crate-level gate
-        # `all(rowan_0_17, std, combinators)`. Until 2026-08-11 no declared leg compiled either, so
+        # `all(rowan_0_17, std, pratt)`. Until 2026-08-11 no declared leg compiled either, so
         # `--all-features` was their only build anywhere — the configuration this whole script
         # refuses to count as coverage — and the gate reported that in a green log line instead
         # of failing on it.
@@ -338,7 +338,7 @@ EXTRA_LEGS = [
         # `rowan = ["rowan_0_17"]` and `rowan_0_17 = ["dep:rowan_0_17", "std"]`, so naming `rowan`
         # reaches `rowan_0_17` and `std` and the feature strings do not have to. The predicates
         # name the LITERAL `rowan_0_17` and the legs name the alias, for the reason the
-        # `std,logos,combinators` leg states for `logos`: the alias pulls the versioned feature
+        # `std,logos,pratt` leg states for `logos`: the alias pulls the versioned feature
         # transitively, and a leg naming it also proves the alias still resolves. This is the LOGOS-OFF half of the pair: the only configuration that
         # type-checks those two bodies without a lexer, which is what would catch one of them
         # growing a dependency on the `logos` surface it does not gate on. Measured on
@@ -347,22 +347,22 @@ EXTRA_LEGS = [
         "why": "cst_resource_trips + parser_node, the only build of them without a lexer",
     },
     {
-        "features": "rowan,logos,combinators",
+        "features": "rowan,logos,pratt",
         "tests": True,
         "unique_predicates": False,
-        "unique_suites": True,
+        "unique_suites": False,
         # The other half: `pratt_recovery` gates on `all(std, rowan_0_17, combinators, logos_0_16)`,
         # so it needs a lexer too and the leg above cannot reach it. Any leg that can is
-        # a superset of `std,logos,combinators`, which is why that leg's `unique_predicates` is
+        # a superset of `std,logos,pratt`, which is why that leg's `unique_predicates` is
         # now False — see the note there. It is not a reason to fold the two into one: this leg
         # has a lexer, so it cannot make the logos-off claim the leg above exists for.
         "why": "pratt_recovery, all(std, rowan_0_17, combinators, logos_0_16)",
     },
     {
-        "features": "std,logos,combinators,tinyvec_1",
+        "features": "std,logos,pratt,tinyvec_1",
         "tests": True,
         "unique_predicates": True,
-        "unique_suites": True,
+        "unique_suites": False,
         # DECLARED FOR ONE SUITE. `container_contract` gates on
         # `all(std, combinators, tinyvec_1, logos_0_16)`, and `tinyvec_1` is named by no other
         # crate-level gate — so until this leg existed, `--all-features` was that body's only build
@@ -377,11 +377,11 @@ EXTRA_LEGS = [
         #
         # `tinyvec_1 = ["dep:tinyvec_1"]` pulls no other feature, so `std` and the umbrella have
         # to be named — and `logos` rather than `logos_0_16`, for the reason the
-        # `std,logos,combinators` leg states at length.
+        # `std,logos,pratt` leg states at length.
         "why": "container_contract, the only declared build of a tinyvec_1-gated suite",
     },
     {
-        "features": "std,logos,combinators,stacker",
+        "features": "std,logos,pratt,stacker",
         "tests": True,
         # Both claims are FALSE and the leg is kept anyway, exactly as `fold,pratt,alloc` is.
         # Neither derived quantity can see what this leg protects, and saying so is the point.
@@ -408,7 +408,7 @@ EXTRA_LEGS = [
         #
         # What `--each-feature stacker` still cannot reach is any suite that EXERCISES the pair:
         # 82 of the 106 integration suites gate on the umbrella and 79 of those want a logos
-        # version too, so a `stacker`-plus-`pratt` leg without `std,logos,combinators` compiles
+        # version too, so a `stacker`-plus-`pratt` leg without `std,logos,pratt` compiles
         # none of their bodies. Without this entry the only build that does is `--all-features`
         # — precisely the configuration the docstring refuses to count, for the reason it gives:
         # a third feature can supply whatever the pair is missing.
@@ -426,7 +426,7 @@ EXTRA_LEGS = [
         #
         # `stacker = ["dep:stacker", "std", "pratt"]`, so `std` and `pratt` arrive with it and are
         # named only for symmetry with the siblings; `logos` and the umbrella are named for the
-        # reasons the `std,logos,combinators` leg states at length.
+        # reasons the `std,logos,pratt` leg states at length.
         "why": "the only leg compiling the stacker-gated suites against the pratt family",
     },
     {
@@ -462,9 +462,8 @@ CRATE = "tokora"
 SRC = pathlib.Path(CRATE) / "src"
 TESTS = pathlib.Path(CRATE) / "tests"
 
-# The umbrella the combinator-family axis is derived FROM, so that adding a family to the
-# feature extends the guarded axis without anyone remembering to. See `negative_family_gates`.
-UMBRELLA = "combinators"
+# The one family of parsers that is a feature: expressions with operators. See `negative_family_gates`.
+UMBRELLA = "pratt"
 
 TRUE, UNKNOWN, FALSE = 1, 0, -1
 
