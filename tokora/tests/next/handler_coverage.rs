@@ -1797,11 +1797,7 @@ mod mut_ref {
       Ok(())
     }
 
-    fn problem<P: Problem<'inp, TestLexer<'inp>>>(
-      &mut self,
-      _: SimpleSpan,
-      _: P,
-    ) -> Answer<()>
+    fn problem<P: Problem<'inp, TestLexer<'inp>>>(&mut self, _: SimpleSpan, _: P) -> Answer<()>
     where
       (): From<P>,
     {

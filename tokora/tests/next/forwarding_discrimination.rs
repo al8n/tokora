@@ -84,11 +84,7 @@ impl<'inp> Emitter<'inp, TestLexer<'inp>, Note> for Ledger {
     panic!("the text has no refused byte")
   }
 
-  fn problem<P: Problem<'inp, TestLexer<'inp>>>(
-    &mut self,
-    span: SimpleSpan,
-    _: P,
-  ) -> Answer<Note>
+  fn problem<P: Problem<'inp, TestLexer<'inp>>>(&mut self, span: SimpleSpan, _: P) -> Answer<Note>
   where
     Note: From<P>,
   {

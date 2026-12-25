@@ -86,19 +86,11 @@ impl<'inp> Emitter<'inp, TestLexer<'inp>, ContainerTestError> for ContainerEmitt
 
   fn rewind(&mut self, _: &usize, (): ()) {}
 
-  fn error(
-    &mut self,
-    _: SimpleSpan,
-    error: ContainerTestError,
-  ) -> Answer<ContainerTestError> {
+  fn error(&mut self, _: SimpleSpan, error: ContainerTestError) -> Answer<ContainerTestError> {
     Err(Ending::Error(error))
   }
 
-  fn lexer_error(
-    &mut self,
-    _: SimpleSpan,
-    (): (),
-  ) -> Answer<ContainerTestError> {
+  fn lexer_error(&mut self, _: SimpleSpan, (): ()) -> Answer<ContainerTestError> {
     Err(Ending::Error(ContainerTestError))
   }
 }

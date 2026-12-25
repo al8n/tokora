@@ -360,11 +360,7 @@ impl<'inp> Emitter<'inp, TestLexer<'inp>, E> for TestEmitter {
     Err(Ending::Error(error))
   }
 
-  fn lexer_error(
-    &mut self,
-    _: SimpleSpan,
-    (): (),
-  ) -> tokora::next::Answer<E> {
+  fn lexer_error(&mut self, _: SimpleSpan, (): ()) -> tokora::next::Answer<E> {
     Err(Ending::Error(E))
   }
 }
