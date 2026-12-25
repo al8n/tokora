@@ -19,6 +19,7 @@ use crate::{
   span::Spanned,
   token::{IdentifierToken, KeywordToken},
   types::Ident,
+  utils::Expected,
 };
 
 /// Words, numbers, `(` and `)`, `;`, and `~`, which stands for three tokens without a width.
@@ -338,6 +339,32 @@ fn names_and_words() {
     keyword::<Cx<'_>>().parse_input(&mut inp).map(drop),
     wrong("Some(\"x\") for None")
   );
+}
+
+/// Which parsers of one token leave a wrong one where it stands, for whoever recovers.
+#[test]
+fn a_wrong_token_stays() {
+  /// Where the input stands behind `parser` over the wrong token that `src` begins with.
+  fn left_at<'a, P: ParseInput<'a, Cx<'a>>>(mut parser: P, src: &'a str) -> usize {
+    let mut inp = input(src);
+    assert!(parser.parse_input(&mut inp).is_err(), "{src}");
+    let at = inp.offset();
+    // All of it is there, the text that it is made of included.
+    let first = inp.next().map(|token| token.map(|token| token.data.1));
+    assert!(at != 0 || first == Ok(Some(&src[..1])), "{first:?}");
+    at
+  }
+  assert_eq!(left_at(just(K::Semi), "a b"), 0);
+  assert_eq!(left_at(ident(), "1 b"), 0);
+  assert_eq!(left_at(ident_except::<&str, _>(&["x"]), "x b"), 0);
+  assert_eq!(left_at(ident_except::<&str, _>(&["x"]), "1 b"), 0);
+  assert_eq!(left_at(keyword(), "x b"), 0);
+  assert_eq!(left_at(keyword_exact("let"), "x b"), 0);
+  let number = |token: &Tok<'_>| match token.0 {
+    K::Number => Ok(()),
+    _ => Err(Expected::one(K::Number)),
+  };
+  assert_eq!(left_at(expect(number), "x b"), 1, "this one takes it");
 }
 
 #[test]

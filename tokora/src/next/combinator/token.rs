@@ -1,4 +1,8 @@
 //! One token.
+//!
+//! What is wanted by its kind, as a mark, as a name or as a word stays where it stands when it is
+//! something else: whoever recovers finds it there. [`expect`] takes what it does not want, and [`any`]
+//! takes everything.
 
 use core::marker::PhantomData;
 
@@ -29,13 +33,19 @@ where
 {
   match inp.next()? {
     Some(token) => Ok(token),
-    None => {
-      let at = inp.end_of_source();
-      Err(Failure::new::<UnexpectedEndOf<'inp, C>>(
-        UnexpectedEot::maybe_expected_of(at, None, TokenHint, None),
-      ))
-    }
+    None => Err(ended(inp)),
   }
+}
+
+/// The error for the end of the text.
+#[cold]
+fn ended<'inp, C>(inp: &Input<'inp, C>) -> FailureOf<'inp, C>
+where
+  C: Context<'inp>,
+  C::Error: From<UnexpectedEndOf<'inp, C>>,
+{
+  let end = UnexpectedEot::maybe_expected_of(inp.end_of_source(), None, TokenHint, None);
+  Failure::new::<UnexpectedEndOf<'inp, C>>(end)
 }
 
 /// The error for a token that the grammar does not want here.
@@ -53,6 +63,23 @@ where
   Failure::new::<UnexpectedTokenOf<'inp, C>>(unexpected.with_found(token.data))
 }
 
+/// The error for a next token that is no name, or not the word: it stays. No kind is named, since a
+/// token says that it is a name, and not of which kind names are.
+#[cold]
+#[inline(never)]
+fn no_name<'inp, C>(inp: &mut Input<'inp, C>) -> FailureOf<'inp, C>
+where
+  C: Context<'inp>,
+  C::Error: From<UnexpectedTokenOf<'inp, C>> + From<UnexpectedEndOf<'inp, C>>,
+{
+  let found = inp.peek_head_map(|token| Spanned::new(token.span.clone(), token.data.clone()));
+  match found {
+    Ok(Some(found)) => unexpected::<C>(found, None),
+    Ok(None) => ended(inp),
+    Err(failure) => failure,
+  }
+}
+
 // ── what a classifier says ─────────────────────────────────────────────────────────────────────
 
 /// See [`expect`] and [`try_expect`].
@@ -62,8 +89,8 @@ pub struct Expect<Is, C> {
   _context: PhantomData<fn(C)>,
 }
 
-/// The next token, if `is` accepts it, or an error that says what was expected. The token is taken
-/// either way.
+/// The next token, if `is` accepts it, or an error that says what was expected. **The token is taken
+/// either way**: where it has to stay for a recovery, [`just`] and [`try_expect`] leave it.
 ///
 /// `is` is a [`Check`]: a function over the token, or a punctuation mark such as `Comma`.
 #[inline]
@@ -155,8 +182,7 @@ pub struct Just<K, C> {
   _context: PhantomData<fn(C)>,
 }
 
-/// The next token, which has to be of this kind, or the token that is there stays and is the error.
-/// Gives its span.
+/// The next token, which has to be of this kind. Gives its span. Any other is the error, and stays.
 #[inline]
 pub const fn just<K, C>(kind: K) -> Just<K, C> {
   Just {
@@ -194,7 +220,8 @@ impl<'inp, C: Context<'inp>> TryParseInput<'inp, C> for Just<Kind<'inp, C>, C> {
 #[derive(Debug)]
 pub struct Mark<P, C>(PhantomData<fn(P, C)>);
 
-/// A punctuation mark: `punct::<Comma, _>()`. Gives the mark with its span.
+/// A punctuation mark: `punct::<Comma, _>()`. Gives the mark with its span. Any other token is the
+/// error, and stays.
 ///
 /// As a parser that may decline, `punct::<Comma, _>().opt()`, it takes the mark if it is there.
 #[inline]
@@ -250,7 +277,8 @@ pub struct Name<'x, X, C> {
   _context: PhantomData<fn(C)>,
 }
 
-/// An identifier: a token that [says it is one](IdentifierToken::is_identifier), with its text.
+/// An identifier: a token that [says it is one](IdentifierToken::is_identifier), with its text. Any
+/// other token is the error, and stays.
 #[inline]
 pub const fn ident<C>() -> AnyName<C> {
   AnyName {
@@ -259,7 +287,7 @@ pub const fn ident<C>() -> AnyName<C> {
 }
 
 /// An identifier whose text is none of `except`: GraphQL's enum values are all names but `true`,
-/// `false` and `null`.
+/// `false` and `null`. Any other token is the error, and stays, as those names do.
 #[inline]
 pub const fn ident_except<X, C>(except: &[X]) -> Name<'_, X, C> {
   Name {
@@ -298,7 +326,7 @@ where
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, Self::Output, C> {
     match self.try_name(inp)? {
       Some(name) => Ok(name),
-      None => Err(unexpected::<C>(next(inp)?, None)),
+      None => Err(no_name(inp)),
     }
   }
 }
@@ -349,7 +377,7 @@ where
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, Self::Output, C> {
     match self.try_name(inp)? {
       Some(name) => Ok(name),
-      None => Err(unexpected::<C>(next(inp)?, None)),
+      None => Err(no_name(inp)),
     }
   }
 }
@@ -378,7 +406,8 @@ pub struct Word<'x, X: ?Sized, C> {
   _context: PhantomData<fn(C)>,
 }
 
-/// A keyword: a token that [says it is one](KeywordToken::is_keyword). Gives the token.
+/// A keyword: a token that [says it is one](KeywordToken::is_keyword). Gives the token. Any other is
+/// the error, and stays.
 #[inline]
 pub const fn keyword<C>() -> Word<'static, str, C> {
   Word {
@@ -387,8 +416,8 @@ pub const fn keyword<C>() -> Word<'static, str, C> {
   }
 }
 
-/// The keyword that is `word`: `keyword_exact("fragment")`. Where the word has a type of its own,
-/// [`reserved`] gives that.
+/// The keyword that is `word`: `keyword_exact("fragment")`. Any other token is the error, and stays.
+/// Where the word has a type of its own, [`reserved`] gives that.
 #[inline]
 pub const fn keyword_exact<X: ?Sized, C>(word: &X) -> Word<'_, X, C> {
   Word {
@@ -431,7 +460,7 @@ where
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, Self::Output, C> {
     match word(inp, self.exact)? {
       Some(word) => Ok(Keyword::new(word.span, word.data)),
-      None => Err(unexpected::<C>(next(inp)?, None)),
+      None => Err(no_name(inp)),
     }
   }
 }
@@ -460,7 +489,7 @@ where
 pub struct ReservedWord<W, C>(PhantomData<fn(W, C)>);
 
 /// The keyword that has the type `W`, made by [`keyword!`](crate::keyword): `reserved::<True, _>()`.
-/// Gives the word with its span.
+/// Gives the word with its span. Any other token is the error, and stays.
 #[inline]
 pub const fn reserved<W, C>() -> ReservedWord<W, C> {
   ReservedWord(PhantomData)
@@ -479,7 +508,7 @@ where
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, Self::Output, C> {
     match word(inp, Some(W::WORD))? {
       Some(word) => Ok(W::at(word.span)),
-      None => Err(unexpected::<C>(next(inp)?, None)),
+      None => Err(no_name(inp)),
     }
   }
 }
