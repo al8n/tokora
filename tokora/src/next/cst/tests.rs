@@ -740,6 +740,36 @@ fn a_grammar_with_nodes_needs_no_tree() {
   );
 }
 
+/// A callback knows of the node once its parser is done, and says it from there.
+#[test]
+fn a_marker_is_completed_from_a_callback() {
+  let words = |inp: &mut In<'_, Fatal>| {
+    let mut marker = Some(Marker::new(inp.cst_mark()));
+    let two = |inp: &mut In<'_, Fatal>| Ok((inp.next()?.is_some(), inp.next()?.is_some()));
+    let mut both = two.map_with(|both, mut state| {
+      let marker = marker.take().expect("one run");
+      let inner = marker.complete(&mut state, NODE);
+      inner.precede().complete(&mut state, NODE + 1);
+      Marker::begin(&mut state).abandon();
+      both
+    });
+    both.parse_input(inp)
+  };
+  let (cst, out) = lossless("(;", Fatal, Limits::DEFAULT, words);
+  assert_eq!(out, Ok((true, true)));
+  let tree = model_of(&cst.finish(ROOT).0.expect("a tree"));
+  let T::Node(ROOT, root) = tree else {
+    unreachable!("a root")
+  };
+  let [T::Node(outer, held)] = &root[..] else {
+    panic!("one node: {root:?}")
+  };
+  let [T::Node(inner, tokens)] = &held[..] else {
+    panic!("one node in it: {held:?}")
+  };
+  assert_eq!((*outer, *inner, tokens.len()), (NODE + 1, NODE, 2));
+}
+
 /// A budget, a depth and a source that is not whole stop a lossless parse as they do any other, and
 /// what was read until then makes a tree.
 #[test]

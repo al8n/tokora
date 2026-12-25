@@ -1,8 +1,10 @@
 //! Looking further than the next token.
 
 use super::*;
+use crate::next::problem::Problem;
 
-/// A look at the tokens that come, as far as one likes. It tells nothing and moves nothing.
+/// A look at the tokens that come, as far as one likes. It moves nothing, and passes over what the
+/// lexer refuses without a word.
 ///
 /// It goes on with the words of the input itself: [`peek`](Self::peek) and [`head`](Self::head) show
 /// the next token, and [`next`](Self::next) passes it.
@@ -125,6 +127,30 @@ impl<'inp, C: Context<'inp>> Ahead<'_, 'inp, C> {
     };
     self.end = next.is_none();
     Ok(next)
+  }
+
+  /// Tells an error about what is seen here, without taking it: see [`Input::emit`].
+  #[inline]
+  pub fn emit(&mut self, span: Sp<'inp, C>, error: C::Error) -> PResult<'inp, (), C> {
+    self.input.emit(span, error)
+  }
+
+  /// Tells what is wrong with something that is seen here, without taking it: see
+  /// [`Input::problem`].
+  #[inline]
+  pub fn problem<P>(&mut self, span: Sp<'inp, C>, problem: P) -> PResult<'inp, (), C>
+  where
+    P: Problem<'inp, C::Lexer>,
+    C::Error: From<P>,
+  {
+    self.input.problem(span, problem)
+  }
+
+  /// Tells something about what is seen here that is no error, without taking it: see
+  /// [`Input::warn`].
+  #[inline]
+  pub fn warn(&mut self, span: Sp<'inp, C>, warning: C::Error) -> PResult<'inp, (), C> {
+    self.input.warn(span, warning)
   }
 
   /// How many tokens were given so far.

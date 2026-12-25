@@ -13,6 +13,9 @@ use crate::next::{
 ///
 /// It takes no tokens. What it tells ends the parse if the emitter says so, by the `Err` that the
 /// callback hands on.
+///
+/// A parser that is a function makes one with [`Input::parse_state`], for a helper that may read and
+/// tell, and may not move the input.
 pub struct ParseState<'a, 'inp, C: Context<'inp>> {
   inp: &'a mut Input<'inp, C>,
   start: Offset<'inp, C>,

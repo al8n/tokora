@@ -13,7 +13,7 @@
 //!
 //! Over an emitter that builds no tree the same grammar runs, and its nodes cost nothing.
 
-use super::{context::Context, emitter::CstEmitter, input::Input};
+use super::{context::Context, emitter::CstEmitter, input::Input, parse::ParseState};
 
 #[cfg(feature = "rowan_0_17")]
 mod handle;
@@ -45,17 +45,60 @@ pub struct Marker {
   mark: EventMark,
 }
 
+/// Whatever is told where a node begins and ends: an [`Input`], or the [`ParseState`] of a callback.
+pub trait Nodes {
+  /// A node may begin here.
+  fn mark(&mut self) -> EventMark;
+
+  /// All that came since `mark` is a node of `kind`.
+  fn wrap(&mut self, mark: EventMark, kind: u16);
+}
+
+impl<'inp, C> Nodes for Input<'inp, C>
+where
+  C: Context<'inp>,
+  C::Emitter: CstEmitter<'inp, C::Lexer, C::Error>,
+{
+  #[inline(always)]
+  fn mark(&mut self) -> EventMark {
+    self.cst_mark()
+  }
+
+  #[inline(always)]
+  fn wrap(&mut self, mark: EventMark, kind: u16) {
+    self.cst_start_at(mark, kind);
+    self.cst_finish(kind);
+  }
+}
+
+impl<'inp, C> Nodes for ParseState<'_, 'inp, C>
+where
+  C: Context<'inp>,
+  C::Emitter: CstEmitter<'inp, C::Lexer, C::Error>,
+{
+  #[inline(always)]
+  fn mark(&mut self) -> EventMark {
+    self.cst_mark()
+  }
+
+  #[inline(always)]
+  fn wrap(&mut self, mark: EventMark, kind: u16) {
+    self.cst_start_at(mark, kind);
+    self.cst_finish(kind);
+  }
+}
+
 impl Marker {
   /// A node may begin here.
   #[inline(always)]
-  pub fn begin<'inp, C>(inp: &mut Input<'inp, C>) -> Self
-  where
-    C: Context<'inp>,
-    C::Emitter: CstEmitter<'inp, C::Lexer, C::Error>,
-  {
-    Self {
-      mark: inp.cst_mark(),
-    }
+  pub fn begin<N: Nodes>(nodes: &mut N) -> Self {
+    Self::new(nodes.mark())
+  }
+
+  /// A node may begin at `mark`.
+  #[inline(always)]
+  pub const fn new(mark: EventMark) -> Self {
+    Self { mark }
   }
 
   /// The place.
@@ -66,13 +109,8 @@ impl Marker {
 
   /// All that was taken since then is a node of `kind`.
   #[inline(always)]
-  pub fn complete<'inp, C>(self, inp: &mut Input<'inp, C>, kind: u16) -> CompletedMarker
-  where
-    C: Context<'inp>,
-    C::Emitter: CstEmitter<'inp, C::Lexer, C::Error>,
-  {
-    inp.cst_start_at(self.mark, kind);
-    inp.cst_finish(kind);
+  pub fn complete<N: Nodes>(self, nodes: &mut N, kind: u16) -> CompletedMarker {
+    nodes.wrap(self.mark, kind);
     CompletedMarker { mark: self.mark }
   }
 

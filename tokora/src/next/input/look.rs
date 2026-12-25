@@ -4,6 +4,7 @@ use super::*;
 use crate::{
   Span,
   error::{TokenHint, UnexpectedEot, UnexpectedToken},
+  next::parse::ParseState,
   next::problem::{Problem, UnexpectedEndOf, UnexpectedTokenOf},
   parse::Check,
   utils::Expected,
@@ -428,6 +429,19 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   #[inline(always)]
   pub fn text_since(&self, start: &Offset<'inp, C>) -> Text<'inp, C> {
     text(self.src, start, &self.end_since(start))
+  }
+
+  /// The view that a callback has, of what was taken since `start`: it reads and tells, and takes
+  /// nothing.
+  ///
+  /// ```ignore
+  /// let start = inp.here()?;
+  /// let name = name(inp)?;
+  /// check_name(&name, &mut inp.parse_state(start))?;
+  /// ```
+  #[inline(always)]
+  pub const fn parse_state(&mut self, start: Offset<'inp, C>) -> ParseState<'_, 'inp, C> {
+    ParseState::new(self, start)
   }
 
   /// What `f` gives, with the span from the first token that it takes to the last.

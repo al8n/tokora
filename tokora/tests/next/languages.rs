@@ -113,3 +113,111 @@ fn pairs_and_lists_of_the_language() {
     assert_eq!(said(&inp), [Said("unclosed", pair.into())]);
   }
 }
+
+// ── two languages over one emitter ──
+
+/// Another language over the same tokens.
+struct Yours;
+
+/// What a language is called.
+trait Tongue {
+  const NAME: &'static str;
+}
+
+impl Tongue for Mine {
+  const NAME: &'static str = "mine";
+}
+
+impl Tongue for Yours {
+  const NAME: &'static str = "yours";
+}
+
+/// An error that two languages share: what was wrong, and in which of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Whose(&'static str, &'static str);
+
+impl From<()> for Whose {
+  fn from((): ()) -> Self {
+    Self("lexer", "")
+  }
+}
+
+impl<'a, T, K: Clone, S, L: Tongue + ?Sized> From<UnexpectedToken<'a, T, K, S, L>> for Whose {
+  fn from(_: UnexpectedToken<'a, T, K, S, L>) -> Self {
+    Self("unexpected", L::NAME)
+  }
+}
+
+impl<K: Clone + 'static, L: Tongue + ?Sized> From<UnexpectedEot<usize, L, K>> for Whose {
+  fn from(_: UnexpectedEot<usize, L, K>) -> Self {
+    Self("end", L::NAME)
+  }
+}
+
+impl<D, S, L: Tongue + ?Sized> From<Unclosed<D, S, L>> for Whose {
+  fn from(_: Unclosed<D, S, L>) -> Self {
+    Self("unclosed", L::NAME)
+  }
+}
+
+/// Keeps what it is told, by whomever.
+#[derive(Debug, Default)]
+struct Log(Vec<Whose>);
+
+impl<'inp> Emitter<'inp, TestLexer<'inp>, Whose> for Log {
+  type Mark = usize;
+
+  fn mark(&mut self) -> usize {
+    self.0.len()
+  }
+
+  fn rewind(&mut self, _: &usize, mark: usize) {
+    self.0.truncate(mark);
+  }
+
+  fn error(&mut self, _: SimpleSpan, error: Whose) -> Result<(), Whose> {
+    self.0.push(error);
+    Ok(())
+  }
+
+  fn lexer_error(&mut self, _: SimpleSpan, (): ()) -> Result<(), Whose> {
+    self.0.push(Whose::from(()));
+    Ok(())
+  }
+}
+
+/// The context of either.
+struct Shared<'inp, L: ?Sized>(std::marker::PhantomData<(&'inp (), fn(&L))>);
+
+impl<'inp, L: ?Sized + 'inp> Context<'inp> for Shared<'inp, L> {
+  type Lexer = TestLexer<'inp>;
+  type Lang = L;
+  type Error = Whose;
+  type Emitter = &'inp mut Log;
+  type Memory = ();
+}
+
+/// One grammar, one error and one emitter for two languages: each problem carries the language that
+/// it comes from, so the error that is made of it can say so.
+#[test]
+fn an_emitter_hears_of_two_languages() {
+  fn parens<'inp, L: Tongue + ?Sized + 'inp>(src: &'inp str, log: &'inp mut Log) {
+    let mut inp = Input::<Shared<'inp, L>>::new(src, log);
+    let one = |inp: &mut Input<'inp, Shared<'inp, L>>| Ok(inp.eat(TokenKind::Ident)?.is_some());
+    let out = delimited::<Paren, _>(one).parse_input(&mut inp);
+    assert!(out.is_ok(), "the emitter goes on");
+  }
+
+  let mut log = Log::default();
+  parens::<Yours>("(a", &mut log);
+  parens::<Yours>("(a ;", &mut log);
+  parens::<Mine>("(a", &mut log);
+  assert_eq!(
+    log.0,
+    [
+      Whose("unclosed", "yours"),
+      Whose("unexpected", "yours"),
+      Whose("unclosed", "mine"),
+    ]
+  );
+}
