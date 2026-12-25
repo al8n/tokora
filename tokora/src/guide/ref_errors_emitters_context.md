@@ -420,8 +420,10 @@ let document = document(&mut inp)?;
 - **Memory that runs out stops the parse** with [`Halt::Memory`](crate::next::Halt). It does not end
   the program, and no recovery takes it for an error of the text.
 - The window alone does without. An item that it cannot keep is lexed again if it is wanted again, so
-  the answer is the same and comes later;
-  [`inp.refused_items()`](crate::next::Input::refused_items) says how often that was.
+  the answer is the same and comes later. Under a budget of items it is paid for again, too, and the
+  parse may be stopped sooner. [`inp.refused_items()`](crate::next::Input::refused_items), and the
+  [`Parts`](crate::next::Parts) that [`parse_in`](crate::next::parse_in) gives back, say how often that
+  was.
 
 ### A dialect is one trait
 

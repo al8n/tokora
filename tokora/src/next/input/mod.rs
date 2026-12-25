@@ -95,6 +95,9 @@ type Mark<'inp, C> = <<C as Context<'inp>>::Emitter as Emitter<
 #[non_exhaustive]
 pub struct Limits {
   /// How many items may be read: see [`Input::spent`]. `usize::MAX` is no limit.
+  ///
+  /// An item that the [memory](Context::Memory) did not keep counts again when it is read again. So a
+  /// parse that goes back needs more of them over a small memory than over one that keeps all.
   pub items: usize,
   /// How many levels [`Input::descend`] may open at once.
   pub levels: usize,
@@ -156,6 +159,9 @@ pub struct Parts<'inp, C: Context<'inp>> {
   pub memory: C::Memory,
   /// Where all other memory comes from.
   pub alloc: C::Alloc,
+  /// How often the window's memory has refused an item: see [`Input::refused_items`]. The input goes on
+  /// counting from here.
+  pub refused_items: u64,
 }
 
 impl<'inp, C: Context<'inp>> Parts<'inp, C> {
@@ -189,6 +195,7 @@ impl<'inp, C: Context<'inp>> Parts<'inp, C> {
       limits: Limits::DEFAULT,
       memory: C::Memory::new_in(alloc.clone()),
       alloc,
+      refused_items: 0,
     }
   }
 }
@@ -198,6 +205,7 @@ impl<'inp, C: Context<'inp>> fmt::Debug for Parts<'inp, C> {
     f.debug_struct("Parts")
       .field("at", &self.at)
       .field("limits", &self.limits)
+      .field("refused_items", &self.refused_items)
       .finish_non_exhaustive()
   }
 }
@@ -378,6 +386,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       limits,
       memory,
       alloc,
+      refused_items,
     } = parts;
     emitter.bind(src);
     let mut input = Self {
@@ -413,7 +422,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         branches: 0,
         changes: 0,
         looked: 0,
-        refused: 0,
+        refused: refused_items,
         looking: 0,
         unmet: NOBODY,
         home: 0,
@@ -452,6 +461,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       limits,
       memory,
       alloc: self.cold.alloc,
+      refused_items: self.cold.refused,
     }
   }
 
@@ -1049,8 +1059,10 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// How often the window's [memory](Context::Memory) refused an item, because it was full or because
   /// there was no more memory.
   ///
-  /// A refused item is lexed again if it is wanted again. So this says nothing about the answer, and
-  /// something about the time: over a memory that is large enough it stays zero.
+  /// A refused item is lexed again if it is wanted again, and paid for again. So this says nothing about
+  /// the answer, but something about the time, and why a [budget](Limits::items) was spent so soon: over
+  /// a memory that is large enough it stays zero. [`parse_in`](super::parse_in) gives it back with the
+  /// other [`Parts`].
   #[inline]
   pub const fn refused_items(&self) -> u64 {
     self.cold.refused

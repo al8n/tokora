@@ -21,6 +21,7 @@ use crate::{
     context::{FatalContext, ParserContext},
     emitter::Fatal,
     memory::{Heap, Ring, UpTo},
+    parse::parse_in,
     problem::{UnexpectedEndOf, UnexpectedTokenOf},
   },
   utils::Expected,
@@ -151,6 +152,41 @@ fn what_the_memory_refuses_is_counted() {
   let (tokens, spent, refused) = go::<InFew>(Heap::new_in(few), few);
   assert_eq!(tokens, whole);
   assert!(spent > 4 && refused > 0, "{spent}, {refused}");
+}
+
+/// What a small memory refuses is paid for again. So a budget that is enough over a large one may stop
+/// the parse here, and what the parse gives back says why.
+#[test]
+fn a_small_memory_spends_the_budget_sooner() {
+  fn go<W>() -> (Result<usize, Option<Halt>>, bool)
+  where
+    W: Memory<Slot<'static, Lex>> + NewIn<Global>,
+  {
+    fn twice<C>(inp: &mut Input<'static, C>) -> PResult<'static, usize, C>
+    where
+      C: Context<'static, Lexer = Lex>,
+    {
+      let all = |inp: &mut Input<'static, C>| -> PResult<'static, usize, C> {
+        let mut n = 0;
+        while inp.next()?.is_some() {
+          n += 1;
+        }
+        Ok(n)
+      };
+      inp.look_ahead(all)?;
+      all(inp)
+    }
+    let parts = Parts {
+      limits: Limits::DEFAULT.with_items(6),
+      ..Parts::new(Fatal)
+    };
+    let (out, parts) = parse_in::<Cx<'static, W>, _>(twice, "a b c d", parts);
+    let out = out.map_err(|failure| failure.halt().cloned());
+    (out, parts.refused_items > 0)
+  }
+  assert_eq!(go::<Heap<_>>(), (Ok(4), false));
+  assert_eq!(go::<Ring<_, 2>>(), (Ok(4), true));
+  assert_eq!(go::<()>(), (Err(Some(Halt::budget(3, 6))), true));
 }
 
 /// A token that was passed over, and that nobody took out, is there after a rollback. One that was

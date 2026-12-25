@@ -197,6 +197,7 @@ where
         limits: self.limits,
         memory: C::Memory::new_in(self.alloc.clone()),
         alloc: self.alloc,
+        refused_items: 0,
       },
     );
     let out = self.parser.parse_input(&mut inp);

@@ -63,9 +63,10 @@ impl<'inp, L: Lexer<'inp>> core::fmt::Debug for Slot<'inp, L> {
 /// allocator](super::Context::Alloc): so a memory is [`NewIn`] too. One that has to be made otherwise,
 /// such as `Lent`, is handed over by [`Input::from_parts`](super::Input::from_parts).
 ///
-/// A memory may refuse an item. The input then lexes it again when it is wanted: a small memory costs
-/// time, and never an answer. A parse with a [budget](super::Limits::items) pays for the item again,
-/// too, so it may be stopped earlier.
+/// A memory may refuse an item. The input then lexes it again when it is wanted, so a small memory
+/// costs time, and the answer is no other. Where there is a [budget of items](super::Limits::items) the
+/// item is paid for again, too: there a small memory can cost the answer, since the parse is stopped
+/// sooner. [`refused_items`](super::Input::refused_items) says how often it was so.
 ///
 /// # Contract
 ///
