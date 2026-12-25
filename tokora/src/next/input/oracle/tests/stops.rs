@@ -1,49 +1,98 @@
 //! Stops, one by one: what the programs do by chance.
 
 use super::*;
-use crate::SimpleSpan;
+use crate::{
+  SimpleSpan,
+  next::{combinator::Action, parse::ParseInput as _},
+};
 
-/// A look stops the parse at each stop but one, and goes on giving it.
+/// A look stops the parse at each stop, and goes on giving it.
 #[test]
 fn a_stop_that_a_look_meets_is_the_parses() {
-  fn look(
-    src: &'static str,
-    limits: Limits,
-  ) -> (
-    Vec<Result<Option<K>, Failed<Lex>>>,
-    Result<Option<K>, Failed<Lex>>,
-  ) {
-    let mut inp = In::<Lex, Hooked<Lex>, ()>::with(src, Mode::default(), Holds::new(), limits);
+  type Out = Result<Option<K>, Failed<Lex>>;
+  fn look<M: Holds<Lex>>(src: &'static str, limits: Limits) -> (Vec<Out>, Out, Option<usize>) {
+    let mut inp = In::<Lex, M, ()>::with(src, Mode::default(), M::new(), limits);
     let mut ahead = inp.ahead();
     let seen = (0..4).map(|_| ahead.next()).collect();
-    assert_eq!(inp.emitter().log(), Some(&vec![]), "a look tells nothing");
-    (seen, inp.peek())
+    (seen, inp.peek(), inp.emitter().log().map(Vec::len))
   }
-  let (a, stop) = (Ok(Some(K::Name)), |halt| Err(Failure::Halt(halt)));
+  let a = || Ok(Some(K::Name));
+  let stop = |halt| Err(Failure::Halt(halt));
   let two = Limits {
     items: 2,
     ..Limits::DEFAULT
   };
   let spent = || stop(Halt::Budget { at: 3, limit: 2 });
-  let seen = (vec![a.clone(), a.clone(), spent(), spent()], spent());
-  assert_eq!(look("a b c d", two), seen);
+  let seen = (vec![a(), a(), spent(), spent()], spent(), Some(0));
+  assert_eq!(look::<Hooked<Lex>>("a b c d", two), seen);
   let open = Limits {
     is_final: false,
     ..Limits::DEFAULT
   };
   let waits = || stop(Halt::Incomplete { at: 1 });
-  assert_eq!(
-    look("a b", open),
-    (vec![a.clone(), waits(), waits(), waits()], waits())
-  );
+  let seen = (vec![a(), waits(), waits(), waits()], waits(), Some(0));
+  assert_eq!(look::<Hooked<Lex>>("a b", open), seen);
 
-  // A limit of the lexer's own stands in its place, and what is before it is parsed.
-  let limit = || stop(Halt::Lexer { at: 2 });
-  let (seen, next) = look("a <", Limits::DEFAULT);
-  assert_eq!(
-    (seen, next),
-    (vec![a.clone(), limit(), limit(), limit()], a)
-  );
+  // Which limit the lexer has met is told there, once. An emitter that ends the parse with it has the
+  // error given before the stop.
+  let limit = || stop(Halt::Lexer { at: 6 });
+  let seen = (vec![a(), a(), limit(), limit()], limit(), Some(1));
+  assert_eq!(look::<Hooked<Lex>>("a ! b <", Limits::DEFAULT), seen);
+  let error = || Err(Failure::Error(Oops::Lexer(6)));
+  let seen = (vec![a(), a(), error(), limit()], limit(), None);
+  assert_eq!(look::<Fatal>("a ! b <", Limits::DEFAULT), seen);
+}
+
+/// A decision that hands the stop on with `?`, or makes nothing of it: the parse is stopped, and the
+/// emitter holds the reason once. In an attempt that declines, too.
+#[test]
+fn a_decision_that_meets_a_limit_stops_the_parse() {
+  type I = In<Lex, Hooked<Lex>, Heap<T>>;
+  type Out = Result<(), Failed<Lex>>;
+  let looks: [fn(&mut I) -> Out; 5] = [
+    |inp| {
+      let word = |inp: &mut I| inp.next().map(drop);
+      let two = |ahead: &mut Ahead<'_, 'static, _>| {
+        ahead.next()?;
+        ahead.next()?;
+        Ok(Action::Continue)
+      };
+      word.repeated_while(two).collect::<()>().parse_input(inp)
+    },
+    |inp| {
+      let word = |inp: &mut I| inp.next().map(drop);
+      let far = |ahead: &mut Ahead<'_, 'static, _>| {
+        while ahead.next()?.is_some() {}
+        Ok(())
+      };
+      word.peek_then(far).parse_input(inp)
+    },
+    |inp| inp.kinds::<4>().map(drop),
+    |inp| {
+      let mut ahead = inp.ahead();
+      while ahead.next().is_ok_and(|kind| kind.is_some()) {}
+      Err(ahead.next().expect_err("the stop"))
+    },
+    |inp| {
+      let mut ahead = inp.ahead();
+      while ahead.head()?.is_some() {
+        ahead.next()?;
+      }
+      Ok(())
+    },
+  ];
+  let stop = || Err(Failure::Halt(Halt::Lexer { at: 4 }));
+  let log = vec![(SimpleSpan::new(4, 5), Oops::Lexer(4))];
+  for (i, look) in looks.into_iter().enumerate() {
+    let mut inp = input::<Hooked<Lex>>("a b < c");
+    assert_eq!(look(&mut inp), stop(), "{i}");
+    assert_eq!(inp.emitter().log(), Some(&log), "{i}");
+    assert_eq!(inp.peek().map(drop), stop(), "{i}");
+    let mut inp = input::<Hooked<Lex>>("a b < c");
+    assert_eq!(inp.attempt(|inp| look(inp).ok()), None);
+    assert_eq!(inp.emitter().log(), Some(&log), "{i}, and back");
+    assert_eq!(inp.peek().map(drop), stop(), "{i}, and back");
+  }
 }
 
 fn input<M: Holds<Lex>>(src: &'static str) -> In<Lex, M, Heap<T>> {

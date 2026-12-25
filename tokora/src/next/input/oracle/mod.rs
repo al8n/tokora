@@ -1274,11 +1274,12 @@ impl<S: Subject> Model<S> {
   {
     self.did(Op::Ahead);
     let far = rng.below(7);
+    let places = self.places.len();
     let mut there = self.oracle.clone();
     let mut ahead = inp.ahead();
     let mut passed = 0;
     for i in 0..=far {
-      let (seen, at, mode) = if i == 0 {
+      let (mut seen, at, mode) = if i == 0 {
         let head = self.head();
         self.told(&head);
         self
@@ -1290,19 +1291,16 @@ impl<S: Subject> Model<S> {
         there.manner = Manner::SILENT;
         there.read()
       };
-      // What stops the look stops the parse, but for a limit of the lexer's: that one waits in its
-      // place.
-      let stop = match &seen {
-        Seen::Fail(Failure::Halt(halt)) if i != 0 && !matches!(halt, Halt::Lexer { .. }) => {
-          Some(halt.clone())
-        }
-        _ => None,
-      };
-      if stop.is_some() {
-        self.places.push(Oracle {
-          stopped: stop.clone(),
-          ..self.oracle.clone()
-        });
+      // What stops the look stops the parse, which tells which limit the lexer has met.
+      if i != 0
+        && let Seen::Fail(Failure::Halt(halt)) = &seen
+      {
+        self.places.push(self.oracle.clone());
+        self.stop(halt.clone());
+        self.oracle.limit = there.limit.clone().or(self.oracle.limit.take());
+        self.oracle.tell_the_limit();
+        seen = self.head();
+        self.told(&seen);
       }
       // Now and then the token is looked at first, which changes nothing.
       let looks = rng.below(4);
@@ -1326,7 +1324,8 @@ impl<S: Subject> Model<S> {
         }
         if let Seen::Fail(failure) = &seen {
           assert_eq!(shown.as_ref(), Err(failure));
-          return self.is_stopped(stop);
+          self.places.truncate(places);
+          return Ok(());
         }
         assert_eq!(shown, Ok(()));
       }
@@ -1337,7 +1336,8 @@ impl<S: Subject> Model<S> {
       match seen {
         Seen::Fail(failure) => {
           assert_eq!(mine, Err(failure));
-          return self.is_stopped(stop);
+          self.places.truncate(places);
+          return Ok(());
         }
         seen => assert_eq!(mine, Ok(seen.kind())),
       }
@@ -1369,15 +1369,6 @@ impl<S: Subject> Model<S> {
     }
     let theirs = theirs.map(|()| self.oracle.taken.clone());
     self.agree(mine, theirs)
-  }
-
-  /// A look has ended with a failure, and `stop` is what stays of it.
-  fn is_stopped(&mut self, stop: Option<Halt<Off<S>>>) -> Step {
-    if let Some(halt) = stop {
-      self.places.pop();
-      self.stop(halt);
-    }
-    Ok(())
   }
 
   /// Takes at most `most` tokens of these kinds.

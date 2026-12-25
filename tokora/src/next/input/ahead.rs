@@ -30,8 +30,9 @@ use crate::next::problem::Problem;
 /// the one who looked made of it. So where a source may go on, "the third token is not there yet" is
 /// never taken for "it is not there".
 ///
-/// One is left to its place: a limit of the lexer's own, [`Halt::Lexer`]. The look gives it and tells
-/// nothing. The parse meets it when it comes there, and its error is told then.
+/// A look tells nothing, with this one exception: if the lexer meets a limit of its own, the parse is
+/// stopped there, and the emitter is told which limit it is. What the look passed over on the way, and
+/// the lexer had refused, stays untold.
 pub struct Ahead<'a, 'inp, C: Context<'inp>> {
   input: &'a mut Input<'inp, C>,
   /// How many tokens were given.
@@ -294,7 +295,11 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       } => (What::Token(kind), start, end, read),
       Scan::Error { start, end, read } => (What::Error, start, end, read),
       Scan::End { at } => (What::End, at.clone(), at, ReadFrontier::Unbounded),
-      Scan::Halt { start, .. } => return Err(Failure::Halt(Halt::Lexer { at: start })),
+      Scan::Halt { start, end } => {
+        self.stop_with(Halt::Lexer { at: start.clone() });
+        self.meet_the_limit(aside, start, end);
+        return Err(self.fail());
+      }
     };
     if !self.cold.is_final && self.may_change(&end, &read) {
       return Err(self.stop_with(Halt::Incomplete { at }));

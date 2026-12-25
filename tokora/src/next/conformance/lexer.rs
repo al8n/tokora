@@ -425,12 +425,14 @@ where
     let ended = loop {
       match way {
         Way::Straight => {}
+        // Both go back by hand, so that a stop that is met on the way goes with the branch.
         Way::Looking => {
-          let mut ahead = inp.ahead();
+          let mut branch = inp.begin();
+          let mut ahead = branch.ahead();
           while ahead.given() < 6 && matches!(ahead.next(), Ok(Some(_))) {}
+          branch.rollback();
         }
         Way::GoingBack => {
-          // By hand, so that a stop that is met on the way goes with the branch.
           let mut branch = inp.begin();
           while branch.next().is_ok_and(|token| token.is_some()) {}
           branch.rollback();

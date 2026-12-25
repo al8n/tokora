@@ -200,7 +200,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// behind it. A stop stays.
   #[cold]
   #[inline(never)]
-  fn fail(&mut self) -> FailureOf<'inp, C> {
+  pub(super) fn fail(&mut self) -> FailureOf<'inp, C> {
     match self.cold.failure.take() {
       Some(Failure::Error(error)) => {
         match self.cold.stop.take() {

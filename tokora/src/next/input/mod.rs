@@ -653,11 +653,8 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         // The place stays: the same scan stops again, whoever asks.
         (self.end, self.state) = self.before.clone();
         self.halt(Halt::Lexer { at: start.clone() });
-        if let Aside::Error(error) = self.aside.take() {
-          self.cold.limit = Some(Limit { error, start, end });
-          self.tell_the_limit();
-        }
-        return;
+        let aside = self.aside.take();
+        return self.meet_the_limit(aside, start, end);
       }
     };
     if !self.cold.is_final && self.may_change(&end, &read) {
@@ -745,6 +742,21 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
           self.cold.raised = raised;
         }
       }
+    }
+  }
+
+  /// The parse was stopped at `start..end`, where the lexer has met a limit of its own. The error that
+  /// it left aside says which.
+  #[cold]
+  fn meet_the_limit(
+    &mut self,
+    aside: AsideOf<'inp, C>,
+    start: Offset<'inp, C>,
+    end: Offset<'inp, C>,
+  ) {
+    if let Aside::Error(error) = aside {
+      self.cold.limit = Some(Limit { error, start, end });
+      self.tell_the_limit();
     }
   }
 
