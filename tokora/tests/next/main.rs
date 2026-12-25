@@ -96,6 +96,7 @@ mod pratt_recovery;
 mod pratt_table_channels;
 mod pratt_txn_retention;
 mod pratt_unsized_lang;
+mod probe_close_no_rescan;
 mod problem_view;
 mod punct;
 mod punct_branded_lang;
