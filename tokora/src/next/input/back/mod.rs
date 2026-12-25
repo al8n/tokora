@@ -454,16 +454,75 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
 
   /// Runs `f` and goes back, whatever it gives. A [stop](Halt) that `f` met stays, and the next read
   /// gives it.
+  ///
+  /// The memory is set aside for it, so `f` scans for itself what lies ahead, and the parse finds
+  /// the input as it left it: see [`look_ahead_spent`](Self::look_ahead_spent). A look that only
+  /// needs kinds is [`ahead`](Self::ahead), which keeps what it scans.
   #[inline]
   pub fn look_ahead<F, R>(&mut self, f: F) -> R
   where
     F: FnOnce(&mut Self) -> R,
   {
     let kept = self.spent().saturating_sub(self.look_ahead_spent());
+    let before = (self.cold.looking == 0).then(|| self.before_a_look());
+    self.cold.looking += 1;
     let looking = Looking { input: self, kept };
     let out = f(&mut looking.input.begin());
     drop(looking);
+    if let Some(before) = before {
+      self.after_the_looks(before);
+    }
     out
+  }
+
+  /// Sets aside, before the outermost look-ahead, what the parse has of the input ahead.
+  fn before_a_look(&mut self) -> Before<'inp, C> {
+    let c = &mut self.cold;
+    let before = Before {
+      window: mem::take(&mut c.window),
+      first: c.first,
+      next: c.next,
+      empties: c.empties,
+      hot: self.fuel != 0,
+      read: matches!(self.head, Head::Token(_) | Head::End),
+      aside: self.aside.clone(),
+      lost: c.lost,
+    };
+    c.first = c.next;
+    before
+  }
+
+  /// The outermost look-ahead has ended, and the input has gone back. What the look scanned goes,
+  /// and the parse has what it had.
+  #[cold]
+  #[inline(never)]
+  fn after_the_looks(&mut self, before: Before<'inp, C>) {
+    // The way back may leave at the head what only the look has read.
+    if !before.read && matches!(self.head, Head::Token(_) | Head::End) {
+      self.aside.clear();
+      self.unread();
+    }
+    let c = &mut self.cold;
+    let looked = mem::replace(&mut c.window, before.window);
+    c.first = before.first;
+    if self.head == Head::Broken {
+      // A stop that the look met stays. Then the head is given back, and is the next to be read.
+      c.next = before.next - u64::from(before.read);
+    } else {
+      c.next = before.next;
+      c.empties = before.empties;
+      // What lay aside, and whether it was given away: a look takes nothing from the parse.
+      self.aside = before.aside;
+      c.lost = before.lost;
+    }
+    // The next read is as hot as it would have been.
+    if before.hot {
+      self.heat();
+    } else {
+      self.cool();
+    }
+    // Last: a token's `Drop` is the user's.
+    drop(looked);
   }
 
   /// Begins a branch that is settled later. Dropped, it goes back.
@@ -484,6 +543,21 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   }
 }
 
+/// What the parse has of the input ahead, while the outermost look-ahead runs: see
+/// [`Input::after_the_looks`].
+struct Before<'inp, C: Context<'inp>> {
+  window: C::Memory,
+  first: u64,
+  next: u64,
+  empties: Empties,
+  /// Was the next read a hot one?
+  hot: bool,
+  /// Was the head read?
+  read: bool,
+  aside: Aside<Tok<'inp, C>, LexError<'inp, C>>,
+  lost: bool,
+}
+
 /// A look-ahead that runs. Its end, also by a panic, counts what it spent as looked: see
 /// [`Input::look_ahead_spent`].
 struct Looking<'a, 'inp, C: Context<'inp>> {
@@ -495,6 +569,7 @@ struct Looking<'a, 'inp, C: Context<'inp>> {
 impl<'inp, C: Context<'inp>> Drop for Looking<'_, 'inp, C> {
   #[inline]
   fn drop(&mut self) {
+    self.input.cold.looking -= 1;
     // An assignment, so that a look-ahead inside this one is not counted twice.
     let looked = self.input.spent().saturating_sub(self.kept);
     self.input.cold.looked = self.input.cold.looked.max(looked);

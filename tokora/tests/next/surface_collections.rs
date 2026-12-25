@@ -126,7 +126,10 @@ mod stacks {
           .parse_input(input),
       )
     });
-    assert!(matches!(parsed, Err(Failure::Halt(Halt::Depth { .. }))));
+    assert!(matches!(
+      parsed,
+      Err(Failure::Halt(Halt::Operators { limit: 2, .. }))
+    ));
     assert!(stack.is_empty());
   }
 }

@@ -161,6 +161,8 @@ struct Cold<'inp, C: Context<'inp>> {
   changes: u64,
   /// How many of the scans were for a [look-ahead](Input::look_ahead).
   looked: usize,
+  /// How many look-aheads run.
+  looking: usize,
   /// The head left something aside, and that was given away before a rollback.
   lost: bool,
   /// The operand that is read next stands on the right of an infix operator.
@@ -233,6 +235,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         branches: 0,
         changes: 0,
         looked: 0,
+        looking: 0,
         #[cfg(feature = "pratt")]
         right: false,
         #[cfg(all(feature = "pratt", debug_assertions))]
@@ -600,11 +603,15 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// spent outside every look-ahead: its own reads, and its kept and its refused attempts alike. A
   /// look-ahead leaves that difference where it found it, however the parse goes back later.
   ///
+  /// So the difference is what the same parse spends without its look-aheads, with any memory:
+  /// [`look_ahead`](Self::look_ahead) leaves the input as it found it, and what it scanned is
+  /// scanned again, and paid again, when the parse comes to it. [`ahead`](Self::ahead) is the look
+  /// whose items the memory keeps. A look-ahead that meets a [stop](Halt) stops the parse, and
+  /// then nothing is promised.
+  ///
   /// The count moves when a look-ahead ends, not while it reads: inside one it still says what it
   /// said when that look-ahead began. No rollback lowers it, and a look-ahead inside another is
-  /// counted once. An item that a look-ahead scanned and that the memory still has costs nothing
-  /// when the parse reads it, so it stays counted here; with no memory the parse scans it again,
-  /// and that scan is its own.
+  /// counted once.
   #[inline]
   pub const fn look_ahead_spent(&self) -> usize {
     self.cold.looked

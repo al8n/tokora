@@ -230,6 +230,7 @@ where
   (0..n).filter(|_| matches!(inp.next(), Ok(Some(_)))).count()
 }
 
+/// The memory is the parse's: a look-ahead scans for itself, and leaves no item behind.
 #[test]
 fn what_a_look_ahead_scanned_is_counted_apart() {
   let mut inp = input("a b c d e f");
@@ -241,11 +242,12 @@ fn what_a_look_ahead_scanned_is_counted_apart() {
   });
   assert_eq!((inp.spent(), inp.look_ahead_spent()), (4, 3));
 
-  // The memory has what was looked at: reading it scans nothing, and it stays counted there.
+  // What the look scanned is scanned again, and the parse pays for it: the difference is what its
+  // own reads spend with no look.
   assert_eq!(take_names(&mut inp, 3), 3);
-  assert_eq!((inp.spent(), inp.look_ahead_spent()), (4, 3));
+  assert_eq!((inp.spent(), inp.look_ahead_spent()), (7, 3));
   assert_eq!(take_names(&mut inp, 1), 1);
-  assert_eq!((inp.spent(), inp.look_ahead_spent()), (5, 3));
+  assert_eq!((inp.spent(), inp.look_ahead_spent()), (8, 3));
 }
 
 /// With no memory the parse scans again what was looked at, and pays for it itself: the difference
@@ -281,7 +283,8 @@ fn a_look_ahead_is_counted_once_and_no_rollback_takes_it_back() {
     None::<()>
   });
   assert_eq!(declined, None);
-  assert_eq!((inp.spent(), inp.look_ahead_spent()), (7, 7));
+  // The second look scans for itself, from where the parse stands.
+  assert_eq!((inp.spent(), inp.look_ahead_spent()), (12, 12));
 }
 
 // ── a span with the blanks around it ────────────────────────────────────────
