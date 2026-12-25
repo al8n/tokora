@@ -79,6 +79,30 @@ fn a_full_log_is_whole_again_before_the_place() {
   assert_eq!((log.len(), log.is_full()), (2, false));
 }
 
+/// A full log holds nothing of what a branch began or ended, so going back cuts nothing. The nodes that
+/// were open are open again all the same.
+#[cfg(feature = "std")]
+#[test]
+fn a_full_log_knows_what_is_open() {
+  use crate::next::alloc::few::Few;
+  let pieces = core::cell::Cell::new(1);
+  let mut log = Log::<SimpleSpan, u8, _>::new_in(Few(&pieces));
+  log.start(7);
+  while !log.is_full() {
+    log.token(0, SimpleSpan::new(0, 1));
+  }
+  let to = log.checkpoint();
+  log.finish(7);
+  assert!(log.rewind(to));
+  assert_eq!(log.depth, 1);
+  let to = log.checkpoint();
+  log.start(8);
+  assert!(log.rewind(to));
+  assert_eq!(log.depth, 1);
+  log.finish(7);
+  assert_eq!(log.depth, 0);
+}
+
 /// A wrap that finds no room writes no link, so going back has none to take back.
 #[cfg(feature = "std")]
 #[test]
