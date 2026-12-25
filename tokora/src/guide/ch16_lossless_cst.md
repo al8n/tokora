@@ -1119,7 +1119,7 @@ assert!(
 
 The grammar functions above bound their emitter as
 [`CstEmitter`](crate::next::CstEmitter) — and every diagnostics-only emitter the crate
-ships ([`Fatal`](crate::next::Fatal), [`Verbose`](crate::emitter::Verbose),
+ships ([`Fatal`](crate::next::Fatal), [`Verbose`](crate::next::Verbose),
 [`Silent`](crate::next::Silent), and [`Ignored`](crate::emitter::Ignored)) already
 implements it, through defaulted no-op event methods. So the same functions run in a plain
 fail-fast context with no sink anywhere in sight — no `rowan` feature, no tree, and no
@@ -1861,7 +1861,7 @@ search that *fails* goes back over what it did.)
 #   })
 #   .parse_input(inp)
 # }
-use tokora::{SimpleSpan, emitter::Verbose, input::Balance};
+use tokora::{SimpleSpan, input::Balance, next::Verbose};
 
 /// The bracket classifier (chapter 8): the skip counts nesting so a sync point inside
 /// brackets is never mistaken for a boundary.
@@ -1947,8 +1947,8 @@ assert_eq!(
 );
 
 // The diagnostics side of the same timeline saw the same single hole.
-assert_eq!(emitter.skipped_regions().values().flatten().count(), 1);
-assert_eq!(emitter.errors().values().flatten().count(), 1);
+assert_eq!(emitter.skipped().count(), 1);
+assert_eq!(emitter.errors().count(), 1);
 ```
 
 ## Materialization is a typed wall

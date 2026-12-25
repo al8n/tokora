@@ -202,8 +202,8 @@ trait Emitter<'inp, L, E> {
     type Mark;                                  // what you need to go back
     fn mark(..);                                // required
     fn rewind(.., Mark);                        // required: how does your record go back?
-    fn error(.., E)          -> Result<(), E>;  // required: an error a parse can go on after
-    fn lexer_error(.., ..)   -> Result<(), E>;  // required: a text the lexer refused
+    fn error(.., E)          -> Answer;         // required: an error a parse can go on after
+    fn lexer_error(.., ..)   -> Answer;         // required: a text the lexer refused
     fn problem(..)           // what a combinator found; makes an E of it unless you say otherwise
     fn warning(..)           // never ends a parse unless you say otherwise
     fn skipped(..)           // one note for each region a recovery passed over
@@ -214,9 +214,10 @@ trait Emitter<'inp, L, E> {
 }
 ```
 
-`Ok(())` means that the parse goes on; `Err(e)` that it ends with `e`. `mark` and `rewind` have no
-body: an emitter that records must say how its record goes back. An emitter that wraps another one
-forwards each method.
+An [`Answer`](crate::next::Answer) is `Result<(), Failure<E, Offset>>`. `Ok(())` means that the parse
+goes on, `Err(error.into())` that it ends with an error of the grammar, and `Err(Failure::Halt(..))`
+that it stops, whoever would recover. `mark` and `rewind` have no body: an emitter that records must
+say how its record goes back. An emitter that wraps another one forwards each method.
 
 A grammar that builds a tree asks for [`CstEmitter`](crate::next::CstEmitter) as well; the built-in
 diagnostics emitters are `CstEmitter`s that build nothing.
@@ -226,7 +227,7 @@ diagnostics emitters are `CstEmitter`s that build nothing.
 | Emitter | Behavior | Reach for it when |
 |---------|----------|-------------------|
 | [`Fatal`](crate::next::Fatal) | returns the error, so `?` ends the parse; stores nothing | the first error ends the job (config, query, protocol frame) |
-| [`Verbose<E, S = SimpleSpan>`](crate::emitter::Verbose) | records every diagnostic, span-keyed, and goes on; `with_max_diagnostics(n)` keeps the first `n` and counts the errors past them | a person reads the output (compiler, IDE) — needs `std`/`alloc` |
+| [`Verbose<E, S = SimpleSpan, A = DefaultAlloc>`](crate::next::Verbose) | records every diagnostic, and goes on; `with_max_diagnostics(n)` keeps the first `n` and counts the errors past them | a person reads the output (compiler, IDE) — needs `std`/`alloc` |
 | [`Silent`](crate::next::Silent) | drops every diagnostic, and never converts one | a best-effort parse |
 | [`Ignored`](crate::emitter::Ignored) | the same | |
 | [`Sink`](crate::next::cst::Sink) (`rowan`) | writes down tokens and nodes, and forwards to the emitter inside | a lossless tree |
@@ -236,17 +237,18 @@ A policy of your own — say, one that only counts missing separators — overri
 
 ### Reading a collected harvest
 
-[`Verbose`](crate::emitter::Verbose) has span-keyed channels — `errors()`, `warnings()`,
-`labels()` (beside `errors()`), `skipped_regions()` — and
-[`diagnostics()`](crate::emitter::Verbose::diagnostics), which gives every channel interleaved in
-the order in which they were told, as [`Diagnostic`](crate::emitter::Diagnostic) values.
+[`Verbose`](crate::next::Verbose) gives `errors()`, `warnings()` and `skipped()` with their spans, in
+the order of the places in the text; [`by_place()`](crate::next::Verbose::by_place), all of them in
+that order, and [`diagnostics()`](crate::next::Verbose::diagnostics), all of them in the order in which
+they were told, as [`Diagnostic`](crate::next::emitter::Diagnostic) values; `into_errors()` by value;
+and `has_errors()`.
 
 | Read-side type | What it is |
 |----------------|-----------|
 | [`Severity`](crate::emitter::Severity) | the two tiers — `Error` / `Warning`; a classification, not a decision |
-| [`Diagnostic<'a, S, E>`](crate::emitter::Diagnostic) | one borrowed record: `.span()`, `.labels()`, `.kind()`, `.severity()`, `.payload()` |
-| [`DiagnosticKind<'a, E>`](crate::emitter::DiagnosticKind) | `Error(&E)` / `Warning(&E)` / `SkippedRegion(usize)` |
-| [`Diagnostics<'a, S, E>`](crate::emitter::Diagnostics) | the iterator, from `diagnostics()` |
+| [`Diagnostic<'a, S, E>`](crate::next::emitter::Diagnostic) | one borrowed record: `.span()`, `.labels()`, `.kind()`, `.severity()`, `.payload()` |
+| [`DiagnosticKind<'a, E>`](crate::next::emitter::DiagnosticKind) | `Error(&E)` / `Warning(&E)` / `SkippedRegion(usize)` |
+| [`Diagnostics<'a, E, S>`](crate::next::emitter::Diagnostics) | the iterator, from `diagnostics()` and `by_place()` |
 
 One parser under two emitters:
 
@@ -314,8 +316,8 @@ One parser under two emitters:
 #   }
 # }
 use tokora::{
-  emitter::{Severity, Verbose},
-  next::{Context, Failure, FatalContext, Input, PResult, ParserContext, parse::parse},
+  emitter::Severity,
+  next::{Context, Failure, FatalContext, Input, PResult, ParserContext, Verbose, parse::parse},
 };
 
 #[derive(Debug, PartialEq)]
@@ -349,7 +351,7 @@ let mut inp = Input::<Collecting<'_>>::new("*", Verbose::new());
 let value = line(&mut inp).unwrap();
 assert_eq!(value, 0); // the recovered value; the parse did not fail
 let errors = inp.emitter();
-assert_eq!(errors.errors().values().flatten().count(), 1);
+assert_eq!(errors.errors().count(), 1);
 let tiers: Vec<Severity> = errors.diagnostics().map(|d| d.severity()).collect();
 assert_eq!(tiers, [Severity::Error]);
 ```
@@ -368,17 +370,42 @@ trait Context<'inp> {
     type Lang:    ?Sized;
     type Error;                                       // your error model
     type Emitter: Emitter<'inp, Lexer, Error>;        // the policy
-    type Memory:  Memory<Slot<'inp, Lexer>>;          // where lexed items are kept
+    type Memory:  Memory<Slot<'inp, Lexer>> + NewIn<Alloc>;  // where lexed items are kept
+    type Alloc:   Alloc;                              // where all memory comes from
 }
 ```
 
 ```text
-struct ParserContext<'inp, L, E, M = Fatal, Lang = (), W = DefaultMemory<'inp, L>>;
-type FatalContext<'inp, L, E, Lang = ()> = ParserContext<'inp, L, E, Fatal, Lang>;
+struct ParserContext<'inp, L, E, M = Fatal, Lang = (), A = DefaultAlloc, W = DefaultMemory<'inp, L, A>>;
+type FatalContext<'inp, L, E, Lang = (), A = DefaultAlloc> = ParserContext<'inp, L, E, Fatal, Lang, A>;
 ```
 
 The budgets are not part of it: they are [`Limits`](crate::next::Limits), given where the input is
 made (`items`, `levels`, `is_final`).
+
+### Where the memory comes from
+
+`Alloc` is the heap of the program unless the context names another allocator: any
+[`Allocator`](core::alloc::Allocator) that can be cloned, such as a reference to an arena. Then
+everything that tokora takes comes from there: what is kept for going back, the operators of a long
+expression, the containers of lists, what `Verbose` keeps, and the log of a tree (the tree itself is
+rowan's). A server that takes one block when it starts asks the heap for nothing while it parses.
+
+```rust,ignore
+type Cx<'inp, 'a> = FatalContext<'inp, MyLexer, MyError, (), &'a Arena>;
+
+let mut inp = Input::<Cx<'_, '_>>::new_in(src, Fatal, &arena);
+let document = document(&mut inp)?;
+```
+
+- The grammar is the same. `collect()` makes its list with the context's allocator, so what a
+  production gives is a `Vec<Item, C::Alloc>` there. A parser that builds something of its own has
+  [`inp.alloc()`](crate::next::Input::alloc) for it, and
+  [`inp.push_into(&mut list, item)`](crate::next::Input::push_into).
+- One list may lie elsewhere: `collect_in(&scratch)`, or `collect_with(|inp| ..)` for any container.
+  So may the operators of one expression, with [`stack_in`](crate::next::pratt::Flat::stack_in).
+- **Memory that runs out stops the parse** with [`Halt::Memory`](crate::next::Halt). It does not end
+  the program, and no recovery takes it for an error of the text.
 
 ### A dialect is one trait
 

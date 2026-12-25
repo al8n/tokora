@@ -13,7 +13,7 @@ with `?`. What happens next is the emitter's business:
   parse. Nothing is stored, nothing is allocated; the diagnostic is the `Err` that the caller gets
   anyway. This is what [`FatalContext`](crate::next::FatalContext) uses, and every chapter so far
   has used it.
-- [`Verbose`](crate::emitter::Verbose) — the same call *records* the error and returns `Ok`, so the
+- [`Verbose`](crate::next::Verbose) — the same call *records* the error and returns `Ok`, so the
   `?` does nothing and the parser goes on. At the end you read the whole harvest off the emitter.
 
 Same parser code, same `?`s, opposite behaviour. That is the whole point of the design: you do not
@@ -29,9 +29,8 @@ as an error and never recovered from.
 [`Severity`](crate::emitter::Severity) has exactly two rungs — `Error` and `Warning` — and the
 tier is a *classification*, not a control-flow decision. A warning is never fatal:
 [`Fatal`](crate::next::Fatal) has no place for warnings and drops it;
-[`Verbose`](crate::emitter::Verbose) files it in a channel parallel to the errors. Note that
-both tiers carry the *same* payload type — your error enum — so a warning is a value of it
-too.
+[`Verbose`](crate::next::Verbose) keeps it beside the errors. Note that both tiers carry the *same*
+payload type — your error enum — so a warning is a value of it too.
 
 ## Labels: "while parsing X"
 
@@ -43,16 +42,21 @@ the labels of then. An emitter that collects nothing does nothing with them.
 
 ## Reading the harvest
 
-[`Verbose`](crate::emitter::Verbose) exposes span-keyed channels —
-[`errors()`](crate::emitter::Verbose::errors), [`warnings()`](crate::emitter::Verbose::warnings),
-[`labels()`](crate::emitter::Verbose::labels) (parallel to `errors()`, span-for-span and
-index-for-index), and [`skipped_regions()`](crate::emitter::Verbose::skipped_regions) (chapter
-8's recovery holes) — plus one view that the maps cannot express on their own:
-[`diagnostics()`](crate::emitter::Verbose::diagnostics) walks *every* channel interleaved in
-true **emission order**, each entry a [`Diagnostic`](crate::emitter::Diagnostic) carrying its
-span, its label snapshot, and its [`DiagnosticKind`](crate::emitter::DiagnosticKind). That is
-the view a renderer wants; tokora ships the data and takes on no dependency on ariadne, miette,
-or anything else.
+[`Verbose`](crate::next::Verbose) has one iterator for each question:
+
+- [`errors()`](crate::next::Verbose::errors), [`warnings()`](crate::next::Verbose::warnings) and
+  [`skipped()`](crate::next::Verbose::skipped) (chapter 8's recovery holes) give each with its span,
+  in the order of the **places** in the text. What stands at one place comes as it was told.
+- [`by_place()`](crate::next::Verbose::by_place) gives all three kinds together in that order: what a
+  compiler prints.
+- [`diagnostics()`](crate::next::Verbose::diagnostics) gives all of them in the order in which they
+  were **told**: what the parse went through.
+
+The last two give [`Diagnostic`](crate::next::emitter::Diagnostic)s, which carry the span, the labels
+of that moment, and the [`DiagnosticKind`](crate::next::emitter::DiagnosticKind). That is the view a
+renderer wants; tokora ships the data and takes on no dependency on ariadne, miette, or anything else.
+[`has_errors()`](crate::next::Verbose::has_errors) says whether anything was wrong at all, and
+[`into_errors()`](crate::next::Verbose::into_errors) gives the errors by value.
 
 ```rust
 # use tokora::{Token as TokenT, logos::{self, Logos}};
@@ -136,9 +140,9 @@ or anything else.
 # type Cx<'inp> = FatalContext<'inp, CalcLexer<'inp>, CalcError>;
 use tokora::{
   SimpleSpan,
-  emitter::{Severity, Verbose},
+  emitter::Severity,
   next::{
-    Failure, Limits, ParseInput, ParserContext,
+    Failure, Limits, ParseInput, ParserContext, Verbose,
     combinator::labelled,
     parse::{parse, parse_with},
   },
@@ -264,21 +268,18 @@ let stmts = stmts.expect("Verbose never fails the parse: it files the diagnostic
 // The good statements all came through; the broken one is simply absent.
 assert_eq!(stmts, [Stmt::Let("x", 1), Stmt::Print(3)]);
 
-// Errors and warnings are independent channels, each keyed by span.
-assert_eq!(emitter.errors().values().flatten().count(), 1);
-assert_eq!(emitter.warnings().values().flatten().count(), 1);
+// Errors and warnings, each with its span.
+let errors: Vec<&CalcError> = emitter.errors().map(|(_, error)| error).collect();
+assert_eq!(errors, [&CalcError::Unexpected]);
+assert_eq!(emitter.warnings().count(), 1);
 
-// `labels()` is parallel to `errors()`: same span, same index. The broken `let` was
-// emitted inside the labelled sub-parse, so it knows what it was doing at the time.
-let (span, group) = emitter.errors().iter().next().expect("one error");
-assert_eq!(group.as_slice(), &[CalcError::Unexpected]);
-assert_eq!(emitter.labels()[span], vec![vec!["a `let` binding"]]);
+// `diagnostics()` has both in the order in which they were told: the stray `;` warning came
+// before the broken `let`.
+let told: Vec<_> = emitter.diagnostics().collect();
+assert_eq!([told[0].severity(), told[1].severity()], [Severity::Warning, Severity::Error]);
 
-// And `diagnostics()` interleaves every channel in *emission* order — the stray `;`
-// warning was emitted before the broken `let`, and here that is visible. The span-keyed
-// maps above cannot tell you this; this is the view a renderer consumes.
-let timeline: Vec<Severity> = emitter.diagnostics().map(|d| d.severity()).collect();
-assert_eq!(timeline, [Severity::Warning, Severity::Error]);
+// The broken `let` was told inside the labelled sub-parse, so it knows what it was doing.
+assert_eq!(told[1].labels(), ["a `let` binding"]);
 ```
 
 ## Expected sets come for free
@@ -298,7 +299,7 @@ is what the `From` impls on `CalcError` have been for since chapter 2.
 
 Reach for [`Fatal`](crate::next::Fatal) when the first error ends the job anyway (a config
 file, a query, a protocol frame): it stores nothing, allocates nothing, and the diagnostic is
-the `Err` you already handle. Reach for [`Verbose`](crate::emitter::Verbose) when a human is
+the `Err` you already handle. Reach for [`Verbose`](crate::next::Verbose) when a human is
 going to read the output. [`Silent`](crate::next::Silent) and
 [`Ignored`](crate::emitter::Ignored) round out the set for the cases where you want the parse
 and not the diagnostics.

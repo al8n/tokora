@@ -984,7 +984,9 @@ said twice does not compile.
 | `allow_trailing()`, `require_trailing()` | separated | a trailing separator is taken, or has to be there |
 | `allow_leading()`, `require_leading()` | separated | the same for a leading one |
 | `delimited_by_parens()`, `_brackets`, `_braces`, `_angles`, `delimited::<D>()` | both | between a pair; an opener without its closer is [`Unclosed`](crate::error::Unclosed) |
-| `collect()`, `collect_with(c)` | both | into a container |
+| `collect()` | both | into a container, made with the allocator of the context |
+| `collect_in(alloc)`, `collect_with(\|inp\| ..)` | both | with another allocator, or by a function that makes any container |
+| `collect_into(&mut c)` | both | into a container that stays yours |
 
 Each rule asks your error type for its `From` only when it is used.
 

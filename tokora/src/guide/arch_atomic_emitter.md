@@ -17,10 +17,11 @@ it in one replaceable object, the **emitter**, and the parser writes the same li
 inp.emit(span, err)?;
 ```
 
-The protocol is a `Result`. `Ok(())` means that the parse goes on; `Err(e)` means that it ends with
-`e`. *The emitter returns that verdict, not the call site.* [`Fatal`](crate::next::Fatal) answers
-`Err`, so the `?` ends the parse; [`Verbose`](crate::emitter::Verbose) records and answers `Ok`, so
-the loop goes on. The parser cannot tell which it runs under.
+The protocol is a `Result`. `Ok(())` means that the parse goes on; `Err` means that it ends, with an
+error of the grammar or with a stop. *The emitter returns that verdict, not the call site.*
+[`Fatal`](crate::next::Fatal) answers `Err`, so the `?` ends the parse;
+[`Verbose`](crate::next::Verbose) records and answers `Ok`, so the loop goes on. The parser cannot
+tell which it runs under.
 
 Why an object beside the parser rather than a richer return type? Because the choice is the same
 over a whole parse and has nothing to do with any one combinator. In a return type it would thread
@@ -41,14 +42,14 @@ pub trait Emitter<'inp, L: Lexer<'inp>, E> {
 
     fn mark(&mut self) -> Self::Mark;
     fn rewind(&mut self, to: &L::Offset, mark: Self::Mark);
-    fn error(&mut self, span: L::Span, error: E) -> Result<(), E>;
-    fn lexer_error(&mut self, span: L::Span, error: LexErrorOf<'inp, L>) -> Result<(), E>;
+    fn error(&mut self, span: L::Span, error: E) -> Answer<'inp, L, E>;
+    fn lexer_error(&mut self, span: L::Span, error: LexErrorOf<'inp, L>) -> Answer<'inp, L, E>;
 
     // Each of these has a body.
-    fn problem<P: Problem>(&mut self, span: L::Span, problem: P) -> Result<(), E>
+    fn problem<P: Problem>(&mut self, span: L::Span, problem: P) -> Answer<'inp, L, E>
     where E: From<P> { … }
-    fn warning(&mut self, span: L::Span, warning: E) -> Result<(), E> { … }
-    fn skipped(&mut self, span: L::Span, tokens: usize) -> Result<(), E> { … }
+    fn warning(&mut self, span: L::Span, warning: E) -> Answer<'inp, L, E> { … }
+    fn skipped(&mut self, span: L::Span, tokens: usize) -> Answer<'inp, L, E> { … }
     fn enter_label(&mut self, label: &'static str) { … }
     fn exit_label(&mut self) { … }
     fn bind(&mut self, src: &'inp L::Source) { … }
@@ -57,6 +58,12 @@ pub trait Emitter<'inp, L: Lexer<'inp>, E> {
 ```
 
 The error type `E` is the context's, not the emitter's: one emitter serves every grammar.
+
+An [`Answer`](crate::next::Answer) is `Result<(), Failure<E, Offset>>`, as a parser's own result is.
+`Err(error.into())` ends the parse with an error of the grammar, and a recovery may still pick that
+up. `Err(Failure::Halt(..))` stops it, and nothing does: every read from there on gives the same
+[`Halt`](crate::next::Halt). An emitter that has seen a hundred errors and enough answers
+`Halt::Stopped`; `Verbose` answers `Halt::Memory` when there is no memory for what it is told.
 
 **What tokora itself finds wrong** is one type for each mistake — an unexpected token, an unclosed
 pair, a list that is too short, an operator without an operand — and each has the small trait
@@ -110,12 +117,12 @@ which forwards the diagnostics and forgets the structure is a compile error and 
 | Emitter | Effect | State |
 |---|---|---|
 | [`Fatal`](crate::next::Fatal) | returns the error, so the first diagnostic ends the parse | none |
-| [`Verbose<E, S>`](crate::emitter::Verbose) | records every diagnostic, or the first `n`, and goes on | span-keyed channels on one log |
+| [`Verbose<E, S, A>`](crate::next::Verbose) | records every diagnostic, or the first `n`, and goes on | one log in the order of telling, and its order by places |
 | [`Silent`](crate::next::Silent) | drops every diagnostic, and never converts one | none |
 | [`Ignored`](crate::emitter::Ignored) | the same | none |
 | [`Sink`](crate::next::cst::Sink) | writes down tokens and nodes, and forwards to the emitter inside | events and the inner emitter (`rowan`) |
 
-`Verbose` is the reference for an emitter that records. Its mark counts what it holds, and its
+`Verbose` is the reference for an emitter that records. Its mark counts what it was told, and its
 `rewind` takes back every entry past the mark, newest first. That it goes by the **order** of the
 entries, and not by places in the source, is what lets it drop a speculative diagnostic of no width
 and keep an earlier one at the *same* place.
@@ -196,9 +203,9 @@ the one-character lexer of the [engine chapter](super::arch_parsing_engine).
 # }
 #
 use tokora::{
-  emitter::{Severity, Verbose},
+  emitter::Severity,
   next::{
-    Context, FatalContext, Input, Limits, PResult, ParserContext, Silent,
+    Context, FatalContext, Input, Limits, PResult, ParserContext, Silent, Verbose,
     parse::{parse, parse_with},
   },
 };
@@ -227,7 +234,7 @@ type Collecting<'a> = ParserContext<'a, CharLexer, Error, Verbose<Error>>;
 let (out, emitter) =
   parse_with::<Collecting<'_>, _>(digits, "1+2", (), Verbose::new(), Limits::DEFAULT);
 assert_eq!(out.expect("Verbose records, and ends nothing"), vec![1, 2]);
-assert_eq!(emitter.errors().values().flatten().count(), 1);
+assert_eq!(emitter.errors().count(), 1);
 let tiers: Vec<Severity> = emitter.diagnostics().map(|d| d.severity()).collect();
 assert_eq!(tiers, [Severity::Error]);
 

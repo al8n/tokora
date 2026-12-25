@@ -41,10 +41,10 @@ inside garbage the mismatched pairs are part of what is being thrown away.
 A skip does not report the tokens it dropped one by one — that would be the cascade again, in a
 different costume. A sync that passed over at least one token tells the emitter about the whole
 region **once**, through [`skipped`](crate::next::Emitter::skipped) (which does nothing unless an
-emitter says otherwise; [`Verbose`](crate::emitter::Verbose) records it, and you read it back with
-[`skipped_regions()`](crate::emitter::Verbose::skipped_regions) or among
-[`diagnostics()`](crate::emitter::Verbose::diagnostics)). A sync that finds nothing tells nothing
-and leaves no trace: **no diagnostic for a failed hole**.
+emitter says otherwise; [`Verbose`](crate::next::Verbose) records it, and you read it back with
+[`skipped()`](crate::next::Verbose::skipped) or among
+[`diagnostics()`](crate::next::Verbose::diagnostics)). A sync that finds nothing tells nothing and
+leaves no trace: **no diagnostic for a failed hole**.
 
 ```rust
 # use tokora::{Token as TokenT, logos::{self, Logos}};
@@ -128,9 +128,8 @@ and leaves no trace: **no diagnostic for a failed hole**.
 # type Cx<'inp> = FatalContext<'inp, CalcLexer<'inp>, CalcError>;
 use tokora::next::Failure;
 use tokora::{
-  emitter::Verbose,
   input::{Balance, DelimClass},
-  next::{Limits, ParserContext, parse::parse_with},
+  next::{Limits, ParserContext, Verbose, parse::parse_with},
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -247,9 +246,9 @@ assert_eq!(stmts, [Stmt::Print(1), Stmt::Print(4)]);
 // `= ( 2 ; 3 )` — seven tokens minus the `;` we stop before: the inner `;` was *inside*
 // the parentheses, at depth 1, so the predicate never even saw it.
 assert_eq!(holes, [6]);
-assert_eq!(emitter.errors().values().flatten().count(), 1);
+assert_eq!(emitter.errors().count(), 1);
 // The skip reported itself, once, without being asked.
-assert_eq!(emitter.skipped_regions().values().flatten().count(), 1);
+assert_eq!(emitter.skipped().count(), 1);
 
 // ── Bracket-blind: the same code with a classifier that counts nothing. ──
 let (out, emitter) =
@@ -261,8 +260,8 @@ assert_eq!(stmts, [Stmt::Print(1), Stmt::Print(4)]);
 // resumed at `3 ) ;`, which is not a statement either — so a second error and a second
 // hole were invented by the recovery itself.
 assert_eq!(holes, [3, 1]);
-assert_eq!(emitter.errors().values().flatten().count(), 2);
-assert_eq!(emitter.skipped_regions().values().flatten().count(), 2);
+assert_eq!(emitter.errors().count(), 2);
+assert_eq!(emitter.skipped().count(), 2);
 ```
 
 ## `skip_then_retry`: recovery as a combinator
@@ -358,9 +357,8 @@ about to try again.
 # impl<'inp, C> Calc<'inp> for C where C: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
 # type Cx<'inp> = FatalContext<'inp, CalcLexer<'inp>, CalcError>;
 use tokora::{
-  emitter::Verbose,
   input::Balance,
-  next::{Limits, ParseInput, ParserContext, parse::parse_with},
+  next::{Limits, ParseInput, ParserContext, Verbose, parse::parse_with},
 };
 
 # #[derive(Debug, Clone, PartialEq)]
@@ -437,7 +435,7 @@ let stmt = stmt.unwrap();
 assert_eq!(stmt, Stmt::Let("x", 1));
 // One hole, seven tokens: the entire `( … )` lump. The `let` *inside* it sat at depth 1,
 // so it was never a candidate sync point.
-let holes: Vec<usize> = emitter.skipped_regions().values().flatten().copied().collect();
+let holes: Vec<usize> = emitter.skipped().map(|(_, tokens)| tokens).collect();
 assert_eq!(holes, [7]);
 ```
 

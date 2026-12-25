@@ -596,18 +596,19 @@ reductions arrive in precedence order, and a fold's `Err` ends the parse at its 
 flat(table: PrattTable<Expr, Power>, operand) -> Flat<…>
 Flat::min_precedence(self, floor: Power)     // inclusive
 Flat::max_depth(self, cap: usize)            // pending operators
+Flat::with_stack(self, stack)                // a storage of your own, kept from parse to parse
+Flat::stack_in(self, alloc)                  // a new one for each parse, from this allocator
 Flat::bare(self)                             // no machine; only with neither bound set
 Flat::with_cst_kind(self, kind: u16)         // one node around each expression
 Flat::parse_into(&mut self, input, handler: &mut H) -> PResult<()>
 Flat::folding(self, fold_prefix, fold_infix, fold_postfix) -> FlatFold<…>   // a ParseInput
-FlatFold::with_stack(self, stack)            // lend the machine a storage of your own
 ```
 
 | | `Checked`, the default | `Bare`, by `bare()` |
 |---|---|---|
 | A floor | `min_precedence`, inclusive | none: every operator the table names is taken |
 | A repeated non-associative operator | [`NonAssociativeChain`](crate::error::NonAssociativeChain) | told to the handler |
-| A cap | `max_depth`: one operator too many is [`Halt::Depth`](crate::next::Halt) | none |
+| A cap | `max_depth`: one operator too many is [`Halt::Operators`](crate::next::Halt) | none |
 
 `folding` always runs the machine, with the floor and the cap set on the driver. Its folds are the
 AST driver's three, each handed the operator's token with its span. The handler is told each item

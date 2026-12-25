@@ -739,10 +739,12 @@ assert_eq!(eval("(1"), wrong);
   refused level comes back as [`Failure::Halt`](crate::next::Failure), never as a shorter
   expression.
 - **More pending operators than there is room for is a stop too**,
-  [`Halt::Depth`](crate::next::Halt), not an error of the grammar.
+  [`Halt::Operators`](crate::next::Halt), not an error of the grammar.
 - **[`with_cst_kind`](crate::next::pratt::Flat::with_cst_kind) wraps each expression in one node.**
-- **The storage for pending operators is the driver's.**
-  [`with_stack`](crate::next::pratt::FlatFold::with_stack) lends `folding` a storage of yours, and
+- **Each parse has a new stack for its pending operators.** Four lie on it without an allocation, and
+  the memory for more comes from the context.
+  [`with_stack`](crate::next::pratt::Flat::with_stack) gives the driver a storage of yours to keep,
+  [`stack_in`](crate::next::pratt::Flat::stack_in) another allocator, and
   [`max_depth`](crate::next::pratt::Flat::max_depth) caps the pending operators.
   [`bare`](crate::next::pratt::Flat::bare) gives the machine up: `parse_into` then takes every
   operator the table names, with no floor, no refusal of a non-associative chain and no cap.

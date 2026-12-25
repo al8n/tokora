@@ -110,7 +110,7 @@ one: it remembers that its record is wrong, and no tree is made of it
 ## The rewind, end to end
 
 A speculative branch takes a token **and** tells a diagnostic, then declines — and both go back
-together. The emitter is [`Verbose`](crate::emitter::Verbose), so that the diagnostic that was
+together. The emitter is [`Verbose`](crate::next::Verbose), so that the diagnostic that was
 taken back can be counted; the lexer is the one-character lexer of the
 [engine chapter](super::arch_parsing_engine).
 
@@ -184,10 +184,7 @@ taken back can be counted; the lexer is the one-character lexer of the
 #   fn token(_: Kind, _: &'a str) -> Tok { Tok::Plus }
 # }
 #
-use tokora::{
-  emitter::Verbose,
-  next::{Input, PResult, ParserContext},
-};
+use tokora::next::{Input, PResult, ParserContext, Verbose};
 
 type Cx<'a> = ParserContext<'a, CharLexer, Error, Verbose<Error>>;
 
@@ -218,7 +215,7 @@ let kinds = rewind_demo(&mut inp).expect("Verbose records, and ends nothing");
 // The place went back: the real parse saw all three tokens.
 assert_eq!(kinds, vec![Kind::Digit, Kind::Plus, Kind::Digit]);
 // The diagnostic went back with it.
-assert_eq!(inp.emitter().errors().values().flatten().count(), 0);
+assert_eq!(inp.emitter().errors().count(), 0);
 ```
 
 ## Where to go next

@@ -248,8 +248,8 @@ produce them.
    [`LogosLexer`](crate::lexer::LogosLexer) this is already true, and the check is cheap
    insurance against the day you replace `LogosLexer` with a custom lexer.
 2. **Golden-test the grammar**: source in, AST out. Ordinary table tests.
-3. **Golden-test the *diagnostics*** under [`Verbose`](crate::emitter::Verbose) — chapter 7's
-   [`diagnostics()`](crate::emitter::Verbose::diagnostics) view is a stable, orderable thing to
+3. **Golden-test the *diagnostics*** under [`Verbose`](crate::next::Verbose) — chapter 7's
+   [`diagnostics()`](crate::next::Verbose::diagnostics) view is a stable, orderable thing to
    snapshot. A recovery regression shows up here as a changed hole, and nowhere else.
 4. **Reach for [`traced`](crate::combinator::traced)** the moment a parse surprises you, and delete
    nothing afterwards — it costs nothing with the feature off.
