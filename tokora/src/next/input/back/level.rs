@@ -14,7 +14,7 @@ impl Level {
   /// One guard.
   pub(super) const GUARD: Self = Self(1);
   /// One checkpoint that is settled by hand.
-  #[cfg(any(feature = "std", feature = "alloc", feature = "unstable-raw"))]
+  #[cfg(any(feature = "std", feature = "alloc", feature = "unstable-raw", test))]
   pub(super) const BY_HAND: Self = Self(1 << 32);
 
   #[inline(always)]
