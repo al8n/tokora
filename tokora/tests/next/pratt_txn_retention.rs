@@ -1404,3 +1404,145 @@ stall_keeps_the_expression_cell!(
 // it. If the input layer ever grows a rewind verb that is neither lexically scoped nor branded —
 // or if the pratt hooks stop being higher-ranked over `'closure` — the two cells described above
 // become writable and should be written in the same commit.
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// A fold that goes back behind its operator
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// The fold restores a checkpoint that the left-hand side left behind it. The expression is refused
+// as stuck, and the whole of it goes back, with what it told. In a debug build the refusal is a
+// panic too, once the expression is back.
+
+#[cfg(feature = "unstable-raw")]
+mod rewinds {
+  use std::{
+    cell::RefCell,
+    panic::{AssertUnwindSafe, catch_unwind},
+  };
+
+  use tokora::next::Checkpoint;
+
+  use super::*;
+
+  thread_local! {
+    static MARK: RefCell<Option<Checkpoint<'static, Collecting<'static>>>> =
+      const { RefCell::new(None) };
+  }
+
+  /// The left-hand side, and a checkpoint behind the first one.
+  fn marking_lhs(
+    inp: &mut Ir<'static, Collecting<'static>>,
+  ) -> PResult<'static, PrattLHS<i64, (), u8>, Collecting<'static>> {
+    let out = diagnosing_lhs(inp)?;
+    MARK.with(|mark| {
+      let mut mark = mark.borrow_mut();
+      if mark.is_none() {
+        *mark = Some(inp.save());
+      }
+    });
+    Ok(out)
+  }
+
+  fn rewinding_fold_infix<const POINT: bool>(
+    inp: &mut Ir<'static, Collecting<'static>>,
+    l: i64,
+    r: i64,
+    _op: Precedenced<PrattInfix<(), (), ()>, u8>,
+  ) -> PResult<'static, i64, Collecting<'static>> {
+    if let Some(mark) = MARK.with(|mark| mark.borrow_mut().take()) {
+      inp.restore(mark);
+      if POINT {
+        // Opened and never settled.
+        let _ = inp.begin_point();
+      }
+    }
+    Ok(l + r)
+  }
+
+  /// What came of the expression: stopped as stuck, or, in a debug build, the panic that says so.
+  fn refused<const POINT: bool>(inp: &mut Ir<'static, Collecting<'static>>) -> bool {
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+      pratt(
+        marking_lhs,
+        measured_rhs,
+        fold_prefix,
+        rewinding_fold_infix::<POINT>,
+        fold_postfix,
+      )
+      .parse_input(inp)
+    }));
+    match outcome {
+      Ok(out) => matches!(out, Err(Failure::Halt(Halt::Stuck { .. }))),
+      Err(panic) => {
+        cfg!(debug_assertions)
+          && panic
+            .downcast_ref::<String>()
+            .is_some_and(|said| said.contains("went back behind the operator"))
+      }
+    }
+  }
+
+  fn fresh(diagnose: bool) -> Ir<'static, Collecting<'static>> {
+    MARK.with(|mark| *mark.borrow_mut() = None);
+    LOG.with(|log| log.borrow_mut().clear());
+    LHS_DIAG.with(|flag| flag.set(diagnose));
+    LHS_ENTRIES.store(0, Ordering::Relaxed);
+    TARGET_LHS_ENTRY.store(0, Ordering::Relaxed);
+    #[allow(clippy::default_constructed_unit_structs)]
+    let first = CountedState::default();
+    Ir::<'static, Collecting<'static>>::with("1 ^ 1 @", first, CollectingEm, Limits::DEFAULT)
+  }
+
+  #[test]
+  fn a_fold_that_rewound_behind_the_operator_is_refused() {
+    let _g = measuring();
+    let mut inp = fresh(false);
+    assert!(refused::<false>(&mut inp));
+  }
+
+  #[test]
+  fn a_foot_of_cycle_refusal_restores_the_whole_expression() {
+    let _g = measuring();
+    let mut inp = fresh(false);
+    assert!(refused::<false>(&mut inp));
+    inp.lift_stop();
+    assert_eq!(front(&mut inp), Some((0, 1)));
+  }
+
+  #[test]
+  fn a_session_point_abandoned_in_a_fold_does_not_refuse_the_expression_rollback() {
+    let _g = measuring();
+    let mut inp = fresh(false);
+    assert!(refused::<true>(&mut inp));
+    inp.lift_stop();
+    assert_eq!(front(&mut inp), Some((0, 1)));
+  }
+
+  #[test]
+  fn an_expression_rollback_takes_the_expressions_diagnostics_with_it() {
+    let _g = measuring();
+
+    // An expression that is kept keeps what it told.
+    let mut inp = fresh(true);
+    let out = pratt(
+      diagnosing_lhs,
+      measured_rhs,
+      fold_prefix,
+      fold_infix,
+      fold_postfix,
+    )
+    .parse_input(&mut inp);
+    assert!(matches!(out, Ok(2)));
+    assert_eq!(diags(), [0]);
+    assert_eq!(settles(), [0, 2, 4]);
+
+    // A refused one takes it back, and leaves what was told before it.
+    let mut inp = fresh(true);
+    emit_pre_expression_diag(&mut inp).expect("the collecting emitter goes on");
+    assert!(refused::<false>(&mut inp));
+    assert_eq!(diags(), [PRE_EXPR_DIAG]);
+    assert_eq!(settles(), Vec::<usize>::new());
+    inp.lift_stop();
+    assert_eq!(front(&mut inp), Some((0, 1)));
+  }
+}
