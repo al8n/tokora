@@ -94,7 +94,7 @@ over!(
   bstr_1::BStr,
   source: |s: &str| s.as_bytes().to_vec(),
   lent: |src| bstr_1::BStr::new(src),
-  bytes: |src| &src[..],
+  bytes: |src| src,
   slice: |slice: &&bstr_1::BStr| slice.to_vec(),
   outlives: the_input
 );
