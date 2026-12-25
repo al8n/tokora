@@ -15,6 +15,7 @@ use crate::{
     memory::{Heap, Ring},
     problem::{UnexpectedEndOf, UnexpectedTokenOf},
   },
+  utils::Expected,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -334,6 +335,32 @@ fn a_look_sees_the_end_behind_a_spent_budget() {
   }
 }
 
+/// What stands next is the wrong one, or nothing does: each error names all that was wanted, and nothing
+/// is taken.
+#[test]
+fn what_is_unexpected_names_what_was_wanted() {
+  const WANTED: &[K] = &[K::Close, K::Dot];
+  let all = Expected::one_of(WANTED);
+  let mut inp = Input::<Cx<'_>>::new("  ab ", Fatal);
+  let token = inp.unexpected_head(WANTED).expect("no stop");
+  let token = token.expect("a token stands there");
+  assert_eq!(
+    (token.span(), token.expected()),
+    (SimpleSpan::new(2, 4), Some(&all))
+  );
+  assert!(token.found().is_some());
+  assert!(matches!(inp.next(), Ok(Some(_))), "it stays");
+
+  assert_eq!(inp.unexpected_head(K::Close), Ok(None));
+  let end = inp.unexpected_end(K::Close);
+  assert_eq!(
+    (end.offset(), end.expected()),
+    (5, Some(&Expected::one(K::Close)))
+  );
+  let end = inp.unexpected_end(&[K::Close, K::Dot]);
+  assert_eq!(end.expected(), Some(&all));
+}
+
 /// A level is given back on every way out. A refused one stops the parse, until it goes back by hand.
 #[test]
 fn levels_come_back() {
@@ -349,7 +376,9 @@ fn levels_come_back() {
     ..Limits::DEFAULT
   };
   let mut inp = Input::<Cx<'_>>::with("a b c", Mode::default(), Fatal, limits);
+  assert_eq!(inp.limits().levels, 2);
   assert_eq!(deep(&mut inp, 2), Ok(0));
+  assert_eq!((inp.limits().levels, inp.levels_left()), (2, 2));
   let too_deep = Failure::Halt(Halt::Depth { at: 0, limit: 2 });
   let mut branch = inp.begin();
   assert_eq!(deep(&mut branch, 3), Err(too_deep.clone()));

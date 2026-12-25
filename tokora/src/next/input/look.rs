@@ -10,6 +10,34 @@ use crate::{
   utils::Expected,
 };
 
+/// What has to stand at a place, as [`Input::unexpected`] is told: a kind, or any one of
+/// `&[Kind::Comma, Kind::Close]`.
+pub trait Wanted<K: Copy + 'static>: Copy {
+  /// The same as an error holds it.
+  fn expected<'a>(self) -> Expected<'a, K>;
+}
+
+impl<K: Copy + 'static> Wanted<K> for K {
+  #[inline]
+  fn expected<'a>(self) -> Expected<'a, K> {
+    Expected::one(self)
+  }
+}
+
+impl<K: Copy + 'static> Wanted<K> for &'static [K] {
+  #[inline]
+  fn expected<'a>(self) -> Expected<'a, K> {
+    Expected::one_of(self)
+  }
+}
+
+impl<K: Copy + 'static, const N: usize> Wanted<K> for &'static [K; N] {
+  #[inline]
+  fn expected<'a>(self) -> Expected<'a, K> {
+    Expected::one_of(self)
+  }
+}
+
 /// A token as it lies in the input: the next one, or one further on.
 pub struct HeadRef<'a, 'inp, C: Context<'inp>> {
   pub(super) src: &'inp Src<'inp, C>,
@@ -270,17 +298,44 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     }
   }
 
-  /// The error for a head that is not of this kind. The head stays.
+  /// The error for a next token that is not `wanted`, or for the end of the source there. `wanted` is a
+  /// kind, or any one of `&[Kind::Comma, Kind::Close]`. The token stays.
   #[cold]
   #[inline(never)]
-  pub fn unexpected(&mut self, wanted: Kind<'inp, C>) -> FailureOf<'inp, C>
+  pub fn unexpected(&mut self, wanted: impl Wanted<Kind<'inp, C>>) -> FailureOf<'inp, C>
   where
     C::Error: From<UnexpectedTokenOf<'inp, C>> + From<UnexpectedEndOf<'inp, C>>,
   {
-    self.unexpected_by(wanted, |found| {
-      let expected = Expected::one(wanted);
-      UnexpectedToken::with_expected_of(found.span, expected).with_found(found.data)
-    })
+    match self.unexpected_head(wanted) {
+      Ok(Some(token)) => Failure::new::<UnexpectedTokenOf<'inp, C>>(token),
+      Ok(None) => Failure::new::<UnexpectedEndOf<'inp, C>>(self.unexpected_end(wanted)),
+      Err(failure) => failure,
+    }
+  }
+
+  /// What is wrong with the next token, which is not [`wanted`](Self::unexpected): for a parser that
+  /// [tells](Self::problem) it and goes on. `None` is the end of the source. The token stays.
+  pub fn unexpected_head(
+    &mut self,
+    wanted: impl Wanted<Kind<'inp, C>>,
+  ) -> PResult<'inp, Option<UnexpectedTokenOf<'inp, C>>, C> {
+    let Some(kind) = self.peek()? else {
+      return Ok(None);
+    };
+    let found = self.show(kind, |token| token.data.clone())?;
+    let span = self.head_span();
+    Ok(Some(
+      UnexpectedToken::with_expected_of(span, wanted.expected()).with_found(found),
+    ))
+  }
+
+  /// What is wrong with a source that ends where [`wanted`](Self::unexpected) has to stand.
+  pub fn unexpected_end(&self, wanted: impl Wanted<Kind<'inp, C>>) -> UnexpectedEndOf<'inp, C> {
+    let at = match self.head {
+      Head::End => self.end_of_source(),
+      _ => self.offset(),
+    };
+    UnexpectedEot::maybe_expected_of(at, None, TokenHint, Some(wanted.expected()))
   }
 
   /// [`unexpected`](Self::unexpected) with the error for the token that stands there made by
@@ -297,11 +352,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   {
     let kind = match self.peek() {
       Ok(Some(kind)) => kind,
-      Ok(None) => {
-        let (at, wanted) = (self.end_of_source(), Expected::one(wanted));
-        let end = UnexpectedEot::maybe_expected_of(at, None, TokenHint, Some(wanted));
-        return Failure::new::<UnexpectedEndOf<'inp, C>>(end);
-      }
+      Ok(None) => return Failure::new::<UnexpectedEndOf<'inp, C>>(self.unexpected_end(wanted)),
       Err(failure) => return failure,
     };
     match self.show(kind, |token| token.data.clone()) {
@@ -725,6 +776,17 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     }
     self.levels -= 1;
     f(Level(self).0)
+  }
+
+  /// What the parse may use, and whether its source is whole: what it was given. A [stop](Halt) that a
+  /// limit made has the number, too, if that is no larger than a `u32`.
+  #[inline]
+  pub const fn limits(&self) -> Limits {
+    Limits {
+      items: self.cold.items,
+      levels: self.cold.levels,
+      is_final: self.cold.is_final,
+    }
   }
 
   /// How many levels [`descend`](Self::descend) can still open.

@@ -52,7 +52,7 @@ fn an_error_and_a_stop_stay_apart() {
   assert_eq!(error.into_error(), Own("e".into()));
   assert_eq!(
     stop.into_error(),
-    Own("the text is nested deeper than 128 levels at 3".into())
+    Own("the text is nested too deeply at 3 (the limit is 128)".into())
   );
 }
 
@@ -71,7 +71,11 @@ fn each_stop_says_what_and_where() {
   for (i, halt) in all.into_iter().enumerate() {
     assert_eq!(*halt.at(), i + 1);
     assert_eq!(halt.is_incomplete(), i == 2);
-    assert!(halt.to_string().ends_with(&(i + 1).to_string()));
+    let mut end = std::format!(" at {}", i + 1);
+    if let Some(limit) = halt.limit() {
+      end += &std::format!(" (the limit is {limit})");
+    }
+    assert!(halt.to_string().ends_with(&end), "{halt}");
     let fail: Failure<Own> = Failure::Halt(halt);
     assert_eq!(fail.to_string(), halt.to_string());
     assert!(core::error::Error::source(&fail).is_none());
@@ -89,10 +93,23 @@ fn a_stop_is_two_words() {
   assert_eq!(size_of::<Failure<u64>>(), 16);
 }
 
-/// A limit that is larger than a stop can say.
+/// A limit that is larger than a stop can say is left out, and never said wrong.
 #[test]
-fn a_limit_beyond_a_u32_is_shown_as_the_largest() {
-  assert_eq!(shown(128), 128);
-  assert_eq!(shown(u64::from(u32::MAX)), u32::MAX);
-  assert_eq!(shown(u64::MAX), u32::MAX);
+fn a_limit_beyond_a_u32_has_no_number() {
+  let halt = |limit| Halt::Bytes {
+    at: 7,
+    limit: shown(limit),
+  };
+  let last = u64::from(u32::MAX) - 1;
+  assert_eq!(halt(last).limit(), Some(u32::MAX - 1));
+  assert!(
+    halt(last)
+      .to_string()
+      .ends_with("(the limit is 4294967294)")
+  );
+  for more in [last + 1, last + 2, u64::MAX] {
+    let halt = halt(more);
+    assert_eq!((halt.limit(), *halt.at()), (None, 7));
+    assert!(halt.to_string().ends_with("their budget of bytes at 7"));
+  }
 }

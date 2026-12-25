@@ -118,8 +118,13 @@ impl<E: core::error::Error, O: fmt::Debug> core::error::Error for Failure<E, O> 
 /// there. A parser that knows of it goes back by hand, or lifts it with
 /// [`Input::lift_stop`](super::Input::lift_stop) and goes on where it is.
 ///
-/// Every parser answers with a type that has room for one, so it is kept small: a limit is a `u32`, and
-/// `u32::MAX` stands for each larger one.
+/// # A limit
+///
+/// A stop that a limit made says which it was: see [`limit`](Self::limit). Every parser answers with a
+/// type that has room for a stop, so it is kept small, and a limit in it is a `u32`. **`u32::MAX` stands
+/// for each larger one**, and the message leaves the number out then.
+/// [`Input::limits`](super::Input::limits) and
+/// [`PartialSession::budget`](super::input::PartialSession::budget) have them whole.
 // The limits lie beside the tag, so that a halt of a `usize` is two words. A test holds it there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -162,9 +167,10 @@ pub enum Halt<O = usize> {
     /// Where that item begins to be read.
     at: O,
   },
-  /// A limit of the lexer's own was met. Its error went to the emitter.
+  /// A limit of the lexer's own was met. Its error went to the emitter, with the text that the lexer
+  /// would not take.
   Lexer {
-    /// Where the lexer stopped.
+    /// Where that text begins.
     at: O,
   },
   /// The parse does not advance: the lexer gives items without end that take nothing from the source,
@@ -196,14 +202,19 @@ impl<O> Halt<O> {
     }
   }
 
-  /// The number that the parse was not to go beyond, if it was one.
+  /// The number that the parse was not to go beyond. `None` for a stop that has no number, and for one
+  /// whose limit is larger than a `u32`: see [above](Self#a-limit).
   #[inline]
   pub const fn limit(&self) -> Option<u32> {
     match self {
       Self::Budget { limit, .. }
       | Self::Depth { limit, .. }
       | Self::Operators { limit, .. }
-      | Self::Bytes { limit, .. } => Some(*limit),
+      | Self::Bytes { limit, .. }
+        if *limit != u32::MAX =>
+      {
+        Some(*limit)
+      }
       _ => None,
     }
   }
@@ -215,7 +226,7 @@ impl<O> Halt<O> {
   }
 }
 
-/// A limit as a halt shows it.
+/// A limit as a halt has it.
 pub(super) const fn shown(limit: u64) -> u32 {
   if limit > u32::MAX as u64 {
     u32::MAX
@@ -226,24 +237,21 @@ pub(super) const fn shown(limit: u64) -> u32 {
 
 impl<O: fmt::Debug> fmt::Display for Halt<O> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    match self {
-      Self::Budget { limit, .. } => write!(f, "the parse has used up its budget of {limit} items"),
-      Self::Depth { limit, .. } => write!(f, "the text is nested deeper than {limit} levels"),
-      Self::Operators { limit, .. } => {
-        write!(f, "more than {limit} operators wait for their operands")
-      }
-      Self::Bytes { limit, .. } => {
-        write!(
-          f,
-          "the attempts to parse have used up their budget of {limit} bytes"
-        )
-      }
-      Self::Incomplete { .. } => f.write_str("the text is not complete"),
-      Self::Lexer { .. } => f.write_str("the lexer has met a limit of its own"),
-      Self::Stuck { .. } => f.write_str("the parse does not advance"),
-      Self::Stopped { .. } => f.write_str("the parse was stopped"),
-    }?;
-    write!(f, " at {:?}", self.at())
+    f.write_str(match self {
+      Self::Budget { .. } => "the parse has used up its budget of items",
+      Self::Depth { .. } => "the text is nested too deeply",
+      Self::Operators { .. } => "too many operators wait for their operands",
+      Self::Bytes { .. } => "the attempts to parse have used up their budget of bytes",
+      Self::Incomplete { .. } => "the text is not complete",
+      Self::Lexer { .. } => "the lexer has met a limit of its own",
+      Self::Stuck { .. } => "the parse does not advance",
+      Self::Stopped { .. } => "the parse was stopped",
+    })?;
+    write!(f, " at {:?}", self.at())?;
+    match self.limit() {
+      Some(limit) => write!(f, " (the limit is {limit})"),
+      None => Ok(()),
+    }
   }
 }
 
