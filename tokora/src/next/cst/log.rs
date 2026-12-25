@@ -410,7 +410,8 @@ impl<S: Span, K, A: Alloc> Log<S, K, A> {
 
   // ── the tree ──
 
-  /// The tree over `source`, under a root of the kind `root`.
+  /// The tree over `source`, under a root of the kind `root`, and no deeper than `most`.
+  #[allow(clippy::too_many_arguments)]
   pub(super) fn tree(
     mut self,
     source: &str,
@@ -419,6 +420,7 @@ impl<S: Span, K, A: Alloc> Log<S, K, A> {
     validator: KindValidator,
     kind_of: impl Fn(&K, &str) -> Result<u16, u16>,
     close: bool,
+    most: usize,
   ) -> Result<GreenNode, FinishError>
   where
     S::Offset: TryInto<u32>,
@@ -432,6 +434,15 @@ impl<S: Span, K, A: Alloc> Log<S, K, A> {
     if self.demotes {
       canonicalize_demotes(&mut self.events)?;
     }
-    replay(&self.events, kind_of, root, gap, validator, source, close)
+    replay(
+      &self.events,
+      kind_of,
+      root,
+      gap,
+      validator,
+      source,
+      close,
+      most,
+    )
   }
 }

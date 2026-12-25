@@ -153,6 +153,13 @@ impl<Lhs, Rhs, Prefix, Infix, Postfix, Power, Cst>
   /// The folds hear nothing of it. `1 + 2 * 3` becomes `[1 + [2 * 3]]`. `kinds` is a function
   /// `(PrattFoldOp) -> Option<u16>`, and the grammar needs an emitter that is a
   /// [`CstEmitter`](crate::next::emitter::CstEmitter).
+  ///
+  /// **A long chain is a deep tree.** `1 + 1 + 1 ..` has a node for each operator, one within the other,
+  /// so a chain of a thousand is refused when the tree is made, with
+  /// [`FinishError::TooDeep`](crate::next::cst::FinishError::TooDeep), though the parse needed two levels.
+  /// [`Cst::with_max_tree_depth`](crate::next::cst::Cst::with_max_tree_depth) allows a deeper one and
+  /// says what that costs. An expression that is one node, however long it is, is the flat form's:
+  /// [`Flat::with_cst_kind`](crate::next::pratt::Flat::with_cst_kind).
   #[inline]
   pub fn with_cst_kinds<F>(
     self,

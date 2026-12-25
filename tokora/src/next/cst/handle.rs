@@ -119,6 +119,34 @@ impl<'inp, L: Lexer<'inp>, M, A: Alloc> Cst<'inp, L, M, A> {
     self
   }
 
+  /// Says how deep the tree may be. Without a word that is [`MAX_TREE_DEPTH`], and a deeper one is
+  /// [`FinishError::TooDeep`].
+  ///
+  /// A long chain is a deep tree: `1 + 1 + 1 ..` with a [node for each fold] is as deep as it has
+  /// operators, while the parse itself needed two levels.
+  ///
+  /// The tree is rowan's, and rowan drops it, shows it and walks it with a function that calls itself for
+  /// each level. That takes about 480 bytes of stack a level in a debug build, and 230 in a release one.
+  /// **Where the stack is too small for that, the program ends, wherever the tree is dropped.** The
+  /// default fits a thread of 2 MiB, [`MIN_SUPPORTED_STACK`], three times over. Whoever allows more
+  /// sees to it that each thread which may hold the tree last has the stack for it.
+  ///
+  /// [node for each fold]: crate::next::pratt::Pratt::with_cst_kinds
+  /// [`MAX_TREE_DEPTH`]: super::MAX_TREE_DEPTH
+  /// [`MIN_SUPPORTED_STACK`]: super::MIN_SUPPORTED_STACK
+  #[inline(always)]
+  #[must_use]
+  pub fn with_max_tree_depth(mut self, depth: usize) -> Self {
+    self.sink.set_max_tree_depth(depth);
+    self
+  }
+
+  /// How deep the tree may be.
+  #[inline(always)]
+  pub const fn max_tree_depth(&self) -> usize {
+    self.sink.max_tree_depth()
+  }
+
   /// Where trivia go in the tree.
   #[inline(always)]
   pub const fn trivia_policy(&self) -> TriviaPolicy {

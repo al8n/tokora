@@ -246,9 +246,10 @@ pub use text::CstText;
 ///
 /// The consequence is worth stating plainly rather than discovering: a flat expression with
 /// more than `MAX_TREE_DEPTH` operators is refused with [`FinishError::TooDeep`]. The
-/// alternative is not "accepted" — it is the abort, at roughly four times this depth. Lifting
-/// the ceiling needs a green tree whose release is not recursive, which is a dependency
-/// decision (al8n/tokora#252) and not a number.
+/// alternative is not "accepted" — it is the abort, at roughly four times this depth on a 2 MiB
+/// thread. A caller with a larger stack may [say so](crate::next::cst::Cst::with_max_tree_depth).
+/// Lifting the ceiling for everyone needs a green tree whose release is not recursive, which is a
+/// dependency decision (al8n/tokora#252) and not a number.
 ///
 /// # THE STACK THIS NUMBER REQUIRES, AND IT IS A REQUIREMENT
 ///
@@ -286,22 +287,19 @@ pub use text::CstText;
 /// recursion** pays for both at once, and this crate cannot see that stack. A consumer holding
 /// trees across a deep recursive transform owes itself the same arithmetic.
 ///
-/// # Why a constant, and not a knob
+/// # Who may move it
 ///
-/// The value is a property of the **runtime's stack**, not of any document. A caller who raised
-/// it would be configuring the abort back in — the one thing the value exists to remove.
+/// The value is a property of the **stack of the thread that drops the tree**, not of any document. So
+/// no grammar should raise it, and nothing raises it by itself. The caller who starts the threads does
+/// know their stacks:
+/// [`Cst::with_max_tree_depth`](crate::next::cst::Cst::with_max_tree_depth) takes another depth for one
+/// parse, in either direction. Whoever raises it owes *every* thread that may hold the tree last the
+/// arithmetic above, and whoever runs these doors on a thread with less than [`MIN_SUPPORTED_STACK`] has
+/// to lower it.
 ///
-/// The lowering direction is where the first version of this argument was wrong, and the
-/// correction is worth having in writing: it said a caller who lowered it "would break nothing
-/// real", which reads as *nobody would want to*. Somebody would — the caller on the 256 KiB
-/// worker above, for whom lowering is the only thing that makes these doors safe. What answers
-/// them is not a knob, it is that the same thread cannot run this crate's parser either, at the
-/// budget it ships with and by a wider margin. The fix there is the thread, and a per-call
-/// ceiling would let a caller believe otherwise.
-///
-/// The two published *recursion* budgets are knobs for the opposite reason: what a native frame
-/// costs is a fact about the caller's grammar and build, which only the caller knows. What a
-/// `GreenNode`'s drop frame costs is a fact about `rowan`.
+/// The two published *recursion* budgets are knobs for a further reason: what a native frame costs is a
+/// fact about the caller's grammar and build, which only the caller knows. What a `GreenNode`'s drop
+/// frame costs is a fact about `rowan`, and is measured below.
 ///
 /// # The value, and the measurement behind it
 ///
@@ -578,7 +576,7 @@ const _: () = {
 /// latches. A latched builder records nothing further and [`finish`](Self::finish) returns
 /// [`FinishError::TooDeep`], so the tree `rowan` actually holds never exceeds the ceiling and
 /// what is finally dropped — with the refusal, or with the builder — is a tree it can release.
-/// See [`MAX_TREE_DEPTH`] for what the ceiling is protecting and why it is not a knob.
+/// See [`MAX_TREE_DEPTH`] for what the ceiling is protecting. This builder has no other.
 ///
 /// The latch is deliberately total rather than selective. Suppressing only the over-deep opens
 /// would leave a caller's tokens landing in the wrong parent, which is a *plausible* wrong

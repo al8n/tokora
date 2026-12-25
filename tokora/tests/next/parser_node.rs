@@ -687,6 +687,60 @@ fn pratt_with_cst_kinds_materializes_nested_bin_exprs() {
   );
 }
 
+/// A chain is as deep a tree as it has folds, though the parse needs two levels. The default refuses
+/// more than a thread's stack is sure to drop, and whoever has the stack may say how deep it may be:
+/// the root is one level, and so is each fold.
+#[test]
+fn a_long_chain_is_a_deep_tree_and_the_caller_may_allow_it() {
+  use tokora::next::cst::MAX_TREE_DEPTH;
+  let chain = |folds: usize| {
+    let text = format!("1{}", "+1".repeat(folds));
+    let parser = pratt(
+      pratt_lhs,
+      pratt_rhs,
+      pratt_fold_prefix,
+      pratt_fold_infix,
+      pratt_fold_postfix,
+    )
+    .with_cst_kinds(bin_kinds);
+    let errors = Verbose::new();
+    let limits = Limits::DEFAULT;
+    let text: &'static str = Box::leak(text.into_boxed_str());
+    let (cst, res) = parse_lossless::<Ctx<'_>, _, _>(text, (), errors, profile(), limits, parser);
+    assert_eq!(res.map_err(Failure::into_error), Ok(folds as i64 + 1));
+    cst
+  };
+  let depth_of = |green: tokora::rowan::GreenNode| {
+    let mut depth = 0;
+    let mut node = Some(tree(green));
+    while let Some(at) = node {
+      depth += 1;
+      node = at.first_child();
+    }
+    depth
+  };
+  let deepest = |cst: tokora::next::cst::Cst<'static, _, _>| cst.finish(K_ROOT).0.map(depth_of);
+
+  assert_eq!(chain(1).max_tree_depth(), MAX_TREE_DEPTH);
+  assert_eq!(deepest(chain(MAX_TREE_DEPTH - 1)), Ok(MAX_TREE_DEPTH));
+  let too_deep = |depth: usize| {
+    Err(FinishError::TooDeep {
+      depth: depth as u64,
+    })
+  };
+  assert_eq!(deepest(chain(MAX_TREE_DEPTH)), too_deep(MAX_TREE_DEPTH));
+  // More, up to the very level.
+  let more = MAX_TREE_DEPTH + 500;
+  assert_eq!(deepest(chain(more - 1).with_max_tree_depth(more)), Ok(more));
+  assert_eq!(
+    deepest(chain(more).with_max_tree_depth(more)),
+    too_deep(more)
+  );
+  // And less, for a thread with a small stack.
+  assert_eq!(deepest(chain(2).with_max_tree_depth(3)), Ok(3));
+  assert_eq!(deepest(chain(3).with_max_tree_depth(3)), too_deep(3));
+}
+
 /// **A non-associative repeat records no node for the aborted cycle, and the folds before it
 /// keep theirs.**
 ///

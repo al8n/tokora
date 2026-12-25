@@ -2135,7 +2135,7 @@ The wall has a depth to it as well as a shape. A node opened past
 [`FinishError::TooDeep`](crate::next::cst::FinishError::TooDeep) rather than building a tree nobody can
 drop — dropping a deep `rowan` green tree is itself a recursive walk, and that walk is compiled
 under *`rowan`'s* profile, which `cfg!(debug_assertions)` in this crate cannot observe. So the
-ceiling is one number for both profiles, derived from the tighter row:
+default is one number for both profiles, derived from the tighter row:
 
 ```rust
 use tokora::cst::MAX_TREE_DEPTH;
@@ -2155,6 +2155,12 @@ That is not a collision to engineer away: the two numbers bound different resour
 segments there, a 2 MiB thread's drop recursion here — and arrive at the same magnitude by
 coincidence. Where they meet, the answer is a typed refusal instead of an abort, which is the
 trade the ceiling exists to make.
+
+**A long chain meets it without any depth of its own.** `1 + 1 + 1 …` with a
+[node for each fold](crate::next::pratt::Pratt::with_cst_kinds) is as deep as it has operators. A
+caller who drops the tree on threads with a larger stack says how deep it may be, with
+[`Cst::with_max_tree_depth`](crate::next::cst::Cst::with_max_tree_depth); a dialect that wants one
+flat node for a chain takes the [flat form](crate::next::pratt::Flat::with_cst_kind).
 
 ## Reading the tree back: the cast layer
 

@@ -407,7 +407,8 @@ pub enum FinishError {
      is dropped"
   )]
   TooDeep {
-    /// The ceiling — [`MAX_TREE_DEPTH`](super::super::MAX_TREE_DEPTH).
+    /// The ceiling — [`MAX_TREE_DEPTH`](super::super::MAX_TREE_DEPTH), unless the caller has set
+    /// another.
     depth: u64,
   },
 }
@@ -429,13 +430,12 @@ pub enum FinishError {
 fn open_frame<A: Allocator>(
   builder: &mut GreenNodeBuilder<'_>,
   stack: &mut Vec<Frame, A>,
+  most: usize,
   kind: u16,
   frame: Frame,
 ) -> Result<(), FinishError> {
-  if stack.len() >= MAX_TREE_DEPTH {
-    return Err(FinishError::TooDeep {
-      depth: MAX_TREE_DEPTH as u64,
-    });
+  if stack.len() >= most {
+    return Err(FinishError::TooDeep { depth: most as u64 });
   }
   builder.start_node(SyntaxKind(kind));
   put(stack, frame)
@@ -585,6 +585,7 @@ where
         profile.validator(),
         source,
         close_open_nodes,
+        MAX_TREE_DEPTH,
       ),
       Err(err) => Err(FinishError::NonUtf8Source {
         valid_up_to: u32::try_from(err.valid_up_to()).unwrap_or(u32::MAX),
@@ -865,7 +866,8 @@ where
 /// `StartAt` no chain reaches is refused, never silently dropped.
 ///
 /// Its own lists come from the allocator of `events`. The tree is rowan's, and comes from the heap of
-/// the program.
+/// the program. It is no deeper than `most`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn replay<S, K, A>(
   events: &Vec<Event<S, K>, A>,
   kind_of: impl Fn(&K, &str) -> Result<u16, u16>,
@@ -874,6 +876,7 @@ pub(crate) fn replay<S, K, A>(
   validator: KindValidator,
   source: &str,
   close_open_nodes: bool,
+  most: usize,
 ) -> Result<GreenNode, FinishError>
 where
   S: Span,
@@ -945,7 +948,7 @@ where
   // ── The walk ────────────────────────────────────────────────────────────────
   let mut builder = GreenNodeBuilder::new();
   let mut stack: Vec<Frame, A> = Vec::new_in(alloc.clone());
-  open_frame(&mut builder, &mut stack, root_kind, Frame::Root)?;
+  open_frame(&mut builder, &mut stack, most, root_kind, Frame::Root)?;
 
   // The tiling cursor: the end of the last covered source byte, in u32 space.
   let mut covered: u32 = 0;
@@ -1029,7 +1032,13 @@ where
             *word |= 1u64 << (at % 64);
           }
 
-          open_frame(&mut builder, &mut stack, *kind, Frame::Wrap(at, *kind))?;
+          open_frame(
+            &mut builder,
+            &mut stack,
+            most,
+            *kind,
+            Frame::Wrap(at, *kind),
+          )?;
           link = *prev;
         }
       }
@@ -1052,7 +1061,7 @@ where
           )?;
         }
         saw_structure = true;
-        open_frame(&mut builder, &mut stack, *kind, Frame::Start(*kind))?;
+        open_frame(&mut builder, &mut stack, most, *kind, Frame::Start(*kind))?;
       }
       Event::Token { kind, span } => {
         saw_token = true;

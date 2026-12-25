@@ -5,7 +5,7 @@ use core::fmt;
 use rowan::GreenNode;
 
 use super::{
-  CstProfile, CstText, EventMark, FinishError, TriviaPolicy,
+  CstProfile, CstText, EventMark, FinishError, MAX_TREE_DEPTH, TriviaPolicy,
   log::{Log, LogMark},
 };
 use crate::{
@@ -43,6 +43,7 @@ pub struct Sink<'inp, L: Lexer<'inp>, E, A: Alloc = DefaultAlloc> {
   source: Option<&'inp L::Source>,
   profile: CstProfile<KindOf<'inp, L>>,
   trivia: TriviaPolicy,
+  max_tree_depth: usize,
 }
 
 /// A moment of a [`Sink`], with the inner emitter's.
@@ -90,11 +91,20 @@ impl<'inp, L: Lexer<'inp>, E, A: Alloc> Sink<'inp, L, E, A> {
       source: None,
       profile,
       trivia: TriviaPolicy::AsEmitted,
+      max_tree_depth: MAX_TREE_DEPTH,
     }
   }
 
   pub(super) const fn set_trivia_policy(&mut self, policy: TriviaPolicy) {
     self.trivia = policy;
+  }
+
+  pub(super) const fn set_max_tree_depth(&mut self, depth: usize) {
+    self.max_tree_depth = depth;
+  }
+
+  pub(super) const fn max_tree_depth(&self) -> usize {
+    self.max_tree_depth
   }
 
   /// The inner emitter.
@@ -142,7 +152,10 @@ impl<'inp, L: Lexer<'inp>, E, A: Alloc> Sink<'inp, L, E, A> {
     };
     let tree = source.and_then(|source| {
       let gap = profile.gap_kind();
-      self.log.tree(source, root, gap, validator, kind_of, close)
+      let most = self.max_tree_depth;
+      self
+        .log
+        .tree(source, root, gap, validator, kind_of, close, most)
     });
     (tree, self.inner)
   }
