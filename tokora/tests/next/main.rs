@@ -34,6 +34,7 @@ mod delim_wrong_opener_eoi;
 mod delimited_edges;
 mod delimited_errors;
 mod dispatch;
+mod emitter;
 mod end_state_parity;
 mod entry;
 mod expect;
