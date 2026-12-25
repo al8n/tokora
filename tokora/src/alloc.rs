@@ -2,7 +2,7 @@
 //!
 //! All that tokora keeps on the heap comes from the [context's](super::Context::Alloc) allocator: the
 //! window, points and savepoints, the operators of a long expression, collected lists, what an emitter
-//! keeps, and the log of a tree. For most that is [`Global`](std::alloc::Global), which has no size and
+//! keeps, and the log of a tree. For most that is `Global`, which has no size and
 //! costs nothing. A server that takes its memory when it starts names an arena, and nothing comes from
 //! the heap while it parses.
 //!
@@ -115,7 +115,7 @@ where
 ///
 /// What has a place of its own, as an array has, passes the allocator by. What takes from the heap of
 /// the program and knows no other, as `VecDeque` does, is made with
-/// [`Global`](std::alloc::Global) alone: in a context with an arena the compiler refuses it, and
+/// `Global` alone: in a context with an arena the compiler refuses it, and
 /// `collect_in(Global)` says that it is meant.
 #[diagnostic::on_unimplemented(
   message = "`{Self}` is not made with the allocator `{A}`",

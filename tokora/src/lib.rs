@@ -219,15 +219,17 @@ pub mod fuzz;
 #[cfg(all(test, feature = "std", not(feature = "fuzz")))]
 mod fuzz;
 
-#[cfg(all(feature = "std", feature = "logos_0_16"))]
-#[cfg_attr(docsrs, doc(cfg(all(feature = "std", feature = "logos_0_16"))))]
+#[cfg(all(feature = "std", feature = "logos_0_16", feature = "pratt"))]
+#[cfg_attr(
+  docsrs,
+  doc(cfg(all(feature = "std", feature = "logos_0_16", feature = "pratt")))
+)]
 pub mod guide;
 
 /// API_DIGEST_CENSUS — the guide's re-declarations of public items, read against the items.
 ///
-/// Gated on `std` rather than on the guide's own `all(std, logos_0_16, combinators)`: the census
-/// walks `src/` with `std::fs` and needs no other feature, so matching the guide's cfg would run
-/// it under `--all-features` alone instead of every leg that has `std`.
+/// It walks `src/` with `std::fs` and needs no other feature, so it runs in every build that has `std`,
+/// and not only where the guide is.
 #[cfg(all(test, feature = "std"))]
 mod api_digest_census;
 mod check;

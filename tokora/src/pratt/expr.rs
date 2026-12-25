@@ -159,8 +159,8 @@ impl<Lhs, Rhs, Prefix, Infix, Postfix, Power, Cst>
   ///
   /// **A long chain is a deep tree.** `1 + 1 + 1 ..` has a node for each operator, one within the other,
   /// so a chain of a thousand is refused when the tree is made, with
-  /// [`FinishError::TooDeep`](crate::cst::FinishError::TooDeep), though the parse needed two levels.
-  /// [`Cst::with_max_tree_depth`](crate::cst::Cst::with_max_tree_depth) allows a deeper one and
+  /// `FinishError::TooDeep`, though the parse needed two levels.
+  /// `Cst::with_max_tree_depth` allows a deeper one and
   /// says what that costs. An expression that is one node, however long it is, is the flat form's:
   /// [`Flat::with_cst_kind`](crate::pratt::Flat::with_cst_kind).
   #[inline]
