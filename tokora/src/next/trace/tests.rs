@@ -193,3 +193,36 @@ fn a_long_text_is_cut_and_a_panic_leaves_no_level() {
   assert_eq!(told[0], std::format!("> boom  @0 {shown}"));
   assert_eq!(told[1], std::format!("> digit  @0 {shown}"));
 }
+
+/// Nobody reads what a parse says of itself: it goes on all the same, also while a panic unwinds.
+#[test]
+fn a_line_that_cannot_be_written_ends_no_parse() {
+  const CHILD: &str = "TOKORA_TRACE_WITHOUT_A_READER";
+  fn all<'a>(inp: &mut Input<'a, Cx<'a>>) -> usize {
+    core::iter::from_fn(|| inp.next().ok().flatten()).count()
+  }
+  if std::env::var_os(CHILD).is_some() {
+    let mut inp = Input::<Cx<'_>>::new("1+2", Fatal);
+    assert_eq!(all(&mut inp), 3);
+    let mut inp = Input::<Cx<'_>>::new("1+2", Fatal);
+    let went = std::panic::catch_unwind(AssertUnwindSafe(|| {
+      let mut branch = inp.begin();
+      all(&mut branch);
+      std::panic::resume_unwind(std::boxed::Box::new("the caller's own"));
+    }));
+    assert!(went.is_err());
+    assert_eq!((inp.offset(), all(&mut inp)), (0, 3));
+    return;
+  }
+  let (reader, writer) = std::io::pipe().expect("a pipe");
+  drop(reader);
+  let me = std::env::current_exe().expect("this program");
+  let name = std::thread::current().name().map(String::from);
+  let status = std::process::Command::new(me)
+    .args([&name.expect("a test has a name"), "--exact", "--nocapture"])
+    .env(CHILD, "1")
+    .stdout(std::process::Stdio::null())
+    .stderr(writer)
+    .status();
+  assert!(status.expect("it runs").success());
+}

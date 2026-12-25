@@ -611,7 +611,7 @@ CAS-free fallback.
 |---------|---------|---------|----------------|
 | `rowan` / `rowan_0_17` | the recording CST sink + typed lossless tree (the Rowan chapter), and the `tokora::rowan` / `tokora::rowan_0_17` re-exports | `rowan_0_17` → `dep:rowan_0_17`, **`std`** | requires `std` |
 | `unstable-raw` | the raw `save`/`restore`/`commit` triple | — | no_std-clean |
-| `trace` | `traced` and its hooks (the parsers of this input have none yet) | **`std`** | requires `std`; zero-cost when off |
+| `trace` | `traced`, and a line for each step of an input: see [`trace`](crate::next::trace) | **`std`** | requires `std`; zero-cost when off |
 | `conformance` | the `conformance` lexer test kit | **`alloc`** | requires `alloc` |
 | `fuzz` | the `fuzz` operation-script harness | **`std`** | requires `std` |
 | `stacker` | runs each **Pratt frame prologue** on a fresh heap stack segment when the native stack is nearly exhausted. It does not raise the recursion budget — see [Recursion limits](super::ref_pratt#recursion-limits) | `dep:stacker`, **`std`**, `pratt` | requires `std` |

@@ -1622,7 +1622,7 @@ is the combinator half of the table; the
 | `unstable-raw` | the raw checkpoint triple | otherwise the guards are the surface |
 | `conformance` | the lexer test kit | implies `alloc` |
 | `fuzz` | the operation-script harness | implies `std` |
-| `trace` | `traced` and its hooks | implies `std`; the parsers of this input have none yet |
+| `trace` | `traced`, and what each input does: see [`trace`](crate::next::trace) | implies `std` |
 | `stacker` | a fresh stack segment under each Pratt frame when the native stack is nearly used up | implies `std` and `pratt`; it does not raise the depth budget |
 | `bytes` / `bstr` / `hipstr` / `packvec` | more [`Source`](crate::Source)/[`Slice`](crate::Slice) backends | none implies `std` |
 | `smallvec` / `heapless` / `tinyvec` | more [`Container`](crate::container::Container) backends | `smallvec` needs `alloc` or `std` beside it |

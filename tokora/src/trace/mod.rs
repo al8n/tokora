@@ -182,7 +182,8 @@ mod on {
 }
 
 /// Routes a finished trace line out of band: to the `cfg(test)` capture buffer when one is
-/// installed, otherwise to stderr. Never touches the emitter.
+/// installed, otherwise to stderr. Never touches the emitter, and never ends the parse: a line that
+/// cannot be written is dropped.
 #[cfg(feature = "trace")]
 pub(crate) fn write_line(line: core::fmt::Arguments<'_>) {
   #[cfg(test)]
@@ -198,7 +199,25 @@ pub(crate) fn write_line(line: core::fmt::Arguments<'_>) {
       return;
     }
   }
-  std::eprintln!("{line}");
+  // `eprintln!` alone is captured by a test harness, and it panics where stderr is gone: a pipe that
+  // nobody reads any more, a full disk. A line may be written while another panic unwinds, too.
+  #[cfg(panic = "unwind")]
+  {
+    use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    static IS_GONE: AtomicBool = AtomicBool::new(false);
+    if !IS_GONE.load(Relaxed) {
+      let write = core::panic::AssertUnwindSafe(|| std::eprintln!("{line}"));
+      if std::panic::catch_unwind(write).is_err() {
+        IS_GONE.store(true, Relaxed);
+      }
+    }
+  }
+  // No harness, and nothing to catch.
+  #[cfg(not(panic = "unwind"))]
+  {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{line}");
+  }
 }
 
 // Thread-local capture buffer used only by the crate's own tests to assert the trace event
