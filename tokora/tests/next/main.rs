@@ -23,6 +23,7 @@ mod surface_words;
 mod atoms;
 mod atoms_lists;
 mod boost;
+mod bundle_elaboration;
 mod capacity_report_timing;
 mod cmpl_pins;
 mod collector_reuse;
