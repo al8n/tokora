@@ -193,6 +193,7 @@ impl<'inp, C: Context<'inp>> Ahead<'_, 'inp, C> {
     if what != What::End {
       walk.empties = walk.empties.then(&walk.at, &end);
     }
+    trace!(inp, "look {what:?} {start:?}..{end:?}");
     (walk.start, walk.at) = (start, end);
     walk.number += 1;
     Ok(what)

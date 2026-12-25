@@ -205,6 +205,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
 
   #[inline(always)]
   fn taking(&mut self, kind: Kind<'inp, C>) {
+    trace!(self, "take {kind:?} {:?}..{:?}", self.start, self.end);
     self.emitter.token(kind, &self.start, &self.end);
     self.taken = self.end.clone();
     self.head = Head::Unread;
@@ -440,7 +441,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// Tells an error that the parse can go on after, unless the emitter ends it.
   #[inline]
   pub fn emit(&mut self, span: Sp<'inp, C>, error: C::Error) -> PResult<'inp, (), C> {
-    self.emitter.error(span, error).map_err(Failure::Error)
+    self.tell_error(span, error).map_err(Failure::Error)
   }
 
   /// Tells what a combinator found wrong with `span`, unless the emitter ends the parse with it.
@@ -457,13 +458,13 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     {
       return Err(Failure::Halt(halt));
     }
-    self.emitter.problem(span, problem).map_err(Failure::Error)
+    self.tell_problem(span, problem).map_err(Failure::Error)
   }
 
   /// Tells something that is no error.
   #[inline]
   pub fn warn(&mut self, span: Sp<'inp, C>, warning: C::Error) -> PResult<'inp, (), C> {
-    self.emitter.warning(span, warning).map_err(Failure::Error)
+    self.tell_warning(span, warning).map_err(Failure::Error)
   }
 
   /// Tells that `tokens` tokens in `span` were passed over: for a recovery of the parser's own. The
@@ -473,13 +474,69 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// innermost branch began.
   #[inline]
   pub fn skipped(&mut self, span: Sp<'inp, C>, tokens: usize) -> PResult<'inp, (), C> {
-    self.emitter.skipped(span, tokens).map_err(Failure::Error)
+    self.tell_skipped(span, tokens).map_err(Failure::Error)
+  }
+
+  #[inline(always)]
+  pub(in crate::next) fn tell_error(
+    &mut self,
+    span: Sp<'inp, C>,
+    error: C::Error,
+  ) -> Result<(), C::Error> {
+    trace!(self, "error {:?}..{:?}", span.start_ref(), span.end_ref());
+    self.emitter.error(span, error)
+  }
+
+  #[inline(always)]
+  pub(in crate::next) fn tell_problem<P>(
+    &mut self,
+    span: Sp<'inp, C>,
+    problem: P,
+  ) -> Result<(), C::Error>
+  where
+    P: Problem<'inp, C::Lexer>,
+    C::Error: From<P>,
+  {
+    trace!(
+      self,
+      "problem {:?}..{:?}: {:?}",
+      span.start_ref(),
+      span.end_ref(),
+      P::KIND
+    );
+    self.emitter.problem(span, problem)
+  }
+
+  #[inline(always)]
+  pub(in crate::next) fn tell_warning(
+    &mut self,
+    span: Sp<'inp, C>,
+    warning: C::Error,
+  ) -> Result<(), C::Error> {
+    trace!(self, "warning {:?}..{:?}", span.start_ref(), span.end_ref());
+    self.emitter.warning(span, warning)
+  }
+
+  #[inline(always)]
+  pub(in crate::next) fn tell_skipped(
+    &mut self,
+    span: Sp<'inp, C>,
+    tokens: usize,
+  ) -> Result<(), C::Error> {
+    trace!(
+      self,
+      "skipped {tokens} tokens {:?}..{:?}",
+      span.start_ref(),
+      span.end_ref()
+    );
+    self.emitter.skipped(span, tokens)
   }
 
   /// What is told from here on is told inside of a named part of the text, until
   /// [`exit_label`](Self::exit_label).
   #[inline(always)]
   pub fn enter_label(&mut self, label: &'static str) {
+    trace!(self, "label {label}");
     self.emitter.enter_label(label);
   }
 

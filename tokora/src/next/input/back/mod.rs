@@ -85,6 +85,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// so that nothing is lexed twice.
   #[inline(always)]
   fn save_as(&mut self, one: Level) -> Checkpoint<'inp, C> {
+    trace!(self, "begin at {:?}", self.taken);
     self.cool();
     self.cold.open = self.cold.open.and(one);
     Checkpoint {
@@ -118,6 +119,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// The checkpoint is over, with all that was begun after it, and the input stays here.
   #[inline(always)]
   fn stay(&mut self, to: Checkpoint<'inp, C>, one: Level) {
+    trace!(self, "keep {:?}..{:?}", to.taken, self.taken);
     self.cold.settle(to.open, one);
     #[cfg(any(feature = "std", feature = "alloc"))]
     if self.cold.points.are_met(self.cold.open) {
@@ -148,6 +150,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// `stays`, a stop that was met since then is still one: the next read gives it.
   #[inline]
   fn leave(&mut self, to: Checkpoint<'inp, C>, one: Level, stays: bool) {
+    trace!(self, "back to {:?}", to.taken);
     self.cold.settle(to.open, one);
     #[cfg(any(feature = "std", feature = "alloc"))]
     if self.cold.points.are_met(self.cold.open) {

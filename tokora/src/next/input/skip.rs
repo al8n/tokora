@@ -173,7 +173,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       if depth == 0 && self.show(kind, &mut *stop)? {
         let hole = Hole::new(self.since(start), tokens);
         if tokens != 0 {
-          let told = self.emitter.skipped(hole.span_ref().clone(), tokens);
+          let told = self.tell_skipped(hole.span_ref().clone(), tokens);
           told.map_err(Failure::Error)?;
         }
         return Ok(Ok(hole));

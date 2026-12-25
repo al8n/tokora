@@ -175,6 +175,9 @@ struct Cold<'inp, C: Context<'inp>> {
   wrong: Option<&'static str>,
   #[cfg(any(feature = "std", feature = "alloc"))]
   points: back::Points<'inp, C>,
+  /// How many traced parsers are running.
+  #[cfg(feature = "trace")]
+  depth: usize,
 }
 
 impl<'inp, C: Context<'inp>> Input<'inp, C> {
@@ -242,6 +245,8 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         lost: false,
         #[cfg(any(feature = "std", feature = "alloc"))]
         points: back::Points::default(),
+        #[cfg(feature = "trace")]
+        depth: 0,
       },
     };
     input.heat();
@@ -253,6 +258,12 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// Reads the next item into the head.
   #[inline(never)]
   fn read(&mut self) {
+    self.read_item();
+    trace!(self, "{}", self.trace_head());
+  }
+
+  #[inline(always)]
+  fn read_item(&mut self) {
     if self.fuel != 0 {
       self.fuel -= 1;
       self.aside.clear();
@@ -490,6 +501,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     start: Offset<'inp, C>,
     end: Offset<'inp, C>,
   ) -> Result<(), C::Error> {
+    trace!(self, "error {start:?}..{end:?}, of the lexer: {error:?}");
     let span = LexerOf::<'inp, C>::span(self.src, start, end);
     self.emitter.lexer_error(span, error)
   }
@@ -503,6 +515,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   #[cold]
   #[inline(never)]
   pub(in crate::next) fn stop_with(&mut self, halt: Halt<Offset<'inp, C>>) -> FailureOf<'inp, C> {
+    trace!(self, "stop: {halt}");
     self.unread();
     self.halt(halt.clone());
     self.forget_ahead();
@@ -746,6 +759,31 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       }
       Head::Unread => {}
     }
+  }
+}
+
+/// What a traced parse shows of its input.
+#[cfg(feature = "trace")]
+impl<'inp, C: Context<'inp>> Input<'inp, C> {
+  pub(in crate::next) const fn trace_depth(&self) -> usize {
+    self.cold.depth
+  }
+
+  pub(in crate::next) const fn trace_depth_mut(&mut self) -> &mut usize {
+    &mut self.cold.depth
+  }
+
+  /// What was read into the head.
+  fn trace_head(&self) -> impl fmt::Display + '_ {
+    fmt::from_fn(|f| match self.head {
+      Head::Token(kind) => write!(f, "next {kind:?} {:?}..{:?}", self.start, self.end),
+      Head::End => write!(f, "next: the end"),
+      Head::Unread => write!(f, "next: nothing"),
+      Head::Broken => match self.stopped() {
+        Some(halt) => write!(f, "stop: {halt}"),
+        None => write!(f, "the emitter ends the parse"),
+      },
+    })
   }
 }
 

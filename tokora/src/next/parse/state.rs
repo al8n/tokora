@@ -3,7 +3,7 @@ use core::fmt;
 use super::*;
 use crate::next::{
   cst::EventMark,
-  emitter::{CstEmitter, Emitter},
+  emitter::CstEmitter,
   input::{Offset, Sp, State, Text},
   problem::Problem,
 };
@@ -46,7 +46,7 @@ impl<'a, 'inp, C: Context<'inp>> ParseState<'a, 'inp, C> {
   /// Tells an error that the parse can go on after.
   #[inline]
   pub fn emit(&mut self, span: Sp<'inp, C>, error: C::Error) -> Result<(), C::Error> {
-    self.inp.emitter_mut().error(span, error)
+    self.inp.tell_error(span, error)
   }
 
   /// Tells what is wrong with `span`.
@@ -56,19 +56,19 @@ impl<'a, 'inp, C: Context<'inp>> ParseState<'a, 'inp, C> {
     P: Problem<'inp, C::Lexer>,
     C::Error: From<P>,
   {
-    self.inp.emitter_mut().problem(span, problem)
+    self.inp.tell_problem(span, problem)
   }
 
   /// Tells something that is no error.
   #[inline]
   pub fn warn(&mut self, span: Sp<'inp, C>, warning: C::Error) -> Result<(), C::Error> {
-    self.inp.emitter_mut().warning(span, warning)
+    self.inp.tell_warning(span, warning)
   }
 
   /// Tells that `tokens` tokens in `span` were passed over: see [`Input::skipped`].
   #[inline]
   pub fn skipped(&mut self, span: Sp<'inp, C>, tokens: usize) -> Result<(), C::Error> {
-    self.inp.emitter_mut().skipped(span, tokens)
+    self.inp.tell_skipped(span, tokens)
   }
 
   /// What is told from here on is told inside of a named part of the text.

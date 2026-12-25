@@ -84,8 +84,8 @@ pub fn traced<P>(_name: &'static str, parser: P) -> P {
 #[cfg_attr(docsrs, doc(cfg(feature = "trace")))]
 #[derive(Debug, Clone, Copy)]
 pub struct Traced<P> {
-  name: &'static str,
-  parser: P,
+  pub(crate) name: &'static str,
+  pub(crate) parser: P,
 }
 
 #[cfg(feature = "trace")]
@@ -184,12 +184,12 @@ mod on {
 /// Routes a finished trace line out of band: to the `cfg(test)` capture buffer when one is
 /// installed, otherwise to stderr. Never touches the emitter.
 #[cfg(feature = "trace")]
-pub(crate) fn write_line(line: std::string::String) {
+pub(crate) fn write_line(line: core::fmt::Arguments<'_>) {
   #[cfg(test)]
   {
     let captured = SINK.with_borrow_mut(|slot| match slot.as_mut() {
       Some(buf) => {
-        buf.push(line.clone());
+        buf.push(std::format!("{line}"));
         true
       }
       None => false,
@@ -210,10 +210,8 @@ thread_local! {
 }
 
 /// Runs `f` with trace output captured into a buffer instead of stderr, returning `f`'s
-/// value alongside the lines it emitted, in order. Test-only, and gated to match its sole
-/// consumer — the `logos`/`std`-backed capture test below — so it is not dead code in a
-/// `trace`-without-`logos` test build.
-#[cfg(all(test, feature = "trace", feature = "logos_0_16", feature = "std"))]
+/// value alongside the lines it emitted, in order.
+#[cfg(all(test, feature = "trace"))]
 pub(crate) fn capture<R>(f: impl FnOnce() -> R) -> (R, std::vec::Vec<std::string::String>) {
   SINK.with_borrow_mut(|slot| *slot = Some(std::vec::Vec::new()));
   let value = f();

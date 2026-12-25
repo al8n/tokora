@@ -15,6 +15,10 @@
 //! | [`punct`] | punctuation marks and pairs of them, as types |
 //! | [`combinator`] | parsers made of others |
 //! | [`cst`] | a tree that holds the source byte for byte |
+//! | [`trace`] | what a parse does, line by line |
+
+#[macro_use]
+pub mod trace;
 
 pub mod combinator;
 pub mod context;

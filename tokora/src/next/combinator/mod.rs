@@ -17,6 +17,10 @@ pub mod repetition;
 mod then;
 mod token;
 
+#[cfg(feature = "trace")]
+#[cfg_attr(docsrs, doc(cfg(feature = "trace")))]
+pub use super::trace::Traced;
+pub use super::trace::traced;
 pub use attempt::{Accepted, Empty, Fail, FailWith, Opt, Todo, empty, fail, fail_with, opt, todo};
 pub use delimited::{
   Between, DelimitedOf, angles, braces, brackets, delimited, parens, try_angles, try_braces,

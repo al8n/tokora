@@ -59,7 +59,7 @@ where
   /// Emits a leaf event naming an instrumented combinator at the current depth. Reached only
   /// through the `trace_event!` macro, so with the feature off it has no caller.
   pub(crate) fn trace_leaf(&self, name: &str) {
-    crate::trace::write_line(std::format!(
+    crate::trace::write_line(format_args!(
       "{}\u{b7} {name}  {}",
       "  ".repeat(*self.depth),
       self.trace_preview()
@@ -79,7 +79,7 @@ where
 
   /// Emits an `enter` event, then bumps the depth so nested events indent beneath it.
   pub(crate) fn trace_enter(&mut self, name: &str) {
-    crate::trace::write_line(std::format!(
+    crate::trace::write_line(format_args!(
       "{}> {name}  {}",
       "  ".repeat(*self.depth),
       self.trace_preview()
@@ -91,7 +91,7 @@ where
   pub(crate) fn trace_exit_ok(&mut self, name: &str, start: &L::Offset) {
     *self.depth = (*self.depth).saturating_sub(1);
     let end = self.offset().clone();
-    crate::trace::write_line(std::format!(
+    crate::trace::write_line(format_args!(
       "{}< {name}  ok  {start:?}..{end:?}",
       "  ".repeat(*self.depth)
     ));
@@ -100,7 +100,7 @@ where
   /// Emits a non-`ok` exit (`err` or `decline`), dropping the depth first.
   pub(crate) fn trace_exit(&mut self, name: &str, outcome: &str) {
     *self.depth = (*self.depth).saturating_sub(1);
-    crate::trace::write_line(std::format!(
+    crate::trace::write_line(format_args!(
       "{}< {name}  {outcome}",
       "  ".repeat(*self.depth)
     ));

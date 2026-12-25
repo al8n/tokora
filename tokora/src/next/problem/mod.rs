@@ -71,8 +71,9 @@ pub trait Problem<'inp, L: Lexer<'inp>> {
 
 /// One of tokora's own problems, whatever lexer reads the text.
 ///
-/// An error that does not tell them apart, or only by their [`KIND`](Self::KIND), takes them all at
-/// once:
+/// A grammar's error has one [`From`] for each problem that the grammar can meet: then the compiler
+/// says where one is missing, and each keeps what it says. A quick script may take them all at once
+/// instead, and gives that up: a problem that tokora learns to find later is taken without a word.
 ///
 /// ```ignore
 /// enum MyError {
