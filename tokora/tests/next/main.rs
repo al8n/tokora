@@ -27,6 +27,7 @@ mod capacity_report_timing;
 mod collector_reuse;
 mod combinators;
 mod combinators_old;
+mod container;
 #[cfg(feature = "tinyvec_1")]
 mod container_contract;
 mod delim_unclosed;
