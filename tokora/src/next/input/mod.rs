@@ -36,6 +36,7 @@ pub use balance::{Balance, DelimClass, Hole};
 pub use back::Checkpoint;
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use back::{SavepointId, SessionPointId, StackedTransaction};
+#[cfg(feature = "pratt")]
 pub(in crate::next) use look::Step;
 pub use look::{HeadMark, HeadRef, Wanted};
 pub use session::{Budget, PartialSession, Resume};

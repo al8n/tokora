@@ -89,7 +89,6 @@ impl<'inp, C: Context<'inp>> Points<'inp, C> {
 
   /// Something begins that has to end whole: nobody goes back to a point that is open now before
   /// that. Gives what is to be set again then.
-  #[cfg(any(feature = "pratt", feature = "rowan_0_17"))]
   #[inline(always)]
   pub(super) const fn close_older(&mut self) -> u64 {
     core::mem::replace(&mut self.older, self.numbers)

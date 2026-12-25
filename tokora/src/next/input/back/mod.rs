@@ -479,7 +479,6 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   ///
   /// No checkpoint is open meanwhile, so nothing is kept of what is read: it is lexed again then, and
   /// paid for again. In `f`, nobody goes back to a point that was begun before it.
-  #[cfg(any(feature = "pratt", feature = "rowan_0_17"))]
   #[inline]
   pub(in crate::next) fn whole<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
     struct Whole<'a, 'inp, C: Context<'inp>> {
