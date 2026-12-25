@@ -34,6 +34,7 @@ mod delim_wrong_opener_eoi;
 mod delimited_edges;
 mod delimited_errors;
 mod dispatch;
+mod dropping_emitter_unclosed;
 mod emitter;
 mod end_state_parity;
 mod entry;
@@ -133,3 +134,5 @@ mod tree_of_modes;
 #[cfg(feature = "rowan_0_17")]
 mod tree_small;
 mod trimmed_span;
+mod typed_unclosed;
+mod unclosed_kind_dispatch;
