@@ -11,19 +11,26 @@ use std::{
   vec::Vec,
 };
 
+use self::lexers::*;
 use super::*;
 use crate::{
-  Span as _,
-  error::{UnexpectedEot, UnexpectedToken},
+  Span as _, Token as _,
+  emitter::ReplaySafeEmitter,
+  error::{TooFew, UnexpectedEot, UnexpectedToken},
   input::Balance,
   next::{
     context::ParserContext,
     emitter::Fatal,
-    memory::{Heap, Ring},
+    fuzz::{Coverage, Op},
   },
   parse::ParseAttempt,
   utils::Expected,
 };
+
+pub mod lexers;
+
+#[cfg(test)]
+mod tests;
 
 type Off<S> = <S as Lexer<'static>>::Offset;
 type Span<S> = <S as Lexer<'static>>::Span;
@@ -39,6 +46,8 @@ enum Oops {
   End,
   Skipped(usize),
   Own(u64),
+  Warned(u64),
+  Few(usize),
 }
 
 impl From<Bad> for Oops {
@@ -58,6 +67,12 @@ impl<S> From<UnexpectedToken<'_, Lexeme, K, S>> for Oops {
       _ => None,
     };
     unexpected(token.found().expect("the token"), wanted)
+  }
+}
+
+impl<S> From<TooFew<S>> for Oops {
+  fn from(few: TooFew<S>) -> Self {
+    Self::Few(few.nums())
   }
 }
 
@@ -249,10 +264,16 @@ impl<S: Subject> Emitter<'static, S, Oops> for Hooked<S> {
     self.tell(span, error.into())
   }
 
+  fn warning(&mut self, span: Span<S>, warning: Oops) -> Result<(), Oops> {
+    self.tell(span, warning)
+  }
+
   fn skipped(&mut self, span: Span<S>, tokens: usize) -> Result<(), Oops> {
     self.tell(span, Oops::Skipped(tokens))
   }
 }
+
+impl<S: Subject> ReplaySafeEmitter for Hooked<S> {}
 
 /// What an emitter holds, for the oracle to look at.
 trait Holds<S: Subject>: Emitter<'static, S, Oops> + 'static {
@@ -324,6 +345,8 @@ struct Model<S: Subject> {
   bomb: bool,
   /// Raw checkpoints are settled in no order: then there are no points.
   raw: bool,
+  /// What was done.
+  coverage: Coverage,
 }
 
 type Step = Result<(), Spent>;
@@ -357,7 +380,12 @@ impl<S: Subject> Model<S> {
       budget: false,
       bomb: false,
       raw: false,
+      coverage: Coverage::new(),
     }
+  }
+
+  fn did(&mut self, op: Op) {
+    self.coverage.mark(op);
   }
 
   fn head(&mut self) -> Seen<Off<S>> {
@@ -477,6 +505,7 @@ impl<S: Subject> Model<S> {
     self.op(inp, rng, depth)?;
     self.places.pop();
     assert_eq!(inp.points(), self.points.len());
+    assert_eq!(inp.is_final(), self.oracle.whole);
     let last = self.span(self.oracle.last.clone(), self.oracle.taken.clone());
     assert_eq!(inp.span(), last, "the last token taken");
     Ok(())
@@ -487,7 +516,7 @@ impl<S: Subject> Model<S> {
     M: Holds<S>,
     W: Memory<Slot<'static, S>> + 'static,
   {
-    let op = rng.below(34);
+    let op = rng.below(38);
     if std::env::var_os("TOKORA_SEED").is_some() {
       let indent = 2 * depth as usize;
       let cold = &inp.cold;
@@ -513,10 +542,12 @@ impl<S: Subject> Model<S> {
     ]);
     match op {
       0 | 1 => {
+        self.did(Op::Peek);
         let theirs = self.look();
         self.agree(real(|| inp.peek()), theirs)
       }
       2..=6 => {
+        self.did(Op::Next);
         let head = self.head();
         let theirs = self.look().map(|kind| kind.map(|_| self.take()));
         let mine = real(|| inp.next());
@@ -526,6 +557,7 @@ impl<S: Subject> Model<S> {
         self.agree(mine.map(|token| token.map(|token| token.data)), theirs)
       }
       7 | 8 => {
+        self.did(Op::Eat);
         let theirs = self.look().map(|head| {
           let is = head == Some(kind);
           if is {
@@ -536,6 +568,7 @@ impl<S: Subject> Model<S> {
         self.agree(real(|| inp.eat(kind)).map(|span| span.is_some()), theirs)
       }
       9 => {
+        self.did(Op::Expect);
         let theirs = self.look().and_then(|head| match head {
           Some(head) if head == kind => {
             self.take();
@@ -553,6 +586,7 @@ impl<S: Subject> Model<S> {
       }
       10 | 11 => self.further(inp, rng),
       12 => {
+        self.did(Op::SetState);
         assert_eq!(*inp.state(), self.oracle.mode);
         let mode = Mode {
           raw: rng.below(2) == 0,
@@ -578,7 +612,19 @@ impl<S: Subject> Model<S> {
         Ok(())
       }
       13..=16 if depth < 4 => self.guard(inp, rng, depth),
-      17 | 18 if depth < 4 => self.stacked(inp, rng, depth),
+      17 | 18 if depth < 4 => {
+        // `real` is around each call, so that the steps inside are told apart.
+        if rng.below(3) == 0 {
+          self.stacked(
+            || real(|| inp.begin_stacked_with::<Commit>()),
+            true,
+            rng,
+            depth,
+          )
+        } else {
+          self.stacked(|| real(|| inp.begin_stacked()), false, rng, depth)
+        }
+      }
       19 if depth < 4 => {
         let made = self.begin();
         self.by_hand.push(made);
@@ -595,14 +641,17 @@ impl<S: Subject> Model<S> {
           return Ok(());
         }
         if back {
+          self.did(Op::Restore);
           real(|| inp.restore(to));
         } else {
+          self.did(Op::Commit);
           real(|| inp.commit(to));
         }
         self.end(made, back.then_some(place), false);
         Ok(())
       }
       20 if !self.raw => {
+        self.did(Op::BeginPoint);
         self.made += 1;
         let (made, place) = (self.made, self.place());
         let id = real(|| inp.begin_point());
@@ -614,6 +663,7 @@ impl<S: Subject> Model<S> {
         Ok(())
       }
       23 => {
+        self.did(Op::SkipWhile);
         let kinds = [kind, rng.pick(&KINDS), rng.pick(&KINDS)];
         let theirs = self.while_in(&kinds, usize::MAX).map(|tokens| tokens.len());
         self.accepting = true;
@@ -629,6 +679,7 @@ impl<S: Subject> Model<S> {
         out
       }
       27 => {
+        self.did(Op::Here);
         let start = match self.head() {
           Seen::Token(_, start, _) => Ok(start),
           Seen::End(_) => Ok(self.oracle.taken.clone()),
@@ -646,7 +697,72 @@ impl<S: Subject> Model<S> {
         }
         self.agree(mine, start)
       }
+      34 | 35 => self.asks(inp, rng, kind),
+      36 => {
+        self.did(Op::Head);
+        let theirs = self.head();
+        let shown = self.look().map(|_| match theirs {
+          Seen::Token(token, start, end) => Some((token, self.span(start, end))),
+          _ => None,
+        });
+        let mine = match rng.below(5) {
+          4 => real(|| inp.at(kind)).map(|is| {
+            let shown = shown.clone().ok().flatten();
+            assert_eq!(
+              is,
+              shown
+                .as_ref()
+                .is_some_and(|(token, _)| token.kind() == kind)
+            );
+            shown
+          }),
+          0 => real(|| inp.is_end()).map(|end| {
+            assert_eq!(end, shown == Ok(None));
+            shown.clone().ok().flatten()
+          }),
+          1 => real(|| inp.head_satisfies(|token| token.kind() == kind)).map(|is| {
+            let shown = shown.clone().ok().flatten();
+            assert_eq!(
+              is,
+              shown
+                .as_ref()
+                .is_some_and(|(token, _)| token.kind() == kind)
+            );
+            shown
+          }),
+          2 => real(|| inp.peek_head_map(|token| (token.data.clone(), token.span.clone()))),
+          _ => real(|| {
+            let head = inp.head()?;
+            Ok(head.map(|head| (head.token(), head.span())))
+          }),
+        };
+        self.agree(mine, shown)
+      }
+      37 => {
+        let span = self.span(self.oracle.taken.clone(), self.oracle.taken.clone());
+        let n = rng.below(100);
+        self.places.push(self.oracle.clone());
+        let (mine, theirs) = if n % 2 == 0 {
+          self.did(Op::Warn);
+          if self.oracle.verbose {
+            self.oracle.log.push((span.clone(), Oops::Warned(n)));
+          }
+          (real(|| inp.warn(span, Oops::Warned(n))), Ok(()))
+        } else {
+          self.did(Op::Problem);
+          let few = || TooFew::new(span.clone(), n as usize, 100);
+          // Once the parse was stopped nothing is known to be wrong.
+          let theirs = match self.met() {
+            Some(halt) => Err(Failure::Halt(halt)),
+            None => self.tell(span.clone(), few().into()),
+          };
+          (real(|| inp.problem(span.clone(), few())), theirs)
+        };
+        self.places.pop();
+        self.agree(mine, theirs)
+      }
       28 => {
+        self.did(Op::Emit);
         let span = self.span(self.oracle.taken.clone(), self.oracle.taken.clone());
         let error = Oops::Own(rng.below(100));
         self.places.push(self.oracle.clone());
@@ -658,6 +774,7 @@ impl<S: Subject> Model<S> {
       29 | 30 if depth < 4 => {
         let mut ended = Ok(());
         let deep = self.levels == 0;
+        self.did(if deep { Op::TooDeep } else { Op::Descend });
         let theirs = if deep {
           let at = self.oracle.taken.clone();
           let limit = self.most_levels;
@@ -692,6 +809,9 @@ impl<S: Subject> Model<S> {
       33 => {
         // By hand, a stop is lifted. One whose cause is still there comes again.
         let met = self.met();
+        if met.is_some() {
+          self.did(Op::LiftStop);
+        }
         let lifted = inp.lift_stop();
         if self.budget && matches!(lifted, Some(Halt::Budget { .. })) {
           return Err(Spent { stopped: false });
@@ -703,6 +823,7 @@ impl<S: Subject> Model<S> {
         Ok(())
       }
       31 if rng.below(8) == 0 => {
+        self.did(Op::Stop);
         let at = self.oracle.taken.clone();
         let theirs = self.stop(Halt::Stopped { at });
         assert_eq!(inp.stop(), theirs);
@@ -710,6 +831,52 @@ impl<S: Subject> Model<S> {
       }
       _ => self.log(inp),
     }
+  }
+
+  /// The next token is shown, and taken if the answer is a yes.
+  fn asks<M, W>(&mut self, inp: &mut In<S, M, W>, rng: &mut Rng, kind: K) -> Step
+  where
+    M: Holds<S>,
+    W: Memory<Slot<'static, S>> + 'static,
+  {
+    let way = rng.below(5);
+    self.did(match way {
+      0 => Op::TryExpect,
+      1 => Op::TryExpectMap,
+      2 | 3 => Op::TryExpectAndThen,
+      _ => Op::TryExpectTake,
+    });
+    let is = |token: Spanned<&Lexeme, &Span<S>>| token.data.kind() == kind;
+    let refused = || Oops::Own(way);
+    let theirs = self.look().and_then(|head| match (head, way) {
+      (Some(head), 3) if head == kind => Err(Failure::Error(refused())),
+      (Some(head), 4) if head == kind => {
+        // It is taken, and then what is made of it is an error.
+        self.take();
+        Err(Failure::Error(refused()))
+      }
+      (Some(head), _) if head == kind => Ok(Some(self.take())),
+      _ => Ok(None),
+    });
+    let mine = real(|| {
+      Ok(match way {
+        0 => inp.try_expect(is)?.map(|token| token.data),
+        1 => {
+          let token = inp.try_expect_map(|token| is(token).then_some(7))?;
+          token.map(|(seven, token)| {
+            assert_eq!(seven, 7);
+            token.data
+          })
+        }
+        2 | 3 => {
+          let answer = if way == 2 { Ok(7) } else { Err(refused()) };
+          let token = inp.try_expect_and_then(|token| is(token).then_some(answer))?;
+          token.map(|(_, token)| token.data)
+        }
+        _ => inp.try_expect_take(is, |_| Err(Failure::Error(refused())))?,
+      })
+    });
+    self.agree(mine, theirs)
   }
 
   /// The source is whole now: what waited for more is read again, also by those who go back.
@@ -760,15 +927,18 @@ impl<S: Subject> Model<S> {
         self.steps(&mut guard, rng, depth)?;
         match rng.below(3) {
           0 => {
+            self.did(Op::TransactionRollback);
             real(|| guard.rollback());
             by_hand = true;
             true
           }
           1 => {
+            self.did(Op::TransactionCommit);
             real(|| guard.commit());
             false
           }
           _ => {
+            self.did(Op::TransactionDropKeeps);
             real(|| drop(guard));
             false
           }
@@ -779,8 +949,10 @@ impl<S: Subject> Model<S> {
         self.steps(&mut guard, rng, depth)?;
         let keep = rng.below(2) == 0;
         if keep {
+          self.did(Op::TransactionCommit);
           real(|| guard.commit());
         } else {
+          self.did(Op::TransactionDrop);
           real(|| drop(guard));
         }
         !keep
@@ -788,6 +960,15 @@ impl<S: Subject> Model<S> {
       way => {
         // The closures: `real` is not around them, so that the steps inside are told apart.
         let back = rng.below(3) != 0;
+        self.did(match (way, back) {
+          (2 | 3, true) => Op::AttemptDeclines,
+          (2 | 3, false) => Op::AttemptKeeps,
+          (4 | 5, true) => Op::TryAttemptFails,
+          (4 | 5, false) => Op::TryAttemptKeeps,
+          (6, true) => Op::AttemptParseDeclines,
+          (6, false) => Op::AttemptParseAccepts,
+          _ => Op::LookAhead,
+        });
         let mut ended = Ok(());
         let mut steps = |inp: &mut In<S, M, W>| {
           ended = self.steps(inp, rng, depth);
@@ -827,20 +1008,29 @@ impl<S: Subject> Model<S> {
     Ok(())
   }
 
-  fn stacked<M, W>(&mut self, inp: &mut In<S, M, W>, rng: &mut Rng, depth: u32) -> Step
+  /// `keeps`: a drop of the guard that `begin` gives leaves what was done.
+  fn stacked<'g, M, W, P>(
+    &mut self,
+    begin: impl FnOnce() -> StackedTransaction<'g, 'static, Cx<S, M, W>, P>,
+    keeps: bool,
+    rng: &mut Rng,
+    depth: u32,
+  ) -> Step
   where
     M: Holds<S>,
     W: Memory<Slot<'static, S>> + 'static,
+    P: DropPolicy,
   {
     let made = self.begin();
     self.guards.push(made);
     let places = self.places.len();
     let place = self.place();
-    let mut guard = real(|| inp.begin_stacked());
+    let mut guard = begin();
     let mut saves = vec![];
     for _ in 0..rng.below(8) {
       match rng.below(6) {
         0 | 1 => {
+          self.did(Op::Savepoint);
           let places = self.places.len();
           let made = self.begin();
           self.by_hand.push(made);
@@ -849,6 +1039,7 @@ impl<S: Subject> Model<S> {
         2 if !saves.is_empty() => {
           let to = rng.below(saves.len() as u64) as usize;
           let (id, made, place, places) = saves[to].clone();
+          self.did(Op::RollbackTo);
           real(|| guard.rollback_to(id));
           self.places.truncate(places + 1);
           if let Some((newer, ..)) = saves.drain(to + 1..).next() {
@@ -861,6 +1052,7 @@ impl<S: Subject> Model<S> {
         3 if !saves.is_empty() => {
           let to = rng.below(saves.len() as u64) as usize;
           let (id, _, _, places) = saves[to].clone();
+          self.did(Op::Release);
           real(|| guard.release(id));
           self.places.truncate(places);
           for (id, made, ..) in saves.drain(to..) {
@@ -882,12 +1074,23 @@ impl<S: Subject> Model<S> {
       }
     }
     let back = rng.below(3) != 0;
-    let by_hand = rng.below(2) == 0;
-    match by_hand {
-      _ if !back => real(|| guard.commit()),
-      true => real(|| guard.rollback()),
-      false => real(|| drop(guard)),
-    }
+    let by_hand = rng.below(2) == 0 || keeps && back;
+    let is_dropped = if back {
+      !by_hand
+    } else {
+      keeps && rng.below(2) == 0
+    };
+    self.did(match (is_dropped, back) {
+      (true, true) => Op::StackedDrop,
+      (true, false) => Op::StackedDropKeeps,
+      (false, true) => Op::StackedRollback,
+      (false, false) => Op::StackedCommit,
+    });
+    real(|| match (is_dropped, back) {
+      (true, _) => drop(guard),
+      (false, true) => guard.rollback(),
+      (false, false) => guard.commit(),
+    });
     self.places.truncate(places);
     self.end(made, back.then_some(place), !by_hand);
     Ok(())
@@ -921,6 +1124,11 @@ impl<S: Subject> Model<S> {
       return self.is_stale(rng, settle);
     }
     real(&mut settle);
+    self.did(if back {
+      Op::RollbackPoint
+    } else {
+      Op::CommitPoint
+    });
     if let Some(point) = self.points.pop()
       && back
     {
@@ -935,6 +1143,7 @@ impl<S: Subject> Model<S> {
     M: Holds<S>,
     W: Memory<Slot<'static, S>> + 'static,
   {
+    self.did(Op::Ahead);
     let far = rng.below(7);
     let mut there = self.oracle.clone();
     let mut ahead = inp.ahead();
@@ -1001,6 +1210,7 @@ impl<S: Subject> Model<S> {
       return Ok(());
     }
     let n = rng.below(passed as u64 + 1) as usize;
+    self.did(Op::Accept);
     self.accepting = true;
     let mine = real(|| ahead.accept(n));
     self.accepting = false;
@@ -1043,7 +1253,14 @@ impl<S: Subject> Model<S> {
     };
     let backwards = |tokens: Vec<Lexeme>| tokens.into_iter().rev().collect::<Vec<_>>();
     let n = rng.below(5) as usize;
-    match rng.below(4) {
+    let way = rng.below(4);
+    self.did(match way {
+      0 => Op::Fold,
+      1 => Op::Foldn,
+      2 => Op::FoldrWithin,
+      _ => Op::Foldrn,
+    });
+    match way {
       0 => {
         let theirs = self.while_in(&kinds, usize::MAX);
         self.agree(real(|| inp.fold(fits, Vec::new, push)), theirs)
@@ -1077,6 +1294,11 @@ impl<S: Subject> Model<S> {
     let stop = |token: Spanned<&Lexeme, &Span<S>>| token.data.kind() == kind;
     let wanted = || Some(Expected::one(kind));
     let way = rng.below(3);
+    self.did(match way {
+      0 => Op::SyncTo,
+      1 => Op::SyncThrough,
+      _ => Op::SyncBalanced,
+    });
     let theirs = if way == 2 {
       self.balanced(kind)
     } else {
@@ -1258,15 +1480,21 @@ impl<S: Subject> Model<S> {
   }
 }
 
-fn run<S, M, W>(seed: u64, bomb: bool)
+/// One program over an input whose memory is a `W`. With a `bomb` some hook of the user's panics.
+fn run<S, M, W>(seed: u64, bomb: bool) -> Coverage
 where
   S: Subject,
   M: Holds<S>,
   W: Memory<Slot<'static, S>> + 'static,
 {
   let mut rng = Rng::new(seed);
-  let src = S::source(&mut rng);
+  let all = S::source(&mut rng);
   let whole = rng.below(4) != 0;
+  let src = if whole || rng.below(4) == 0 {
+    all
+  } else {
+    S::cut(all, &mut rng)
+  };
   let budget = !bomb && rng.below(4) == 0;
   let items = if budget {
     rng.below(40) as usize
@@ -1289,7 +1517,9 @@ where
         model.step(&mut inp, &mut rng, 0).is_ok()
       }));
       if disarm() && went.is_err() {
-        return model.survives(&mut inp);
+        model.did(Op::Panic);
+        model.survives(&mut inp);
+        return model.coverage;
       }
       if let Err(other) = went {
         std::panic::resume_unwind(other);
@@ -1304,18 +1534,25 @@ where
       let peeked = inp.peek();
       let budget = matches!(peeked, Err(Failure::Halt(Halt::Budget { .. })));
       assert!(budget || !stopped, "{peeked:?}");
-      return;
+      model.did(Op::OverBudget);
+      return model.coverage;
     }
     if model.points.is_empty() {
       assert_eq!(inp.cold.open, back::Level::NONE, "a level is left over");
     }
     if rng.below(16) == 0 && !model.oracle.whole {
       // The rest of the source came, and it was nothing.
+      model.did(Op::Seal);
       inp = inp.seal();
       model.seal();
     }
     if rng.below(16) == 0 && model.points.is_empty() {
-      // The parse goes on in another input.
+      // The parse goes on in another input, and perhaps more of the source has come.
+      model.did(Op::Resume);
+      if !model.oracle.whole && rng.below(2) == 0 {
+        model.did(Op::Grow);
+        (model.oracle.src, model.oracle.whole) = (all, rng.below(2) == 0);
+      }
       let resume = inp.resume();
       assert_eq!(
         (&resume.at, resume.state),
@@ -1325,7 +1562,7 @@ where
         is_final: model.oracle.whole,
         ..limits
       };
-      inp = Input::resume_at(src, resume, inp.into_emitter(), limits);
+      inp = Input::resume_at(model.oracle.src, resume, inp.into_emitter(), limits);
       model.oracle.taken = model.oracle.at.clone();
       model.oracle.last = model.oracle.at.clone();
       (model.oracle.stopped, model.read) = (None, None);
@@ -1334,104 +1571,71 @@ where
   if !bomb {
     let _ = model.log(&mut inp);
   }
+  model.coverage
 }
 
-/// How many programs: more with `TOKORA_ORACLE`, one alone with `TOKORA_SEED`.
-pub fn seeds() -> core::ops::Range<u64> {
-  let number = |name| std::env::var(name).ok().and_then(|n| n.parse().ok());
-  match number("TOKORA_SEED") {
-    Some(seed) => seed..seed + 1,
-    None => 0..number("TOKORA_ORACLE").unwrap_or(4_000),
-  }
-}
-
-fn every<S, W>(bomb: bool)
+/// The programs of `seed` over a source of `S`, with an emitter that lets the parse go on and with
+/// one that ends it.
+pub fn case<S, W>(seed: u64, bomb: bool) -> Coverage
 where
   S: Subject,
   W: Memory<Slot<'static, S>> + 'static,
 {
-  for seed in seeds() {
-    let told = catch_unwind(|| {
-      run::<S, Hooked<S>, W>(seed, bomb);
-      run::<S, Fatal, W>(seed, bomb);
-    });
-    if let Err(why) = told {
-      std::eprintln!("seed {seed} with {}", std::any::type_name::<W>());
-      std::panic::resume_unwind(why);
-    }
-  }
+  let told = catch_unwind(|| {
+    let mut coverage = run::<S, Hooked<S>, W>(seed, bomb);
+    coverage.merge(&run::<S, Fatal, W>(seed, bomb));
+    coverage
+  });
+  told.unwrap_or_else(|why| {
+    std::eprintln!("seed {seed} with {}", std::any::type_name::<W>());
+    std::panic::resume_unwind(why)
+  })
 }
 
-type T = Slot<'static, Lex>;
-type B = Slot<'static, Before>;
-
-#[test]
-fn a_text_with_no_memory() {
-  every::<Lex, ()>(false);
-}
-
-#[test]
-fn a_text_with_a_small_memory() {
-  every::<Lex, Ring<T, 1>>(false);
-  every::<Lex, Ring<T, 4>>(false);
-}
-
-#[test]
-fn a_text_with_the_heap() {
-  every::<Lex, Heap<T, 3>>(false);
-  every::<Lex, Heap<T>>(false);
-}
-
-#[test]
-fn tokens_that_were_lexed_before() {
-  every::<Before, Ring<B, 2>>(false);
-  every::<Before, Heap<B>>(false);
-}
-
-/// Each hook of the user's panics in turn: the drop of a token, the lexer, the emitter.
-#[test]
-fn a_panic_skips_no_token() {
-  every::<Lex, ()>(true);
-  every::<Lex, Ring<T, 4>>(true);
-  every::<Lex, Heap<T>>(true);
-  every::<Before, Heap<B>>(true);
-}
-
-/// Raw checkpoints settled in any order, or never: a place is always a place.
-#[test]
-fn raw_checkpoints_in_any_order() {
-  fn each<S: Subject, W: Memory<Slot<'static, S>> + 'static>() {
-    for seed in seeds() {
-      let mut rng = Rng::new(seed ^ 0xD6E8_FEB8_6659_FD93);
-      let src = S::source(&mut rng);
-      let mut inp = In::<S, Fatal, W>::new(src, Fatal);
-      let mut model = Model::<S>::new(src, true, false);
-      model.raw = true;
-      model.levels = Limits::DEFAULT.levels;
-      model.most_levels = Limits::DEFAULT.levels;
-      let mut open = vec![];
-      for _ in 0..rng.below(40) {
-        match rng.below(8) {
-          0 | 1 => open.push((inp.save(), model.place())),
-          2 | 3 if !open.is_empty() => {
-            let (to, place) = open.swap_remove(rng.below(open.len() as u64) as usize);
-            match rng.below(4) {
-              0 => inp.commit(to),
-              1 => drop(to),
-              _ => {
-                inp.restore(to);
-                model.go_back(place, false);
-              }
-            }
-          }
-          _ => assert!(model.step(&mut inp, &mut rng, 3).is_ok(), "seed {seed}"),
-        }
+/// A session over a text that comes in pieces: each attempt gives what the text so far has, and the
+/// last one what the whole has.
+pub fn pieces(seed: u64) -> Coverage {
+  let mut coverage = Coverage::new();
+  coverage.mark(Op::Session);
+  let mut rng = Rng::new(seed);
+  let all = Lex::source(&mut rng);
+  let mut session = PartialSession::new(Mode::default(), Budget::Unbounded);
+  let (mut len, mut spent) = (0, 0);
+  loop {
+    let is_final = len == all.len() && rng.below(2) == 0;
+    let src = &all[..len];
+    let oracle = Model::<Lex>::new(src, is_final, true).oracle;
+    let mut given = vec![];
+    let out = session.parse::<Cx<Lex, Hooked<Lex>, ()>, _>(src, is_final, Hooked::new(), |inp| {
+      loop {
+        given.push(match inp.next()? {
+          Some(token) => Seen::Token(token.data, token.span.start(), token.span.end()),
+          None => return Ok(inp.end_of_source()),
+        });
       }
-      assert_eq!(inp.offset(), model.oracle.taken, "seed {seed}");
+    });
+    given.push(out.map_or_else(Seen::Fail, Seen::End));
+    assert_eq!(given, oracle.rest(), "seed {seed}, {src:?}");
+    spent += len as u64;
+    assert_eq!(
+      (session.spent(), session.budget()),
+      (spent, Budget::Unbounded)
+    );
+    let waits =
+      matches!(given.last(), Some(Seen::Fail(Failure::Halt(halt))) if halt.is_incomplete());
+    let latched = given.last().and_then(|seen| match seen {
+      Seen::Fail(Failure::Halt(halt)) if !waits => Some(halt),
+      _ => None,
+    });
+    assert_eq!(session.latched(), latched);
+    let taken = given.iter().rev().find_map(|seen| match seen {
+      Seen::Token(_, _, end) => Some(*end),
+      _ => None,
+    });
+    assert_eq!(*session.committed(), taken.unwrap_or(0));
+    if !waits {
+      return coverage;
     }
+    len = (len + rng.below(6) as usize).min(all.len());
   }
-  each::<Lex, ()>();
-  each::<Lex, Ring<T, 4>>();
-  each::<Lex, Heap<T>>();
-  each::<Before, Heap<B>>();
 }

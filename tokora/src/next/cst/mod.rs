@@ -20,6 +20,8 @@ mod handle;
 #[cfg(feature = "rowan_0_17")]
 mod log;
 mod profile;
+#[cfg(all(feature = "rowan_0_17", any(test, feature = "fuzz")))]
+pub(super) mod programs;
 #[cfg(feature = "rowan_0_17")]
 mod sink;
 

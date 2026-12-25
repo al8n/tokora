@@ -133,6 +133,9 @@ pub struct Mode {
 /// A lexer that the random programs can drive.
 pub trait Subject: Lexer<'static, Token = Lexeme, State = Mode, Span: PartialEq> {
   fn source(rng: &mut Rng) -> &'static Self::Source;
+
+  /// The beginning of a source.
+  fn cut(src: &'static Self::Source, rng: &mut Rng) -> &'static Self::Source;
 }
 
 pub struct Rng(pub u64);
@@ -166,6 +169,11 @@ impl Subject for Lex {
     ];
     let source: String = (0..rng.below(24)).map(|_| rng.pick(&parts)).collect();
     source.leak()
+  }
+
+  fn cut(src: &'static str, rng: &mut Rng) -> &'static str {
+    // The texts are ASCII.
+    &src[..rng.below(src.len() as u64 + 1) as usize]
   }
 }
 
@@ -322,6 +330,12 @@ impl Subject for Before {
     }
     let text = "abcdefgh".repeat(at / 8 + 1);
     let text = text[..at + rng.below(2) as usize].to_owned().leak();
+    std::boxed::Box::leak(std::boxed::Box::new(Items { text, items }))
+  }
+
+  fn cut(src: &'static Items, rng: &mut Rng) -> &'static Items {
+    let items = src.items[..rng.below(src.items.len() as u64 + 1) as usize].to_vec();
+    let text = &src.text[..items.last().map_or(0, |item| item.2)];
     std::boxed::Box::leak(std::boxed::Box::new(Items { text, items }))
   }
 }

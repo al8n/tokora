@@ -309,7 +309,7 @@ fn few() -> TooFew {
 fn the_emitters_of_the_crate_forget_what_is_taken_back() {
   emitter_forgets::<Good, Wrong, _, _, _>(TEXT, few, || Fatal, |_| ());
   emitter_forgets::<Good, Wrong, _, _, _>(TEXT, few, || Silent, |_| ());
-  emitter_forgets::<Good, Wrong, _, _, _>(TEXT, few, || Ignored::default(), |_| ());
+  emitter_forgets::<Good, Wrong, _, _, _>(TEXT, few, Ignored::default, |_| ());
   emitter_forgets::<Good, Wrong, _, _, _>(TEXT, few, Verbose::<Wrong>::new, |told| {
     let lines = told.diagnostics().map(|line| format!("{line:?}"));
     lines.collect::<Vec<_>>()

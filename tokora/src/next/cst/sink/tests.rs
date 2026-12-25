@@ -2964,8 +2964,8 @@ fn a_mark_that_is_refused_during_a_panic_leaves_no_tree() {
 
   let refused = FinishError::UnpairedSettle { mark: 2, len: 2 };
   for good in [false, true] {
-    assert_eq!(broken(good).finish(K_ROOT).0, Err(refused.clone()));
-    assert_eq!(broken(good).finish_partial(K_ROOT).0, Err(refused.clone()));
+    assert_eq!(broken(good).finish(K_ROOT).0, Err(refused));
+    assert_eq!(broken(good).finish_partial(K_ROOT).0, Err(refused));
   }
 }
 

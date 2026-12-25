@@ -6,8 +6,7 @@ use std::{
   vec::Vec,
 };
 
-use self::lexers::*;
-use super::*;
+use super::{oracle::lexers::*, *};
 use crate::{
   ScanLookahead, SimpleSpan, Token,
   next::{
@@ -17,9 +16,6 @@ use crate::{
     problem::{UnexpectedEndOf, UnexpectedTokenOf},
   },
 };
-
-mod lexers;
-mod oracle;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Oops;
@@ -69,7 +65,7 @@ fn nothing_is_scanned_twice() {
       }
     }
   }
-  for seed in oracle::seeds() {
+  for seed in crate::next::fuzz::seeds(4_000) {
     let mut rng = Rng::new(seed);
     let parts = ["ab ", "12 ", "7. ", "%", "~", ") ", " "];
     let src: String = (0..rng.below(30)).map(|_| rng.pick(&parts)).collect();

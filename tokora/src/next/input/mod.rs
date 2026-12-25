@@ -809,5 +809,7 @@ impl<'inp, C: Context<'inp>> fmt::Debug for Input<'inp, C> {
   }
 }
 
+#[cfg(any(all(test, feature = "std"), feature = "fuzz"))]
+pub(super) mod oracle;
 #[cfg(all(test, feature = "std"))]
 mod tests;

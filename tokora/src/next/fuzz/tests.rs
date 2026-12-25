@@ -1,0 +1,104 @@
+use std::{collections::BTreeSet, format, string::String, vec, vec::Vec};
+
+use super::*;
+
+/// The seeds that a user runs are enough to do everything once.
+#[test]
+fn the_default_corpus_does_everything() {
+  let coverage = run_seeds(0..DEFAULT_CORPUS);
+  assert_eq!(coverage.missing(), []);
+  assert!(coverage.is_complete());
+}
+
+#[test]
+fn a_case_is_its_seed() {
+  let case = Case::from_seed(7);
+  assert_eq!(case.seed(), 7);
+  assert_eq!(run_case(case), run_case(case));
+}
+
+#[test]
+fn a_coverage_says_what_is_missing() {
+  let (mut some, mut others) = (Coverage::new(), Coverage::new());
+  assert_eq!(some.missing(), Op::ALL);
+  some.mark(Op::Peek);
+  others.mark(Op::Next);
+  some.merge(&others);
+  let left = some.missing();
+  assert_eq!(left.len(), Op::COUNT - 2);
+  assert!(!left.contains(&Op::Peek) && !left.contains(&Op::Next));
+  assert!(!some.is_complete());
+  let labels: BTreeSet<_> = Op::ALL.iter().map(|op| op.label()).collect();
+  assert_eq!(labels.len(), Op::COUNT, "two are called the same");
+}
+
+/// The public functions in `source`.
+fn doors(source: &str) -> impl Iterator<Item = &str> {
+  let lines = source.lines().map(str::trim_start);
+  let bodies = lines.filter_map(|line| {
+    let line = line.strip_prefix("pub ")?;
+    let line = line.strip_prefix("const ").unwrap_or(line);
+    line.strip_prefix("fn ")
+  });
+  bodies.map(|body| body.split(['(', '<']).next().expect("a name"))
+}
+
+/// A method of the input that comes later is driven by the programs, or stands here with the reason
+/// why it is not.
+#[test]
+fn every_door_of_the_input_is_driven() {
+  let sources = [
+    include_str!("../input/mod.rs"),
+    include_str!("../input/look.rs"),
+    include_str!("../input/ahead.rs"),
+    include_str!("../input/skip.rs"),
+    include_str!("../input/session.rs"),
+    include_str!("../input/back/mod.rs"),
+    include_str!("../input/back/raw.rs"),
+    include_str!("../input/back/stacked.rs"),
+  ];
+  let driver = [
+    include_str!("../input/oracle/mod.rs"),
+    #[cfg(feature = "rowan_0_17")]
+    include_str!("../cst/programs.rs"),
+  ];
+  let not_driven: &[(&str, &[&str])] = &[
+    (
+      "`expect` and `try_expect` are made of it",
+      &["unexpected", "try_expect_is"],
+    ),
+    ("made of `here` and `since`", &["spanning"]),
+    ("made of `Ahead::next`", &["kinds"]),
+    ("a view of the input for a callback", &["parse_state"]),
+    (
+      "the emitter's alone: see `conformance::emitter_forgets`",
+      &["enter_label", "exit_label"],
+    ),
+    ("a number that is handed on", &["with_limits"]),
+  ];
+  let known: Vec<&str> = not_driven
+    .iter()
+    .flat_map(|(_, names)| *names)
+    .copied()
+    .collect();
+  let driven = |name: &str| {
+    let called = [
+      format!(".{name}("),
+      format!(".{name}::<"),
+      format!("::{name}("),
+    ];
+    let in_one = |source: &&str| called.iter().any(|call| source.contains(call.as_str()));
+    driver.iter().any(in_one)
+  };
+  let mut left: Vec<String> = vec![];
+  for name in sources.into_iter().flat_map(doors) {
+    assert!(
+      !(driven(name) && known.contains(&name)),
+      "`{name}` is driven, and the list says that it is not"
+    );
+    if !driven(name) && !known.contains(&name) {
+      left.push(name.into());
+    }
+  }
+  assert_eq!(left, Vec::<String>::new(), "the programs never call these");
+}

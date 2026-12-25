@@ -17,6 +17,7 @@
 //! | [`combinator`] | parsers made of others |
 //! | [`cst`] | a tree that holds the source byte for byte |
 //! | [`trace`] | what a parse does, line by line |
+//! | `fuzz` | the input under random programs, against an oracle (with the feature) |
 //! | `conformance` | kits that check a lexer, an emitter or a memory of one's own (with the feature) |
 
 #[macro_use]
@@ -30,6 +31,11 @@ pub mod context;
 pub mod cst;
 pub mod emitter;
 pub mod failure;
+#[cfg(feature = "fuzz")]
+#[cfg_attr(docsrs, doc(cfg(feature = "fuzz")))]
+pub mod fuzz;
+#[cfg(all(test, feature = "std", not(feature = "fuzz")))]
+mod fuzz;
 pub mod input;
 pub mod keyword;
 pub mod lexer;
