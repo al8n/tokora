@@ -252,3 +252,21 @@ fn driver_end_to_end_names_the_separator() {
   let out: Vec<i64> = run_verbose(parse, "1,2,3").unwrap();
   assert_eq!(out, vec![1, 2, 3]);
 }
+
+/// Both of two problems at one place are kept.
+#[test]
+fn verbose_missing_element_and_separator_same_offset_both_recorded() {
+  let at = SimpleSpan::new(3usize, 3usize);
+  let mut told = Verbose::<E>::new();
+  let missing: MissingSeparator<'_, TokenKind> = MissingSeparator::new(
+    CowStr::from_static("comma"),
+    tokora::error::MissingToken::new(3usize),
+  );
+  <Verbose<E> as Emitter<'_, TestLexer<'_>, E>>::problem(&mut told, at, missing)
+    .expect("it goes on");
+  <Verbose<E> as Emitter<'_, TestLexer<'_>, E>>::problem(&mut told, at, MissingSyntax::new(3usize))
+    .expect("it goes on");
+
+  assert_eq!(told.errors().count(), 2);
+  assert!(told.errors().all(|(span, _)| *span == at));
+}

@@ -294,3 +294,13 @@ fn action_is_variant() {
   assert!(Action::Continue.is_continue());
   assert!(!Action::Continue.is_stop());
 }
+
+/// The builder is given its parser first: there is no empty one to begin with.
+#[test]
+fn parser_default() {
+  let result = tokora::next::Parser::<_, crate::support::Cx<'_, crate::support::E>>::new(
+    crate::support::any(),
+  )
+  .parse_str("+");
+  assert_eq!(result.expect("a token"), crate::support::Token::Plus);
+}

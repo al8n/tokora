@@ -1755,3 +1755,192 @@ fn delimiter_handler_ignored_via_parser() {
 // Drive every method through the blanket impl and assert it reaches the inner
 // emitter's override, without touching the diagnostic tally.
 // ═══════════════════════════════════════════════════════════════════════════════
+
+// ── `&mut E` is an emitter that forwards each method ────────────────────────
+
+mod mut_ref {
+  use tokora::{
+    error::MissingToken,
+    next::{
+      Answer,
+      problem::{Leading, Problem, ProblemKind, Trailing, UnexpectedSeparator},
+    },
+  };
+
+  use crate::support::*;
+
+  /// Writes down what it is told, and answers with a mark of its own.
+  #[derive(Default)]
+  struct Tracking {
+    told: Vec<Option<ProblemKind>>,
+    lexer: usize,
+    errors: usize,
+    marks: usize,
+  }
+
+  impl<'inp> Emitter<'inp, TestLexer<'inp>, ()> for Tracking {
+    type Mark = usize;
+
+    fn mark(&mut self) -> usize {
+      self.marks
+    }
+
+    fn rewind(&mut self, _: &usize, _: usize) {}
+
+    fn error(&mut self, _: SimpleSpan, _: ()) -> Answer<'inp, TestLexer<'inp>, ()> {
+      self.errors += 1;
+      Ok(())
+    }
+
+    fn lexer_error(&mut self, _: SimpleSpan, (): ()) -> Answer<'inp, TestLexer<'inp>, ()> {
+      self.lexer += 1;
+      Ok(())
+    }
+
+    fn problem<P: Problem<'inp, TestLexer<'inp>>>(
+      &mut self,
+      _: SimpleSpan,
+      _: P,
+    ) -> Answer<'inp, TestLexer<'inp>, ()>
+    where
+      (): From<P>,
+    {
+      self.told.push(P::KIND);
+      Ok(())
+    }
+  }
+
+  fn tell<'inp, M, P>(mut emitter: M, problem: P)
+  where
+    M: Emitter<'inp, TestLexer<'inp>, ()>,
+    P: Problem<'inp, TestLexer<'inp>>,
+    (): From<P>,
+  {
+    emitter
+      .problem(SimpleSpan::new(0usize, 1usize), problem)
+      .expect("it goes on");
+  }
+
+  /// What the borrowed emitter passes on of `problem`.
+  fn passed<'inp, P>(problem: P) -> Vec<Option<ProblemKind>>
+  where
+    P: Problem<'inp, TestLexer<'inp>>,
+    (): From<P>,
+  {
+    let mut tracking = Tracking::default();
+    tell(&mut tracking, problem);
+    tracking.told
+  }
+
+  fn comma() -> CowStr {
+    CowStr::from_static(",")
+  }
+
+  fn token() -> UnexpectedToken<'static, Token, TokenKind, SimpleSpan> {
+    UnexpectedToken::new(SimpleSpan::new(0usize, 1usize))
+  }
+
+  #[test]
+  fn emitter_mut_ref_emit_lexer_error() {
+    let mut emitter = Tracking::default();
+    <&mut Tracking as Emitter<'_, TestLexer<'_>, ()>>::lexer_error(
+      &mut &mut emitter,
+      SimpleSpan::new(0usize, 1usize),
+      (),
+    )
+    .expect("it goes on");
+    assert_eq!(emitter.lexer, 1);
+  }
+
+  #[test]
+  fn emitter_mut_ref_emit_unexpected_token() {
+    assert_eq!(passed(token()), [Some(ProblemKind::UnexpectedToken)]);
+  }
+
+  #[test]
+  fn emitter_mut_ref_emit_error() {
+    let mut emitter = Tracking::default();
+    <&mut Tracking as Emitter<'_, TestLexer<'_>, ()>>::error(
+      &mut &mut emitter,
+      SimpleSpan::new(0usize, 1usize),
+      (),
+    )
+    .expect("it goes on");
+    assert_eq!(emitter.errors, 1);
+  }
+
+  #[test]
+  fn emitter_mut_ref_forwards_the_mark() {
+    let mut emitter = Tracking {
+      marks: 3,
+      ..Tracking::default()
+    };
+    let mark = <&mut Tracking as Emitter<'_, TestLexer<'_>, ()>>::mark(&mut &mut emitter);
+    assert_eq!(mark, 3, "the mark is the inner emitter's");
+  }
+
+  #[cfg(feature = "pratt")]
+  #[test]
+  fn pratt_emitter_mut_ref_emit_lhs() {
+    let problem = UnexpectedEoLhs::eolhs(0usize);
+    assert_eq!(passed(problem), [Some(ProblemKind::UnexpectedEndOfLhs)]);
+  }
+
+  #[cfg(feature = "pratt")]
+  #[test]
+  fn pratt_emitter_mut_ref_emit_rhs() {
+    let problem = UnexpectedEoRhs::eorhs(0usize);
+    assert_eq!(passed(problem), [Some(ProblemKind::UnexpectedEndOfRhs)]);
+  }
+
+  #[test]
+  fn separated_emitter_mut_ref_missing_separator() {
+    let problem: MissingSeparator<'_, TokenKind> =
+      MissingSeparator::new(comma(), MissingToken::new(0usize));
+    assert_eq!(passed(problem), [Some(ProblemKind::MissingSeparator)]);
+  }
+
+  #[test]
+  fn separated_emitter_mut_ref_missing_element() {
+    let problem = MissingSyntax::new(0usize);
+    assert_eq!(passed(problem), [Some(ProblemKind::MissingElement)]);
+  }
+
+  #[test]
+  fn unexpected_leading_separator_emitter_mut_ref() {
+    let problem = UnexpectedSeparator::<_, _, _, Leading>::new(comma(), token());
+    assert_eq!(
+      passed(problem),
+      [Some(ProblemKind::UnexpectedLeadingSeparator)]
+    );
+  }
+
+  #[test]
+  fn unexpected_trailing_separator_emitter_mut_ref() {
+    let problem = UnexpectedSeparator::<_, _, _, Trailing>::new(comma(), token());
+    assert_eq!(
+      passed(problem),
+      [Some(ProblemKind::UnexpectedTrailingSeparator)]
+    );
+  }
+
+  #[test]
+  fn missing_leading_separator_emitter_mut_ref() {
+    let problem: MissingSeparator<'_, TokenKind, usize, Leading> =
+      MissingSeparator::new(comma(), MissingToken::new(0usize));
+    assert_eq!(
+      passed(problem),
+      [Some(ProblemKind::MissingLeadingSeparator)]
+    );
+  }
+
+  #[test]
+  fn missing_trailing_separator_emitter_mut_ref() {
+    let problem: MissingSeparator<'_, TokenKind, usize, Trailing> =
+      MissingSeparator::new(comma(), MissingToken::new(0usize));
+    assert_eq!(
+      passed(problem),
+      [Some(ProblemKind::MissingTrailingSeparator)]
+    );
+  }
+}

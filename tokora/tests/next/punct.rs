@@ -160,3 +160,37 @@ fn expect_equal_success() {
   let r: Result<bool, _> = run(parse, "=");
   assert!(r.unwrap());
 }
+
+// ── what a mark says of itself ──────────────────────────────────────────────
+
+mod itself {
+  use tokora::{next::punct::Punct, punct::Comma};
+
+  use crate::support::*;
+
+  #[test]
+  fn punctuator_description_is_some() {
+    let description = <Comma as Punct<'_, Token>>::description();
+    assert!(!description.expect("a description").as_str().is_empty());
+  }
+
+  #[test]
+  fn punctuator_name_is_populated() {
+    assert!(!<Comma as Punct<'_, Token>>::name().as_str().is_empty());
+  }
+
+  #[test]
+  fn punctuator_eval_matches_kind() {
+    assert!(<Comma as Punct<'_, Token>>::eval(&TokenKind::Comma));
+  }
+
+  #[test]
+  fn punctuator_eval_rejects_wrong_kind() {
+    assert!(!<Comma as Punct<'_, Token>>::eval(&TokenKind::Num));
+  }
+
+  #[test]
+  fn punctuator_kind() {
+    assert_eq!(<Comma as Punct<'_, Token>>::kind(), TokenKind::Comma);
+  }
+}

@@ -388,3 +388,36 @@ fn parser_with_parser_and_context() {
   );
   assert_eq!(r.expect("a number"), 42);
 }
+
+// ── a dialect's bound over the two contexts ─────────────────────────────────
+
+trait Dialect<'inp>:
+  Context<'inp, Lexer = TestLexer<'inp>, Error = E, Lang = (), Alloc = DefaultAlloc>
+{
+}
+
+impl<'inp, C> Dialect<'inp> for C where
+  C: Context<'inp, Lexer = TestLexer<'inp>, Error = E, Lang = (), Alloc = DefaultAlloc>
+{
+}
+
+fn assert_dialect<'inp, C: Dialect<'inp>>() {}
+
+#[test]
+fn ctx_bundle_holds_for_fatal_and_verbose_contexts() {
+  assert_dialect::<Cx<'_, E>>();
+  assert_dialect::<ParserContext<'_, TestLexer<'_>, E, Verbose<E>>>();
+}
+
+#[test]
+fn trivial_parse_drives_through_the_bundle() {
+  fn drive<'inp, O>(
+    f: impl FnOnce(&mut Input<'inp, Cx<'inp, E>>) -> PResult<'inp, O, Cx<'inp, E>>,
+    src: &'inp str,
+  ) -> Result<O, Failure<E>> {
+    f(&mut Input::<Cx<'inp, E>>::new(src, Fatal))
+  }
+
+  let out = drive(|inp| Ok(inp.next()?.is_some()), "query");
+  assert!(matches!(out, Ok(true)));
+}
