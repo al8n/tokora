@@ -66,7 +66,12 @@ fn every_door_of_the_input_is_driven() {
   let not_driven: &[(&str, &[&str])] = &[
     (
       "`expect` and `try_expect` are made of it",
-      &["unexpected", "try_expect_is"],
+      &[
+        "unexpected",
+        "unexpected_head",
+        "unexpected_end",
+        "try_expect_is",
+      ],
     ),
     ("made of `here` and `since`", &["spanning"]),
     ("made of `Ahead::next`", &["kinds"]),
@@ -75,7 +80,7 @@ fn every_door_of_the_input_is_driven() {
       "the emitter's alone: see `conformance::emitter_forgets`",
       &["enter_label", "exit_label"],
     ),
-    ("a number that is handed on", &["with_limits"]),
+    ("numbers that are handed on", &["with_limits", "limits"]),
   ];
   let known: Vec<&str> = not_driven
     .iter()
