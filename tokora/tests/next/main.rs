@@ -24,6 +24,7 @@ mod atoms;
 mod atoms_lists;
 mod boost;
 mod capacity_report_timing;
+mod cmpl_pins;
 mod collector_reuse;
 mod combinators;
 mod combinators_old;
