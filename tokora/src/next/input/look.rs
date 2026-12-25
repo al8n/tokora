@@ -925,6 +925,20 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     Ok((at, step))
   }
 
+  /// The parser `P` has declined, which says that it took nothing since then. What it did take is lost,
+  /// and nobody would ever tell: so a debug build does. Where the parse was stopped in between, the next
+  /// read tells.
+  #[inline(always)]
+  pub(in crate::next) fn has_declined<P>(&self, since: &Step<Offset<'inp, C>>) {
+    debug_assert!(
+      !self.moved(since) || self.head == Head::Broken,
+      "a parser declines at {:?} and has taken tokens from {:?} on, which are lost: {}",
+      self.taken,
+      since.taken,
+      core::any::type_name::<P>()
+    );
+  }
+
   /// Does the input stand where it stood then, or before that place?
   #[cfg(feature = "pratt")]
   #[inline(always)]

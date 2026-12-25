@@ -278,8 +278,9 @@ fn value<'inp, Ctx: JsonCx<'inp, JsonError>>(
   inp: &mut JsonIn<'inp, Ctx>,
 ) -> PResult<'inp, (), Ctx> {
   match peek(inp)? {
-    Some(Token::LBrace) => object(inp),
-    Some(Token::LBracket) => array(inp),
+    // Both come back here, as deeply as the text is nested: so they count a level.
+    Some(Token::LBrace) => inp.descend(object),
+    Some(Token::LBracket) => inp.descend(array),
     Some(Token::String | Token::Number | Token::True | Token::False | Token::Null) => {
       // A scalar: consume the one token the peek already settled trivia in front of.
       match inp.try_expect(|_| true)? {

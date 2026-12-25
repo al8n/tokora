@@ -30,6 +30,9 @@ pub struct Between<D, P> {
 ///   the emitter goes on, so does the parse: the token stays, and the closing mark has an empty span
 ///   in front of it.
 /// - The text ends there: an [`Unclosed`] at the opening mark is told, and the same holds.
+///
+/// A grammar whose `inner` comes back here calls itself as deeply as the text says. It counts the level
+/// itself, with [`Input::descend`]: `delimited::<Paren, _>(|inp: &mut _| inp.descend(value))`.
 #[inline]
 pub const fn delimited<D, P>(inner: P) -> Between<D, P> {
   Between {

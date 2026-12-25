@@ -73,7 +73,7 @@ fn parse_expr<'inp, C: SExpr<'inp>>(input: &mut Input<'inp, C>) -> PResult<'inp,
   match input.next()? {
     Some(token) => match token.data {
       Tok::Int(value) => Ok(Expr::Int(value)),
-      Tok::Open => Ok(Expr::List(parse_list(input)?)),
+      Tok::Open => Ok(Expr::List(input.descend(parse_list)?)),
       Tok::Close => Err(SExprError::Unexpected.into()),
     },
     None => Err(SExprError::End.into()),
@@ -92,6 +92,11 @@ type Cx<'inp> = FatalContext<'inp, SExprLexer<'inp>, SExprError>;
 let parsed = parse::<Cx<'_>, _>(parse_expr, "(1 (2 3))");
 assert_eq!(parsed, Ok(Expr::List(vec![Expr::Int(1), Expr::List(vec![Expr::Int(2), Expr::Int(3)])])));
 ```
+
+`parse_expr` calls `parse_list`, which calls `parse_expr`, as deeply as the text is nested. So the call
+goes through [`descend`](crate::next::Input::descend), which counts the level: a text of a million `(`
+stops the parse with [`Halt::Depth`](crate::next::Halt) and does not overflow the stack. Nothing else in
+a grammar of functions counts it.
 
 ## Implement quote and parenthesized branches
 

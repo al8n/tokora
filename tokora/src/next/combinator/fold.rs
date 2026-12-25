@@ -83,6 +83,7 @@ where
   loop {
     let before = inp.step()?;
     let ParseAttempt::Accept(out) = parser.try_parse_input(inp)? else {
+      inp.has_declined::<P>(&before);
       return Ok(());
     };
     let moved = inp.moved(&before);
@@ -148,9 +149,9 @@ where
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, A, C> {
     let mut all = (self.init)();
     loop {
-      let before = inp.step()?;
-      let start = inp.here()?;
+      let (start, before) = inp.stand()?;
       let ParseAttempt::Accept(out) = self.parser.try_parse_input(inp)? else {
+        inp.has_declined::<P>(&before);
         return Ok(all);
       };
       let moved = inp.moved(&before);

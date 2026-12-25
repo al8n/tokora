@@ -397,6 +397,7 @@ impl<P, S, N, L, T, U, D> Repetition<P, S, N, L, T, U, D> {
           S::tell(missing, at.clone(), inp)?;
         } else {
           let Some(found) = self.behind_none::<C, K>(missing, at.clone(), inp)? else {
+            inp.has_declined::<P>(&before);
             break;
           };
           let moved = inp.moved(&before);
@@ -423,7 +424,10 @@ impl<P, S, N, L, T, U, D> Repetition<P, S, N, L, T, U, D> {
           lack = S::lacks(&row);
           self.keep(element, &mut tally, &start, into, inp)?;
         }
-        Ok(ParseAttempt::Decline) => break,
+        Ok(ParseAttempt::Decline) => {
+          inp.has_declined::<P>(&before);
+          break;
+        }
         Err(Failure::Error(error)) if !U::DECIDES => {
           moved = inp.moved(&before);
           S::found(&mut row);

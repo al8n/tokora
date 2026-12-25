@@ -275,11 +275,12 @@ fn parse_expr<'inp, Ctx: SExprCx<'inp, SExprError>>(
         {
           return Err(SExprError::UnexpectedToken.into());
         }
-        Ok(Expr::Quote(parse_list(inp)?))
+        Ok(Expr::Quote(inp.descend(parse_list)?))
       }
 
       // ── ( if cond then [else] )  or  ( func args... ) ──
-      Token::LParen => {
+      // What is in it may be nested again, so it counts a level.
+      Token::LParen => inp.descend(|inp| {
         if inp.try_expect(|t| matches!(t.data, Token::If))?.is_some() {
           // Conditional: (if cond then [else])
           let cond = Box::new(parse_expr(inp)?);
@@ -311,7 +312,7 @@ fn parse_expr<'inp, Ctx: SExprCx<'inp, SExprError>>(
           let args = parse_list(inp)?;
           Ok(Expr::Application(func, args))
         }
-      }
+      }),
 
       _ => Err(SExprError::UnexpectedToken.into()),
     },

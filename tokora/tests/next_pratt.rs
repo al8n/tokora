@@ -833,8 +833,7 @@ fn a_fold_that_changes_the_lexer_s_state_changes_the_next_operator() {
 }
 
 /// A fold that goes back behind its operator would be handed that operator for ever. The parse
-/// stops; a debug build says so. Only a raw checkpoint can do that.
-#[cfg(feature = "unstable-raw")]
+/// stops; a debug build says so. It takes a point that was begun in the expression itself.
 #[test]
 #[cfg_attr(
   debug_assertions,
@@ -842,18 +841,23 @@ fn a_fold_that_changes_the_lexer_s_state_changes_the_next_operator() {
 )]
 fn a_fold_cannot_go_back_behind_its_operator() {
   let mut inp = Input::<Cx<'_, true>>::new("1+2;", Fatal);
-  let began = inp.save();
-  let mut began = Some(began);
+  let began = core::cell::Cell::new(None);
+  let operand = |inp: &mut Input<'static, Cx<'static, true>>| {
+    if began.get().is_none() {
+      began.set(Some(inp.begin_point()));
+    }
+    Digit.try_parse_input(inp)
+  };
   let out = pratt(
-    TABLE.lhs(Digit),
+    TABLE.lhs(operand),
     TABLE.rhs(),
     on_prefix,
     |inp: &mut Input<'static, Cx<'static, true>>,
      left,
      _,
      _: Precedenced<PrattInfix<Sign, Sign, Sign>, u8>| {
-      if let Some(began) = began.take() {
-        inp.restore(began);
+      if let Some(point) = began.take() {
+        inp.rollback_point(point);
       }
       Ok(left)
     },

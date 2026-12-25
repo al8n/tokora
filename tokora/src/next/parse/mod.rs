@@ -234,7 +234,9 @@ pub trait ParseInput<'inp, C: Context<'inp>> {
 
   /// The output in a box that lies in the parse's memory: see [`Input::boxed`].
   ///
-  /// It is what a rule needs whose tree holds itself: `minus.ignore_then(expr.boxed())`.
+  /// It is what a rule needs whose tree holds itself: `minus.ignore_then(expr.boxed())`. Such a rule
+  /// calls itself, too, and nothing here counts how deep it is: that is
+  /// [`inp.descend(expr)`](Input::descend).
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
   #[inline(always)]
@@ -707,6 +709,10 @@ where
 /// [`ParseAttempt::Decline`] says that what the parser is for is not here, and that the input stands
 /// where it stood. It is no failure: an error says that it is here and is broken, and a stop says
 /// that nobody can tell.
+///
+/// So a parser that has taken a token does not decline any more. If it does, the token is lost and
+/// nothing says so; in a list or a fold a debug build panics. One that knows only later whether this is
+/// its place tries it with [`Input::attempt_parse`], which puts back what was taken.
 pub trait TryParseInput<'inp, C: Context<'inp>> {
   /// What it gives.
   type Output;

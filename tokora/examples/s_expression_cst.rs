@@ -322,8 +322,9 @@ fn expr<'inp, Ctx: SExprCx<'inp, SExprError>>(
   inp: &mut SExprIn<'inp, Ctx>,
 ) -> PResult<'inp, (), Ctx> {
   match peek(inp)? {
-    Some(Token::LParen) => list(inp),
-    Some(Token::Quote) => quoted(inp),
+    // Both come back here, as deeply as the text is nested: so they count a level.
+    Some(Token::LParen) => inp.descend(list),
+    Some(Token::Quote) => inp.descend(quoted),
     Some(Token::RParen) | None => Err(SExprError::UnexpectedEot.into()),
     Some(_) => atom(inp),
   }

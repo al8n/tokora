@@ -513,11 +513,14 @@ fn string<'inp, Ctx: JsonCx<'inp>>(inp: &mut Input<'inp, Ctx>) -> PResult<'inp, 
 fn list<'inp, Ctx: JsonCx<'inp>>(
   inp: &mut Input<'inp, Ctx>,
 ) -> PResult<'inp, Vec<JsonValue<'inp>>, Ctx> {
-  try_json_value
-    .separated_by_comma()
-    .delimited::<Bracket>()
-    .collect()
-    .parse_input(inp)
+  // A value may be a list again, and so on: the level is counted.
+  inp.descend(|inp| {
+    try_json_value
+      .separated_by_comma()
+      .delimited::<Bracket>()
+      .collect()
+      .parse_input(inp)
+  })
 }
 
 fn field<'inp, Ctx: JsonCx<'inp>>(
@@ -532,11 +535,13 @@ fn field<'inp, Ctx: JsonCx<'inp>>(
 fn object<'inp, Ctx: JsonCx<'inp>>(
   inp: &mut Input<'inp, Ctx>,
 ) -> PResult<'inp, Vec<(&'inp str, JsonValue<'inp>)>, Ctx> {
-  field
-    .separated_by_comma_while(JsonValue::decide::<Ctx>)
-    .delimited::<Brace>()
-    .collect()
-    .parse_input(inp)
+  inp.descend(|inp| {
+    field
+      .separated_by_comma_while(JsonValue::decide::<Ctx>)
+      .delimited::<Brace>()
+      .collect()
+      .parse_input(inp)
+  })
 }
 
 fn try_json_value<'inp, Ctx: JsonCx<'inp>>(

@@ -634,6 +634,44 @@ fn a_missing_separator_is_told_before_what_the_element_meets() {
   assert_eq!(list.parse_input(&mut inp), Err(Failure::Error(missing)));
 }
 
+/// A parser that takes a token and declines loses it. No list can mend that, and none hides it: a debug
+/// build says where, in a list and in a fold.
+#[cfg(all(debug_assertions, feature = "std"))]
+#[test]
+fn who_declines_behind_a_token_is_told() {
+  fn loses<'a>(inp: &mut Input<'a, Strict<'a>>) -> PResult<'a, ParseAttempt<usize>, Strict<'a>> {
+    let word = inp.eat(K::Word)?;
+    let another = inp.eat(K::Word)?;
+    Ok(word.zip(another).map(|(word, _)| word.start()).into())
+  }
+  type Loop = for<'inp> fn(&mut Input<'inp, Strict<'inp>>) -> PResult<'inp, usize, Strict<'inp>>;
+  let loops: [Loop; 4] = [
+    |inp| {
+      let list = loses.repeated().collect::<Vec<_>>();
+      list.map(|list| list.len()).parse_input(inp)
+    },
+    |inp| {
+      let list = loses.separated_by_comma().collect::<Vec<_>>();
+      list.map(|list| list.len()).parse_input(inp)
+    },
+    |inp| loses.fold(|| 0, |n, _| n + 1).parse_input(inp),
+    |inp| {
+      loses
+        .try_fold_with(|| 0, |n, _, _| Ok(n + 1))
+        .parse_input(inp)
+    },
+  ];
+  for (i, each) in loops.into_iter().enumerate() {
+    // Two words are one, and the last one is lost.
+    let text = if i == 1 { "w w , w" } else { "w w w" };
+    let went = std::panic::catch_unwind(|| each(&mut Input::new(text, Fatal)));
+    let why = went.expect_err("one is lost");
+    let why = why.downcast::<String>().expect("a formatted message");
+    assert!(why.contains("declines at"), "{why}");
+    assert!(why.contains("loses"), "it names the parser: {why}");
+  }
+}
+
 /// Has heard enough when it was told so many things: it stops the parse, or ends it with the last of
 /// them, which it does not keep then.
 struct Enough {
