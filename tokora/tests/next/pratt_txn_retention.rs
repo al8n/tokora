@@ -1493,26 +1493,28 @@ mod rewinds {
     assert!(refused::<false>(&mut inp));
   }
 
+  /// An expression that a stop ends is not put back: the input stays where the fold left it.
   #[test]
-  fn a_foot_of_cycle_refusal_restores_the_whole_expression() {
+  fn a_refusal_leaves_the_input_where_the_fold_put_it() {
     let _g = measuring();
     let mut inp = fresh(false);
     assert!(refused::<false>(&mut inp));
     inp.lift_stop();
-    assert_eq!(front(&mut inp), Some((0, 1)));
+    assert_eq!(front(&mut inp), Some((2, 3)));
   }
 
   #[test]
-  fn a_session_point_abandoned_in_a_fold_does_not_refuse_the_expression_rollback() {
+  fn a_session_point_abandoned_in_a_fold_does_not_change_where_a_refusal_leaves_the_input() {
     let _g = measuring();
     let mut inp = fresh(false);
     assert!(refused::<true>(&mut inp));
     inp.lift_stop();
-    assert_eq!(front(&mut inp), Some((0, 1)));
+    assert_eq!(front(&mut inp), Some((2, 3)));
   }
 
+  /// What was told before a stop stays; what the fold's own restore took back does not come again.
   #[test]
-  fn an_expression_rollback_takes_the_expressions_diagnostics_with_it() {
+  fn an_expression_that_is_refused_keeps_what_was_told_before_the_stop() {
     let _g = measuring();
 
     // An expression that is kept keeps what it told.
@@ -1529,13 +1531,13 @@ mod rewinds {
     assert_eq!(diags(), [0]);
     assert_eq!(settles(), [0, 2, 4]);
 
-    // A refused one takes it back, and leaves what was told before it.
+    // A refused one keeps what was told in front of the place that the fold went back to.
     let mut inp = fresh(true);
     emit_pre_expression_diag(&mut inp).expect("the collecting emitter goes on");
     assert!(refused::<false>(&mut inp));
-    assert_eq!(diags(), [PRE_EXPR_DIAG]);
-    assert_eq!(settles(), Vec::<usize>::new());
+    assert_eq!(diags(), [PRE_EXPR_DIAG, 0]);
+    assert_eq!(settles(), [0]);
     inp.lift_stop();
-    assert_eq!(front(&mut inp), Some((0, 1)));
+    assert_eq!(front(&mut inp), Some((2, 3)));
   }
 }
