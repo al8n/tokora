@@ -10,7 +10,7 @@ use crate::{
 /// Raised by lexers when the input stops (or switches to a non-continuable character) partway
 /// through a token whose shape demands more — a block string cut off mid-body, an exponent
 /// marker with no digits, a prefix with no payload. Unlike
-/// [`Incomplete`](crate::error::Incomplete) — the *control-flow* sentinel for "more input may
+/// [`Halt::Incomplete`](crate::Halt::Incomplete) — the *control-flow* sentinel for "more input may
 /// still arrive" in partial mode — an `IncompleteToken` is a genuine *diagnostic* about text
 /// that is present but truncated.
 ///

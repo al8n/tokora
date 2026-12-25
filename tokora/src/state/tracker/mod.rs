@@ -124,7 +124,7 @@ pub enum LimitExceeded {
 /// general-purpose **500** and not the
 /// [`PARSE_DEFAULT_DEPTH`](crate::state::RecursionLimiter::PARSE_DEFAULT_DEPTH)
 /// tokora's own Pratt-parser wiring uses: tokora's
-/// [`ParserContext`](crate::ParserContext) and [`InputContext`](crate::input::InputContext)
+/// [`ParserContext`](crate::ParserContext) and [`Limits`](crate::Limits)
 /// never build their recursion budget through `Limiter` — each holds a [`RecursionLimiter`]
 /// directly and requests `PARSE_DEFAULT_DEPTH` explicitly instead of inheriting either type's
 /// default — so

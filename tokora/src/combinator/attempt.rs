@@ -137,7 +137,7 @@ impl<'inp, C: Context<'inp>> ParseInput<'inp, C> for Empty<C> {
   }
 }
 
-/// See [`todo`].
+/// See [`todo()`].
 #[derive(Debug)]
 pub struct Todo<T, C>(PhantomData<fn(C) -> T>);
 

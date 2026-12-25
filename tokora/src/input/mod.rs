@@ -1106,7 +1106,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   ///
   /// A refused item is lexed again if it is wanted again, and paid for again. So this says nothing about
   /// the answer, but something about the time, and why a [budget](Limits::items) was spent so soon: over
-  /// a memory that is large enough it stays zero. [`parse_in`](super::parse_in) gives it back with the
+  /// a memory that is large enough it stays zero. [`parse_in`](crate::parse::parse_in) gives it back with the
   /// other [`Parts`].
   #[inline]
   pub const fn refused_items(&self) -> u64 {

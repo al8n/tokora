@@ -1584,13 +1584,13 @@ takes the ones that its grammar can meet, by `From`. The
 
 ## Feature matrix
 
-The default is `std` **and `combinators`** — a plain dependency line sees every family below. This
-is the combinator half of the table; the
+The combinators are always there. The default is `std` and `pratt`, the expressions with operators. This
+is the part of the table that concerns them; the
 [vocabulary reference](super::ref_vocabulary_macros_features) has the full one.
 
 | Feature | Enables | Notes |
 |---------|---------|-------|
-| `std` *(default)* | the `std` library, all std-only backends | with `combinators`, the whole of `default` |
+| `std` *(default)* | the `std` library, all std-only backends | with `pratt`, the whole of `default` |
 | `alloc` | `Vec`/`String` drivers without `std` | no-std with an allocator |
 | *(neither)* | core-only parsing | bounded containers only |
 | `logos` / `logos_0_16` | the [`LogosLexer`](crate::lexer::LogosLexer) adapter | 0.16 is the only supported major |
@@ -1605,23 +1605,6 @@ is the combinator half of the table; the
 
 ### The combinator gates
 
-`combinators` is an umbrella over thirteen family gates, each settable on its own. What the
-families sit on stays unconditional: `parse`, the parser traits, `expect`, `delimited`, the
-recoveries, `opt`, `padded`, `node` and `labelled`.
-
 | Feature | Enables |
 |---------|---------|
-| `combinators` *(default)* | every family below |
-| `any` | `any()` and its `spanned`/`sliced`/`located` forms |
-| `fail` | `fail` / `fail_with` |
-| `filter` | `filter`, `filter_with`, `filter_map`, `filter_map_with` |
-| `fold` | the fold drivers (`fold_while`, `try_fold*`, `rfold*`); implies `many` |
-| `ident` | `ident()` and `ident_except` |
-| `keyword` | `keyword()` and `keyword_exact` |
-| `many` | `repeated*`, `separated*`, the rules of a repetition, `list` and `separated1` |
-| `map` | `map` / `map_with` |
-| `peek` | `peek_then*`, `peek_then_choice`, `dispatch_on_kind` and its fused form |
-| `pratt` | the Pratt drivers and `PrattToken` |
-| `punct` | the punctuation parsers and `parens`/`braces`/`brackets`/`angles` |
-| `then` | `then`, `then_ignore`, `ignore_then`, `then_value`, `and_then`, `and_then_with` |
-| `validate` | `validate` / `validate_with` |
+| `pratt` *(default)* | `Input::pratt`, `pratt()`, `flat()`, and `PrattToken` |

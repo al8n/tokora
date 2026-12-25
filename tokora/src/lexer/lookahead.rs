@@ -4,7 +4,7 @@
 use crate::{Token, state::Probe, state::State};
 
 /// How far a lexer probed the input while deciding the item its [`span`](crate::lexer::Lexer::span) describes —
-/// the answer [`Lexer::read_frontier`](crate::lexer::Lexer::read_frontier) gives, and what the partial-input holdback withholds on.
+/// the answer [`Scan::looked`](crate::Scan::looked) gives, and what the partial-input holdback withholds on.
 ///
 /// # The convention is probe-INCLUSIVE
 ///
@@ -37,7 +37,7 @@ use crate::{Token, state::Probe, state::State};
 /// [`Unbounded`](Self::Unbounded) is the conservative degenerate answer, for an adapter over an
 /// engine that does not expose its probe frontier at all. It is sound and it is never precise:
 /// under a non-final partial input it withholds **every** item, so the caller buffers until the
-/// stream is sealed. See [`Lexer::read_frontier`](crate::lexer::Lexer::read_frontier) for the cost that carries.
+/// stream is sealed. See [`Scan::looked`](crate::Scan::looked) for the cost that carries.
 ///
 /// # Wrapping a lexer
 ///
@@ -85,7 +85,7 @@ pub enum ScanLookahead {
   /// [`ReadFrontier::SpanEnd`].
   ///
   /// For a `logos` vocabulary this is a claim about the **DFA**, not only about callbacks, and it
-  /// is false for most real vocabularies: see [`Lexer::read_frontier`](crate::lexer::Lexer::read_frontier) for why a prefix-accepting
+  /// is false for most real vocabularies: see [`Scan::looked`](crate::Scan::looked) for why a prefix-accepting
   /// longer pattern (a float or exponent literal beside an integer) makes the engine probe past
   /// the span it goes on to emit.
   WithinSpan,
@@ -93,7 +93,7 @@ pub enum ScanLookahead {
   ///
   /// The answer that is always sound and never precise, and the right one for a vocabulary whose
   /// DFA has not been audited. It is **not** a default: [`Token::SCAN_LOOKAHEAD`] has none,
-  /// so this is a value someone wrote. Read [`Lexer::read_frontier`](crate::lexer::Lexer::read_frontier) before writing it — under a
+  /// so this is a value someone wrote. Read [`Scan::looked`](crate::Scan::looked) before writing it — under a
   /// non-final partial input it withholds every item until the stream is sealed.
   Unbounded,
 }

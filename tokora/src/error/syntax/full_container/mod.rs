@@ -65,7 +65,7 @@ impl<S, Lang: ?Sized> FullContainer<S, Lang> {
   /// caller-implemented, and the one obligation it owes, that a refusal means the destination
   /// cannot hold the item, says nothing about counts.
   ///
-  /// So a destination handed to [`collect_with`](crate::Accumulator::collect_with) already
+  /// So a destination handed to [`Repetition::collect_with`](crate::repetition::Repetition::collect_with) already
   /// holding elements refuses the construct's *first* element, and this is `1` however large
   /// the capacity is. Subtracting the two, or reading one as exceeding the other, is not a
   /// supported reading of this payload.

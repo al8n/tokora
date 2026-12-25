@@ -28,7 +28,7 @@ use crate::syntax::Syntax;
 /// — and bounding those walks removes routes without removing the crash.
 ///
 /// So the refusal happens **before the tree exists**, at every door this crate offers:
-/// [`Cst::finish`], [`Cst::finish_partial`] and [`SyntaxTreeBuilder::finish`] return
+/// [`Cst::finish`](super::Cst::finish), [`Cst::finish_partial`](super::Cst::finish_partial) and [`SyntaxTreeBuilder::finish`] return
 /// [`FinishError::TooDeep`] rather than a value nobody can drop. What the refusing call is
 /// then holding is a *bounded* tree, which is why the wall can be enforced from inside the
 /// construction it is protecting.
@@ -944,7 +944,7 @@ pub trait Token<Lang: Language>: Element<Lang> {
   ///
   /// # Errors
   ///
-  /// Returns [`TokenMismatch`] if:
+  /// Returns [`TokenMismatch`](super::TokenMismatch) if:
   /// - The token's kind doesn't match the expected kind for this type
   /// - For enum tokens, the kind is not one of the valid variants
   fn try_cast_token(syntax: SyntaxToken<Lang>) -> Result<Self, super::TokenMismatch<Self, Lang>>
@@ -1032,7 +1032,7 @@ pub trait Node<Lang: Language>: Element<Lang> + Syntax<Lang = Lang> {
 /// The one capability tree *navigation* needs: turn an untyped [`SyntaxNode`] into a typed
 /// node, or decline.
 ///
-/// [`cast::child`], [`cast::children`] and [`NodeChildren`] are bound on this trait rather
+/// [`cast::child`](super::cast::child), [`cast::children`](super::cast::children) and [`NodeChildren`] are bound on this trait rather
 /// than on [`Node`], because this is all they ever call. `child` is `find_map(N::cast_node)`
 /// and nothing more — it never reads a `KIND`, a component list, or a component count.
 ///

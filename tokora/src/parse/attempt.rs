@@ -106,7 +106,7 @@ impl<O> ParseAttempt<O> {
 /// `Result<ParseAttempt<_>, _>`; that is what the early return produces.
 ///
 /// ```ignore
-/// fn try_pair<'inp, Ctx>(inp: &mut InputRef<'inp, '_, L, Ctx>) -> Result<ParseAttempt<(A, B)>, E> {
+/// fn try_pair<'inp, C>(inp: &mut Input<'inp, C>) -> PResult<'inp, ParseAttempt<(A, B)>, C> {
 ///   let a = tokora::attempt!(try_a(inp));
 ///   let b = tokora::attempt!(try_b(inp));
 ///   Ok(ParseAttempt::Accept((a, b)))

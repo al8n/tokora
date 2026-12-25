@@ -172,7 +172,7 @@ fundamentals are complete.
 The four programs in `examples/` — `json`, `calculator`, `s_expression`, and `c_expression` —
 are canonical complete programs in the same style, each leaning on a different corner of the
 crate. Next: [chapter 11](super::ch11_real_parser) uses them to show how a real parser comes
-together. Read [`InputRef`](crate::InputRef) for the primitives, the [`combinator`](crate::combinator)
+together. Read [`Input`](crate::Input) for the primitives, the [`combinator`](crate::combinator)
 module for the combinator catalogue, and the [`emitter`](crate::emitter) module when you decide
 what your diagnostics should *do*. When something behaves in a way the documentation did not
 predict, that is a bug in one of them — the guide's doctests exist so that it is never quietly

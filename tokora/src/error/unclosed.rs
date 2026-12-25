@@ -414,7 +414,7 @@ impl<Delimiter, S, Lang: ?Sized> Unclosed<Delimiter, S, Lang> {
   /// Unlike [`name_ref`](Self::name_ref), which is a display string carrying no uniqueness
   /// contract, a built-in kind cannot be *written* by another crate: the four built-in
   /// variants are `#[non_exhaustive]`, so neither a
-  /// [`Delimiter::KIND`](crate::delimiter::Delimiter::KIND) declaration nor the `kind`
+  /// [`Pair::KIND`](crate::punct::Pair::KIND) declaration nor the `kind`
   /// argument to [`new`](Self::new)/[`of`](Self::of) can spell one. An outside pair should
   /// declare [`Custom`](DelimiterKind::Custom) for an identity it owns; it cannot spell a
   /// built-in in `Custom`'s place. That fence stops at spelling, though: a built-in kind
@@ -429,7 +429,7 @@ impl<Delimiter, S, Lang: ?Sized> Unclosed<Delimiter, S, Lang> {
   /// kind, and not that the diagnostic came from tokora. See [`DelimiterKind`] for those three routes, for why
   /// they are left open, and for what the kind does *not* promise between two custom pairs.
   ///
-  /// This is what [`FromUnclosed`](crate::emitter::FromUnclosed) should discriminate on;
+  /// This is what a `From<Unclosed<..>>` of yours should tell pairs apart by;
   /// outside tokora a built-in arm is written `DelimiterKind::Paren { .. }`, the pattern form
   /// `#[non_exhaustive]` leaves open. `name_ref` remains available and remains correct for
   /// rendering.

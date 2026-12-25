@@ -497,7 +497,7 @@ where
 #[derive(Debug)]
 pub struct ReservedWord<W, C>(PhantomData<fn(W, C)>);
 
-/// The keyword that has the type `W`, made by [`keyword!`](crate::keyword): `reserved::<True, _>()`.
+/// The keyword that has the type `W`, made by [`keyword!`](crate::keyword!): `reserved::<True, _>()`.
 /// Gives the word with its span. Any other token is the error, and stays.
 #[inline]
 pub const fn reserved<W, C>() -> ReservedWord<W, C> {

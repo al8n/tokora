@@ -299,7 +299,7 @@ Reach for [`Fatal`](crate::Fatal) when the first error ends the job anyway (a co
 file, a query, a protocol frame): it stores nothing, allocates nothing, and the diagnostic is
 the `Err` you already handle. Reach for [`Verbose`](crate::Verbose) when a human is
 going to read the output. [`Silent`](crate::Silent) and
-[`Ignored`](crate::emitter::Ignored) round out the set for the cases where you want the parse
+[`Ignored`](crate::utils::Ignored) round out the set for the cases where you want the parse
 and not the diagnostics.
 
 But notice what `skip_to_semi` above quietly is: a hand-rolled, bracket-blind resynchroniser

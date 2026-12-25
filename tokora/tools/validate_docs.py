@@ -384,13 +384,11 @@ def validate_features(errors: list[str]) -> None:
     * `ref_combinators.md`'s **## Feature matrix** is the summary the vocabulary chapter calls
       it, and making it exhaustive would put a second copy of the backend and tooling rows in
       the combinator reference. It is checked for *no unknown keys*, plus the gates gating what
-      that chapter documents: `combinators` and the families it covers. Those thirteen are read
-      out of the manifest rather than listed here, so adding a family reds this until the
-      chapter names its gate.
+      that chapter documents: `pratt`.
     """
     manifest = tomllib.loads(MANIFEST.read_text(encoding="utf-8"))["features"]
     expected = set(manifest)
-    families = {"combinators", *manifest["combinators"]}
+    families = {"pratt"}
 
     errors_sink.clear()
     exhaustive = (

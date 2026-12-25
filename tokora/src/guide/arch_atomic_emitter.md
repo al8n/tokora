@@ -121,7 +121,7 @@ which forwards the diagnostics and forgets the structure is a compile error and 
 | [`Fatal`](crate::Fatal) | returns the error, so the first diagnostic ends the parse | none |
 | [`Verbose<E, S, A>`](crate::Verbose) | records every diagnostic, or the first `n`, and goes on | one log in the order of telling, and its order by places |
 | [`Silent`](crate::Silent) | drops every diagnostic, and never converts one | none |
-| [`Ignored`](crate::emitter::Ignored) | the same | none |
+| [`Ignored`](crate::utils::Ignored) | the same | none |
 | [`Sink`](crate::cst::Sink) | writes down tokens and nodes, and forwards to the emitter inside | events and the inner emitter (`rowan`) |
 
 `Verbose` is the reference for an emitter that records. Its mark counts what it was told, and its

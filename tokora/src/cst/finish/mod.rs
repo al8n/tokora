@@ -164,7 +164,7 @@ pub enum FinishError {
   /// source — the half-forwarding-wrapper signature. A wrapper emitter that forwards the
   /// [`CstEmitter`](crate::emitter::CstEmitter) structuring surface (satisfying the
   /// `node()` bound) but inherits the defaulted no-op
-  /// [`Emitter::commit_token`](crate::emitter::Emitter::commit_token) produces exactly
+  /// [`Emitter::token`](crate::Emitter::token) produces exactly
   /// this shape: the parse succeeds, every structuring event flows, and every committed
   /// token silently vanishes between the input layer and the sink. Gap tiling would
   /// happily return a *plausible* tree (full text, empty nodes), so `finish` refuses
@@ -192,7 +192,7 @@ pub enum FinishError {
   #[error(
     "the event stream builds structure but carries no committed token over a nonempty \
      source (a wrapper emitter forwarding the CstEmitter structuring surface without \
-     Emitter::commit_token produces exactly this shape)"
+     Emitter::token produces exactly this shape)"
   )]
   StructureWithoutTokens,
 
@@ -1209,7 +1209,7 @@ where
   } else if saw_structure && !saw_token && source_len > 0 && first_uncovered_gap.is_some() {
     // The token-channel wall: a *balanced* stream that builds structure without one
     // committed token over a nonempty source is the half-forwarding-wrapper signature
-    // (structuring forwarded, `Emitter::commit_token` inherited as the core no-op), and
+    // (structuring forwarded, `Emitter::token` inherited as the core no-op), and
     // gap tiling would return a plausible tree instead of a witness. Balanced-only on
     // purpose: a fatally-aborted parse inspected through `finish_partial` still has its
     // open nodes (the `open > 0` arm above), so the abort shape is never refused here.

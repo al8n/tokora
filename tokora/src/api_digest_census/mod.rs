@@ -6,8 +6,7 @@
 //! *shadow copy* and says nothing about the real item, and `text` is honest and silent. Four
 //! drifts of exactly this kind lived in that gap:
 //!
-//! * `Lexer::read_frontier` written `-> ReadFrontier<usize>` where the trait says `Self::Offset`,
-//!   in two chapters;
+//! * a method of `Lexer` written with `usize` where the trait says `Self::Offset`, in two chapters;
 //! * the same line written **with a body**, which asserts a default the trait does not have —
 //!   the half that costs somebody writing a custom lexer;
 //! * `Syntax::{COMPONENTS, REQUIRED}` written `: ArraySize` where both carry

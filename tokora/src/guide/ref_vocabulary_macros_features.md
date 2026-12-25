@@ -13,7 +13,7 @@ identical call. The [combinator reference](super::ref_combinators) explains that
 the one shape where an `_of` suffix survives. Since 0.3.0 every one of these entry points
 is also generic over the input's completeness (a trailing `Cmpl` fn parameter, inferred from
 the handle you pass), so the same `punct::<Comma, _>()` drives complete and
-[`Partial`](crate::input::Partial) inputs alike; if you spell an entry point's generics in full, append
+[`Limits::is_final`](crate::Limits::is_final) inputs alike; if you spell an entry point's generics in full, append
 the completeness argument (or `_`).
 
 ## How to read this reference
@@ -46,7 +46,7 @@ impl Name<S, C, Lang> { const fn as_str(&self) -> &'static str; const fn span(&s
 ```
 
 The macro generates **only the type** — its `Display`s, span/content accessors, and `str`
-comparisons. It does **not** attach a parser or a [`Punctuator`](crate::punct::Punctuator) impl;
+comparisons. It does **not** attach a parser or a [`Punct`](crate::punct::Punct) impl;
 those belong to the built-ins below (or you wire your own). Use `punctuator!` when your AST needs a
 punctuation node the built-in set does not cover.
 
@@ -71,7 +71,7 @@ assert_eq!(format!("{}", RPipe::unit()), "|>");
 ## Built-in punctuators & the `Punctuator` trait
 
 [`crate::punct`] ships ~80 ready-made punctuators through the same macro, each with a parse surface
-and a [`Punctuator`](crate::punct::Punctuator) impl. A punctuator parses when the token stream's
+and a [`Punct`](crate::punct::Punct) impl. A punctuator parses when the token stream's
 current [`Token`](crate::Token) reports the matching kind — see
 [`PunctuatorToken`](crate::token::PunctuatorToken) below for how a token opts in.
 
@@ -210,8 +210,8 @@ assert_eq!(<Close as Punct<'static, Tok>>::kind(), Kind::RParen);
 
 ## Delimiters — the `Delimiter` trait
 
-[`Delimiter`](crate::delimiter::Delimiter) pairs an opening and closing
-[`Punctuator`](crate::punct::Punctuator). The four built-in pairs live in [`crate::punct`] and reuse
+[`Pair`](crate::punct::Pair) pairs an opening and closing
+[`Punct`](crate::punct::Punct). The four built-in pairs live in [`crate::punct`] and reuse
 the open/close punctuators:
 
 | Pair | Open / Close | Lexeme |
@@ -256,7 +256,7 @@ whole pairs ([chapter 8](super::ch08_recovery)) asks a [`DelimClass`](crate::inp
 
 ## The `keyword!` macro & `KeywordToken`
 
-[`keyword!`](crate::keyword) generates keyword types from `(TypeName, "SYNTAX_TREE_LABEL",
+[`keyword!`](crate::keyword!) generates keyword types from `(TypeName, "SYNTAX_TREE_LABEL",
 "spelling")`. The generated type names the keyword: it has its span, its label and its spelling.
 To parse the keyword, use [`keyword_exact(spelling)`](crate::combinator::keyword_exact),
 which matches when the token reports that spelling through
@@ -497,7 +497,7 @@ Only **two** macros are exported (`#[macro_export]`, reachable at the crate root
 | Macro | Generates |
 |-------|-----------|
 | [`punctuator!`](crate::punctuator) | punctuator marker types (`Name<S, C, Lang>` + displays/accessors) |
-| [`keyword!`](crate::keyword) | keyword types **with** `parse`/`try_parse` + a `Check` impl |
+| [`keyword!`](crate::keyword!) | keyword types **with** `parse`/`try_parse` + a `Check` impl |
 
 The `separated_by_comma` / `fold_while` / `dispatch_on_kind` "families" from the
 [combinator reference](super::ref_combinators) are generated **methods**, not macros; `paste` and
@@ -524,32 +524,13 @@ currently-supported versioned feature (`bytes_1`), which pulls the optional depe
 | `std` *(default)* | the `std` library and the `default` features of every active dependency | `hybrid-arraydeque/default`, `thiserror/default`, `mayber/default`, and `<dep>?/default` for each active backend/logos version | requires `std` |
 | `alloc` | `Vec`/`String`-backed containers and drivers without `std`, and the heap [`Memory`](crate::Memory) for what the input has looked at | — | no_std with alloc |
 | *(neither)* | core-only parsing with bounded (array) containers and a memory in place | — | no_std, **no alloc** |
-| `default` | what a plain dependency line gets | `std`, `combinators` | requires `std` |
+| `default` | what a plain dependency line gets | `std`, `pratt` | requires `std` |
 
-### Combinator families
-
-`combinators` is an umbrella over thirteen family gates. Each is independently settable, so a
-`default-features = false` build compiles only the combinators it calls; what the families sit on
-(`parse`/`parse_with`, the `ParseInput` / `TryParseInput` / `ParseChoice` traits, and the
-substrate combinators) is unconditional. The [combinator reference](super::ref_combinators) maps
-each gate to the section that documents it.
+### Expressions
 
 | Feature | Enables | Implies | no_std posture |
 |---------|---------|---------|----------------|
-| `combinators` *(default)* | the umbrella over the thirteen below | the thirteen family gates | no_std-clean |
-| `any` | [`Any`](crate::combinator::Any) + its `spanned`/`sliced`/`located` shapes | — | no_std-clean |
-| `fail` | `fail` / `fail_with` | — | no_std-clean |
-| `filter` | `filter`, `filter_with`, `filter_map`, `filter_map_with` | — | no_std-clean |
-| `fold` | the fold drivers (`fold_while`, `try_fold*`, `rfold*`) | **`many`** — they reuse its absence-gate error construction | no_std-clean |
-| `ident` | `ident()` (+ `ident_except`) | — | no_std-clean |
-| `keyword` | `keyword()` (+ `keyword_exact`) | — | no_std-clean |
-| `many` | `repeated*`, `separated*`, `delim*`, the delimiter handlers, the cardinality bounds; the `Vec`-sinking `list`/`separated1` keep their own `alloc` gate | — | no_std-clean |
-| `map` | `map` / `map_with` | — | no_std-clean |
-| `peek` | `peek_then*`, `peek_then_choice`, `peek_kind`, `dispatch_on_kind` + its fused twin | — | no_std-clean |
-| `pratt` | the typed `pratt` driver, `Input::pratt*`, `PrattToken` | — | no_std-clean |
-| `punct` | the punctuator parsers and `delimited`'s `parens`/`braces`/`brackets`/`angles` shapes — *not* the `Punctuator` impls, which are vocabulary and stay unconditional | — | no_std-clean |
-| `then` | `then`, `then_ignore`, `ignore_then`, `then_value`, `and_then`, `and_then_with` | — | no_std-clean |
-| `validate` | `validate` / `validate_with` | — | no_std-clean |
+| `pratt` *(default)* | `Input::pratt`, `pratt()`, `flat()`, `PrattToken` | — | no_std-clean |
 
 ### Lexer adapter
 

@@ -158,7 +158,7 @@ pub(crate) enum Event<S, K = u16> {
   /// the wrapped emitter (on `Ok` and `Err` alike). Skipped at materialization — except that
   /// a **lexer-error** slot carries the offending source span in `error_span`, so `finish`
   /// can tell a byte a lexer legitimately refused (a covered gap, tile-able) from a byte a
-  /// dropped `commit_token` lost (an unexplained gap, refused). Living in the event log means
+  /// dropped `Emitter::token` lost (an unexplained gap, refused). Living in the event log means
   /// the span rewinds with the branch that saw it — an abandoned lexer error stops covering
   /// anything, for free.
   ///
@@ -249,7 +249,7 @@ impl<S, K> Event<S, K> {
 /// holds one across arbitrarily many operator iterations, spending it once per fold). A
 /// rewind *below* a live mark is legal — the wrap intent simply dies with the branch that
 /// conceived it, and any later spend of the now-stale mark is the panic above. For the
-/// single-use open → completed → abandoned discipline, wrap a mark in a [`Marker`].
+/// single-use open → completed → abandoned discipline, wrap a mark in a [`Marker`](crate::cst::Marker).
 ///
 /// Emitters without an event channel (the diagnostics-only implementations that opt into
 /// [`CstEmitter`] via the defaulted no-ops) return an **inert**

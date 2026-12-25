@@ -364,7 +364,7 @@ pub trait ParseInput<'inp, C: Context<'inp>> {
     PeekThen { parser: self, look }
   }
 
-  /// Runs the parser only if `look` says [`Continue`](super::combinator::Action::Continue): a parser
+  /// Runs the parser only if `look` says [`Continue`](Action::Continue): a parser
   /// that may decline. At the end of the text it does.
   #[inline(always)]
   fn peek_then_try<D>(self, look: D) -> PeekThen<Self, D>

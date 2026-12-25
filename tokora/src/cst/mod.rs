@@ -7,7 +7,7 @@
 //! |---|---|
 //! | [`node`](super::combinator::node()), [`node_at`](super::combinator::node_at), [`node_opt`](super::combinator::node_opt) | a parser whose tokens become one node |
 //! | [`Marker`] | a node by hand, whose kind or whose beginning is known only later |
-//! | [`CstEmitter`](super::emitter::CstEmitter) | the bound of a grammar that says where nodes are |
+//! | [`CstEmitter`] | the bound of a grammar that says where nodes are |
 //! | `parse_lossless` | runs such a grammar, and gives a `Cst` (with the feature `rowan`) |
 //! | `Cst::finish` | makes the tree: its text is the source, byte for byte |
 //!

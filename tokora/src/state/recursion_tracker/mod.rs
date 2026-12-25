@@ -76,7 +76,7 @@ impl RecursionLimitExceeded {
 /// [`new`](Self::new) and [`Default`] give this type its own general-purpose depth, **500**: a
 /// generous, unmeasured ceiling that assumes nothing about what one level of "recursion" costs.
 /// That is what a caller reaching for this type directly gets — including a lexer's `State`/
-/// `Extras` nesting tracker (see `Integration with tokora` below), where a level costs no native
+/// `Extras` nesting tracker (see [below](Self#where-it-stands-in-a-parse)), where a level costs no native
 /// stack at all, so no stack-safety math applies to it.
 ///
 /// **tokora's own Pratt-parser wiring does not use that default.**
@@ -122,7 +122,7 @@ impl RecursionLimitExceeded {
 ///
 /// The two failure modes are not symmetric, and that is what settles the direction to err in. A
 /// limit that is too *low* returns a clean, catchable, documented
-/// [`RecursionLimitReached`](crate::error::RecursionLimitReached) telling the caller to raise it.
+/// [`Halt::Depth`](crate::Halt::Depth) telling the caller to raise it.
 /// A limit that is too *high* aborts the process with no diagnostic at all and takes the whole
 /// suite with it. Only one of those can be recovered from, so the parser's own default is set
 /// where **every** measured configuration survives.
@@ -148,34 +148,18 @@ impl RecursionLimitExceeded {
 /// - **Expression evaluation**: Limit nesting in arithmetic/boolean expressions
 /// - **Stateful lexers**: Track depth in the lexer's `Extras` state
 ///
-/// # Integration with tokora
+/// # Where it stands in a parse
 ///
-/// **This is the cell the parse itself descends through.** Every parse input carries one,
-/// configured through
-/// [`InputContext::with_recursion_limiter`](crate::input::InputContext::with_recursion_limiter)
-/// (or [`ParserContext::with_recursion_limiter`](crate::ParserContext::with_recursion_limiter))
-/// and defaulting to [`PARSE_DEFAULT_DEPTH`](Self::PARSE_DEFAULT_DEPTH) — requested explicitly by
-/// that wiring, and NOT [`new`](Self::new)'s own 500.
-/// Both Pratt engines enter one level per live frame through
-/// [`InputRef::descend`](crate::InputRef::descend), whose [`Descent`](crate::input::Descent)
-/// guard releases the level on every exit including an unwind; exceeding the limit fails the
-/// parse with the always-terminal [`RecursionLimitReached`](crate::error::RecursionLimitReached).
-/// The budget is *per input*, not per parser, so two pratt parsers composed into one grammar
-/// share one depth budget. A hand-written recursive combinator draws on the same cell through
-/// [`InputRef::descending`](crate::InputRef::descending), which is the guard's scoped form and
-/// the one to prefer.
+/// The levels of a *parse* are the input's own: [`Input::descend`](crate::Input::descend) opens one, both
+/// engines for expressions do so for each operand, and one level too many stops the parse with
+/// [`Halt::Depth`](crate::Halt::Depth). There are [`PARSE_DEFAULT_DEPTH`](Self::PARSE_DEFAULT_DEPTH) of
+/// them unless [`Limits::with_levels`](crate::Limits::with_levels) says otherwise, since each may cost a
+/// frame of the native stack.
 ///
-/// It is deliberately **not** part of the checkpoint set: depth is a fact about the control
-/// stack, and a rollback happens at the same frame depth as the save it returns to.
-///
-/// Separately, `RecursionLimiter` can also be used as part of a Logos lexer's `Extras` state by
-/// implementing the [`State`] trait, allowing you to track nesting during *lexing*. That is a
-/// different cell with a different subject: the lexer's tally is monotone in the input and its
-/// trip latches the poison boundary, while the parse's descent unwinds — and it is exactly why a
-/// tracker built through [`new`](Self::new) (or `#[derive(Default)]`, as the example below does)
-/// gets 500 rather than [`PARSE_DEFAULT_DEPTH`](Self::PARSE_DEFAULT_DEPTH): lexing spends no
-/// native-stack frame per nesting level, so the stack-safety derivation has nothing to say about
-/// it, and this type does not presume a caller reaching for it directly is on the parser's path.
+/// This type is for a *lexer's* state: with `#[logos(extras = RecursionLimiter)]` a callback counts the
+/// brackets as they are lexed, and a text that nests them more deeply stops the parse with
+/// [`Halt::Lexer`](crate::Halt::Lexer). A level costs no stack there. So [`new`](Self::new), and a derived
+/// `Default`, give a general number, 500.
 ///
 /// # Examples
 ///
@@ -320,7 +304,7 @@ impl Default for RecursionLimiter {
 /// and held one thing fixed that nobody wrote down: they are all readings of that consumer's
 /// **syntactic** door, which spends **no** [`RecursionLimiter`] level at all. Its cost per level
 /// is a native frame the budget never sees. The budget is spent on the consumer's **lossless**
-/// door, one [`InputRef::descend`](crate::InputRef::descend) per nesting delimiter, and a level
+/// door, one [`Input::descend`](crate::Input::descend) per nesting delimiter, and a level
 /// there is roughly an order of magnitude cheaper. So a default derived from the syntactic row
 /// bounds one population with another's frame cost, which is the same
 /// derived-over-the-wrong-population defect that made 64 wrong one layer further in.
@@ -335,8 +319,8 @@ pub(crate) mod measured {
   ///
   /// **That door spends no recursion level.** Its cost is a native frame per level of nesting and
   /// nothing the budget can count, cross-checked three ways: a sweep of that consumer's syntactic
-  /// tree finds no `descend`/`descending` call; [`RecursionLimitReached`] has exactly one
-  /// construction site in this crate ([`InputRef::descend`](crate::InputRef::descend)); and that
+  /// tree finds no `descend`/`descending` call; `Halt::Depth` has exactly one
+  /// construction site in this crate ([`Input::descend`](crate::Input::descend)); and that
   /// site's only in-crate callers are the two Pratt engines, which the consumer does not use.
   /// Confirmed at runtime: under the shipped budget of 16 with the consumer's own lexer tally
   /// lifted, its syntactic door parses 64 nested braces clean while its lossless door refuses at
@@ -353,7 +337,7 @@ pub(crate) mod measured {
   pub(crate) const CONSUMER_SYNTACTIC_ABORTS_AT: usize = 51;
 
   /// **The same consumer, the same five axes, pointed at the door the budget is actually spent
-  /// on** — one [`InputRef::descend`](crate::InputRef::descend) per nesting delimiter — and the
+  /// on** — one [`Input::descend`](crate::Input::descend) per nesting delimiter — and the
   /// figure is in *descents*, which is the unit
   /// [`RecursionLimiter::limitation`](super::RecursionLimiter::limitation) is compared against.
   ///
@@ -588,7 +572,7 @@ pub(crate) mod policy {
   ///   the set and who is not.
   /// - **Tier two — a bare fit, with no multiplier, at the heaviest MODELLED per-level price.**
   ///   Nothing shipped spends the cell at that price today; the syntactic consumer's ~41 KiB level
-  ///   is what a caller's own hand-written [`descending`](crate::InputRef::descending) *could*
+  ///   is what a caller's own hand-written [`Input::descend`](crate::Input::descend) *could*
   ///   cost, and `descent/tests.rs` models exactly that. A population that is modelled rather than
   ///   observed earns a fit, not a margin.
   ///
@@ -612,7 +596,7 @@ pub(crate) mod policy {
   /// The set is two rows and the exclusion is the point:
   ///
   /// - [`measured::TOKORA_ABORTS_AT`] — tokora's own Pratt engines, which take
-  ///   [`descend`](crate::InputRef::descend) at their two prologues;
+  ///   [`Input::descend`](crate::Input::descend) at their two prologues;
   /// - [`measured::CONSUMER_LOSSLESS_ABORTS_AT`] — the measured consumer's lossless door, one
   ///   level per nesting delimiter;
   /// - **and NOT [`measured::CONSUMER_SYNTACTIC_ABORTS_AT`]**, because that door spends zero
@@ -717,7 +701,7 @@ pub(crate) mod policy {
   /// to this crate can read. Only the caller knows it, which is why this is opt-in and why the
   /// shape is the same one [`SEGMENTED_PRATT`](self::SEGMENTED_PRATT) already uses: a published
   /// figure to hand to
-  /// [`with_recursion_limiter`](crate::input::InputContext::with_recursion_limiter), not a default
+  /// [`Limits::with_levels`](crate::Limits::with_levels), not a default
   /// anybody inherits.
   pub(crate) const OPTIMIZED_PARSE: usize = two_tier(
     SPENDING_MIN_RELEASE,
@@ -1009,8 +993,8 @@ const _: () = {
      one profile's accident."
   );
 
-  // **NO `stacker` ARM.** This constant seeds every `InputContext`, and it is read by hand-written
-  // public descent through `InputRef::descend` / `descending` — paths `native_stack::maybe_grow`
+  // **NO `stacker` ARM.** This constant seeds every `Limits`, and it is read by hand-written
+  // public descent through `Input::descend` — paths `native_stack::maybe_grow`
   // never touches, because its only two callers are the Pratt prologues. So it has to be safe for a
   // consumer who segmented nothing, whatever tokora compiled for itself: re-introducing a
   // `cfg!(feature = "stacker")` arm here fails this line, because 1024 levels of the heaviest
@@ -1032,7 +1016,7 @@ const _: () = {
   //
   // A caller who wants the depth a release build genuinely supports takes it explicitly, and takes
   // responsibility for its own frame prices with it: RecursionLimiter::OPTIMIZED_PARSE_DEPTH
-  // through `InputContext::with_recursion_limiter`. tokora cannot take that responsibility on the
+  // through `Limits::with_levels`. tokora cannot take that responsibility on the
   // caller's behalf, and the reason is not squeamishness — `debug_assertions` is per crate, and
   // the frames the budget bounds are the caller's, so no signal available here observes the fact
   // the figure is conditioned on.
@@ -1219,9 +1203,8 @@ impl RecursionLimiter {
   ///
   /// It has been `16`, or `1024` with the `stacker` feature, and that was the same
   /// defect as the one below wearing a different hat. This constant seeds **every**
-  /// [`InputContext`](crate::input::InputContext), and the cell it seeds is read by hand-written
-  /// public descent — [`InputRef::descend`](crate::InputRef::descend) and
-  /// [`descending`](crate::InputRef::descending) — from a consumer's *own* productions. Those
+  /// [`Limits`](crate::Limits), and the cell it seeds is read by hand-written
+  /// public descent — [`Input::descend`](crate::Input::descend) — from a consumer's *own* productions. Those
   /// frames sit on the ordinary native stack: the segmented prologue is inside tokora's two Pratt
   /// engines and nowhere else, so a feature that segments tokora's frames says nothing whatever
   /// about a caller's. Moving a shared budget to a figure only the segmented path can survive is a
@@ -1254,7 +1237,7 @@ impl RecursionLimiter {
   /// door.** It came from a real consumer grammar aborting at **51** levels, debug, on the same
   /// 2 MiB thread — the tightest of five axes over architecture, dialect, shape and source
   /// backing. Those five held one thing fixed that nobody wrote down: every reading is of that
-  /// consumer's **syntactic** door, which takes no [`descend`](crate::InputRef::descend) and
+  /// consumer's **syntactic** door, which takes no [`Input::descend`](crate::Input::descend) and
   /// therefore spends none of this budget. What spends it is that consumer's **lossless** door, one
   /// level per nesting delimiter, where a level costs about eleven times less. So the shipped
   /// default bounded one population with a different, far heavier one's frame cost.
@@ -1268,7 +1251,7 @@ impl RecursionLimiter {
   /// number. **This cell is shared, and no single row bounds it.**
   ///
   /// Three populations read it, and their per-level costs span 68×: tokora's two Pratt engines
-  /// (~16.4 KiB), a caller's own hand-written [`descending`](crate::InputRef::descending)
+  /// (~16.4 KiB), a caller's own hand-written [`Input::descend`](crate::Input::descend)
   /// (modelled at the measured heaviest, ~41 KiB), and a lossless consumer's descent (~3.1 KiB).
   /// The derivation therefore applies **full headroom to every population that actually spends the
   /// cell**, and **a bare fit, with no multiplier, to the heaviest population that is only
@@ -1296,12 +1279,12 @@ impl RecursionLimiter {
   ///
   /// **A grammar that legitimately nests deeper must still say so** — with
   /// [`with_limitation`](Self::with_limitation) through
-  /// [`InputContext::with_recursion_limiter`](crate::input::InputContext::with_recursion_limiter),
-  /// [`ParserContext::with_recursion_limiter`](crate::ParserContext::with_recursion_limiter), or —
+  /// [`Limits::with_levels`](crate::Limits::with_levels),
+  /// [`Limits::with_levels`](crate::Limits::with_levels), or —
   /// for a lossless parse, whose driver builds its own context —
   #[cfg_attr(
     feature = "rowan_0_17",
-    doc = "[`parse_lossless_with_context`](crate::cst::parse_lossless_with_context)."
+    doc = "[`parse_lossless`](crate::cst::parse_lossless)."
   )]
   #[cfg_attr(
     not(feature = "rowan_0_17"),
@@ -1309,7 +1292,7 @@ impl RecursionLimiter {
   )]
   /// That asymmetry is
   /// deliberate and is the same one the type's docs argue: too low returns a clean, catchable
-  /// [`RecursionLimitReached`](crate::error::RecursionLimitReached) naming the knob that raises it;
+  /// [`Halt::Depth`](crate::Halt::Depth) naming the knob that raises it;
   /// too high aborts the process and takes the caller's whole program with it. Only one of the two
   /// can be recovered from.
   ///
@@ -1356,7 +1339,7 @@ impl RecursionLimiter {
   /// away: it is the only place the fact lives. See
   /// [`OPTIMIZED_PARSE_DEPTH`](Self::OPTIMIZED_PARSE_DEPTH) for the figure and the precondition,
   /// and [`with_limitation`](Self::with_limitation) with
-  /// [`InputContext::with_recursion_limiter`](crate::input::InputContext::with_recursion_limiter)
+  /// [`Limits::with_levels`](crate::Limits::with_levels)
   /// for how to pass it — no new API is involved, that path predates this constant.
   ///
   pub const PARSE_DEFAULT_DEPTH: usize = policy::PARSE_DEFAULT;
@@ -1365,8 +1348,7 @@ impl RecursionLimiter {
   ///
   /// [`PARSE_DEFAULT_DEPTH`](Self::PARSE_DEFAULT_DEPTH) is 32 in *every* build, including a release
   /// one, and this is the figure a release build actually justifies. It is a number to hand to
-  /// [`InputContext::with_recursion_limiter`](crate::input::InputContext::with_recursion_limiter)
-  /// or [`ParserContext::with_recursion_limiter`](crate::ParserContext::with_recursion_limiter) —
+  /// [`Limits::with_levels`](crate::Limits::with_levels) —
   /// the same shape as
   #[cfg_attr(
     feature = "stacker",
@@ -1417,8 +1399,7 @@ impl RecursionLimiter {
   /// true.
   ///
   /// Nothing installs it. It is a figure to hand to
-  /// [`InputContext::with_recursion_limiter`](crate::input::InputContext::with_recursion_limiter)
-  /// or [`ParserContext::with_recursion_limiter`](crate::ParserContext::with_recursion_limiter),
+  /// [`Limits::with_levels`](crate::Limits::with_levels),
   /// and the reason it is opt-in rather than the default is the whole content of the constant:
   /// **only the caller knows whether the precondition holds of their grammar.**
   ///
@@ -1429,13 +1410,12 @@ impl RecursionLimiter {
   /// continues on a fresh 2 MiB heap segment, so for those frames the ceiling stops being a
   /// hardware constant.
   ///
-  /// It is **not** on [`InputRef::descend`](crate::InputRef::descend) or
-  /// [`descending`](crate::InputRef::descending) as a consumer calls them from their own
+  /// It is **not** on [`Input::descend`](crate::Input::descend) as a consumer calls them from their own
   /// productions. Those frames are ordinary native frames on an ordinary thread stack, they draw
   /// on the *same* shared budget cell, and 1024 of them at the heaviest measured per-level cost is
   /// ≈41 MiB against a 2 MiB thread — the native abort this crate's whole recursion story exists
   /// to delete. So: pass this constant when the deep part of your grammar is
-  /// [`pratt`](crate::pratt::pratt) or [`InputRef::pratt`](crate::InputRef::pratt) frames,
+  /// [`pratt`](crate::pratt::pratt) or [`Input::pratt`](crate::Input::pratt) frames,
   /// and do not pass it because a build happens to have the feature on.
   ///
   /// # Why 1024
@@ -1458,14 +1438,14 @@ impl RecursionLimiter {
   /// solved the problem.** A segment is a heap allocation; stacker's allocator is `mmap` plus an
   /// assertion, not a fallible reserve; so a deep enough input still ends the process, with
   /// nothing on any `Result` channel for a caller to catch and nothing for
-  /// [`MaybeTerminal`](crate::error::MaybeTerminal) to report. Measured, with the feature on and
+  /// [`Halt`](crate::Halt) to report. Measured, with the feature on and
   /// the limiter set to [`unlimited`](Self::unlimited): the parse returns `Ok` past every depth a
   /// thread stack could have held — 1 000 000 levels, 5 588 MB, no refusal at any depth — and the
   /// run ends when the machine's memory does.
   ///
   /// So **the budget is what makes a too-deep input refusable, and `stacker` is not a substitute
   /// for it.** A future reader concluding the budget is now redundant, and deleting the
-  /// [`InputRef::descend`](crate::InputRef::descend) that spends it, restores the abort both
+  /// [`Input::descend`](crate::Input::descend) that spends it, restores the abort both
   /// numbers exist to delete.
   #[cfg(feature = "stacker")]
   #[cfg_attr(docsrs, doc(cfg(feature = "stacker")))]
@@ -1493,9 +1473,9 @@ impl RecursionLimiter {
   /// Creates a tracker that never trips — `with_limitation(usize::MAX)`.
   ///
   /// "No limit" is spelled rather than implied: a parse configured with this one still counts
-  /// its descent, so [`InputRef::recursion`](crate::InputRef::recursion) stays readable, but
+  /// its descent, so [`Input::levels_left`](crate::Input::levels_left) stays readable, but
   /// [`check`](Self::check) can never fail. Use it to opt a parse out of the default budget
-  /// (see [`InputContext::with_recursion_limiter`](crate::input::InputContext::with_recursion_limiter))
+  /// (see [`Limits::with_levels`](crate::Limits::with_levels))
   /// when the grammar's depth is bounded by something other than the input.
   ///
   /// # Example

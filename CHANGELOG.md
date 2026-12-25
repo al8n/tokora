@@ -69,183 +69,66 @@ and will red until they do.
 
 ## Unreleased
 
-<a id="unreleased-source-breaking-additions-that-can-change-behaviour-with-no-diagnostic-at-the-call-site"></a>
+<a id="unreleased-a-new-input-layer-breaking"></a>
 
-### Source-breaking additions that can change behaviour with *no diagnostic at the call site*
+### A new input layer (breaking)
 
-#### `Budget::unwrap_bytes` and `SessionRefusal::unwrap_budget_exhausted*` — SILENT on a discarded return
+The layer between a lexer and a grammar is new, and the one before it is gone. A grammar over 0.13 has to be
+changed; the types of errors, spans, marks, words and trees are the ones that it knows.
 
-**You are exposed if you call an `unwrap_bytes` of your own on an `input::Budget`, or an
-`unwrap_budget_exhausted`, `unwrap_budget_exhausted_ref` or `unwrap_budget_exhausted_mut` of your
-own on an `input::SessionRefusal`, with method syntax, and discard what it returns.** This release
-derives derive_more's `IsVariant`, `Unwrap` and `TryUnwrap` on both enums (see
-[below](#unreleased-changed-breaking)), so each gains inherent `is_*`, `unwrap_*` and `try_unwrap_*`
-items. An inherent item is picked before a trait item at the same step of the receiver walk, and
-for a method of yours that takes `&mut self` — the shape the name-collision probe builds — each of
-tokora's sits at that step or an earlier one, so it takes the call.
+- **A lexer is a function** of the source, an offset and a state. Going back copies a few offsets and a
+  state, and what the memory keeps is not lexed again.
+- **One `Input`** for every parser, with guards, savepoints and look-aheads that take back the tokens
+  and the diagnostics of a way that is given up.
+- **One report for each problem**, as its own type, through one `Emitter` method. `Fatal`, `Verbose`
+  and `Silent` are ready, or write your own.
+- **Stops are apart from errors**: a budget of items, a depth, a source that has to go on, a limit of
+  your lexer. A stop says why, and no recovery takes it for an error.
+- **Your memory and your allocator.** Choose where lexed items wait and where the parse allocates.
+  A parse that gets no memory stops and says so.
+- **More to check with:** kits for your own lexer, emitter and memory, and a trace of what a parse does.
 
-The rows of `ci/name_collision/` for the silent shapes, two-sided against the base of this
-release:
+| 0.13 | now |
+|---|---|
+| `InputRef<'inp, '_, L, Ctx, Lang, Cmpl>` | `Input<'inp, C>`: a value, over one `Context` that names lexer, error, emitter, language, allocator and memory. A production is `fn(&mut Input<'inp, C>) -> PResult<'inp, T, C>` |
+| `Lexer::{new, lex, state, bump, ..}`, an object that moves | `Lexer::scan(src, at, state, ..) -> Scan<Kind>`, a function, and `Lexer::token(kind, text)`. `LogosLexer` makes one of a Logos enum as before, and `Tokens` gives the items one by one |
+| twelve emitter traits, `emit_*`, `From*Error`, `FromUnclosed` | `Emitter::problem(span, P)`, with a type `P` for each problem, and std's `From<P>` for your error |
+| `Err(MyError)` for everything, `MaybeTerminal`, `MaybeIncomplete`, `RecursionLimitReached`, `PrattStackFull` | `Failure::Error(MyError)` or `Failure::Halt(Halt)`; `Halt` says which limit was met and where |
+| `next_or_stop`, `try_expect_or_stop`, and their like | `next`, `try_expect`: every call gives a stop |
+| `expect_comma`, `Comma::parse`, and 184 more | `punct::<Comma, _>()`, `keyword`, `ident`, `just(kind)`, `inp.eat(kind)` |
+| `Repeated`, `Separated`, `DelimitedBy`, and the types around them | one `repetition::Repetition`: `item.separated_by_comma().at_least(1).delimited::<Paren>().collect()` |
+| `Cache`, `DefaultCache`, `Window`, `Peeked` | `Memory`, and `Ahead` for a look as far as it has to go |
+| `ParserContext::new(..)`, `InputContext`, recursion limiter, token budget | `Parser::new(p).with_emitter(..).with_limits(Limits::DEFAULT.with_items(n).with_levels(n))` |
+| `Partial`, `Complete`, `parse_partial` | `Limits::is_final`, `Halt::Incomplete`, `PartialSession` |
+| `spanned_trimmed`, `sliced_trimmed`, `located_trimmed` | `spanned`, `sliced`, `located`; with the blanks, `spanned_padded` |
+| `parse_lossless` and three more | `parse_lossless`, and `parse_lossless_in` with an allocator |
 
-```text
-SILENT  unwrap_bytes/discarded                   base=witness=1  head=witness=0
-SILENT  unwrap_budget_exhausted/discarded        base=witness=1  head=witness=0
-SILENT  unwrap_budget_exhausted_ref/discarded    base=witness=1  head=witness=0
-SILENT  unwrap_budget_exhausted_mut/discarded    base=witness=1  head=witness=0
-```
-
-On these rows both sides compile, **neither emits any diagnostic**, and the two run different
-programs: yours before, tokora's after, and tokora's `unwrap_budget_exhausted*` panics on a
-`TerminalLatched` refusal. The `used` rows are `loud` (`E0308` against the probe's `-> u8`). The
-`is_*` items are `#[must_use]` and the `try_unwrap_*` items return a `Result`, so their discarded
-rows are reported by `unused_must_use`; a discarded `unwrap_*` return is the whole of the silent
-difference. **The remedy is UFCS**: `MyExt::unwrap_bytes(&mut budget)` pins your method by name.
-
-#### mayber 0.2's new methods on `Maybe` — not probed
-
-**You are exposed if you call a method of your own, from an extension trait, on a `Maybe`, and its
-name is one that mayber 0.2 adds** (the bump is [below](#unreleased-changed-breaking)): `fold`,
-`fold_ref`, `fold_mut`, `borrow_as`, `borrow_as_mut`, `try_map`, `make_owned_with`,
-`try_make_owned_with`, `transpose` (on `Option` and `Result` payloads), `as_inner_mut`, `as_ref` on
-a `MaybeMut`, and `into_owned` in a build without `alloc`. tokora re-exports `Maybe` as
-`utils::Maybe`, and every peeked entry, `cache::MaybeRefCachedTokenOf`, is one. An inherent method
-is picked before a trait method at the same step of the receiver walk, so wherever mayber's method
-sits at your method's step or an earlier one, the call now runs mayber's, and nothing reports it
-when the two signatures are compatible. The two-sided name-collision probe has no rows for these
-names: it inventories the items tokora declares and skips the ones it re-exports from another
-crate. **The remedy is UFCS**: `MyExt::fold(maybe, ..)` pins your method by name.
-
-#### `RecursionLimiter::with_depth` — loud by the probe's own arity, so unprobed
-
-**You are exposed if you call a `with_depth` method of your own, from an extension trait, on a
-`state::RecursionLimiter`.** This release adds an inherent `with_depth(self, depth: usize) -> Self`.
-It takes `self` by value, so on a `RecursionLimiter` value it is found at the first pick of the
-receiver walk, ahead of a method of yours whatever receiver that one takes, and it takes the call.
-Nothing reports that when the two signatures are compatible.
-
-The rows of `ci/name_collision/`, two-sided against the base of this release:
-
-```text
-loud    with_depth/used         base=witness=1  head=no-compile
-loud    with_depth/discarded    base=witness=1  head=no-compile
-```
-
-Both rows are `loud` by the probe's own arity (`E0061`: the probe's consumer takes no argument and
-tokora's takes one). That verdict is about the probe, not the name: a method of yours with tokora's
-signature is not probed, so read it as unprobed rather than as safe.
-
-`with_depth` is `#[must_use]`, where `RecursionLimiter::unlimited` and
-`Verbose::with_max_diagnostics` are not. For those two the attribute was rejected as the fix,
-since it does not reach a consumer who *assigns* the result and it fires on legitimate discards. It
-is not the fix here either, and an assigned result is still taken silently, but it fires on nothing
-legitimate: a by-value builder on a `Copy` type has no legitimate discard, since a discarded call
-changes nothing. And it catches the likeliest collision, a `&mut self` setter of yours that returns
-nothing and is called as a statement. tokora's method would take that call and set the depth on a
-copy, and `unused_must_use` reports it. **The remedy is UFCS**:
-`MyExt::with_depth(&mut limiter, depth)` pins your method by name.
-
-#### `TokenBudgetTally::look_ahead_spent` — SILENT on a discarded return
-
-**You are exposed if you call a `look_ahead_spent` of your own on an `input::TokenBudgetTally`, with
-method syntax, and discard what it returns.** This release adds an inherent
-`look_ahead_spent(&self) -> usize` (see [below](#unreleased-added)). The tally is reached only as a
-shared borrow, through `InputRef::token_budget`, so a method of yours on it takes `&self`. tokora's
-sits at the same step of the receiver walk, where an inherent item is picked before a trait item,
-so it takes the call.
-
-The rows of `ci/name_collision/`, two-sided against the base of this release:
-
-```text
-loud    look_ahead_spent/used         base=witness=1  head=no-compile
-SILENT  look_ahead_spent/discarded    base=witness=1  head=witness=0
-```
-
-On the discarded row both sides compile, **neither emits any diagnostic**, and the two run
-different programs: yours before, tokora's after. The `used` row is `loud` (`E0308` against the
-probe's `-> u8`). The getter returns a plain `usize` and carries no `#[must_use]`, so a discarded
-return is the whole of the silent difference. **The remedy is UFCS**:
-`MyExt::look_ahead_spent(tally)` pins your method by name.
-
-#### `InputRef::look_ahead` — loud by the probe's own arity, so unprobed
-
-**You are exposed if you call a `look_ahead` method of your own, from an extension trait, on an
-`InputRef`.** This release adds an inherent `look_ahead(&mut self, f)`. Called on an `InputRef` it
-is found no later in the receiver walk than a method of yours, so it takes the call, and nothing
-reports that when the two signatures are compatible.
-
-The rows of `ci/name_collision/`, two-sided against the base of this release:
-
-```text
-loud    look_ahead/used         base=witness=1  head=no-compile
-loud    look_ahead/discarded    base=witness=1  head=no-compile
-```
-
-Both rows are `loud` by the probe's own arity (`E0061`: the probe's consumer takes no argument and
-tokora's takes a closure). That verdict is about the probe, not the name: a method of yours with
-tokora's signature is not probed, so read it as unprobed rather than as safe. `look_ahead` is
-`#[must_use]`, so where it takes a call of yours whose value you discard, `unused_must_use` reports
-it unless the closure returns `()`. **The remedy is UFCS**: `MyExt::look_ahead(inp, f)` pins your
-method by name.
-
-<a id="unreleased-source-breaking-additions-that-fail-loudly"></a>
-
-### Source-breaking additions that fail *loudly*
-
-- **`E0659`, "`CowSlice` is ambiguous"**, for a crate that glob-imports `tokora::utils` beside
-  another glob that brings in a `CowSlice` of its own, at every use of the name. Import one of the
-  two by name.
-- **`E0659`, "`BudgetExhausted` is ambiguous"**, the same for a crate that glob-imports
-  `tokora::input` beside a glob bringing in a `BudgetExhausted` of its own.
-- **`E0659`, "`Flat` is ambiguous", and the same for each name the flat driver adds**, for a
-  crate that glob-imports `tokora::pratt`, `tokora::container` or `tokora::error` beside another
-  glob that brings in a name of its own spelled as one of them, at every use of the name. The
-  names are `flat`, `Flat`, `FlatFold`, `FlatMode`, `FlatCst`, `WithFlatKind`, `Checked`, `Open`,
-  `Bounded`, `Bare`, `PrattHandler`, `PrattTable`, `PrattTableLHS`, `PrattTableRHS`,
-  `PrattResolver`, `PrattFrame`, `PrattPoll`, `PrattOffer`, `PrattReduction`,
-  `PrattPrefixReduction`, `PrattInfixReduction`, `PrattPostfixReduction`, `PrattPending`,
-  `PrattRefused`, `PrattRefusal`, `PrattStack` and `DefaultPrattStack` in `tokora::pratt`, `Stack`
-  in `tokora::container`, and `PrattStackFull` in `tokora::error`. Import one of the two by name.
-- **`E0034`, "multiple applicable items in scope", for a crate with its own `pop` or `last_mut`
-  extension method on a container that now implements `container::Stack`** — `ArrayDeque`, `Vec`,
-  `VecDeque`, heapless's `Vec` or `SmallVec` — with that trait and `Stack` both in scope. The two
-  methods meet at the same pick, and the call stops compiling. Where the container has an inherent
-  method of the name, as `Vec` has `pop`, the inherent one is picked and nothing changes. Call
-  yours with UFCS, or rename it.
+- **`error::UnexpectedEnd` has no mark for a stop:** `is_terminal` and `into_terminal` are gone, and its
+  `Debug` has no `terminal` any more. A stop is a `Halt`, and no error.
+- **Parsers have no `PartialEq`, `Eq` or `Hash` any more.** Two were equal only if the functions in them
+  were, which nobody can ask of a closure; and an impl is a promise.
 
 <a id="unreleased-changed-breaking"></a>
 
 ### Changed (breaking)
 
+- **Rust 1.100 is the oldest version**, for `core::alloc::Allocator`.
+- **Thirteen features are gone:** `combinators` and the families `any`, `fail`, `filter`, `fold`, `ident`,
+  `keyword`, `many`, `map`, `peek`, `punct`, `then` and `validate`. All of that is always there, and builds
+  faster than the old layer did without it. `pratt` stays a feature, and is on by default.
+- **`utils::Maybe` and its family are mayber 0.2's.** A crate that names them through `tokora::utils`
+  changes nothing. One that has a `mayber = "0.1"` of its own has to raise it.
+- **The errors that only expressions have are behind `pratt`:** `error::NonAssociativeChain`,
+  `UnexpectedEoLhs`, `UnexpectedEoRhs` and their hints.
 - **Only `Span::bump` asks for arithmetic on offsets.** The bound
   `Offset: for<'a> AddAssign<&'a Offset>` moved from the impl of `Span` for `SimpleSpan<O>` to the
   method, and to the `bump` of each error, identifier and literal type that calls it. So
   `SimpleSpan<O>` is a `Span` over any place that is ordered, such as the index of a token with its
   line, and a lexer over tokens that were lexed before can use it. Generic code that calls
   `S::bump` names the bound; code over `usize` compiles as before.
-- **An emitter's mark is a value of its own type: `Emitter::Mark` (#385).** `checkpoint` returns it,
-  `rewind` takes it by value, and the input's `Checkpoint` holds it. A kept branch drops its mark, so
-  **`Emitter::release` is gone**: a mark that has to know when it dies can have a `Drop`, which also
-  sees a raw checkpoint that is merely dropped. `checkpoint` has no default any more.
-
-  Migration of an emitter: add `type Mark = u64;` if it returns a count now; otherwise
-  `type Mark = ();` with `fn checkpoint(&mut self) {}`, or the inner emitter's `Mark` in a wrapper.
-  Then delete `release`.
-
-  Every way to go back keeps its name and its behaviour: `attempt`, `look_ahead`, `begin`,
-  `begin_stacked`, session points, and the raw `save`/`restore`/`commit`. What else changes:
-  - `Checkpoint<'a, 'closure, L>` is `Checkpoint<'a, 'closure, L, M>`, with `M` the mark;
-    `input::CheckpointOf<'a, 'closure, L, Ctx, Lang>` names it from the context;
-  - the CST sink's mark is the opaque `cst::SinkMark`. The sink keeps no table of captures, and any
-    emitter can be its inner one: `cst::parse_lossless` and `parse_lossless_partial` lose their
-    marker bound;
-  - `emitter::ValueKeyedEmitter` is **`emitter::ReplaySafeEmitter`**, since what is left of it is what
-    `PartialSession::parse` asks: that a prefix told twice does no harm;
-  - a raw `restore` of a checkpoint that an older restore has cut below still panics in the sink, in
-    every build. `FinishError::UnpairedSettle::mark` is the log length that the refused mark names.
 - **`utils::CowStr` is a type alias for a `cower::Cow` over `str`, no longer a struct of tokora's
-  own.** It is the name a `Delimiter` and a `Punctuator` report, the name `Unclosed`, `Unopened`,
-  `Undelimited` and `UnexpectedEnd` carry, and the separator name a `SeparatedEmitter` is handed,
-  so a crate that builds or reads one meets the change. Without `alloc` or `std` it is
+  own.** It is the name that `Unclosed`, `Unopened`, `Undelimited` and `UnexpectedEnd` carry, so
+  a crate that builds or reads one meets the change. Without `alloc` or `std` it is
   `cower::Cow<'static, str, cower::BorrowedPolicy>`, which holds the `&'static str` itself as the
   struct did: `Copy`, the same size, and the same type whatever features another crate in the
   build turns on in cower. With `alloc` or `std` it is `cower::Cow<'static, str>`, backed by
@@ -267,7 +150,6 @@ method by name.
 
   One difference has no spelling to migrate: `Debug` prints the string alone, `"()"`, where the
   derive printed `CowStr { inner: "()" }`.
-
 - **`utils::OneOf` is gone: the set an `Expected::OneOf` carries is `utils::CowSlice<'a, T>`, a
   `cower::Cow` over `[T]`.** Without `alloc` or `std` it is
   `cower::Cow<'a, [T], cower::BorrowedPolicy>`, which stores the `&'a [T]` itself, has its layout,
@@ -291,34 +173,6 @@ method by name.
   conversions from `&[T]`, `Vec<T>` and `std::borrow::Cow<'a, [T]>`, the conversions back to the
   standard `Cow`, and without `alloc` the conversions to `&'a [T]`, are cower's. `Debug` prints the
   slice alone where it printed `OneOf { inner: [..] }`.
-
-- **The `Maybe` family is mayber 0.2's: the requirement is `mayber = "0.2"`.** tokora re-exports
-  `Maybe`, `MaybeRef`, `MaybeMut`, `Owned` and `Ref` from `tokora::utils`, and a peeked entry,
-  `cache::MaybeRefCachedTokenOf`, is a `Maybe`: it is the element of a `Peeked` window and of the
-  buffer `Cache::peek` fills, and what `Cache::peek_one`, `InputRef::peek_one` and
-  `InputRef::sync_to` return. A crate that names these through `tokora::utils` changes nothing. A
-  crate that spells them through a `mayber = "0.1"` dependency of its own — a custom `Cache` whose
-  `peek` pushes `mayber::Maybe::Ref(..)`, say — stops type-checking until it moves to mayber 0.2 or
-  to tokora's re-export.
-
-  mayber 0.2 keeps every 0.1 method and implementation, and its MSRV, 1.85, is below tokora's. It
-  implements `Clone`, `Copy` and `Debug` for every `Maybe<R, T>` whose two payloads do, where 0.1
-  had them for `MaybeRef` alone, so a peeked entry is now `Clone` whenever its token, lexer state
-  and span are. It adds `From<MaybeMut> for MaybeRef` and the methods listed
-  [above](#unreleased-source-breaking-additions-that-can-change-behaviour-with-no-diagnostic-at-the-call-site).
-  tokora uses `fold_ref` and `into_owned` in place of matches it wrote by hand, and behaves as
-  before.
-
-- **`SessionRefusal::BudgetExhausted` holds an `input::BudgetExhausted` value instead of its
-  `spent` and `budget` fields.** A match on `SessionRefusal::BudgetExhausted { spent, budget }`
-  becomes `SessionRefusal::BudgetExhausted(refused)`, and `refused.spent()` and `refused.budget()`
-  return what the two fields held; the refusal's message is unchanged. A refusal of your own, in a
-  test say, is built as `SessionRefusal::BudgetExhausted(BudgetExhausted::new(spent, budget))`.
-  `Budget` and `SessionRefusal` also gain derive_more's `is_*`, `unwrap_*` and `try_unwrap_*`
-  accessors, `SessionRefusal`'s in `_ref` and `_mut` forms as well; a method of your own by one of
-  those names can lose its call to them, silently for a discarded `unwrap_*`, as disclosed
-  [above](#unreleased-source-breaking-additions-that-can-change-behaviour-with-no-diagnostic-at-the-call-site).
-
 - **`smallvec_1` turns on the `smallvec` dependency and nothing else: it no longer turns `alloc`
   on.** A feature for an optional dependency enables that dependency alone, by the crate's tier
   rule, and `smallvec` and `smallvec_1` now follow it. Every `SmallVec` impl of the crate,
@@ -326,26 +180,6 @@ method by name.
   with neither still compiles, and has no `SmallVec` impl. A `default-features = false` build that
   got its allocator tier only through `smallvec` loses the tier as well, and everything `alloc`
   gates with it. Name `alloc` beside the feature, or keep `std`, which `default` carries.
-
-- **The Pratt-only errors are behind `pratt`.** `error::NonAssociativeChain`, the two
-  end-of-expression aliases `error::UnexpectedEoLhs` and `error::UnexpectedEoRhs`, their hints
-  `error::PrattLhsHint` and `error::PrattRhsHint`, and the four constructors that build the two,
-  `UnexpectedEnd::{eolhs, eolhs_of, eorhs, eorhs_of}`, exist only with the `pratt` feature, as the
-  Pratt drivers and the `PrattEmitter` channel that report them already did. A build with `pratt`
-  on sees no difference, and `default` and `combinators` turn it on. A crate that names one of them
-  with `pratt` off, in a `From` impl on its error type say, gates that item on `pratt` or turns the
-  feature on. `error::RecursionLimitReached` stays ungated: it is the general recursion budget's
-  error, raised by `InputRef::descend` for any recursive grammar.
-
-- **`fuzz::Op` gains a `LookAhead` variant**, with the `fuzz` feature only. The fuzz alphabet
-  tracks the public input surface one-for-one, so `InputRef::look_ahead` earned an op. `Op` is an
-  exhaustive enum: a downstream `match` over it without a wildcard arm stops compiling, and the fix
-  is a `LookAhead` arm. `Op::COUNT` moves with it, to 37. The variant is inserted in surface order,
-  after `TryAttemptErr`, so the discriminants of the eighteen variants after it shift by one. `Op`
-  carries no `#[repr]` and nothing in the crate casts them, so the values were never a contract;
-  they are recorded because `cargo semver-checks` reports both changes, as `enum_variant_added` and
-  `enum_no_repr_variant_discriminant_changed`.
-
 - **The smol-bytes 0.1 and 0.2 integrations are removed: the `smol-bytes`, `smol-bytes_0_1` and
   `smol-bytes_0_2` features, and with them the `Source`, `Slice`, `CstText`, `Equivalent`,
   `ToEquivalent` and `IntoEquivalent` impls on `shared::Bytes`, `compact::Bytes`, `Utf8Bytes` and
@@ -362,78 +196,18 @@ method by name.
 
 ### Added
 
-- **`InputRef::look_ahead` and `TokenBudgetTally::look_ahead_spent`**: speculation that is always
-  taken back, and a reading of the token budget that reports its lexing apart.
-  - `look_ahead(f)` runs `f` as `attempt` would, then puts the input back as it found it and
-    returns `f`'s value. Put back means the position, the lexer state and regime, the emissions,
-    both watermarks and the poison boundary, and also the tokens the cache held, the one parked
-    in front of them, under the id it wore, and a partial input's withheld-head memo, exactly as
-    it was, so a verdict `f` reached does not survive it. Its rustdoc tables every piece of input
-    state with what a look-ahead leaves in it, and gives each piece it keeps, the budget's charges
-    and the trip counters among them, its bound.
-    The window is what an `attempt` cannot give back: a declined one that consumed a resident
-    head drops it, and the next read lexes the head again with every lexer error in front of it.
-    After a look-ahead that read lexes what it would have lexed without one.
-  - Every item `f` lexes is still charged to the budget, and the ceiling refuses it like any other.
-    `look_ahead_spent()` counts the items charged while a look-ahead was open, once under nesting,
-    and is durable as `spent` is. `spent() - look_ahead_spent()` is then the spend outside every
-    look-ahead, for a caller that bounds its own rescans against the work it kept; a declined
-    `attempt` stays in it.
-  - The window is copied through `Ctx::Cache: Clone` and `L::Token: Clone`, bounds on the method
-    alone. The `Cache` contract gains the law the copy relies on: a clone is an independent
-    snapshot of the queue, with the same entries in the same order and the same `remaining`, and
-    nothing either handle does afterwards changes what the other holds. Storage may be shared only
-    where it is immutable or copied on write; a clone that shares a read index or other mutable
-    queue state breaks the law, and a look-ahead over it can skip the head it consumed. Every
-    cache this crate ships keeps it. The conformance kit checks it through a new entry,
-    `CacheHarness::run_clone`, since `run` asks nothing of a cache but `Cache`. Through each
-    handle of a clone in turn it drains, clears, pops from the back and pushes to either end, the
-    five queue operations a look-ahead runs on the live cache, and checks the other each time.
-  - The `Cache` contract gains a second clause: the cache's own `Drop` joins the operations that
-    must not panic on the restore path. A look-ahead's settle drops the cache it displaces, and the
-    settle can run mid-unwind, where a panic aborts the process.
-  - An `Input` is 16 bytes larger on a 64-bit target in a default build. `TokenBudgetTally` holds
-    one more `usize`, the look-ahead count. With the `pratt` feature, which `default` turns on
-    through `combinators`, the input also keeps one more `u64`: the id of the token parked in front
-    of the cache, apart from the park-id source it already kept, so that a look-ahead can put a
-    parked head back under the id it wore. Without `pratt` an `Input` is 8 bytes larger.
-  - Either name can take the call of a method of your own: see
-    [above](#unreleased-source-breaking-additions-that-can-change-behaviour-with-no-diagnostic-at-the-call-site).
-- **The flat expression driver, `pratt::flat`.** One loop over the precedence machine: it enters
-  no level of the recursion budget, and a long chain costs no native stack where the crate can
-  allocate. A `pratt::PrattTable` reads the token's own `PrattToken` rows, and an operand parser
-  of the caller's, any `TryParseInput`, is asked first at every term. It has two adapters, and the
-  guide's chapter 5 gives the rule for choosing: `parse_into` to collect and resolve later,
-  `folding` to evaluate as you parse.
-  - `Flat::parse_into` tells a `PrattHandler` each operand and operator in written order, and
-    resolves nothing. Its default mode, `Checked`, admits each operator through a machine of unit
-    values, with a floor (`min_precedence`), a refusal of a repeated non-associative operator
-    (`NonAssociativeChain`) and a cap (`max_depth`). Its stack grows on the heap, and holds 32
-    frames where the crate cannot allocate. `bare()` gives the machine up, as `Bare`.
-  - `Flat::folding` resolves precedence as it parses, and folds into the caller's value with the
-    typed driver's three fold traits, each handed the operator's committed token with its span. A
-    fold's `Err` ends the parse at its operator. Its storage holds four pending operators and grows
-    past them: on the heap where the crate can allocate, and on the native stack four at a time
-    where it cannot, up to the cap, or 32. With an allocator it has no default bound on depth,
-    where the typed driver's budget held a chain to 31 levels, and `max_depth` sets one.
-    `FlatFold::with_stack` lends it a storage of the caller's, which is not grown and is left empty
-    however the parse ends.
-  - `Flat::with_cst_kind` wraps each expression in one node of a lossless tree.
-  - Inside an expression, a scanner trip makes its end or refusal a terminal `UnexpectedEot`,
-    whatever followed the trip. Every lex is charged to the token budget, and under a cache with
-    room for the head each token is lexed once.
-- **The machine, `pratt::PrattResolver`**, the Sans-I/O resolver the flat driver runs, which a
-  caller can also drive by hand: `poll` says what it wants next, as a `PrattPoll`, `offer` how it
-  would take an operator, as a `PrattOffer`, and the `handle_*` methods feed it. Its vocabulary is
-  `PrattReduction` with its payloads `PrattPrefixReduction`, `PrattInfixReduction` and
-  `PrattPostfixReduction`, and `PrattPending`, `PrattRefused`, `PrattRefusal` and `PrattFrame`. It
-  keeps its pending operators on any `container::Stack`: `pratt::PrattStack`, and
-  `DefaultPrattStack` at four frames, which spills to the heap where the crate can allocate and
-  refuses past four where it cannot. Beside its frames it keeps copies of the floor the operator on
-  top gives its operand and of the innermost latch, so that an offer reads no frame: a push and a
-  pop each clone at most one power, the floor kept, a pop clones the latch it reads too while a
-  latch is set, and a non-associative reduction clones its latch twice, so a `Power` whose `Clone`
-  costs more than a copy makes each of them cost that much.
+- **The flat expression driver, `pratt::flat`.** One loop in the place of the recursion: operators wait on a
+  stack of their own, so a long chain costs no call stack and no level. A `pratt::PrattTable` says what
+  each token means, and a parser of yours gives the operands.
+  - `Flat::folding` evaluates as it parses, with the three fold traits of the typed driver.
+  - `Flat::parse_into` tells a `PrattHandler` each operand and operator in the order of the text, and
+    resolves nothing.
+  - The stack holds four operators without an allocation, and takes the memory for more from the
+    context. `with_stack` lends it one of yours, `stack_in` another allocator, and `max_depth` sets a
+    cap.
+  - `with_cst_kind` makes one node of a lossless tree for each expression.
+- **`pratt::PrattResolver`**, the machine under it without any input: for operators that come from
+  somewhere else, such as a list that was read before.
 - **`PrattTable::lhs` and `rhs`**, the typed driver's two classifiers read from the same table, as
   `PrattTableLHS` and `PrattTableRHS`, so the typed and the flat drivers share one table.
 - **`container::Stack`**, a `Container` that pops: `pop` and `last_mut`, for `ArrayDeque`, `Vec`,
@@ -441,17 +215,12 @@ method by name.
   `Deque` is a `Container` and not a `Stack`. A type parameter bounded by both `Stack` and
   `error::ErrorContainer` has two `push` items, `ErrorContainer`'s and the one `Stack` requires of
   `Container`, so `push` on it is `E0034`: call the one you mean by path.
-- **`error::PrattStackFull`**, behind `pratt`: a flat driver's stack is full, at the cap or in a
-  storage that does not grow. It is terminal for every error type, since the driver counts the trip
-  on the input session before it builds the value.
 - **`Precedenced` and `PrattInfix` derive `PartialEq` and `Eq`.**
 - **`state::RecursionLimiter::with_depth`**, the tracker at a given depth with its limitation
   unchanged: the one that many `increase` calls from zero would have left, so `check` answers from
   it as from a tracker stepped there. It is for a caller that keeps the depth outside the tracker,
   in a lexer state packed into fewer words say, and needs a tracker to hand on or a
-  `RecursionLimitExceeded` to report. It is `const`, and it can take the call of a `with_depth` of
-  your own: see
-  [above](#unreleased-source-breaking-additions-that-can-change-behaviour-with-no-diagnostic-at-the-call-site).
+  `RecursionLimitExceeded` to report.
 - **packvec 0.2: the `packvec_0_2` feature, with `packvec` as its alias** (#402). The byte vector
   `packvec::Vec<u8, S, A>` and its UTF-8 twin `Utf8Vec<S, A>` implement `Source`, `Slice`, `CstText`
   (with `rowan`) and `Equivalent`, generic over every inline budget `S` and every allocator `A`, so one
@@ -467,134 +236,6 @@ method by name.
   `SharedSize` needs, comes with either tier. packvec builds on a target without atomic
   compare-and-swap, so CI checks `alloc,bstr_1,packvec_0_2` on `thumbv6m-none-eabi`, where no
   budget is `SharedSize` and the two conversions have no impl.
-
-### Fixed
-
-- **A session point abandoned inside a rolled-back scope no longer cuts a recovery hole's error
-  node short (#385).** A point opened in an `attempt`, an `attempt_parse` or a `look_ahead` with
-  nothing recorded since the scope began, and left open when it rolled back, kept the recording CST
-  sink's hole-wrap floor raised; so did an inner accept with nothing recorded. A later
-  `emit_skipped_region` then stopped short of tokens it should wrap. A rollback can no longer lower
-  that floor below an earlier commit either, which let a hole wrap tokens already committed. The
-  sink's mark now holds the floor (see [above](#unreleased-changed-breaking)).
-- **A resume stops at the first terminal item, and the conformance kit no longer asks for more
-  (#398).** A terminal item is a lexer error on which `Lexer::check` fails. `Lexer::with_state`
-  starts a scan and carries no stop, so the caller that resumes has to stop there, as `InputRef`
-  does. The rustdoc of `Lexer`, `LogosLexer` and `InputRef` now says so.
-  - `conformance::Harness::run` compared a resumed lexer with the original past that item, and so
-    failed a `LogosLexer` over a source that trips a limit before an unread closer. Its resume
-    check now ends at the terminal item, which it still compares, and does not resume from the
-    pair recorded with one. It also fails a resumed lexer that yields the same items and disagrees
-    on whether the last one is terminal.
-  - `Harness::run` compared the raw tokens past a trip with a committed stream that stops there,
-    and so failed every lexer that scans on after a terminal item and then yields a token. It now
-    compares the tokens before the terminal item.
-  - `Harness::run_partial` failed every source whose prefix trips a limit. It now accepts a prefix
-    that stops at the terminal item the complete parse stops at.
-
-  No lexer or parser behaviour changes.
-- **`input::TokenBudget`'s docs say when a read is charged again with no rollback (#380).** A read
-  lexes again what an earlier read lexed past the newest token the input holds: a token the cache
-  had no room for, or a run of lexer errors with no token after it. So a run of lexer errors at the
-  end of input is lexed and charged once for each read that reaches it, until a `skip_while` or a
-  `sync_to` settles past it. A document that lexes without error has no such run, and its end costs
-  it nothing. A document that has one is already invalid, and under a tight ceiling its parse ends
-  in a terminal refusal and not at the end of input. The 0.10.0 entry for `input::TokenBudget` named
-  only a rollback as a cause of a second charge, and held up `N` for a document of `N` items as the
-  calibration the end-of-input settle answers; the type's docs now qualify both. No behaviour
-  changes.
-
-- **A read that reaches a recorded scanner stop answers it as the trip did (#407).** After a
-  rollback, a read that lexed up to the stop could take it for end of input.
-  - The first such `InputRef` peek returned a short window as if the input had ended there; only the
-    next one called it terminal. A combinator that decides on a peeked window now raises the
-    terminal end-of-input error the first time too.
-  - `sync_through` and `sync_balanced` rewound the whole call, the skipped tokens and their
-    diagnostics with it. They now keep both, as they do when the limit trips during the call.
-
-### Performance
-
-- **A speculation over the CST sink writes no row.** `checkpoint` copies a few facts into the mark and
-  a commit does nothing; both used to go through a table of captures, with an allocation at the first
-  one. A settled token and a forwarded diagnostic no longer prime the inner emitter's base mark.
-- **In an unoptimised build, the Pratt drivers' token reads are calls.** Every Pratt driver's loop
-  reads each head with `InputRef::try_expect_map_or_stop`, which was forced inline in every build.
-  At opt-level 0 LLVM's always-inliner still runs while no two stack slots share storage, so the
-  loop's frame held every slot of both reads' inline trees. The flat driver's loop frame stays
-  live while an operand parser that re-enters an expression parses the next level: in smear's
-  lossless layer, built for its tests on x86-64, that frame was 18,768 bytes, paid at every level
-  of a nested expression. Where `build.rs` finds the crate compiled at opt-level 0 — from the
-  exact override `TOKORA_OPT_LEVEL` (`0`, `1`, `2`, `3`, `s`, or `z`, which fails the build only
-  if set to an invalid value, and covers flags Cargo withholds from build scripts such as nightly
-  `profile-rustflags`), or otherwise from a best-effort reading of `OPT_LEVEL` and any
-  `-C`/`--codegen` `opt-level` or `opt_level`, `-O` (alone or in a combined short flag such as
-  `-gO`), or `@response-file` arguments in `CARGO_ENCODED_RUSTFLAGS` (falling back to
-  `RUSTFLAGS`, emitting `cargo:warning=` rather than failing the build when a response file or
-  flag variable cannot be tracked cleanly; prefer absolute `@/path/to/file` paths or
-  `TOKORA_OPT_LEVEL` across nested or cross-workspace invocations) — the read is now a call, whose
-  frame is gone before the operand parser runs. Every optimised build compiles the attributes it
-  compiled before. Because the cfg reflects `tokora`'s own optimisation level while Pratt parsers
-  are generic, a crate that instantiates them at a different level gets the other layout (see the
-  next entry); build `tokora` and the crate that instantiates its parsers at the same optimisation
-  level, and avoid a per-package `opt-level` override on `tokora` alone. Internal: no public item
-  changes.
-- **In an unoptimised build, the flat driver's loop frame holds no token.** `Flat::parse_into` asks
-  its operand parser from its loop, and in an unoptimised build that frame also held what the
-  loop's two reads returned, their `?` and the operators it told the handler: all token-sized, and
-  none of them in use while the operand parser runs. There, the read at a term and the reads after
-  an operand are now functions of their own, which return before the operand parser is asked
-  again, so the loop's frame keeps the two trip baselines and the operand parser's result. An
-  optimised build compiles the loop it compiled before: each half is one macro text, which that
-  build's loop writes out where it stands, and the unoptimised build's functions wrap. Because the
-  `build.rs` cfg reflects `tokora`'s own optimisation level while Pratt parsers are generic and
-  monomorphized in the crate that instantiates them, a debug application with `tokora` alone
-  optimised keeps the inline loop and large debug frame, whereas an optimised application with
-  `tokora` at opt-level 0 gets the split loop. Build `tokora` and the crate that instantiates its
-  parsers at the same optimisation level, and avoid a per-package `opt-level` override on `tokora`
-  alone. Internal: no public item changes.
-- **The lexing site compares a hot limit (#394).** Before every `Lexer::lex`, the crate's one
-  lexing site asked the budget gate inline: `TokenBudgetTally::is_exhausted`, which is
-  `spent >= max && max != usize::MAX`. It now compares `spent` with the tally's hot limit, the
-  ceiling copied in at construction and never written again, and only a step that comparison
-  stops asks the gate, in an out-of-line cold half. The answer is unchanged: every step the
-  comparison lets through is one the gate authorizes, and a met ceiling is settled as before. The
-  cold half lets a step through only under an unlimited budget whose spend has saturated at
-  `usize::MAX`, where the gate refuses nothing. `TokenBudgetTally`, which every `Input` holds, is
-  one `usize` larger, and its `Debug` shows the new field. On the instruction-count rows, x86-64
-  reads -0.515% to -1.755% on all 32 rows. AArch64 reads +0.143% to +0.423% on 31 of them, about
-  one instruction per lexing step, and -0.713% on `repeated_while`. That cost is accepted for the
-  x86-64 gain. Internal: no public item changes.
-- **A current-era mark is answered without searching the truncation ledger (#374).** The CST
-  event buffer's `TruncationLedger::is_stale`, which every `cst_start_at` and `cst_demote` calls,
-  ran one binary search over the whole ledger, and the ledger gains an entry for each rollback
-  at a rising position. A mark minted after the last truncation has no younger entry to find, so
-  it now returns at once on a comparison of two `u64` fields, and only an older mark searches,
-  as before. The answer is unchanged. A mark held across its own expression's rollbacks still
-  pays the search; carrying the split's position in the mark would remove that, and is a
-  follow-up. The era is now checked in every profile: the 2^64th truncation panics, before a
-  rewind changes any state, instead of wrapping. On the instruction-count rows, `cst_current_era`
-  reads -5.297% on x86-64 and -4.942% on AArch64, `cst_held_mark` +0.179% and +0.083% (about one
-  comparison per spend), and `cst_no_rollback` -0.129% and -0.071%. Internal: no public item changes.
-- **A delimited many-builder's opener test only classifies.** All four delimited many-builders
-  (`repeated`, `repeated_while`, `separated_by_*`, `separated_by_*_while`) tested the opening
-  delimiter with a predicate that, on a wrong opener, cloned the token and its span and built the
-  expected-open `UnexpectedToken` inside itself. It did that only when it declined, but its size
-  and frame were paid on every call, the calls that find the opener among them. It now only
-  classifies. A wrong opener is reported after it, from the front of the stream, where the decline
-  leaves the token in every cache capacity, by a cold path that clones the token once. The report
-  is the same value, emitted at the same point and suppressed by the same key, and a missing opener
-  at the end of input is the same error. Internal: no public item changes.
-- **A delimited close probe that misses copies nothing (#373).** The close-position probe of the
-  four delimited many-builders and of the `delimited` shapes cloned the token it found, and its
-  span, into its answer whenever that token was not the closer, though only a report of the miss
-  ever read the copy. A delimited `repeated_while` list probes before every element, so it cloned
-  each next token once. The probe now hands back no token: a list that goes on clones no token, and
-  a reported miss reads the token from the front of the stream, where the probe left it in every
-  cache capacity, the parked slot under `()` included, cloning it once as before. For a token whose
-  value does not change while the input holds it, the report, its suppression and the recovery
-  cursor are unchanged; the new paragraph on `Token` states that contract. Reading the token lexes
-  nothing.
-  Internal: no public item changes.
 
 ## 0.13.2 (2026-11-15)
 

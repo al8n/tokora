@@ -1120,7 +1120,7 @@ assert!(
 The grammar functions above bound their emitter as
 [`CstEmitter`](crate::CstEmitter) — and every diagnostics-only emitter the crate
 ships ([`Fatal`](crate::Fatal), [`Verbose`](crate::Verbose),
-[`Silent`](crate::Silent), and [`Ignored`](crate::emitter::Ignored)) already
+[`Silent`](crate::Silent), and [`Ignored`](crate::utils::Ignored)) already
 implements it, through defaulted no-op event methods. So the same functions run in a plain
 fail-fast context with no sink anywhere in sight — no `rowan` feature, no tree, and no
 cost: the no-op event calls take references, inline to empty bodies, and compile to

@@ -38,39 +38,20 @@ pratt = []
 
 stacker = ["dep:stacker", "std", "pratt"]
 
-# Parser tracing. Turns on `traced(name, parser)` — a wrapper that prints an indented
-# enter / exit-ok / exit-err / rollback event tree to stderr with an input preview — and
-# instruments the crate's own combinators (`try_expect`, `peek`, the `sync` family, the
-# transaction guards' begin/commit/rollback, `attempt`/`try_attempt`, and the
-# separated/repeated drivers) to emit their name at the current depth. Std-implied (uses
-# stderr and thread-locals) and zero extra dependencies. Zero-cost when off: `traced` is the
-# identity and every internal hook site is `#[cfg]`'d out of existence, not runtime-guarded.
+# What a parse does, on stderr: `traced(name, parser)` and tokora's own parsers print where they begin and
+# how they end, with a line for each way that is given up. Without the feature `traced` gives its parser
+# back as it is, and nothing else is built.
 trace = ["std"]
 
-# Exposes the raw, unstable checkpoint backtracking API — `InputRef::{save, restore, commit}`
-# and, with them, the `Checkpoint` type's construction and consumption. Off by default: the
-# supported backtracking surface is the transaction guards (`begin`/`begin_stacked`), the
-# `InputRef` session points, and `attempt`/`try_attempt`. No dependencies; opting in only
-# flips those three methods from crate-internal to public.
+# Checkpoints by hand: `Input::{save, restore, commit}`. What a parser needs is there without them:
+# `attempt`, the guards and the savepoints.
 unstable-raw = []
 
-# The lexer conformance test kit (`tokora::conformance`): a `Harness` that drives a custom
-# `Lexer` against the trait-level lexer contract and, through the input machinery, a set of
-# deterministic save/peek/drain/restore schedules. It is a test-time tool, but it needs only
-# `alloc`: `assert!` and formatted `panic!` are `core`, and `Vec`/`String` come from `alloc`.
-# It required `std` until 2026-08; that forced `std` on for every consumer who enabled it,
-# including through `[dev-dependencies]`, where feature unification silently switched the
-# whole dependency graph's tokora to `std` and made no-std testing of tokora vacuous.
-# Off by default; enabling it only compiles the `conformance` module.
+# The kits that hold a lexer, an emitter or a memory of your own to its contract: `tokora::conformance`. It
+# is for tests, and needs `alloc` alone, so that it switches no `std` on in a graph that has none.
 conformance = ["alloc"]
 
-# The public fuzz harness (`tokora::fuzz`): a deterministic operation-script fuzzer that drives
-# the input/backtracking machinery (consume, peek, the `sync` family, `attempt`, transaction
-# guards, stacked savepoints, session points, partial-mode chunking) against a scriptable
-# synthetic lexer and checks the documented laws after every operation. It asserts, owns
-# `Vec`/`String`, and drives the allocator-gated guards, so it requires `std` (which provides the
-# `alloc` the guards and session stack need). Off by default; enabling it only compiles the
-# `fuzz` module, which runs as ordinary `#[test]`s on stable Rust.
+# Random programs over the input, checked against the laws after each step: `tokora::fuzz`.
 fuzz = ["std"]
 
 rowan = ["rowan_0_17"]

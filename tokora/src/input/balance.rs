@@ -8,11 +8,11 @@ use crate::span::SimpleSpan;
 /// neutral.
 ///
 /// This is the classification [`DelimClass`] produces and
-/// [`sync_balanced`](crate::InputRef::sync_balanced) consumes for its depth counting. `P` is the
+/// [`Input::sync_balanced`](crate::Input::sync_balanced) consumes for its depth counting. `P` is the
 /// caller's pair identity type (`'('`-vs-`'['` style), compared with `PartialEq` where a
 /// consumer needs to pair an opener with its closer; the balanced scan itself counts depth
 /// without enforcing pair correspondence (see the contract on
-/// [`sync_balanced`](crate::InputRef::sync_balanced)). Downstream dialects supply the pair tables
+/// [`Input::sync_balanced`](crate::Input::sync_balanced)). Downstream dialects supply the pair tables
 /// from their own token kinds; tokora ships only the vocabulary.
 ///
 /// ```
@@ -47,7 +47,7 @@ impl<P> Balance<P> {
 }
 
 /// Classifies token kinds as delimiters for balanced synchronization: the caller-supplied side
-/// of [`sync_balanced`](crate::InputRef::sync_balanced)'s nesting awareness.
+/// of [`Input::sync_balanced`](crate::Input::sync_balanced)'s nesting awareness.
 ///
 /// Implemented automatically for closures of shape `FnMut(&Kind) -> Balance<P>`, so a match
 /// over the dialect's kind enum is a classifier:
@@ -90,13 +90,13 @@ where
   }
 }
 
-/// The region a successful [`sync_balanced`](crate::InputRef::sync_balanced) skipped: its source
+/// The region a successful [`Input::sync_balanced`](crate::Input::sync_balanced) skipped: its source
 /// span and how many tokens it dropped.
 ///
 /// This is tokora's entire output for a balanced skip — consumers decide what it means (an
 /// error node's extent, a "skipped N tokens" note, nothing). The same two facts reach the
 /// emitter once per hole through
-/// [`Emitter::emit_skipped_region`](crate::Emitter::emit_skipped_region).
+/// [`Emitter::skipped`](crate::Emitter::skipped).
 ///
 /// A zero-skip hole (`skipped == 0`, a zero-width span at the resume position) records that
 /// the sync point was already at hand; no skipped-region diagnostic is emitted for it.

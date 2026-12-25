@@ -1,6 +1,6 @@
 //! Parsers made of others.
 //!
-//! Most of them are made by a method of [`ParseInput`](super::ParseInput); the types here are what
+//! Most of them are made by a method of [`ParseInput`]; the types here are what
 //! those methods give. A parser that is no function and holds none names its context, so that
 //! `expect(Comma).spanned()` leaves nothing open.
 

@@ -497,7 +497,7 @@ The two parsers needed no new `From` impls beyond
 [`UnexpectedEot`](crate::error::UnexpectedEot) — the same two the hand-written parser already
 had. A mark of your own implements [`Punct`](crate::punct::Punct). See the
 [vocabulary reference](super::ref_vocabulary_macros_features) for the
-[`punctuator!`](crate::punctuator)/[`keyword!`](crate::keyword) macros and the delimiter types.
+[`punctuator!`](crate::punctuator)/[`keyword!`](crate::keyword!) macros and the delimiter types.
 
 ## Step 4 — the hand-written path
 

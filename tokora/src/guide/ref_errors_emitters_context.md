@@ -235,7 +235,7 @@ diagnostics emitters are `CstEmitter`s that build nothing.
 | [`Fatal`](crate::Fatal) | returns the error, so `?` ends the parse; stores nothing | the first error ends the job (config, query, protocol frame) |
 | [`Verbose<E, S = SimpleSpan, A = DefaultAlloc>`](crate::Verbose) | records every diagnostic, and goes on; `with_max_diagnostics(n)` keeps the first `n` and counts the errors past them | a person reads the output (compiler, IDE) — needs `std`/`alloc` |
 | [`Silent`](crate::Silent) | drops every diagnostic, and never converts one | a best-effort parse |
-| [`Ignored`](crate::emitter::Ignored) | the same | |
+| [`Ignored`](crate::utils::Ignored) | the same | |
 | [`Sink`](crate::cst::Sink) (`rowan`) | writes down tokens and nodes, and forwards to the emitter inside | a lossless tree |
 
 A policy of your own — say, one that only counts missing separators — overrides

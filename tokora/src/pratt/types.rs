@@ -193,7 +193,7 @@ pub enum PrattRHS<LeftAssoc, RightAssoc, NeitherAssoc, Post, Power = i64> {
   ///
   /// What that leaves open is a chain of *strictly increasing* powers — and it is worth being
   /// exact about whose chain it is, because the obvious answer is wrong. It is the grammar's
-  /// ladder **only while the powers come from the grammar**. [`ParsePrattRHS`](crate::pratt::ParsePrattRHS) is an ordinary
+  /// ladder **only while the powers come from the grammar**. [`rhs`](crate::pratt::pratt()) is an ordinary
   /// parser you construct, so a classifier may hold state and report a power that is a function
   /// of the parse; nothing in this driver can see the difference. Such a classifier escalates the
   /// ladder at will, and the escalation is then the input's choice after all. The bound that
@@ -253,7 +253,7 @@ pub enum PrattRHS<LeftAssoc, RightAssoc, NeitherAssoc, Post, Power = i64> {
   /// a grammar that recurses into a fresh `Pratt` at a position nothing has consumed buys one more
   /// zero-token frame per nesting. That is grammar-level recursion over zero-width input, which no
   /// report of this enum can drive and which
-  /// [`InputRef::descend`](crate::InputRef::descend)'s shared budget bounds the same way it bounds
+  /// [`Input::descend`](crate::Input::descend)'s shared budget bounds the same way it bounds
   /// a channel that simply calls itself.
   Adjacent(Precedenced<LeftAssoc, Power>),
   /// Postfix operator with its precedence level and operator type.

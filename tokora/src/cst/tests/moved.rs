@@ -1651,7 +1651,7 @@ fn empty_buffer_finishes() {
 
 /// The token-channel wall, at the mechanism level: a *balanced* stream that builds
 /// structure without one committed token over a nonempty source is the
-/// half-forwarding-wrapper signature (structuring forwarded, `Emitter::commit_token`
+/// half-forwarding-wrapper signature (structuring forwarded, `Emitter::token`
 /// inherited as the core no-op) — refused by `finish` AND `finish_partial` alike, never
 /// dressed up by gap tiling as a plausible tree. The driven regression is
 /// `half_forwarding_wrapper_is_refused_at_finish` in `tests/parser_node.rs`.

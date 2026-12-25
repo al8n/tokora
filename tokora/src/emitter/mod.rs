@@ -43,10 +43,10 @@ pub enum Ending<E> {
   /// tells it once more, as the error of that element. So an emitter that keeps what it is told does not
   /// keep this one, or it ends the parse in one of the other ways.
   Error(E),
-  /// The emitter has enough, as after a hundred errors: [`Halt::Stopped`](super::Halt::Stopped), with
+  /// The emitter has enough, as after a hundred errors: [`Halt::Stopped`], with
   /// this number as the reason.
   Stopped(u32),
-  /// There is no memory for what it was told: [`Halt::Memory`](super::Halt::Memory).
+  /// There is no memory for what it was told: [`Halt::Memory`].
   Memory,
 }
 

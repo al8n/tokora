@@ -20,7 +20,7 @@ pub enum DiagnosticKind<'a, E> {
   Error(&'a E),
   /// A soft warning payload — the [`Severity::Warning`] channel.
   Warning(&'a E),
-  /// A recovery hole recorded by [`emit_skipped_region`](crate::Emitter::emit_skipped_region):
+  /// A recovery hole recorded by [`Emitter::skipped`](crate::Emitter::skipped):
   /// the count of tokens a balanced skip discarded. Payload-less — the span it covers is on the
   /// outer [`Diagnostic`].
   SkippedRegion(usize),
