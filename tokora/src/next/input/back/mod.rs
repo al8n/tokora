@@ -102,13 +102,15 @@ impl<'inp, C: Context<'inp>> fmt::Debug for Checkpoint<'inp, C> {
 }
 
 impl<'inp, C: Context<'inp>> Cold<'inp, C> {
-  /// What was begun as `one` at `level` is over, and all that was begun after it. It was over before
-  /// if something older was settled meanwhile.
+  /// What was begun as `one` at `level` is over, and all that was begun after it. `false`: it was over
+  /// before, since something older was settled meanwhile.
   #[inline(always)]
-  fn settle(&mut self, level: Level, one: Level) {
-    if self.open >= level {
+  fn settle(&mut self, level: Level, one: Level) -> bool {
+    let is_open = self.open >= level;
+    if is_open {
       self.open = level.without(one);
     }
+    is_open
   }
 }
 
@@ -213,7 +215,10 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   #[inline]
   fn leave(&mut self, to: Checkpoint<'inp, C>, one: Level) {
     trace!(self, "back to {:?}", to.taken);
-    self.cold.settle(to.open, one);
+    if !self.cold.settle(to.open, one) {
+      // Reads may be hot since then, and the place may have something that is rare.
+      self.cool();
+    }
     #[cfg(any(feature = "std", feature = "alloc"))]
     if self.cold.points.are_met(self.cold.open) {
       return self.leave_with_points(to);

@@ -700,6 +700,7 @@ impl<S: Subject> Model<S> {
     self.places.pop();
     assert_eq!(inp.points(), self.points.len());
     assert_eq!(inp.is_final(), self.oracle.whole);
+    assert!(is_hot_by_right(inp), "a hot read would miss something");
     let last = self.span(self.oracle.last.clone(), self.oracle.taken.clone());
     assert_eq!(inp.span(), last, "the last token taken");
     if self.met().is_some()
@@ -1756,6 +1757,19 @@ fn keeps_all<S: Subject, W: Window<S>>() -> bool {
   (0..256).all(|_| memory.push(slot))
 }
 
+/// A hot read asks for nothing that is rare. So there is fuel for one only where nothing is.
+fn is_hot_by_right<S, M, W>(inp: &In<S, M, W>) -> bool
+where
+  S: Subject,
+  M: Holds<S>,
+  W: Window<S>,
+{
+  let c = &inp.cold;
+  let nothing_is_open = c.open == back::Level::NONE && c.window.is_empty();
+  let nothing_is_rare = c.is_final && c.empties == Empties::NONE && !c.lost;
+  inp.fuel == 0 || nothing_is_open && nothing_is_rare
+}
+
 /// One program over an input whose memory is a `W`. With a `bomb` some hook of the user's panics.
 fn run<S, M, W>(seed: u64, bomb: bool) -> Coverage
 where
@@ -1798,6 +1812,7 @@ where
         if model.points.is_empty() && model.saves == 0 {
           assert_eq!(inp.cold.open, back::Level::NONE, "a level is left over");
         }
+        assert!(is_hot_by_right(&inp), "a hot read would miss something");
         model.survives(&mut inp);
         return model.coverage;
       }
