@@ -231,24 +231,25 @@ where
   (0..n).filter(|_| matches!(inp.next(), Ok(Some(_)))).count()
 }
 
-/// The memory is the parse's: a look-ahead scans for itself, and leaves no item behind.
+/// What a look-ahead scanned stays in the memory. It is the parse's as soon as the parse comes to it,
+/// so without the looks the parse has always spent what it would have spent without looking.
 #[test]
 fn what_a_look_ahead_scanned_is_counted_apart() {
   let mut inp = input("a b c d e f");
   assert_eq!(take_names(&mut inp, 1), 1);
   inp.look_ahead(|inp| {
     assert_eq!(take_names(inp, 3), 3);
-    // It moves when the look-ahead ends.
+    // It is counted when the look-ahead ends.
     assert_eq!(inp.look_ahead_spent(), 0);
   });
   assert_eq!((inp.spent(), inp.look_ahead_spent()), (4, 3));
 
-  // What the look scanned is scanned again, and the parse pays for it: the difference is what its
-  // own reads spend with no look.
-  assert_eq!(take_names(&mut inp, 3), 3);
-  assert_eq!((inp.spent(), inp.look_ahead_spent()), (7, 3));
+  assert_eq!(take_names(&mut inp, 2), 2);
+  assert_eq!((inp.spent(), inp.look_ahead_spent()), (4, 1));
   assert_eq!(take_names(&mut inp, 1), 1);
-  assert_eq!((inp.spent(), inp.look_ahead_spent()), (8, 3));
+  assert_eq!((inp.spent(), inp.look_ahead_spent()), (4, 0));
+  assert_eq!(take_names(&mut inp, 1), 1);
+  assert_eq!((inp.spent(), inp.look_ahead_spent()), (5, 0));
 }
 
 /// With no memory the parse scans again what was looked at, and pays for it itself: the difference
@@ -272,11 +273,11 @@ fn a_look_ahead_is_counted_once_and_no_rollback_takes_it_back() {
   inp.look_ahead(|inp| {
     take_names(inp, 2);
     inp.look_ahead(|inp| take_names(inp, 3));
-    // The inner one has ended: its three are counted.
-    assert_eq!(inp.look_ahead_spent(), 3);
+    // The outer one goes on, and counts for the inner one, too.
+    assert_eq!(inp.look_ahead_spent(), 0);
     take_names(inp, 1);
   });
-  // Five items were scanned, and the outer look-ahead counts them all, once.
+  // Five items were scanned, each once.
   assert_eq!((inp.spent(), inp.look_ahead_spent()), (5, 5));
 
   let declined = inp.attempt(|inp| {
@@ -284,8 +285,8 @@ fn a_look_ahead_is_counted_once_and_no_rollback_takes_it_back() {
     None::<()>
   });
   assert_eq!(declined, None);
-  // The second look scans for itself, from where the parse stands.
-  assert_eq!((inp.spent(), inp.look_ahead_spent()), (12, 12));
+  // The second look finds five of its seven in the memory.
+  assert_eq!((inp.spent(), inp.look_ahead_spent()), (7, 7));
 }
 
 // ── a span with the blanks around it ────────────────────────────────────────
