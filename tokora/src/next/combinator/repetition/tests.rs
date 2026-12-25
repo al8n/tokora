@@ -653,30 +653,39 @@ fn a_rule_asks_for_its_own_problem_alone() {
 /// many is told before that it does not fit.
 #[test]
 fn a_container_may_be_full() {
-  fn run<K>(src: &str) -> (Option<K>, Vec<Told>)
+  fn run<K>(src: &str) -> (Option<K>, [Vec<Told>; 2])
   where
     K: Container<usize> + Capacity<Room: for<'a> Room<'a, Lenient<'a>>> + NewIn<DefaultAlloc>,
   {
     let mut inp = Input::<Lenient<'_>>::new(src, Verbose::new());
-    let list = maybe.repeated().bounded(4, 1);
-    let out = list.collect().parse_input(&mut inp).ok();
-    (out, told(&inp))
+    let out = maybe.repeated().at_least(4).collect::<K>();
+    let few = out.map(drop).parse_input(&mut inp).map(|()| told(&inp));
+    let mut inp = Input::<Lenient<'_>>::new(src, Verbose::new());
+    let out = maybe.repeated().at_most(1).collect().parse_input(&mut inp);
+    (out.ok(), [few.expect("it goes on"), told(&inp)])
   }
   let full = |n, capacity, end| Told::Full(n, capacity, (0, end));
   let many = Told::TooMany(2, 1, (0, 3));
   let few = Told::TooFew(3, 4, (0, 5));
-  let two = run::<crate::utils::ArrayDeque<usize, crate::utils::typenum::U2>>("w w w");
-  assert_eq!(two.1, [many.clone(), full(3, 2, 5), few.clone()]);
-  assert_eq!(two.0.map(|two| two.into_iter().collect()), Some(vec![0, 2]));
-  let one = run::<Option<usize>>("w w w");
+  let (out, told) = run::<crate::utils::ArrayDeque<usize, crate::utils::typenum::U2>>("w w w");
   assert_eq!(
-    one,
-    (
-      Some(Some(0)),
-      vec![many.clone(), full(2, 1, 3), few.clone()]
-    )
+    told,
+    [
+      vec![full(3, 2, 5), few.clone()],
+      vec![many.clone(), full(3, 2, 5)]
+    ]
   );
-  assert_eq!(run::<()>("w w w"), (Some(()), vec![many, few]));
+  assert_eq!(out.map(|two| two.into_iter().collect()), Some(vec![0, 2]));
+  let (out, told) = run::<Option<usize>>("w w w");
+  assert_eq!(
+    told,
+    [
+      vec![full(2, 1, 3), few.clone()],
+      vec![many.clone(), full(2, 1, 3)]
+    ]
+  );
+  assert_eq!(out, Some(Some(0)));
+  assert_eq!(run::<()>("w w w"), (Some(()), [vec![few], vec![many]]));
 }
 
 /// What a container sees of the marks, if it wants to.
@@ -711,6 +720,8 @@ impl Capacity for Seen {
 }
 
 impl<'a, C: Context<'a, Lexer = Lex>> SeparatorHandler<'a, C> for Seen {
+  const OBSERVES_SEPARATORS: bool = true;
+
   fn on_separator(&mut self, separator: Spanned<Tok<'a>, SimpleSpan>) {
     assert_eq!(separator.data, Tok(K::Comma, ","));
     self.0.push((',', separator.span.start()));
@@ -718,6 +729,8 @@ impl<'a, C: Context<'a, Lexer = Lex>> SeparatorHandler<'a, C> for Seen {
 }
 
 impl<'a, C: Context<'a, Lexer = Lex>> DelimiterHandler<'a, C> for Seen {
+  const OBSERVES_DELIMITERS: bool = true;
+
   fn on_open_delimiter(&mut self, open: Spanned<Tok<'a>, SimpleSpan>) {
     assert_eq!(open.data, Tok(K::Open, "("));
     self.0.push(('(', open.span.start()));
@@ -741,7 +754,7 @@ fn a_container_may_look_at_the_marks() {
   let all = vec![('(', 0), ('w', 2), (',', 4), ('w', 6), (',', 8), (')', 10)];
   assert_eq!(
     list()
-      .collect_with(|_| Seen::default())
+      .collect_with(|_| Ok(Seen::default()))
       .parse_input(&mut inp),
     Ok(Seen(all.clone()))
   );
@@ -755,9 +768,57 @@ fn a_container_may_look_at_the_marks() {
   assert_eq!(seen.0[all.len()..], [('(', 0), ('w', 2)]);
 }
 
+/// A list may be filled that lies in a memory which is not shared.
+#[test]
+fn a_container_need_not_share_its_memory() {
+  use core::alloc::{AllocError, Allocator, Layout};
+  use core::ptr::NonNull;
+  use std::alloc::Global;
+  /// The heap, and no `Clone`.
+  struct Own;
+  // SAFETY: every piece is the heap's, and goes back there.
+  unsafe impl Allocator for Own {
+    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+      Global.allocate(layout)
+    }
+    unsafe fn deallocate(&self, piece: NonNull<u8>, layout: Layout) {
+      // SAFETY: the caller's promise is about a piece of the heap.
+      unsafe { Global.deallocate(piece, layout) }
+    }
+  }
+  let mut list = Vec::new_in(Own);
+  let mut inp = Input::<Strict<'_>>::new("( w , w )", Fatal);
+  let whole = maybe
+    .separated_by_comma()
+    .delimited_by_parens()
+    .collect_into(&mut list)
+    .parse_input(&mut inp);
+  assert_eq!((whole, &list[..]), (Ok(SimpleSpan::new(0, 9)), &[2, 6][..]));
+}
+
+/// A minimum above the maximum refuses every list. That is the grammar's mistake, and it is told where
+/// the list is made.
+#[test]
+fn a_minimum_above_the_maximum_is_refused() {
+  let list = || TryParseInput::<Strict<'_>>::repeated(maybe);
+  let refused =
+    |make: &dyn Fn()| std::panic::catch_unwind(std::panic::AssertUnwindSafe(make)).is_err();
+  assert!(refused(&|| {
+    let _ = list().bounded(5, 2);
+  }));
+  assert!(refused(&|| {
+    let _ = list().at_least(5).at_most(2);
+  }));
+  assert!(refused(&|| {
+    let _ = list().at_most(2).at_least(5);
+  }));
+  let one = list().bounded(2, 2);
+  assert_eq!((one.minimum(), one.maximum()), (2, Some(2)));
+}
+
 #[test]
 fn a_container_is_made_for_each_run() {
-  let mut list = maybe.repeated().at_most(2).collect_with(|_| vec![7]);
+  let mut list = maybe.repeated().at_most(2).collect_with(|_| Ok(vec![7]));
   let mut inp = Input::<Strict<'_>>::new("w x w", Fatal);
   assert_eq!(list.parse_input(&mut inp), Ok(vec![7, 0]));
   drop(inp.next());
@@ -766,7 +827,7 @@ fn a_container_is_made_for_each_run() {
   // One that is there once is taken out of its place by the first run.
   let mut once = vec![7];
   let list = maybe.repeated().at_most(2);
-  let mut list = list.collect_with(|_| core::mem::take(&mut once));
+  let mut list = list.collect_with(|_| Ok(core::mem::take(&mut once)));
   let mut inp = Input::<Strict<'_>>::new("w x w", Fatal);
   assert_eq!(list.parse_input(&mut inp), Ok(vec![7, 0]));
   drop(inp.next());

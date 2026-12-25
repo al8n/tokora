@@ -84,7 +84,10 @@ fn every_door_of_the_input_is_driven() {
       "the emitter's alone: see `conformance::emitter_forgets`",
       &["enter_label", "exit_label"],
     ),
-    ("numbers that are handed on", &["with_limits", "limits"]),
+    (
+      "numbers that are handed on",
+      &["limits", "with_items", "with_levels", "with_is_final"],
+    ),
     (
       "the ways in and out with an allocator of the caller's: see `tests/no_heap.rs`",
       &[
@@ -96,6 +99,7 @@ fn every_door_of_the_input_is_driven() {
         "alloc",
         "boxed",
         "boxed_in",
+        "list_with_capacity",
         "push_into",
         "out_of_memory",
       ],

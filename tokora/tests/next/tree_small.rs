@@ -28,12 +28,12 @@ impl<'inp> Emitter<'inp, TestLexer<'inp>, E> for Tracking {
 
   fn rewind(&mut self, _: &usize, (): ()) {}
 
-  fn error(&mut self, _: SimpleSpan, _: E) -> Answer<'inp, TestLexer<'inp>, E> {
+  fn error(&mut self, _: SimpleSpan, _: E) -> Answer<E> {
     self.calls += 1;
     Ok(())
   }
 
-  fn lexer_error(&mut self, _: SimpleSpan, _: ()) -> Answer<'inp, TestLexer<'inp>, E> {
+  fn lexer_error(&mut self, _: SimpleSpan, _: ()) -> Answer<E> {
     self.calls += 1;
     Ok(())
   }

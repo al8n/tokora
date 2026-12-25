@@ -118,7 +118,7 @@ where
     Some(kind) => {
       let found = inp.show(kind, |token| {
         Spanned::new(token.span.clone(), token.data.clone())
-      })?;
+      });
       let span = found.span.clone();
       inp.problem::<UnexpectedTokenOf<'inp, C>>(span, D::unexpected_close_token(found))?;
     }

@@ -76,7 +76,7 @@ fn opting_out_suppresses_delivery() {
   let mut inp = Input::<VerboseCx<'_>>::new(",1,,2,", Verbose::new());
   let rec = try_num
     .separated_by_comma()
-    .collect_with(|_| Deaf::default())
+    .collect_with(|_| Ok(Deaf::default()))
     .parse_input(&mut inp)
     .expect("a verbose emitter goes on");
   assert_eq!(rec.elems, vec![1, 2], "the elements are still collected");
@@ -122,12 +122,16 @@ impl Capacity for Recording {
 }
 
 impl<'inp, C: Context<'inp, Lexer = TestLexer<'inp>>> SeparatorHandler<'inp, C> for Recording {
+  const OBSERVES_SEPARATORS: bool = true;
+
   fn on_separator(&mut self, separator: Spanned<Token, SimpleSpan>) {
     self.seps.push(separator.span.start());
   }
 }
 
 impl<'inp, C: Context<'inp, Lexer = TestLexer<'inp>>> DelimiterHandler<'inp, C> for Recording {
+  const OBSERVES_DELIMITERS: bool = true;
+
   fn on_open_delimiter(&mut self, _: Spanned<Token, SimpleSpan>) {}
 
   fn on_close_delimiter(&mut self, _: Spanned<Token, SimpleSpan>) {}
@@ -171,31 +175,31 @@ macro_rules! delivery {
 }
 
 delivery!(happy_sep, "1,2,3", vec![1, 3], inp =>
-  try_num.separated_by_comma().collect_with(|_| Recording::default()).parse_input(inp));
+  try_num.separated_by_comma().collect_with(|_| Ok(Recording::default())).parse_input(inp));
 
 delivery!(happy_sep_delim, "[1,2,3]", vec![2, 4], inp =>
   try_num.separated_by_comma().delimited::<tokora::punct::Bracket>()
-    .collect_with(|_| Recording::default()).parse_input(inp));
+    .collect_with(|_| Ok(Recording::default())).parse_input(inp));
 
 delivery!(happy_sep_while, "1,2,3+", vec![1, 3], inp =>
   parse_num.separated_by_comma_while(decide_num)
-    .collect_with(|_| Recording::default()).parse_input(inp));
+    .collect_with(|_| Ok(Recording::default())).parse_input(inp));
 
 delivery!(happy_sep_while_delim, "[1,2,3]", vec![2, 4], inp =>
   parse_num.separated_by_comma_while(decide_num).delimited::<tokora::punct::Bracket>()
-    .collect_with(|_| Recording::default()).parse_input(inp));
+    .collect_with(|_| Ok(Recording::default())).parse_input(inp));
 
 delivery!(every_position_sep, ",1,,2,", vec![0, 2, 3, 5], inp =>
-  try_num.separated_by_comma().collect_with(|_| Recording::default()).parse_input(inp));
+  try_num.separated_by_comma().collect_with(|_| Ok(Recording::default())).parse_input(inp));
 
 delivery!(every_position_sep_delim, "[,1,,2,]", vec![1, 3, 4, 6], inp =>
   try_num.separated_by_comma().delimited::<tokora::punct::Bracket>()
-    .collect_with(|_| Recording::default()).parse_input(inp));
+    .collect_with(|_| Ok(Recording::default())).parse_input(inp));
 
 delivery!(every_position_sep_while, ",1,,2,+", vec![0, 2, 3, 5], inp =>
   parse_num.separated_by_comma_while(decide_num)
-    .collect_with(|_| Recording::default()).parse_input(inp));
+    .collect_with(|_| Ok(Recording::default())).parse_input(inp));
 
 delivery!(every_position_sep_while_delim, "[,1,,2,]", vec![1, 3, 4, 6], inp =>
   parse_num.separated_by_comma_while(decide_num).delimited::<tokora::punct::Bracket>()
-    .collect_with(|_| Recording::default()).parse_input(inp));
+    .collect_with(|_| Ok(Recording::default())).parse_input(inp));

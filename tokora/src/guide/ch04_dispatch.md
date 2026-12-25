@@ -38,8 +38,8 @@ where the branches are parsers of their own, used elsewhere too.
 Each arm is `kind => (span, pattern) => value`: the kinds *are* the table, so it is written once
 instead of twice and cannot drift out of step with the arms; the token is taken and handed to the
 arm **moved**, so an arm binds its payload (`Tok::Int(n)`) instead of matching it again. An arm
-whose pattern is narrower than its kind gives the token back, and the error is the same as for a
-miss. The kind expressions must be **const-promotable** (a unit variant or a `const`), because the
+whose pattern is narrower than its kind gives the token back. That is a miss like any other: the
+token stays, and the one form fails where the other declines. The kind expressions must be **const-promotable** (a unit variant or a `const`), because the
 table is a `&'static [Kind]`; anything else fails at the call with `E0716`.
 
 All three appear below, and the loop at the end asserts that they agree.

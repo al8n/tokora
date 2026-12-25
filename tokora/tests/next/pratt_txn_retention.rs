@@ -325,10 +325,7 @@ fn over_within<'inp, T>(
   src: &'inp str,
   f: impl FnOnce(&mut Ir<'inp, CountCtx<'inp>>) -> Result<T, Failure<RetErr>>,
 ) -> Result<T, RetErr> {
-  let limits = Limits {
-    levels,
-    ..Limits::DEFAULT
-  };
+  let limits = Limits::DEFAULT.with_levels(levels);
   // `default` counts the state that it makes.
   #[allow(clippy::default_constructed_unit_structs)]
   let first = CountedState::default();
@@ -1114,21 +1111,17 @@ impl<'inp> Emitter<'inp, CountLexer<'inp>, RetErr> for CollectingEm {
     LOG.with(|d| d.borrow_mut().truncate(mark));
   }
 
-  fn error(&mut self, span: SimpleSpan, _: RetErr) -> Answer<'inp, CountLexer<'inp>, RetErr> {
+  fn error(&mut self, span: SimpleSpan, _: RetErr) -> Answer<RetErr> {
     LOG.with(|d| d.borrow_mut().push(Rec::Diag(span.start())));
     Ok(())
   }
 
-  fn lexer_error(&mut self, span: SimpleSpan, _: ()) -> Answer<'inp, CountLexer<'inp>, RetErr> {
+  fn lexer_error(&mut self, span: SimpleSpan, _: ()) -> Answer<RetErr> {
     LOG.with(|d| d.borrow_mut().push(Rec::Diag(span.start())));
     Ok(())
   }
 
-  fn problem<P: Problem<'inp, CountLexer<'inp>>>(
-    &mut self,
-    _: SimpleSpan,
-    _: P,
-  ) -> Answer<'inp, CountLexer<'inp>, RetErr>
+  fn problem<P: Problem<'inp, CountLexer<'inp>>>(&mut self, _: SimpleSpan, _: P) -> Answer<RetErr>
   where
     RetErr: From<P>,
   {

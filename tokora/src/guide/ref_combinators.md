@@ -41,6 +41,9 @@ is `Expect<_, C>`, and `C` is inferred from the input that it is run on.
 | [`todo()`](crate::next::combinator::todo) | `O` | type-checks as any parser, **panics** if run |
 | [`fail(f)`](crate::next::combinator::fail) | `O` | always fail with `f()` |
 
+**A wrong token stays** where it stands: `just`, `punct`, and the parsers of names and words name it in
+the error and leave it to whoever recovers. `expect` alone takes the token either way.
+
 [`expect`](crate::next::combinator::expect) is preferred over `any()` plus a filter because it
 gives an [`expected …, found …`](crate::error::UnexpectedToken) error from the
 [`Expected`](crate::utils::Expected) that the check returns.

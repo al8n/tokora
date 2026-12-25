@@ -255,16 +255,16 @@ impl<Lhs, Rhs, Prefix, Infix, Postfix, Cst> Parts<Lhs, Rhs, Prefix, Infix, Postf
           let taken = branch.moved(&before);
           match report {
             PrattRHS::End => {
-              branch.back_out();
+              branch.rollback();
               return Ok(expression);
             }
             PrattRHS::Postfix(postfix) => {
               if !floor.admits(postfix.precedence()) {
-                branch.back_out();
+                branch.rollback();
                 return Ok(expression);
               }
               if !taken {
-                branch.back_out();
+                branch.rollback();
                 return Err(inp.stuck("`rhs` named a postfix operator and took nothing"));
               }
               branch.commit();
@@ -275,15 +275,15 @@ impl<Lhs, Rhs, Prefix, Infix, Postfix, Cst> Parts<Lhs, Rhs, Prefix, Infix, Postf
             PrattRHS::Infix(infix) => {
               let power = infix.precedence();
               if !floor.admits(power) {
-                branch.back_out();
+                branch.rollback();
                 return Ok(expression);
               }
               if !taken {
-                branch.back_out();
+                branch.rollback();
                 return Err(inp.stuck("`rhs` named an infix operator and took nothing"));
               }
               if neither.as_ref() == Some(power) {
-                branch.back_out();
+                branch.rollback();
                 return Err(chain(inp));
               }
               branch.commit();
@@ -303,16 +303,16 @@ impl<Lhs, Rhs, Prefix, Infix, Postfix, Cst> Parts<Lhs, Rhs, Prefix, Infix, Postf
             PrattRHS::Adjacent(adjacent) => {
               let (operator, power) = adjacent.into_components();
               if !floor.admits(&power) {
-                branch.back_out();
+                branch.rollback();
                 return Ok(expression);
               }
               if owed.is_some_and(|owed| !branch.moved(owed)) {
-                branch.back_out();
+                branch.rollback();
                 let what = "two operators that are not written, and no token between them";
                 return Err(inp.stuck(what));
               }
               if neither.as_ref() == Some(&power) {
-                branch.back_out();
+                branch.rollback();
                 return Err(chain(inp));
               }
               branch.commit();

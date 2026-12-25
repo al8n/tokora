@@ -165,6 +165,8 @@ impl Capacity for Places {
 }
 
 impl<'inp> SeparatorHandler<'inp, Cx<'inp>> for Places {
+  const OBSERVES_SEPARATORS: bool = true;
+
   fn on_separator(&mut self, _: Spanned<Word, SimpleSpan>) {
     panic!("a copy was made");
   }
@@ -188,7 +190,7 @@ fn a_handler_may_read_a_separator_without_a_copy() {
   let mut inp = input("a, b, c");
   let places = ident()
     .separated_by_comma()
-    .collect_with(|_| Places::default())
+    .collect_with(|_| Ok(Places::default()))
     .parse_input(&mut inp)
     .unwrap();
   assert_eq!((places.names, places.commas), (3, vec![1, 4]));

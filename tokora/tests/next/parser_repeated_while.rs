@@ -706,7 +706,7 @@ fn test_repeated_while_full_container_verbose_records_and_terminates() {
       .repeated_while(
         decide_num_rw::<ParserContext<'inp, TestLexer<'inp>, RWError, Verbose<RWError>>>,
       )
-      .collect_with(|_| None::<i64>)
+      .collect_with(|_| Ok(None::<i64>))
       .parse_input(inp)?;
     // Only the first element fit into the capacity-1 container.
     assert_eq!(out, Some(1));

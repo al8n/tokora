@@ -4,6 +4,8 @@
 //! The next layer has one door for every problem, [`Emitter::problem`], where today's had a trait for
 //! each class: a test that called a method of one of them asks the same of that door.
 
+use tokora::next::emitter::Ending;
+
 use crate::support::*;
 use tokora::{
   emitter::Severity,
@@ -110,16 +112,16 @@ impl<'inp> Emitter<'inp, TestLexer<'inp>, EmitterTestError> for FatalEmitter {
     &mut self,
     _: SimpleSpan,
     error: EmitterTestError,
-  ) -> Answer<'inp, TestLexer<'inp>, EmitterTestError> {
-    Err(Failure::Error(error))
+  ) -> Answer<EmitterTestError> {
+    Err(Ending::Error(error))
   }
 
   fn lexer_error(
     &mut self,
     _: SimpleSpan,
     (): (),
-  ) -> Answer<'inp, TestLexer<'inp>, EmitterTestError> {
-    Err(Failure::Error(EmitterTestError::LexerError))
+  ) -> Answer<EmitterTestError> {
+    Err(Ending::Error(EmitterTestError::LexerError))
   }
 }
 
@@ -553,7 +555,7 @@ impl<'a, T, Kind: Clone, S, At: Edge, Lang: ?Sized>
   }
 }
 
-type Told = Result<(), Failure<TestError, usize>>;
+type Told = Result<(), Ending<TestError>>;
 
 /// Tells `emitter` one problem at `start..end`.
 fn tell<'inp, M, P>(emitter: &mut M, start: usize, end: usize, problem: P) -> Told
@@ -727,20 +729,20 @@ fn fatal_full_container_emitter() {
   let told = tell(&mut Fatal, 0, 5, full_container());
   assert!(matches!(
     told,
-    Err(Failure::Error(TestError::FullContainer))
+    Err(Ending::Error(TestError::FullContainer))
   ));
 }
 
 #[test]
 fn fatal_too_few_emitter() {
   let told = tell(&mut Fatal, 0, 5, too_few());
-  assert!(matches!(told, Err(Failure::Error(TestError::TooFew))));
+  assert!(matches!(told, Err(Ending::Error(TestError::TooFew))));
 }
 
 #[test]
 fn fatal_too_many_emitter() {
   let told = tell(&mut Fatal, 0, 5, too_many());
-  assert!(matches!(told, Err(Failure::Error(TestError::TooMany))));
+  assert!(matches!(told, Err(Ending::Error(TestError::TooMany))));
 }
 
 #[test]
@@ -748,7 +750,7 @@ fn fatal_separated_emitter_missing_separator() {
   let told = tell(&mut Fatal, 0, 0, missing_separator());
   assert!(matches!(
     told,
-    Err(Failure::Error(TestError::MissingSeparator))
+    Err(Ending::Error(TestError::MissingSeparator))
   ));
 }
 
@@ -757,7 +759,7 @@ fn fatal_separated_emitter_missing_element() {
   let told = tell(&mut Fatal, 0, 0, MissingSyntax::new(0usize));
   assert!(matches!(
     told,
-    Err(Failure::Error(TestError::MissingElement))
+    Err(Ending::Error(TestError::MissingElement))
   ));
 }
 
@@ -766,7 +768,7 @@ fn fatal_unexpected_leading_separator_emitter() {
   let told = tell(&mut Fatal, 0, 1, leading_separator());
   assert!(matches!(
     told,
-    Err(Failure::Error(TestError::UnexpectedLeadingSep))
+    Err(Ending::Error(TestError::UnexpectedLeadingSep))
   ));
 }
 
@@ -775,7 +777,7 @@ fn fatal_unexpected_trailing_separator_emitter() {
   let told = tell(&mut Fatal, 0, 1, trailing_separator());
   assert!(matches!(
     told,
-    Err(Failure::Error(TestError::UnexpectedTrailingSep))
+    Err(Ending::Error(TestError::UnexpectedTrailingSep))
   ));
 }
 
@@ -785,7 +787,7 @@ fn fatal_pratt_emitter_lhs() {
   let told = tell(&mut Fatal, 0, 0, UnexpectedEoLhs::eolhs(0usize));
   assert!(matches!(
     told,
-    Err(Failure::Error(TestError::UnexpectedEoLhs))
+    Err(Ending::Error(TestError::UnexpectedEoLhs))
   ));
 }
 
@@ -795,7 +797,7 @@ fn fatal_pratt_emitter_rhs() {
   let told = tell(&mut Fatal, 0, 0, UnexpectedEoRhs::eorhs(0usize));
   assert!(matches!(
     told,
-    Err(Failure::Error(TestError::UnexpectedEoRhs))
+    Err(Ending::Error(TestError::UnexpectedEoRhs))
   ));
 }
 
@@ -814,7 +816,7 @@ fn fatal_emit_unexpected_token() {
   let told = tell(&mut Fatal, 0, 1, unexpected_token());
   assert!(matches!(
     told,
-    Err(Failure::Error(TestError::UnexpectedToken))
+    Err(Ending::Error(TestError::UnexpectedToken))
   ));
 }
 

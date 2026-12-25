@@ -93,7 +93,8 @@ impl<'t, 'inp, C: Context<'inp>, P: DropPolicy> StackedTransaction<'t, 'inp, C, 
     }
   }
 
-  /// Goes back to `savepoint`, which stays. Newer ones go, and points that were begun after it.
+  /// Goes back to `savepoint`, which stays. Newer ones go, and points that were begun after it. A
+  /// [stop](Halt) that was met since stays, unless [`lift_stop`](Input::lift_stop) comes first.
   ///
   /// # Panics
   ///
@@ -102,12 +103,18 @@ impl<'t, 'inp, C: Context<'inp>, P: DropPolicy> StackedTransaction<'t, 'inp, C, 
     let Some(place) = self.place_of(savepoint) else {
       return;
     };
-    self.guard.input.go_back_to(place);
+    let input = &mut *self.guard.input;
+    // The stop is no part of the place, which may be gone back to again.
+    let stop = input.stop_that_stays();
+    input.lift_stop();
+    input.go_back_to(place);
     // Its place is free again, so there is room.
-    self
-      .guard
-      .input
-      .keep_place(Some(savepoint.number), Holder::Save);
+    input.keep_place(Some(savepoint.number), Holder::Save);
+    if let Some(stop) = stop
+      && input.stopped().as_ref() != Some(&stop)
+    {
+      input.stop_again(stop);
+    }
   }
 
   /// Stays here. `savepoint` and newer ones go.
@@ -152,7 +159,7 @@ impl<'t, 'inp, C: Context<'inp>, P: DropPolicy> StackedTransaction<'t, 'inp, C, 
   }
 
   /// Goes back to where the branch began. All savepoints go, and points that were begun in the
-  /// branch and are still open.
+  /// branch and are still open. A stop stays: see [`Transaction::rollback`].
   #[inline]
   pub fn rollback(self) {
     self.guard.rollback();

@@ -48,10 +48,10 @@ use std::boxed::Box;
 use super::{
   alloc::NewIn,
   context::Context,
-  emitter::Emitter,
+  emitter::{Answer, Emitter, Ending},
   failure::{Failure, FailureOf, Halt, PResult, shown},
   lexer::{Aside, Empties, KindOf, LexErrorOf, Lexer, Scan, SliceOf, text},
-  memory::{Left, Memory, Slot, What},
+  memory::{Memory, Slot, What},
 };
 use crate::{Source, lexer::ReadFrontier, span::Spanned};
 
@@ -84,9 +84,20 @@ type Mark<'inp, C> = <<C as Context<'inp>>::Emitter as Emitter<
 >>::Mark;
 
 /// What a parse may use, and whether its source is whole.
+///
+/// ```
+/// use tokora::next::Limits;
+///
+/// let limits = Limits::DEFAULT.with_items(10_000).with_levels(64);
+/// assert!(limits.is_final);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Limits {
-  /// How many items may be scanned. `usize::MAX` is no limit.
+  /// How many items may be read: see [`Input::spent`]. `usize::MAX` is no limit.
+  ///
+  /// An item that the [memory](Context::Memory) did not keep counts again when it is read again. So a
+  /// parse that goes back needs more of them over a small memory than over one that keeps all.
   pub items: usize,
   /// How many levels [`Input::descend`] may open at once.
   pub levels: usize,
@@ -101,6 +112,27 @@ impl Limits {
     levels: crate::state::RecursionLimiter::PARSE_DEFAULT_DEPTH,
     is_final: true,
   };
+
+  /// At most so many [`items`](Self::items).
+  #[inline]
+  #[must_use]
+  pub const fn with_items(self, items: usize) -> Self {
+    Self { items, ..self }
+  }
+
+  /// At most so many [`levels`](Self::levels) at once.
+  #[inline]
+  #[must_use]
+  pub const fn with_levels(self, levels: usize) -> Self {
+    Self { levels, ..self }
+  }
+
+  /// Is the source whole? With `false`, more may come behind its end.
+  #[inline]
+  #[must_use]
+  pub const fn with_is_final(self, is_final: bool) -> Self {
+    Self { is_final, ..self }
+  }
 }
 
 /// All that an input is made of beside its source, by name: see [`Input::from_parts`].
@@ -109,7 +141,7 @@ impl Limits {
 /// // The window lies in a buffer of the caller's, and all else in an arena.
 /// let parts = Parts {
 ///   memory: Lent::new(&mut slots),
-///   limits: Limits { levels: 64, ..Limits::DEFAULT },
+///   limits: Limits::DEFAULT.with_levels(64),
 ///   ..Parts::new_in(emitter, &arena)
 /// };
 /// let mut inp = Input::from_parts(src, parts);
@@ -127,6 +159,9 @@ pub struct Parts<'inp, C: Context<'inp>> {
   pub memory: C::Memory,
   /// Where all other memory comes from.
   pub alloc: C::Alloc,
+  /// How often the window's memory has refused an item: see [`Input::refused_items`]. The input goes on
+  /// counting from here.
+  pub refused_items: u64,
 }
 
 impl<'inp, C: Context<'inp>> Parts<'inp, C> {
@@ -160,6 +195,7 @@ impl<'inp, C: Context<'inp>> Parts<'inp, C> {
       limits: Limits::DEFAULT,
       memory: C::Memory::new_in(alloc.clone()),
       alloc,
+      refused_items: 0,
     }
   }
 }
@@ -169,6 +205,7 @@ impl<'inp, C: Context<'inp>> fmt::Debug for Parts<'inp, C> {
     f.debug_struct("Parts")
       .field("at", &self.at)
       .field("limits", &self.limits)
+      .field("refused_items", &self.refused_items)
       .finish_non_exhaustive()
   }
 }
@@ -234,6 +271,11 @@ struct Cold<'inp, C: Context<'inp>> {
   failure: Option<FailureOf<'inp, C>>,
   /// The stop that stays once `failure`, the error that told of it, was handed out.
   stop: Option<Halt<Offset<'inp, C>>>,
+  /// The failure is a stop, and it is the emitter that raised it.
+  raised: bool,
+  /// The last limit of the lexer's own that was met. If a branch goes back, the emitter loses the
+  /// error with it, and the stop stays: then the error is told again.
+  limit: Option<Limit<'inp, C>>,
 
   /// `fuel`, parked while every read has to pass the cold path.
   hold: usize,
@@ -292,6 +334,13 @@ struct Cold<'inp, C: Context<'inp>> {
   depth: usize,
 }
 
+/// Which limit the lexer has met, and with what text.
+struct Limit<'inp, C: Context<'inp>> {
+  error: LexError<'inp, C>,
+  start: Offset<'inp, C>,
+  end: Offset<'inp, C>,
+}
+
 impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// An input over `src` in the lexer's first state, with [`Limits::DEFAULT`].
   #[inline]
@@ -337,6 +386,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       limits,
       memory,
       alloc,
+      refused_items,
     } = parts;
     emitter.bind(src);
     let mut input = Self {
@@ -356,6 +406,8 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       cold: Cold {
         failure: None,
         stop: None,
+        raised: false,
+        limit: None,
         hold: limits.items,
         items: limits.items,
         levels: limits.levels,
@@ -370,7 +422,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         branches: 0,
         changes: 0,
         looked: 0,
-        refused: 0,
+        refused: refused_items,
         looking: 0,
         unmet: NOBODY,
         home: 0,
@@ -409,6 +461,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       limits,
       memory,
       alloc: self.cold.alloc,
+      refused_items: self.cold.refused,
     }
   }
 
@@ -448,6 +501,21 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     A: core::alloc::Allocator,
   {
     try_box_in(value, alloc).map_err(|_| self.out_of_memory())
+  }
+
+  /// A list in the parse's memory, with room for `n` items. If there is no memory for that the parse
+  /// stops, where `Vec::with_capacity_in` ends the program.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+  pub fn list_with_capacity<T>(
+    &mut self,
+    n: usize,
+  ) -> PResult<'inp, std::vec::Vec<T, C::Alloc>, C> {
+    let mut list = std::vec::Vec::new_in(self.alloc());
+    match list.try_reserve_exact(n) {
+      Ok(()) => Ok(list),
+      Err(_) => Err(self.out_of_memory()),
+    }
   }
 
   /// Puts `item` behind the `items`. If there is no memory for it the parse stops.
@@ -517,19 +585,20 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   }
 
   /// Scans from `end` on, and remembers where that was. A lexer that panics leaves the state as it
-  /// was.
+  /// was, and nothing aside.
   #[inline(always)]
   fn scan(&mut self) -> Scan<Kind<'inp, C>, Offset<'inp, C>> {
-    struct Undo<'a, S: Clone>(&'a mut S, &'a S);
-    impl<S: Clone> Drop for Undo<'_, S> {
+    struct Undo<'a, S: Clone, T, E>(&'a mut S, &'a S, &'a mut Aside<T, E>);
+    impl<S: Clone, T, E> Drop for Undo<'_, S, T, E> {
       fn drop(&mut self) {
         *self.0 = self.1.clone();
+        self.2.clear();
       }
     }
     self.before = (self.end.clone(), self.state.clone());
     let at = self.end.clone();
-    let undo = Undo(&mut self.state, &self.before.1);
-    let scan = LexerOf::<'inp, C>::scan(self.src, at, undo.0, &mut self.aside, &mut self.scratch);
+    let undo = Undo(&mut self.state, &self.before.1, &mut self.aside);
+    let scan = LexerOf::<'inp, C>::scan(self.src, at, undo.0, undo.2, &mut self.scratch);
     mem::forget(undo);
     scan
   }
@@ -573,11 +642,12 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     self.start = start;
     self.end = end;
     self.head = Head::Token(kind);
+    // The number first: a memory that panics leaves a head that is counted.
+    self.cold.next += 1;
+    self.cold.lost = false;
     if self.cold.open != back::Level::NONE {
       self.keep(What::Token(kind));
     }
-    self.cold.next += 1;
-    self.cold.lost = false;
     true
   }
 
@@ -600,10 +670,8 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       if self.replay() {
         continue;
       }
-      if let Err(halt) = self.charge() {
-        if !self.ends_here(&halt) {
-          self.halt(halt);
-        }
+      if !self.pay() {
+        self.read_beyond();
         break;
       }
       self.aside.clear();
@@ -625,41 +693,31 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// Installs what a scan found, if it is not a plain token on the hot path.
   #[inline(never)]
   fn settle(&mut self, scan: Scan<Kind<'inp, C>, Offset<'inp, C>>) {
-    let (what, start, end, read) = match scan {
-      Scan::Token { kind, start, end } => (What::Token(kind), start, end, ReadFrontier::SpanEnd),
-      Scan::Looked {
-        kind,
-        start,
-        end,
-        read,
-      } => (What::Token(kind), start, end, read),
-      Scan::Error { start, end, read } => (What::Error, start, end, read),
-      Scan::End { at } => (What::End, at.clone(), at, ReadFrontier::Unbounded),
-      Scan::Halt { start, end } => {
-        // The place stays: the same scan stops again, whoever asks.
-        (self.end, self.state) = self.before.clone();
-        let halt = Halt::Lexer { at: start.clone() };
-        self.halt(halt.clone());
-        if let Aside::Error(error) = self.aside.take()
-          && let Err(failure) = self.report(error, start, end)
-        {
-          // An error is given once, and the stop stands behind it.
-          if let Failure::Error(_) = failure {
-            self.cold.stop = Some(halt);
-          }
-          self.fail_with(failure);
-        }
-        return;
-      }
-    };
-    if !self.cold.is_final && self.may_change(&end, &read) {
-      // It was not read, and what it left aside is nobody's.
+    if self.waits(&scan) {
+      // It is not read, so nobody pays for it, and what it left aside is nobody's.
+      self.cold.hold += 1;
       (self.end, self.state) = self.before.clone();
       self.halt(Halt::Incomplete {
         at: self.end.clone(),
       });
       return self.aside.clear();
     }
+    let (what, start, end) = match scan {
+      Scan::Token { kind, start, end }
+      | Scan::Looked {
+        kind, start, end, ..
+      } => (What::Token(kind), start, end),
+      Scan::Error { start, end, .. } => (What::Error, start, end),
+      Scan::End { at } => (What::End, at.clone(), at),
+      Scan::Halt { start, end, .. } => {
+        // The place stays: the same scan stops again, whoever asks. It is not read, either.
+        self.cold.hold += 1;
+        (self.end, self.state) = self.before.clone();
+        self.halt(Halt::Lexer { at: start.clone() });
+        let aside = self.aside.take();
+        return self.meet_the_limit(aside, start, end);
+      }
+    };
     self.cold.empties = match what {
       What::End => Empties::NONE,
       _ => self.cold.empties.then(&self.before.0, &end),
@@ -668,23 +726,40 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       self.cool();
     }
     (self.start, self.end) = (start, end);
-    let c = &mut self.cold;
-    if c.open != back::Level::NONE {
-      if c.window.len() == 0 {
-        c.first = c.next;
-      }
-      if c.next.wrapping_sub(c.first) == c.window.len() as u64 {
-        self.keep(what);
-      }
+    match what {
+      What::Token(kind) => self.head = Head::Token(kind),
+      What::End => self.head = Head::End,
+      What::Error => {}
     }
-    self.cold.next += 1;
-    self.cold.lost = false;
-    self.place(what);
+    let c = &mut self.cold;
+    if c.window.len() == 0 {
+      c.first = c.next;
+    }
+    let is_next = c.next.wrapping_sub(c.first) == c.window.len() as u64;
+    // The number first: a memory that panics leaves a head that is counted.
+    c.next += 1;
+    c.lost = false;
+    if c.open != back::Level::NONE && is_next {
+      self.keep(what);
+    }
+    if what == What::Error {
+      self.tell_the_refusal();
+    }
   }
 
-  /// Would more text behind the source change the item that ends at `end`?
+  /// More may come behind the source, and could change what this scan has found.
   #[inline]
-  fn may_change(&self, end: &Offset<'inp, C>, read: &ReadFrontier<Offset<'inp, C>>) -> bool {
+  fn waits(&self, scan: &Scan<Kind<'inp, C>, Offset<'inp, C>>) -> bool {
+    if self.cold.is_final {
+      return false;
+    }
+    let (end, read) = match scan {
+      Scan::End { .. } => return true,
+      Scan::Token { end, .. } => (end, &ReadFrontier::SpanEnd),
+      Scan::Looked { end, read, .. }
+      | Scan::Error { end, read, .. }
+      | Scan::Halt { end, read, .. } => (end, read),
+    };
     match read {
       ReadFrontier::SpanEnd => *end >= self.src.len(),
       ReadFrontier::ReadTo(at) => *at >= self.src.len(),
@@ -695,21 +770,21 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// Puts the item that was just read into the window. The caller knows that it is the next there.
   #[inline(always)]
   fn keep(&mut self, what: What<Kind<'inp, C>>) {
+    self.keep_with(what, !self.aside.is_empty());
+  }
+
+  #[inline(always)]
+  fn keep_with(&mut self, what: What<Kind<'inp, C>>, had_aside: bool) {
     let (start, end, state) = (&self.start, &self.end, &self.state);
     let aside = &self.aside;
-    let left = if aside.is_empty() {
-      Left::Nothing
-    } else {
-      Left::Aside
-    };
     // A look-ahead takes the token out of the head, and the parse finds it here.
-    let is_copied = left == Left::Aside && self.cold.looking != 0;
+    let is_copied = had_aside && self.cold.looking != 0;
     let is_kept = self.cold.window.push(|| Slot {
       what,
       start: start.clone(),
       end: end.clone(),
       state: state.clone(),
-      left,
+      had_aside,
       // Nothing that is refused is made, and dropped here: the item is not in its place yet.
       aside: if is_copied {
         aside.clone()
@@ -728,13 +803,53 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     match what {
       What::Token(kind) => self.head = Head::Token(kind),
       What::End => self.head = Head::End,
-      What::Error => {
-        if let Aside::Error(error) = self.aside.take()
-          && let Err(failure) = self.report(error, self.start.clone(), self.end.clone())
-        {
-          self.fail_with(failure);
-        }
-      }
+      What::Error => self.tell_the_refusal(),
+    }
+  }
+
+  /// The text that was just read is no token, and what the lexer left aside says why.
+  fn tell_the_refusal(&mut self) {
+    if let Aside::Error(error) = self.aside.take()
+      && let Err(ending) = self.report(error, self.start.clone(), self.end.clone())
+    {
+      let failure = ending.into_failure(self.taken.clone());
+      let raised = matches!(failure, Failure::Halt(_));
+      self.fail_with(failure);
+      self.cold.raised = raised;
+    }
+  }
+
+  /// The parse was stopped at `start..end`, where the lexer has met a limit of its own. The error that
+  /// it left aside says which.
+  #[cold]
+  fn meet_the_limit(
+    &mut self,
+    aside: AsideOf<'inp, C>,
+    start: Offset<'inp, C>,
+    end: Offset<'inp, C>,
+  ) {
+    if let Aside::Error(error) = aside {
+      self.cold.limit = Some(Limit { error, start, end });
+      self.tell_the_limit();
+    }
+  }
+
+  /// The parse is stopped at a limit of the lexer's: tells which one, if that is the last that was met.
+  /// If the emitter ends the parse with the error, that is given once, and the stop stands behind it.
+  #[cold]
+  fn tell_the_limit(&mut self) {
+    let Some(Limit { error, start, end }) = &self.cold.limit else {
+      return;
+    };
+    let halt = Halt::Lexer { at: start.clone() };
+    if !matches!(&self.cold.failure, Some(Failure::Halt(met)) if *met == halt) {
+      return;
+    }
+    let (error, start, end) = (error.clone(), start.clone(), end.clone());
+    // A stop that the emitter raises changes nothing: the parse is stopped.
+    if let Err(Ending::Error(error)) = self.report(error, start, end) {
+      self.cold.failure = Some(Failure::Error(error));
+      self.cold.stop = Some(halt);
     }
   }
 
@@ -743,7 +858,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     error: LexError<'inp, C>,
     start: Offset<'inp, C>,
     end: Offset<'inp, C>,
-  ) -> PResult<'inp, (), C> {
+  ) -> Answer<C::Error> {
     trace!(self, "error {start:?}..{end:?}, of the lexer: {error:?}");
     let span = LexerOf::<'inp, C>::span(self.src, start, end);
     self.emitter.lexer_error(span, error)
@@ -759,15 +874,70 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   #[inline(never)]
   pub(in crate::next) fn stop_with(&mut self, halt: Halt<Offset<'inp, C>>) -> FailureOf<'inp, C> {
     trace!(self, "stop: {halt}");
+    self.cool();
+    let is_kept = self.keep_the_head();
     self.unread();
     self.halt(halt.clone());
-    self.forget_ahead();
+    if !is_kept {
+      self.forget_ahead();
+    }
     Failure::Halt(halt)
+  }
+
+  /// The parse is about to be stopped, and the head is given back. It goes into the window, if it is
+  /// not there, so that whoever lifts the stop finds it there: it was read, and is paid for. `false`:
+  /// there was no room, and what the window holds behind the gap is of no use.
+  fn keep_the_head(&mut self) -> bool {
+    let what = match self.head {
+      Head::Token(kind) => What::Token(kind),
+      Head::End => What::End,
+      Head::Unread | Head::Broken => return true,
+    };
+    let c = &mut self.cold;
+    let (number, ahead) = (c.next - 1, c.window.len());
+    if ahead != 0 && c.first != c.next {
+      // It is there, or the memory has refused it.
+      return true;
+    }
+    // What it left aside may have been given away.
+    self.keep_with(what, !self.aside.is_empty() || self.cold.lost);
+    let c = &mut self.cold;
+    if c.window.len() == ahead {
+      return false;
+    }
+    // It was put behind the items that a look has read ahead, and belongs in front of them. No number
+    // names a place there meanwhile.
+    c.first = AWAY;
+    for _ in 0..ahead {
+      if let Some(slot) = c.window.pop_front() {
+        c.window.push(|| slot);
+      }
+    }
+    c.first = number;
+    true
   }
 
   fn fail_with(&mut self, failure: FailureOf<'inp, C>) {
     self.head = Head::Broken;
     self.cold.failure = Some(failure);
+    self.cold.raised = false;
+  }
+
+  /// Stops the parse because the emitter says so. A parse that is stopped already keeps its stop.
+  ///
+  /// The emitter says it again when it is so again. So this stop goes with the branch in which it was
+  /// raised, as what was told there does.
+  #[cold]
+  #[inline(never)]
+  fn raise(&mut self, halt: Halt<Offset<'inp, C>>) -> FailureOf<'inp, C> {
+    if self.head == Head::Broken
+      && let Some(met) = self.stopped()
+    {
+      return Failure::Halt(met);
+    }
+    let failure = self.stop_with(halt);
+    self.cold.raised = true;
+    failure
   }
 
   // ── the budget ──────────────────────────────────────────────────────────────────────────────
@@ -792,45 +962,57 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     }
   }
 
-  /// Pays for one scan on the cold path.
-  fn charge(&mut self) -> Result<(), Halt<Offset<'inp, C>>> {
+  /// Pays for one scan on the cold path. `false`: the budget is spent.
+  fn pay(&mut self) -> bool {
     self.cool();
     if self.cold.hold == 0 {
       if self.cold.items != usize::MAX {
-        return Err(Halt::Budget {
-          at: self.end.clone(),
-          limit: shown(self.cold.items as u64),
-        });
+        return false;
       }
       // No limit, and more scans than a `usize` counts.
       self.cold.hold = usize::MAX;
     }
     self.cold.hold -= 1;
-    Ok(())
+    true
   }
 
-  /// A spent budget at the very end of the source is no stop. One scan may ask, once a parse.
-  #[inline]
-  fn may_probe(&mut self, halt: &Halt<Offset<'inp, C>>) -> bool {
-    let spent = matches!(halt, Halt::Budget { .. });
-    spent && self.cold.is_final && !mem::replace(&mut self.cold.probed, true)
+  fn spent_at(&self, at: Offset<'inp, C>) -> Halt<Offset<'inp, C>> {
+    let limit = shown(self.cold.items as u64);
+    Halt::Budget { at, limit }
   }
 
-  fn ends_here(&mut self, halt: &Halt<Offset<'inp, C>>) -> bool {
-    if !self.may_probe(halt) {
-      return false;
-    }
-    self.aside.clear();
-    let scan = self.scan();
-    let ends = matches!(scan, Scan::End { .. });
-    if ends {
-      self.cold.probed = false;
-      self.settle(scan);
-    } else {
+  /// Stops the parse: nobody can pay for the scan at `at`.
+  #[cold]
+  fn over_budget(&mut self, at: Offset<'inp, C>) -> FailureOf<'inp, C> {
+    self.stop_with(self.spent_at(at))
+  }
+
+  /// The budget is spent, so nothing more is read. But the end of the source is no item, and where more
+  /// may come nobody knows yet what the last one is: so one scan may ask what stands here, once a
+  /// parse.
+  fn may_probe(&mut self) -> bool {
+    !mem::replace(&mut self.cold.probed, true)
+  }
+
+  #[cold]
+  fn read_beyond(&mut self) {
+    let at = self.end.clone();
+    let mut halt = self.spent_at(at.clone());
+    if self.may_probe() {
+      self.aside.clear();
+      let scan = self.scan();
+      let waits = self.waits(&scan);
+      if waits {
+        halt = Halt::Incomplete { at };
+      }
+      self.cold.probed = !waits && !matches!(scan, Scan::End { .. });
+      if !waits && !self.cold.probed {
+        return self.settle(scan);
+      }
       self.state = self.before.1.clone();
       self.aside.clear();
     }
-    ends
+    self.halt(halt);
   }
 
   /// The end is no item: finding it costs nothing.
@@ -841,8 +1023,12 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     }
   }
 
-  /// How many items were scanned. A rollback gives none back, and an item that is given once more
-  /// without a scan counts for nothing.
+  /// How many items were read, tokens and refused texts alike. The end of the source is none, and
+  /// neither is what stopped the parse.
+  ///
+  /// An item is paid for once. After a rollback it comes again for nothing, also when a branch had
+  /// taken the token itself out and it is lexed again. Two things are read anew, and paid for again:
+  /// what the [memory](Context::Memory) did not keep, and what was read in another state of the lexer.
   #[inline]
   pub const fn spent(&self) -> usize {
     self
@@ -873,8 +1059,10 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// How often the window's [memory](Context::Memory) refused an item, because it was full or because
   /// there was no more memory.
   ///
-  /// A refused item is lexed again if it is wanted again. So this says nothing about the answer, and
-  /// something about the time: over a memory that is large enough it stays zero.
+  /// A refused item is lexed again if it is wanted again, and paid for again. So this says nothing about
+  /// the answer, but something about the time, and why a [budget](Limits::items) was spent so soon: over
+  /// a memory that is large enough it stays zero. [`parse_in`](super::parse_in) gives it back with the
+  /// other [`Parts`].
   #[inline]
   pub const fn refused_items(&self) -> u64 {
     self.cold.refused
@@ -909,13 +1097,8 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         start: slot.start.clone(),
         end: slot.end.clone(),
         state: slot.state.clone(),
-        left: slot.left,
-        aside: match slot.left {
-          // What the parse finds here stays for the parse.
-          _ if looks => slot.aside.clone(),
-          Left::ForALook => Aside::Empty,
-          _ => slot.aside.take(),
-        },
+        had_aside: slot.had_aside,
+        aside: slot.hand_out(looks),
       })
     };
     let Some(Slot {
@@ -923,21 +1106,16 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       start,
       end,
       state,
-      left,
-      mut aside,
+      had_aside,
+      aside,
     }) = slot
     else {
       return false;
     };
-    let unpaid = if left == Left::ForALook && !looks {
-      aside.take()
-    } else {
-      Aside::Empty
-    };
     if number >= c.unmet && !looks {
       c.meet(number, what == What::End);
     }
-    c.lost = left != Left::Nothing && aside.is_empty();
+    c.lost = had_aside && aside.is_empty();
     c.next += 1;
     c.empties = match what {
       What::End => Empties::NONE,
@@ -952,18 +1130,11 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       mem::replace(&mut self.before, before),
       mem::replace(&mut self.aside, aside),
     );
-    if what == What::Error
-      && self.cold.lost
-      && let Err(halt) = self.recall()
-    {
-      // Not read after all: the error is told by whoever can pay for it.
-      (self.end, self.state) = self.before.clone();
-      self.cold.next -= 1;
-      self.halt(halt);
-    } else {
-      self.place(what);
+    if what == What::Error && self.cold.lost {
+      self.recall();
     }
-    drop((old, unpaid));
+    self.place(what);
+    drop(old);
     true
   }
 
@@ -1011,32 +1182,22 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   }
 
   /// Gets what the head left aside once more: from its slot, if nobody took it out, or by another
-  /// scan, which is paid for.
+  /// scan. That one costs nothing: the item was paid for when it was read first.
   #[cold]
   #[inline(never)]
-  fn recall(&mut self) -> Result<(), Halt<Offset<'inp, C>>> {
+  fn recall(&mut self) {
     let looks = self.cold.looking != 0;
-    if let Some(slot) = self.last_slot()
-      && !slot.aside.is_empty()
-    {
-      let (aside, is_taken_over) = slot.hand_over(looks);
-      self.aside = aside;
-      self.cold.lost = false;
-      self.cold.looked -= usize::from(is_taken_over);
-      return Ok(());
-    }
-    self.charge()?;
-    let (at, mut state) = self.before.clone();
+    let slot = self.last_slot().filter(|slot| !slot.aside.is_empty());
+    self.aside = match slot {
+      Some(slot) => slot.hand_out(looks),
+      None => {
+        let (at, mut state) = self.before.clone();
+        let mut aside = Aside::Empty;
+        let _ = LexerOf::<'inp, C>::scan(self.src, at, &mut state, &mut aside, &mut self.scratch);
+        aside
+      }
+    };
     self.cold.lost = false;
-    let _ = LexerOf::<'inp, C>::scan(self.src, at, &mut state, &mut self.aside, &mut self.scratch);
-    Ok(())
-  }
-
-  /// [`recall`](Self::recall) for a token that is wanted now. Nobody pays for it: the parse stops.
-  #[cold]
-  #[inline(never)]
-  fn regain(&mut self) -> PResult<'inp, (), C> {
-    self.recall().map_err(|halt| self.stop_with(halt))
   }
 
   /// The head is as good as unread again: the place before it is where the next scan starts.
@@ -1100,20 +1261,19 @@ impl<'inp, C: Context<'inp>> Cold<'inp, C> {
     if looks && !slot.aside.is_empty() {
       return aside;
     }
-    slot.left = if looks { Left::ForALook } else { Left::Aside };
     mem::replace(&mut slot.aside, aside)
   }
 }
 
 impl<'inp, L: Lexer<'inp>> Slot<'inp, L> {
-  /// Hands out what lies aside here: to a look-ahead as a copy. With `true`, the parse takes over what
-  /// a look-ahead had scanned.
-  fn hand_over(&mut self, looks: bool) -> (Aside<L::Token, LexErrorOf<'inp, L>>, bool) {
+  /// Hands out what lies aside here. A look-ahead gets a copy: what the parse finds here stays for the
+  /// parse.
+  fn hand_out(&mut self, looks: bool) -> Aside<L::Token, LexErrorOf<'inp, L>> {
     if looks {
-      return (self.aside.clone(), false);
+      self.aside.clone()
+    } else {
+      self.aside.take()
     }
-    let was_for_a_look = mem::replace(&mut self.left, Left::Aside) == Left::ForALook;
-    (self.aside.take(), was_for_a_look)
   }
 }
 

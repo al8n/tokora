@@ -3,9 +3,11 @@
 //! A program is a row of random operations. The oracle does each in the plainest way, over a place
 //! and a mode, and answers have to agree: tokens, errors, stops, and what the emitter holds.
 
+use core::cell::Cell;
 use std::{
   format,
   panic::{AssertUnwindSafe, catch_unwind},
+  rc::Rc,
   string::String,
   vec,
   vec::Vec,
@@ -21,7 +23,7 @@ use crate::{
   next::{
     alloc::DefaultAlloc,
     context::ParserContext,
-    emitter::{Answer, Fatal},
+    emitter::{Answer, Ending, Fatal},
     fuzz::{Coverage, Op},
   },
   parse::ParseAttempt,
@@ -109,19 +111,76 @@ impl<O> Seen<O> {
 /// What a read found, and the place behind it.
 type Read<S> = (Seen<Off<S>>, Off<S>, Mode);
 
+/// The reason of an emitter that holds enough.
+const ENOUGH: u32 = 100;
+
+/// How an emitter treats what it is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Manner {
+  /// It keeps it.
+  keeps: bool,
+  /// It ends the parse with an error.
+  ends: bool,
+  /// It stops the parse once it holds so many.
+  most: usize,
+}
+
+impl Manner {
+  const GOES_ON: Self = Self {
+    keeps: true,
+    ends: false,
+    most: usize::MAX,
+  };
+  const FATAL: Self = Self {
+    keeps: false,
+    ends: true,
+    ..Self::GOES_ON
+  };
+  const SILENT: Self = Self {
+    keeps: false,
+    ..Self::GOES_ON
+  };
+}
+
+/// The budget. An item is paid for when it is read first, and the items of a text come in one order:
+/// so it is known by how many of them were read, wherever the parse went back to.
+struct Purse {
+  items: usize,
+  paid: Cell<usize>,
+  /// The memory keeps everything, and nobody has changed the lexer's state: then nothing is ever read
+  /// again.
+  exact: Cell<bool>,
+}
+
+impl Purse {
+  fn new(items: usize, exact: bool) -> Rc<Self> {
+    let (paid, exact) = (Cell::new(0), Cell::new(exact));
+    Rc::new(Self { items, paid, exact })
+  }
+}
+
 /// Where a parse stands, and nothing about how it came there.
 struct Oracle<S: Subject> {
   src: &'static S::Source,
   whole: bool,
-  verbose: bool,
+  manner: Manner,
   at: Off<S>,
   mode: Mode,
+  /// How many items lie before the place. All places share the purse.
+  number: usize,
+  purse: Rc<Purse>,
   /// The borders of the last token taken.
   last: Off<S>,
   taken: Off<S>,
   log: Log<S>,
   /// A stop was met: from now on every read gives it.
   stopped: Option<Halt<Off<S>>>,
+  /// It was the emitter that raised it, so it goes back with a branch.
+  raised: bool,
+  /// The last limit of the lexer's that was met.
+  limit: Option<(Span<S>, Bad)>,
+  /// The parse was stopped there, and the emitter ends the parse with the error: that is given first.
+  waits: bool,
 }
 
 impl<S: Subject> Clone for Oracle<S> {
@@ -129,24 +188,81 @@ impl<S: Subject> Clone for Oracle<S> {
     Self {
       src: self.src,
       whole: self.whole,
-      verbose: self.verbose,
+      manner: self.manner,
       at: self.at.clone(),
       mode: self.mode,
+      number: self.number,
+      purse: self.purse.clone(),
       last: self.last.clone(),
       taken: self.taken.clone(),
       log: self.log.clone(),
       stopped: self.stopped.clone(),
+      raised: self.raised,
+      limit: self.limit.clone(),
+      waits: self.waits,
     }
   }
 }
 
 impl<S: Subject> Oracle<S> {
+  /// Nothing stops the parse any more.
+  fn goes_on(&mut self) {
+    (self.stopped, self.raised, self.waits) = (None, false, false);
+  }
+
+  /// Tells something that is no error, and gives what the emitter answers.
+  fn note(&mut self, span: Span<S>, what: Oops) -> Result<(), Failed<S>> {
+    if self.manner.keeps {
+      self.log.push((span, what));
+    }
+    if self.log.len() < self.manner.most {
+      return Ok(());
+    }
+    Err(Failure::Halt(Halt::stopped(self.taken.clone(), ENOUGH)))
+  }
+
+  fn tell(&mut self, span: Span<S>, error: Oops) -> Result<(), Failed<S>> {
+    self.note(span, error.clone())?;
+    if self.manner.ends {
+      return Err(Failure::Error(error));
+    }
+    Ok(())
+  }
+
+  /// The parse is stopped at a limit of the lexer's, and the emitter is told which one. All that it
+  /// can do about that is to have the error given first.
+  fn tell_the_limit(&mut self) {
+    if let (Some(Halt::Lexer { .. }), Some((span, bad))) = (&self.stopped, self.limit.clone()) {
+      let _ = self.note(span, bad.into());
+      self.waits = self.manner.ends;
+    }
+  }
   fn halt(&self, halt: Halt<Off<S>>) -> Read<S> {
     (Seen::Fail(Failure::Halt(halt)), self.at.clone(), self.mode)
   }
 
+  /// Pays for the item at the place, or says that the budget is spent.
+  fn pay(&self) -> Option<Read<S>> {
+    let Purse { items, paid, exact } = &*self.purse;
+    if !exact.get() || self.number < paid.get() {
+      return None;
+    }
+    if paid.get() < *items {
+      paid.set(paid.get() + 1);
+      return None;
+    }
+    let (at, limit) = (self.at.clone(), shown(*items as u64));
+    Some(self.halt(Halt::Budget { at, limit }))
+  }
+
   /// The item at the place, and the place behind it. Errors on the way are told.
   fn read(&mut self) -> Read<S> {
+    if mem::take(&mut self.waits)
+      && let Some((_, bad)) = self.limit.clone()
+    {
+      let error = Failure::Error(bad.into());
+      return (Seen::Fail(error), self.at.clone(), self.mode);
+    }
     if let Some(halt) = self.stopped.clone() {
       return self.halt(halt);
     }
@@ -154,6 +270,14 @@ impl<S: Subject> Oracle<S> {
     loop {
       let (mut mode, mut out, mut scratch) = (self.mode, Aside::Empty, S::Scratch::default());
       let scan = S::scan(self.src, self.at.clone(), &mut mode, &mut out, &mut scratch);
+      let held_back = |end: &Off<S>, read: ReadFrontier<Off<S>>| {
+        !self.whole
+          && match read {
+            ReadFrontier::SpanEnd => *end >= len,
+            ReadFrontier::ReadTo(at) => at >= len,
+            ReadFrontier::Unbounded => true,
+          }
+      };
       let (kind, start, end, read) = match scan {
         Scan::Token { kind, start, end } => (Some(kind), start, end, ReadFrontier::SpanEnd),
         Scan::Looked {
@@ -169,43 +293,48 @@ impl<S: Subject> Oracle<S> {
             at: self.at.clone(),
           });
         }
-        Scan::Halt { start, end } => {
+        Scan::Halt { end, read, .. } if held_back(&end, read.clone()) => {
+          return self.halt(Halt::Incomplete {
+            at: self.at.clone(),
+          });
+        }
+        Scan::Halt { start, end, .. } => {
+          let is_over = self.number >= self.purse.paid.get().max(self.purse.items);
+          if self.purse.exact.get() && is_over {
+            return self.pay().expect("nothing is left");
+          }
           let Aside::Error(bad) = out else {
             unreachable!()
           };
-          if !self.verbose {
-            self.stopped = Some(Halt::Lexer { at: start });
-            return (
-              Seen::Fail(Failure::Error(bad.into())),
-              self.at.clone(),
-              self.mode,
-            );
-          }
           let span = S::span(self.src, start.clone(), end);
-          self.log.push((span, bad.into()));
-          return self.halt(Halt::Lexer { at: start });
+          self.goes_on();
+          (self.stopped, self.limit) = (Some(Halt::Lexer { at: start }), Some((span, bad)));
+          self.tell_the_limit();
+          return self.read();
         }
       };
-      let open_end = match read {
-        ReadFrontier::SpanEnd => end >= len,
-        ReadFrontier::ReadTo(at) => at >= len,
-        ReadFrontier::Unbounded => true,
-      };
-      if !self.whole && open_end {
+      if held_back(&end, read) {
         return self.halt(Halt::Incomplete {
           at: self.at.clone(),
         });
+      }
+      if let Some(spent) = self.pay() {
+        return spent;
       }
       let Some(kind) = kind else {
         let Aside::Error(bad) = out else {
           unreachable!()
         };
         (self.at, self.mode) = (end.clone(), mode);
-        if !self.verbose {
-          return (Seen::Fail(Failure::Error(bad.into())), end, mode);
+        self.number += 1;
+        match self.tell(S::span(self.src, start, end.clone()), bad.into()) {
+          Ok(()) => continue,
+          Err(Failure::Halt(halt)) => {
+            (self.stopped, self.raised) = (Some(halt.clone()), true);
+            return self.halt(halt);
+          }
+          Err(failure) => return (Seen::Fail(failure), end, mode),
         }
-        self.log.push((S::span(self.src, start, end), bad.into()));
-        continue;
       };
       let token = match out {
         Aside::Token(token) => token,
@@ -226,6 +355,9 @@ impl<S: Subject> Oracle<S> {
       if done {
         return all;
       }
+      if let Some(Seen::Token(..)) = all.last() {
+        me.number += 1;
+      }
       (me.at, me.mode) = (at, mode);
     }
   }
@@ -233,21 +365,37 @@ impl<S: Subject> Oracle<S> {
 
 // ── the emitters ──
 
-/// Keeps what it is told; each of its methods is a hook of the user's.
-struct Hooked<S: Subject>(Log<S>);
+/// Keeps what it is told; each of its methods is a hook of the user's. It may end the parse with each
+/// error, or stop it once it holds enough.
+struct Hooked<S: Subject, const ENDS: bool = false, const MOST: usize = { usize::MAX }>(Log<S>);
 
-impl<S: Subject> Hooked<S> {
-  fn tell(&mut self, span: Span<S>, error: Oops) -> Answer<'static, S, Oops> {
-    self.0.push((span, error));
+impl<S: Subject, const ENDS: bool, const MOST: usize> Hooked<S, ENDS, MOST> {
+  fn note(&mut self, span: Span<S>, what: Oops) -> Answer<Oops> {
+    self.0.push((span, what));
     hook();
-    Ok(())
+    if self.0.len() < MOST {
+      return Ok(());
+    }
+    Err(Ending::Stopped(ENOUGH))
+  }
+
+  fn tell(&mut self, span: Span<S>, error: Oops) -> Answer<Oops> {
+    self.note(span, error.clone())?;
+    if ENDS { Err(error.into()) } else { Ok(()) }
   }
 }
 
-impl<S: Subject> Emitter<'static, S, Oops> for Hooked<S> {
+impl<S: Subject, const ENDS: bool, const MOST: usize> Emitter<'static, S, Oops>
+  for Hooked<S, ENDS, MOST>
+{
   type Mark = usize;
 
+  fn token(&mut self, _: K, _: &Off<S>, _: &Off<S>) {
+    hook();
+  }
+
   fn mark(&mut self) -> usize {
+    hook();
     self.0.len()
   }
 
@@ -256,24 +404,24 @@ impl<S: Subject> Emitter<'static, S, Oops> for Hooked<S> {
     hook();
   }
 
-  fn error(&mut self, span: Span<S>, error: Oops) -> Answer<'static, S, Oops> {
+  fn error(&mut self, span: Span<S>, error: Oops) -> Answer<Oops> {
     self.tell(span, error)
   }
 
-  fn lexer_error(&mut self, span: Span<S>, error: Bad) -> Answer<'static, S, Oops> {
+  fn lexer_error(&mut self, span: Span<S>, error: Bad) -> Answer<Oops> {
     self.tell(span, error.into())
   }
 
-  fn warning(&mut self, span: Span<S>, warning: Oops) -> Answer<'static, S, Oops> {
-    self.tell(span, warning)
+  fn warning(&mut self, span: Span<S>, warning: Oops) -> Answer<Oops> {
+    self.note(span, warning)
   }
 
-  fn skipped(&mut self, span: Span<S>, tokens: usize) -> Answer<'static, S, Oops> {
-    self.tell(span, Oops::Skipped(tokens))
+  fn skipped(&mut self, span: Span<S>, tokens: usize) -> Answer<Oops> {
+    self.note(span, Oops::Skipped(tokens))
   }
 }
 
-impl<S: Subject> ReplaySafeEmitter for Hooked<S> {}
+impl<S: Subject, const ENDS: bool, const MOST: usize> ReplaySafeEmitter for Hooked<S, ENDS, MOST> {}
 
 /// A memory that the programs run over.
 pub trait Window<S: Subject>: Memory<Slot<'static, S>> + NewIn<DefaultAlloc> + 'static {}
@@ -282,13 +430,17 @@ impl<S: Subject, W: Memory<Slot<'static, S>> + NewIn<DefaultAlloc> + 'static> Wi
 
 /// What an emitter holds, for the oracle to look at.
 trait Holds<S: Subject>: Emitter<'static, S, Oops> + 'static {
-  const VERBOSE: bool;
+  const MANNER: Manner;
   fn new() -> Self;
   fn log(&self) -> Option<&Log<S>>;
 }
 
-impl<S: Subject> Holds<S> for Hooked<S> {
-  const VERBOSE: bool = true;
+impl<S: Subject, const ENDS: bool, const MOST: usize> Holds<S> for Hooked<S, ENDS, MOST> {
+  const MANNER: Manner = Manner {
+    keeps: true,
+    ends: ENDS,
+    most: MOST,
+  };
 
   fn new() -> Self {
     Self(vec![])
@@ -300,7 +452,7 @@ impl<S: Subject> Holds<S> for Hooked<S> {
 }
 
 impl<S: Subject> Holds<S> for Fatal {
-  const VERBOSE: bool = false;
+  const MANNER: Manner = Manner::FATAL;
 
   fn new() -> Self {
     Self
@@ -350,6 +502,8 @@ struct Model<S: Subject> {
   bomb: bool,
   /// Raw checkpoints are settled in no order: then there are no points.
   raw: bool,
+  /// Raw checkpoints that are open. A panic drops them, and nobody settles them then.
+  saves: usize,
   /// What was done.
   coverage: Coverage,
 }
@@ -357,19 +511,24 @@ struct Model<S: Subject> {
 type Step = Result<(), Spent>;
 
 impl<S: Subject> Model<S> {
-  fn new(src: &'static S::Source, whole: bool, verbose: bool) -> Self {
+  fn new(src: &'static S::Source, whole: bool, manner: Manner, purse: Rc<Purse>) -> Self {
     let at = Off::<S>::default();
     Self {
       oracle: Oracle {
         src,
         whole,
-        verbose,
+        manner,
         at: at.clone(),
         mode: Mode::default(),
+        number: 0,
+        purse,
         last: at.clone(),
         taken: at,
         log: vec![],
         stopped: None,
+        raised: false,
+        limit: None,
+        waits: false,
       },
       read: None,
       places: vec![],
@@ -385,6 +544,7 @@ impl<S: Subject> Model<S> {
       budget: false,
       bomb: false,
       raw: false,
+      saves: 0,
       coverage: Coverage::new(),
     }
   }
@@ -411,6 +571,7 @@ impl<S: Subject> Model<S> {
     };
     (self.oracle.at, self.oracle.mode) = (at, mode);
     (self.oracle.last, self.oracle.taken) = (start, end);
+    self.oracle.number += 1;
     token
   }
 
@@ -425,11 +586,26 @@ impl<S: Subject> Model<S> {
   }
 
   fn tell(&mut self, span: Span<S>, error: Oops) -> Result<(), Failed<S>> {
-    if !self.oracle.verbose {
-      return Err(Failure::Error(error));
+    let answer = self.oracle.tell(span, error);
+    self.heed(answer)
+  }
+
+  fn note(&mut self, span: Span<S>, what: Oops) -> Result<(), Failed<S>> {
+    let answer = self.oracle.note(span, what);
+    self.heed(answer)
+  }
+
+  /// If the emitter stops the parse, it is stopped. One that is stopped already keeps its stop.
+  fn heed(&mut self, answer: Result<(), Failed<S>>) -> Result<(), Failed<S>> {
+    let Err(Failure::Halt(halt)) = answer else {
+      return answer;
+    };
+    if let Some(met) = self.met() {
+      return Err(Failure::Halt(met));
     }
-    self.oracle.log.push((span, error));
-    Ok(())
+    let failure = self.stop(halt);
+    self.oracle.raised = true;
+    Err(failure)
   }
 
   fn place(&self) -> (Oracle<S>, Option<Read<S>>) {
@@ -452,19 +628,32 @@ impl<S: Subject> Model<S> {
     }
   }
 
-  /// Goes back to `place`. If nobody said so by hand, a stop that was met since then `stays`.
-  fn go_back(&mut self, place: (Oracle<S>, Option<Read<S>>), stays: bool) {
-    let met = if stays { self.met() } else { None };
+  /// Goes back to `place`. A stop that was met since then stays, unless the emitter raised it. A limit
+  /// of the lexer's is told again: what was told of it is gone.
+  fn go_back(&mut self, place: (Oracle<S>, Option<Read<S>>)) {
+    let met = if self.oracle.raised { None } else { self.met() };
+    let limit = self.oracle.limit.take();
     (self.oracle, self.read) = place;
-    if met.is_some() {
-      (self.oracle.stopped, self.read) = (met, None);
+    if let Some(met) = met
+      && self.met().as_ref() != Some(&met)
+    {
+      self.stop(met);
+      self.oracle.limit = limit;
+      self.oracle.tell_the_limit();
     }
   }
 
   /// Stops the parse.
   fn stop(&mut self, halt: Halt<Off<S>>) -> Failed<S> {
+    self.oracle.goes_on();
     (self.oracle.stopped, self.read) = (Some(halt.clone()), None);
     Failure::Halt(halt)
+  }
+
+  /// The budget is spent, and the oracle does not know when: that ends the program.
+  fn is_spent<T>(&self, mine: &Result<T, Failed<S>>) -> bool {
+    let is_exact = self.oracle.purse.exact.get();
+    self.budget && !is_exact && matches!(mine, Err(Failure::Halt(Halt::Budget { .. })))
   }
 
   /// Both sides answer the same.
@@ -473,7 +662,7 @@ impl<S: Subject> Model<S> {
     mine: Result<T, Failed<S>>,
     theirs: Result<T, Failed<S>>,
   ) -> Step {
-    if self.budget && matches!(mine, Err(Failure::Halt(Halt::Budget { .. }))) {
+    if self.is_spent(&mine) {
       return Err(Spent { stopped: true });
     }
     assert_eq!(mine, theirs);
@@ -511,8 +700,21 @@ impl<S: Subject> Model<S> {
     self.places.pop();
     assert_eq!(inp.points(), self.points.len());
     assert_eq!(inp.is_final(), self.oracle.whole);
+    assert!(is_hot_by_right(inp), "a hot read would miss something");
     let last = self.span(self.oracle.last.clone(), self.oracle.taken.clone());
     assert_eq!(inp.span(), last, "the last token taken");
+    if self.met().is_some()
+      && let Some(log) = inp.emitter().log()
+    {
+      assert_eq!(
+        log, &self.oracle.log,
+        "a parse that was stopped has told why"
+      );
+    }
+    let purse = &self.oracle.purse;
+    if purse.exact.get() && !self.bomb {
+      assert_eq!(inp.spent(), purse.paid.get(), "each item is paid for once");
+    }
     Ok(())
   }
 
@@ -603,10 +805,13 @@ impl<S: Subject> Model<S> {
           .filter(|halt| matches!(halt, Halt::Depth { .. } | Halt::Stopped { .. }));
         let after = Oracle {
           mode,
+          raised: self.oracle.raised && stays.is_some(),
           stopped: stays,
+          waits: false,
           ..self.oracle.clone()
         };
         self.places.push(after.clone());
+        self.oracle.purse.exact.set(false);
         if rng.below(2) == 0 {
           real(|| inp.set_state(mode));
         } else {
@@ -634,8 +839,10 @@ impl<S: Subject> Model<S> {
         let made = self.begin();
         self.by_hand.push(made);
         let place = self.place();
+        self.saves += 1;
         let to = real(|| inp.save());
         self.steps(inp, rng, depth)?;
+        self.saves -= 1;
         let back = rng.below(2) == 0;
         if !self.by_hand.contains(&made) {
           // An older point was gone back to. What is left of it changes nothing.
@@ -652,7 +859,7 @@ impl<S: Subject> Model<S> {
           self.did(Op::Commit);
           real(|| inp.commit(to));
         }
-        self.end(made, back.then_some(place), false);
+        self.end(made, back.then_some(place));
         Ok(())
       }
       20 if !self.raw => {
@@ -749,10 +956,8 @@ impl<S: Subject> Model<S> {
         self.places.push(self.oracle.clone());
         let (mine, theirs) = if n % 2 == 0 {
           self.did(Op::Warn);
-          if self.oracle.verbose {
-            self.oracle.log.push((span.clone(), Oops::Warned(n)));
-          }
-          (real(|| inp.warn(span, Oops::Warned(n))), Ok(()))
+          let theirs = self.note(span.clone(), Oops::Warned(n));
+          (real(|| inp.warn(span, Oops::Warned(n))), theirs)
         } else {
           self.did(Op::Problem);
           let few = || TooFew::new(span.clone(), n as usize, 100);
@@ -818,38 +1023,44 @@ impl<S: Subject> Model<S> {
           self.did(Op::LiftStop);
         }
         let lifted = inp.lift_stop();
-        if self.budget && matches!(lifted, Some(Halt::Budget { .. })) {
+        let spent = lifted
+          .clone()
+          .map_or(Ok(()), |halt| Err(Failure::Halt(halt)));
+        if self.is_spent(&spent) {
           return Err(Spent { stopped: false });
         }
         assert_eq!(lifted, met);
         if met.is_some() {
-          (self.oracle.stopped, self.read) = (None, None);
+          self.oracle.goes_on();
+          self.read = None;
         }
         Ok(())
       }
       31 if rng.below(8) == 0 => {
         self.did(Op::Stop);
         let at = self.oracle.taken.clone();
-        let theirs = self.stop(Halt::Stopped { at });
-        assert_eq!(inp.stop(), theirs);
+        let reason = rng.below(9) as u32;
+        let theirs = self.stop(Halt::Stopped { at, reason });
+        assert_eq!(inp.stop(reason), theirs);
         Ok(())
       }
       _ => self.log(inp),
     }
   }
 
-  /// The next token is shown, and taken if the answer is a yes.
+  /// The next token is shown, or handed out to be given back, and taken if the answer is a yes.
   fn asks<M, W>(&mut self, inp: &mut In<S, M, W>, rng: &mut Rng, kind: K) -> Step
   where
     M: Holds<S>,
     W: Window<S>,
   {
-    let way = rng.below(5);
+    let way = rng.below(7);
     self.did(match way {
       0 => Op::TryExpect,
       1 => Op::TryExpectMap,
       2 | 3 => Op::TryExpectAndThen,
-      _ => Op::TryExpectTake,
+      4 => Op::TryExpectTake,
+      _ => Op::Select,
     });
     let is = |token: Spanned<&Lexeme, &Span<S>>| token.data.kind() == kind;
     let refused = || Oops::Own(way);
@@ -878,7 +1089,19 @@ impl<S: Subject> Model<S> {
           let token = inp.try_expect_and_then(|token| is(token).then_some(answer))?;
           token.map(|(_, token)| token.data)
         }
-        _ => inp.try_expect_take(is, |_| Err(Failure::Error(refused())))?,
+        4 => inp.try_expect_take(is, |_| Err(Failure::Error(refused())))?,
+        _ => match inp.peek()? {
+          Some(head) => inp.take_token_if(head, |token| {
+            assert_eq!(token.data.kind(), head);
+            lexers::hook();
+            if head == kind {
+              Ok(token.data)
+            } else {
+              Err(token)
+            }
+          }),
+          None => None,
+        },
       })
     });
     self.agree(mine, theirs)
@@ -906,13 +1129,13 @@ impl<S: Subject> Model<S> {
   }
 
   /// What was made as `made` ends, with all that was made later, and goes back to `place`, if there
-  /// is one. Then a stop `stays` if nobody went back by hand.
-  fn end(&mut self, made: u64, place: Option<(Oracle<S>, Option<Read<S>>)>, stays: bool) {
+  /// is one.
+  fn end(&mut self, made: u64, place: Option<(Oracle<S>, Option<Read<S>>)>) {
     self.guards.retain(|open| *open < made);
     self.by_hand.retain(|open| *open < made);
     self.places.pop();
     if let Some(place) = place {
-      self.go_back(place, stays);
+      self.go_back(place);
       self.points.retain(|point| point.made < made);
     }
   }
@@ -925,7 +1148,6 @@ impl<S: Subject> Model<S> {
     let made = self.begin();
     self.guards.push(made);
     let place = self.place();
-    let mut by_hand = false;
     let back = match rng.below(8) {
       0 => {
         let mut guard = real(|| inp.begin_with::<Commit>());
@@ -934,7 +1156,6 @@ impl<S: Subject> Model<S> {
           0 => {
             self.did(Op::TransactionRollback);
             real(|| guard.rollback());
-            by_hand = true;
             true
           }
           1 => {
@@ -1009,7 +1230,7 @@ impl<S: Subject> Model<S> {
         back || way == 7
       }
     };
-    self.end(made, back.then_some(place), !by_hand);
+    self.end(made, back.then_some(place));
     Ok(())
   }
 
@@ -1051,7 +1272,7 @@ impl<S: Subject> Model<S> {
             self.is_stale(rng, || guard.release(newer));
           }
           self.by_hand.retain(|open| *open <= made);
-          self.go_back(place, false);
+          self.go_back(place);
           self.points.retain(|point| point.made < made);
         }
         3 if !saves.is_empty() => {
@@ -1097,7 +1318,7 @@ impl<S: Subject> Model<S> {
       (false, false) => guard.commit(),
     });
     self.places.truncate(places);
-    self.end(made, back.then_some(place), !by_hand);
+    self.end(made, back.then_some(place));
     Ok(())
   }
 
@@ -1137,7 +1358,7 @@ impl<S: Subject> Model<S> {
     if let Some(point) = self.points.pop()
       && back
     {
-      self.go_back(point.place, false);
+      self.go_back(point.place);
       self.by_hand.retain(|open| *open < point.made);
     }
   }
@@ -1150,11 +1371,12 @@ impl<S: Subject> Model<S> {
   {
     self.did(Op::Ahead);
     let far = rng.below(7);
+    let places = self.places.len();
     let mut there = self.oracle.clone();
     let mut ahead = inp.ahead();
     let mut passed = 0;
     for i in 0..=far {
-      let (seen, at, mode) = if i == 0 {
+      let (mut seen, at, mode) = if i == 0 {
         let head = self.head();
         self.told(&head);
         self
@@ -1163,9 +1385,20 @@ impl<S: Subject> Model<S> {
           .unwrap_or((head, there.at.clone(), there.mode))
       } else {
         // Errors are passed over in silence, until the parser comes there.
-        there.verbose = true;
+        there.manner = Manner::SILENT;
         there.read()
       };
+      // What stops the look stops the parse, which tells which limit the lexer has met.
+      if i != 0
+        && let Seen::Fail(Failure::Halt(halt)) = &seen
+      {
+        self.places.push(self.oracle.clone());
+        self.stop(halt.clone());
+        self.oracle.limit = there.limit.clone().or(self.oracle.limit.take());
+        self.oracle.tell_the_limit();
+        seen = self.head();
+        self.told(&seen);
+      }
       // Now and then the token is looked at first, which changes nothing.
       let looks = rng.below(4);
       if looks < 2 {
@@ -1183,22 +1416,24 @@ impl<S: Subject> Model<S> {
           }
           shown.map(drop)
         };
-        if self.budget && matches!(shown, Err(Failure::Halt(Halt::Budget { .. }))) {
-          return Err(Spent { stopped: false });
+        if self.is_spent(&shown) {
+          return Err(Spent { stopped: true });
         }
         if let Seen::Fail(failure) = &seen {
           assert_eq!(shown.as_ref(), Err(failure));
+          self.places.truncate(places);
           return Ok(());
         }
         assert_eq!(shown, Ok(()));
       }
       let mine = real(|| ahead.next());
-      if self.budget && matches!(mine, Err(Failure::Halt(Halt::Budget { .. }))) {
-        return Err(Spent { stopped: false });
+      if self.is_spent(&mine) {
+        return Err(Spent { stopped: true });
       }
       match seen {
         Seen::Fail(failure) => {
           assert_eq!(mine, Err(failure));
+          self.places.truncate(places);
           return Ok(());
         }
         seen => assert_eq!(mine, Ok(seen.kind())),
@@ -1208,6 +1443,10 @@ impl<S: Subject> Model<S> {
         break;
       }
       passed += 1;
+      if i == 0 {
+        there.number = self.oracle.number;
+      }
+      there.number += 1;
       (there.at, there.mode) = (at, mode);
     }
     assert_eq!(ahead.given(), passed);
@@ -1316,7 +1555,7 @@ impl<S: Subject> Model<S> {
     };
     let nothing_found = way != 0 && matches!(theirs, Ok(Err(_)));
     if nothing_found || matches!(theirs, Err(Failure::Halt(Halt::Incomplete { .. }))) {
-      self.go_back(place, true);
+      self.go_back(place);
     }
     let mine = real(|| match way {
       0 => {
@@ -1381,9 +1620,7 @@ impl<S: Subject> Model<S> {
         Some(head) if depth == 0 && head == kind => {
           if let Some(from) = from {
             let span = self.span(from, self.oracle.taken.clone());
-            if self.oracle.verbose {
-              self.oracle.log.push((span, Oops::Skipped(tokens)));
-            }
+            self.note(span, Oops::Skipped(tokens))?;
           }
           return Ok(Ok(tokens));
         }
@@ -1471,12 +1708,28 @@ impl<S: Subject> Model<S> {
         });
       }
     }
+    // The last limit that was met, here or at a place to go back to. Its error may have been told again
+    // when the panic went back, and not given yet.
+    let mut limits = vec![self.oracle.limit.clone()];
+    limits.extend(self.places.iter().map(|place| place.limit.clone()));
+    limits.dedup();
     for place in self.places.clone() {
-      let stopped = met.iter().flatten().map(|met| Oracle {
-        stopped: Some(met.clone()),
-        ..place.clone()
-      });
-      self.places.extend(stopped);
+      for met in met.iter().flatten() {
+        let stopped = Oracle {
+          stopped: Some(met.clone()),
+          raised: false,
+          waits: false,
+          ..place.clone()
+        };
+        if stopped.manner.ends && matches!(met, Halt::Lexer { .. }) {
+          self.places.extend(limits.iter().map(|limit| Oracle {
+            limit: limit.clone(),
+            waits: true,
+            ..stopped.clone()
+          }));
+        }
+        self.places.push(stopped);
+      }
     }
     let lawful = self.places.iter().any(|place| {
       let rest = place.rest();
@@ -1488,6 +1741,33 @@ impl<S: Subject> Model<S> {
       self.oracle.rest()
     );
   }
+}
+
+/// Does the memory keep whatever a program can read?
+fn keeps_all<S: Subject, W: Window<S>>() -> bool {
+  let mut memory = Parts::<Cx<S, Fatal, W>>::new(Fatal).memory;
+  let slot = || Slot {
+    what: What::End,
+    start: Off::<S>::default(),
+    end: Off::<S>::default(),
+    state: Mode::default(),
+    had_aside: false,
+    aside: Aside::Empty,
+  };
+  (0..256).all(|_| memory.push(slot))
+}
+
+/// A hot read asks for nothing that is rare. So there is fuel for one only where nothing is.
+fn is_hot_by_right<S, M, W>(inp: &In<S, M, W>) -> bool
+where
+  S: Subject,
+  M: Holds<S>,
+  W: Window<S>,
+{
+  let c = &inp.cold;
+  let nothing_is_open = c.open == back::Level::NONE && c.window.is_empty();
+  let nothing_is_rare = c.is_final && c.empties == Empties::NONE && !c.lost;
+  inp.fuel == 0 || nothing_is_open && nothing_is_rare
 }
 
 /// One program over an input whose memory is a `W`. With a `bomb` some hook of the user's panics.
@@ -1517,7 +1797,8 @@ where
     is_final: whole,
   };
   let mut inp = In::<S, M, W>::with(src, Mode::default(), M::new(), limits);
-  let mut model = Model::<S>::new(src, whole, M::VERBOSE);
+  let keeps_all = keeps_all::<S, W>();
+  let mut model = Model::<S>::new(src, whole, M::MANNER, Purse::new(items, keeps_all));
   (model.budget, model.bomb) = (budget, bomb);
   (model.levels, model.most_levels) = (limits.levels, limits.levels);
   for _ in 0..rng.below(30) {
@@ -1528,6 +1809,10 @@ where
       }));
       if disarm() && went.is_err() {
         model.did(Op::Panic);
+        if model.points.is_empty() && model.saves == 0 {
+          assert_eq!(inp.cold.open, back::Level::NONE, "a level is left over");
+        }
+        assert!(is_hot_by_right(&inp), "a hot read would miss something");
         model.survives(&mut inp);
         return model.coverage;
       }
@@ -1575,7 +1860,10 @@ where
       inp = Input::resume_at(model.oracle.src, resume, inp.into_emitter(), limits);
       model.oracle.taken = model.oracle.at.clone();
       model.oracle.last = model.oracle.at.clone();
-      (model.oracle.stopped, model.read) = (None, None);
+      model.oracle.goes_on();
+      model.oracle.number = 0;
+      model.oracle.purse = Purse::new(items, keeps_all);
+      model.read = None;
     }
   }
   if !bomb {
@@ -1584,8 +1872,8 @@ where
   model.coverage
 }
 
-/// The programs of `seed` over a source of `S`, with an emitter that lets the parse go on and with
-/// one that ends it.
+/// The programs of `seed` over a source of `S`, with an emitter that lets the parse go on, with one
+/// that ends it, and with one that keeps what it is told and ends or stops the parse all the same.
 pub fn case<S, W>(seed: u64, bomb: bool) -> Coverage
 where
   S: Subject,
@@ -1594,6 +1882,12 @@ where
   let told = catch_unwind(|| {
     let mut coverage = run::<S, Hooked<S>, W>(seed, bomb);
     coverage.merge(&run::<S, Fatal, W>(seed, bomb));
+    // After a panic nobody knows how much the emitter holds.
+    coverage.merge(&if bomb || seed.is_multiple_of(2) {
+      run::<S, Hooked<S, true>, W>(seed, bomb)
+    } else {
+      run::<S, Hooked<S, false, 3>, W>(seed, bomb)
+    });
     coverage
   });
   told.unwrap_or_else(|why| {
@@ -1609,12 +1903,24 @@ pub fn pieces(seed: u64) -> Coverage {
   coverage.mark(Op::Session);
   let mut rng = Rng::new(seed);
   let all = Lex::source(&mut rng);
-  let mut session = PartialSession::new(Mode::default(), Budget::Unbounded);
+  let items = if rng.below(3) == 0 {
+    rng.below(12) as usize
+  } else {
+    usize::MAX
+  };
+  let rest = |src, is_final| {
+    let purse = Purse::new(items, true);
+    let model = Model::<Lex>::new(src, is_final, Manner::GOES_ON, purse);
+    model.oracle.rest()
+  };
+  let mut session = PartialSession::new(Mode::default(), Budget::Unbounded).with_limits(Limits {
+    items,
+    ..Limits::DEFAULT
+  });
   let (mut len, mut spent) = (0, 0);
   loop {
     let is_final = len == all.len() && rng.below(2) == 0;
     let src = &all[..len];
-    let oracle = Model::<Lex>::new(src, is_final, true).oracle;
     let mut given = vec![];
     let out = session.parse::<Cx<Lex, Hooked<Lex>, ()>, _>(src, is_final, Hooked::new(), |inp| {
       loop {
@@ -1625,7 +1931,7 @@ pub fn pieces(seed: u64) -> Coverage {
       }
     });
     given.push(out.map_or_else(Seen::Fail, Seen::End));
-    assert_eq!(given, oracle.rest(), "seed {seed}, {src:?}");
+    assert_eq!(given, rest(src, is_final), "seed {seed}, {src:?}");
     spent += len as u64;
     assert_eq!(
       (session.spent(), session.budget()),
@@ -1644,6 +1950,8 @@ pub fn pieces(seed: u64) -> Coverage {
     });
     assert_eq!(*session.committed(), taken.unwrap_or(0));
     if !waits {
+      // Whatever ends the session ends the parse of the whole text there, too.
+      assert_eq!(given, rest(all, true), "seed {seed}, {src:?} of {all:?}");
       return coverage;
     }
     len = (len + rng.below(6) as usize).min(all.len());

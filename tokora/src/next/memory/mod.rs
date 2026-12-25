@@ -15,18 +15,6 @@ pub(super) enum What<K> {
   End,
 }
 
-/// What became of the thing that a scan left aside.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Left {
-  /// There was none.
-  Nothing,
-  /// It is in the slot, unless it was given away.
-  Aside,
-  /// It was given away, and a look-ahead has scanned it again. The parse takes that over when it
-  /// wants it.
-  ForALook,
-}
-
 /// One lexed item, with the state behind it.
 ///
 /// The input makes and reads them. A [`Memory`] only holds them.
@@ -35,7 +23,8 @@ pub struct Slot<'inp, L: Lexer<'inp>> {
   pub(super) start: L::Offset,
   pub(super) end: L::Offset,
   pub(super) state: L::State,
-  pub(super) left: Left,
+  /// The scan left something aside. It is here, unless it was given away.
+  pub(super) had_aside: bool,
   pub(super) aside: Aside<L::Token, LexErrorOf<'inp, L>>,
 }
 
@@ -45,7 +34,7 @@ impl<'inp, L: Lexer<'inp>> core::fmt::Debug for Slot<'inp, L> {
       .field("what", &self.what)
       .field("start", &self.start)
       .field("end", &self.end)
-      .field("left", &self.left)
+      .field("had_aside", &self.had_aside)
       .finish_non_exhaustive()
   }
 }
@@ -74,13 +63,20 @@ impl<'inp, L: Lexer<'inp>> core::fmt::Debug for Slot<'inp, L> {
 /// allocator](super::Context::Alloc): so a memory is [`NewIn`] too. One that has to be made otherwise,
 /// such as `Lent`, is handed over by [`Input::from_parts`](super::Input::from_parts).
 ///
-/// A memory may refuse an item. The input then lexes it again when it is wanted: a small memory costs
-/// time, and never an answer.
+/// A memory may refuse an item. The input then lexes it again when it is wanted, so a small memory
+/// costs time, and the answer is no other. Where there is a [budget of items](super::Limits::items) the
+/// item is paid for again, too: there a small memory can cost the answer, since the parse is stopped
+/// sooner. [`refused_items`](super::Input::refused_items) says how often it was so.
 ///
 /// # Contract
 ///
-/// It is a queue: first in, first out, and [`len`](Self::len) counts what is in it. When the `Drop`
-/// of an item panics, the queue has to be right all the same: an item leaves it before it is dropped.
+/// - It is a queue: first in, first out, and [`len`](Self::len) counts what is in it.
+/// - [`len`](Self::len) and [`get_mut`](Self::get_mut) cost next to nothing, wherever the item stands:
+///   both are asked at each read under a checkpoint.
+/// - When the `Drop` of an item panics, the queue is right all the same: an item leaves it before it is
+///   dropped.
+/// - [`push`](Self::push) does not panic. If it does, it has refused the item, and an error of the
+///   lexer's at that place may stay untold.
 pub trait Memory<T> {
   /// Keeps the item that `make` gives, behind all others. `false` is a refusal, and `make` was not
   /// asked.

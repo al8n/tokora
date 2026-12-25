@@ -4,6 +4,8 @@
 
 use tokora::next::Answer;
 
+use tokora::next::emitter::Ending;
+
 use crate::support::*;
 
 // ── Fatal emitter: errors on lexer errors ───────────────────────────────────
@@ -17,12 +19,12 @@ impl<'inp> Emitter<'inp, TestLexer<'inp>, E> for FatalEm {
 
   fn rewind(&mut self, _: &usize, (): ()) {}
 
-  fn error(&mut self, _: SimpleSpan, error: E) -> Answer<'inp, TestLexer<'inp>, E> {
-    Err(Failure::Error(error))
+  fn error(&mut self, _: SimpleSpan, error: E) -> Answer<E> {
+    Err(Ending::Error(error))
   }
 
-  fn lexer_error(&mut self, _: SimpleSpan, (): ()) -> Answer<'inp, TestLexer<'inp>, E> {
-    Err(Failure::Error(E))
+  fn lexer_error(&mut self, _: SimpleSpan, (): ()) -> Answer<E> {
+    Err(Ending::Error(E))
   }
 }
 
@@ -37,11 +39,11 @@ impl<'inp> Emitter<'inp, TestLexer<'inp>, E> for RecoveringEm {
 
   fn rewind(&mut self, _: &usize, (): ()) {}
 
-  fn error(&mut self, _: SimpleSpan, _: E) -> Answer<'inp, TestLexer<'inp>, E> {
+  fn error(&mut self, _: SimpleSpan, _: E) -> Answer<E> {
     Ok(())
   }
 
-  fn lexer_error(&mut self, _: SimpleSpan, (): ()) -> Answer<'inp, TestLexer<'inp>, E> {
+  fn lexer_error(&mut self, _: SimpleSpan, (): ()) -> Answer<E> {
     Ok(())
   }
 }

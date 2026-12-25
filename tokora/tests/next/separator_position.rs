@@ -7,6 +7,8 @@ use tokora::{
   next::problem::{Between, Leading, Trailing, UnexpectedSeparator},
 };
 
+use tokora::next::emitter::Ending;
+
 use crate::support::*;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -295,7 +297,7 @@ fn fatal_and_verbose_share_the_stamped_name() {
     span,
     comma_is_missing::<Between>(),
   );
-  assert_eq!(propagated, Err(Failure::Error(bare_comma())));
+  assert_eq!(propagated, Err(Ending::Error(bare_comma())));
 
   let mut verbose = Verbose::<Keep>::new();
   <Verbose<Keep> as Emitter<'_, TestLexer<'_>, Keep>>::problem(

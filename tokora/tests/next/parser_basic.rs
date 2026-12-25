@@ -4,6 +4,8 @@
 //! `then`, `then_ignore`, `ignore_then`, `then_value`, `and_then`, `opt`,
 //! `fold`, `peek_then`, and friends.
 
+use tokora::next::emitter::Ending;
+
 use crate::support::*;
 
 // ── Element parsers ───────────────────────────────────────────────────────────
@@ -354,16 +356,16 @@ impl<'inp> Emitter<'inp, TestLexer<'inp>, E> for TestEmitter {
 
   fn rewind(&mut self, _: &usize, (): ()) {}
 
-  fn error(&mut self, _: SimpleSpan, error: E) -> tokora::next::Answer<'inp, TestLexer<'inp>, E> {
-    Err(Failure::Error(error))
+  fn error(&mut self, _: SimpleSpan, error: E) -> tokora::next::Answer<E> {
+    Err(Ending::Error(error))
   }
 
   fn lexer_error(
     &mut self,
     _: SimpleSpan,
     (): (),
-  ) -> tokora::next::Answer<'inp, TestLexer<'inp>, E> {
-    Err(Failure::Error(E))
+  ) -> tokora::next::Answer<E> {
+    Err(Ending::Error(E))
   }
 }
 

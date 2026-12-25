@@ -1787,12 +1787,12 @@ mod mut_ref {
 
     fn rewind(&mut self, _: &usize, _: usize) {}
 
-    fn error(&mut self, _: SimpleSpan, _: ()) -> Answer<'inp, TestLexer<'inp>, ()> {
+    fn error(&mut self, _: SimpleSpan, _: ()) -> Answer<()> {
       self.errors += 1;
       Ok(())
     }
 
-    fn lexer_error(&mut self, _: SimpleSpan, (): ()) -> Answer<'inp, TestLexer<'inp>, ()> {
+    fn lexer_error(&mut self, _: SimpleSpan, (): ()) -> Answer<()> {
       self.lexer += 1;
       Ok(())
     }
@@ -1801,7 +1801,7 @@ mod mut_ref {
       &mut self,
       _: SimpleSpan,
       _: P,
-    ) -> Answer<'inp, TestLexer<'inp>, ()>
+    ) -> Answer<()>
     where
       (): From<P>,
     {

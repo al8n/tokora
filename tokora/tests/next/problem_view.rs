@@ -121,15 +121,15 @@ where
     self.0.truncate(mark);
   }
 
-  fn error(&mut self, _: SimpleSpan, error: E) -> Answer<'inp, L, E> {
+  fn error(&mut self, _: SimpleSpan, error: E) -> Answer<E> {
     Err(error.into())
   }
 
-  fn lexer_error(&mut self, _: SimpleSpan, error: LexErrorOf<'inp, L>) -> Answer<'inp, L, E> {
+  fn lexer_error(&mut self, _: SimpleSpan, error: LexErrorOf<'inp, L>) -> Answer<E> {
     Err(E::from(error).into())
   }
 
-  fn problem<P: Problem<'inp, L>>(&mut self, span: SimpleSpan, problem: P) -> Answer<'inp, L, E>
+  fn problem<P: Problem<'inp, L>>(&mut self, span: SimpleSpan, problem: P) -> Answer<E>
   where
     E: From<P>,
   {

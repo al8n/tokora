@@ -161,10 +161,7 @@ fn sum<'inp, C: Calc<'inp>>(inp: &mut Input<'inp, C>) -> PResult<'inp, i64, C> {
 
 /// One attempt over what has arrived.
 fn attempt(src: &str, is_final: bool) -> Result<i64, Failure<CalcError>> {
-  let limits = Limits {
-    is_final,
-    ..Limits::DEFAULT
-  };
+  let limits = Limits::DEFAULT.with_is_final(is_final);
   parse_with::<Cx<'_>, _>(sum::<Cx<'_>>, src, (), Fatal, limits).0
 }
 

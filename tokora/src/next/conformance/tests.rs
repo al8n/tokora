@@ -330,12 +330,12 @@ impl Emitter<'_, Good, Wrong> for Forgetful {
     self.0.truncate(mark + 1);
   }
 
-  fn error(&mut self, span: SimpleSpan, _: Wrong) -> Answer<'_, Good, Wrong> {
+  fn error(&mut self, span: SimpleSpan, _: Wrong) -> Answer<Wrong> {
     self.0.push(span);
     Ok(())
   }
 
-  fn lexer_error(&mut self, span: SimpleSpan, _: Bad) -> Answer<'_, Good, Wrong> {
+  fn lexer_error(&mut self, span: SimpleSpan, _: Bad) -> Answer<Wrong> {
     self.0.push(span);
     Ok(())
   }
@@ -461,11 +461,11 @@ impl<'inp, L: Lexer<'inp>, E: From<LexErrorOf<'inp, L>>> Emitter<'inp, L, E> for
     Emitter::<L, E>::rewind(&mut self.0, to, ());
   }
 
-  fn error(&mut self, span: L::Span, error: E) -> Answer<'inp, L, E> {
+  fn error(&mut self, span: L::Span, error: E) -> Answer<E> {
     Emitter::<L, E>::error(&mut self.0, span, error)
   }
 
-  fn lexer_error(&mut self, span: L::Span, error: LexErrorOf<'inp, L>) -> Answer<'inp, L, E> {
+  fn lexer_error(&mut self, span: L::Span, error: LexErrorOf<'inp, L>) -> Answer<E> {
     Emitter::<L, E>::lexer_error(&mut self.0, span, error)
   }
 

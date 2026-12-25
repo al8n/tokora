@@ -8,6 +8,8 @@ use tokora::{
   next::problem::{Leading, Problem, Trailing, UnexpectedSeparator},
 };
 
+use tokora::next::emitter::Ending;
+
 use crate::support::*;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,7 +128,7 @@ fn fatal_over_a_converting_error_still_fails_fast() {
     SimpleSpan::new(0usize, 1usize),
     unclosed_paren(),
   );
-  assert!(matches!(out, Err(Failure::Error(Opaque))));
+  assert!(matches!(out, Err(Ending::Error(Opaque))));
 }
 
 #[test]

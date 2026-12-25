@@ -175,12 +175,12 @@ impl<'inp> Emitter<'inp, TestLexer<'inp>, Whose> for Log {
     self.0.truncate(mark);
   }
 
-  fn error(&mut self, _: SimpleSpan, error: Whose) -> Answer<'inp, TestLexer<'inp>, Whose> {
+  fn error(&mut self, _: SimpleSpan, error: Whose) -> Answer<Whose> {
     self.0.push(error);
     Ok(())
   }
 
-  fn lexer_error(&mut self, _: SimpleSpan, (): ()) -> Answer<'inp, TestLexer<'inp>, Whose> {
+  fn lexer_error(&mut self, _: SimpleSpan, (): ()) -> Answer<Whose> {
     self.0.push(Whose::from(()));
     Ok(())
   }

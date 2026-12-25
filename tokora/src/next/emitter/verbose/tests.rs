@@ -63,7 +63,7 @@ impl<'inp> Lexer<'inp> for Lex {
 trait Told {
   fn moment(&mut self) -> VerboseMark;
   fn back_to(&mut self, mark: VerboseMark);
-  fn tell(&mut self, what: Kind, at: usize, text: &str) -> Result<(), Halt>;
+  fn tell(&mut self, what: Kind, at: usize, text: &str) -> Answer<String>;
   fn enter(&mut self, label: &'static str);
   fn exit(&mut self);
 }
@@ -91,15 +91,14 @@ impl<A: Alloc> Told for Verbose<String, SimpleSpan, A> {
     Emitter::<Lex, String>::rewind(self, &0, mark);
   }
 
-  fn tell(&mut self, what: Kind, start: usize, text: &str) -> Result<(), Halt> {
+  fn tell(&mut self, what: Kind, start: usize, text: &str) -> Answer<String> {
     type E = String;
-    let answer = match what {
+    match what {
       Kind::Error => Emitter::<Lex, E>::error(self, at(start), text.to_string()),
       Kind::Refused => Emitter::<Lex, E>::lexer_error(self, at(start), "refused"),
       Kind::Warning => Emitter::<Lex, E>::warning(self, at(start), text.to_string()),
       Kind::Skipped => Emitter::<Lex, E>::skipped(self, at(start), text.len()),
-    };
-    answer.map_err(|failure| failure.halt().expect("no error of the grammar").clone())
+    }
   }
 
   fn enter(&mut self, label: &'static str) {
@@ -316,8 +315,8 @@ fn it_is_a_list_that_is_cut_and_sorted() {
           let is_kept = told.len() < ceiling;
           let before = read(&told);
           match told.tell(kind, place, &text) {
-            Err(halt) => {
-              assert_eq!(halt, Halt::Memory { at: place });
+            Err(ending) => {
+              assert_eq!(ending, Ending::Memory);
               assert_eq!(read(&told), before, "as if it had not been told");
               assert!(pieces.get() == 0 || unnamed != 0);
               refusals += 1;

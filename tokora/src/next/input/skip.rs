@@ -35,7 +35,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   {
     let mut n = 0;
     while let Some(kind) = self.peek()? {
-      if !self.show(kind, &mut pred)? {
+      if !self.show(kind, &mut pred) {
         break;
       }
       self.take();
@@ -88,7 +88,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   {
     let mut branch = self.begin();
     let out = match branch.skip_told(&mut stop, &mut expected) {
-      Ok(Ok(kind)) => branch.take_token(kind).map(Ok),
+      Ok(Ok(kind)) => Ok(Ok(branch.take_token(kind))),
       Ok(Err(missed)) => return Ok(Err(missed)),
       Err(failure) => Err(failure),
     };
@@ -147,11 +147,11 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     C::Error: From<UnexpectedTokenOf<'inp, C>>,
   {
     while let Some(kind) = self.peek()? {
-      if self.show(kind, &mut *stop)? {
+      if self.show(kind, &mut *stop) {
         return Ok(Ok(kind));
       }
       let expected = expected();
-      let token = self.take_token(kind)?;
+      let token = self.take_token(kind);
       let unexpected = UnexpectedToken::maybe_expected_of(token.span.clone(), expected);
       self.problem::<UnexpectedTokenOf<'inp, C>>(token.span, unexpected.with_found(token.data))?;
     }
@@ -170,7 +170,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     let start = self.here()?;
     let (mut depth, mut tokens) = (0_usize, 0);
     while let Some(kind) = self.peek()? {
-      if depth == 0 && self.show(kind, &mut *stop)? {
+      if depth == 0 && self.show(kind, &mut *stop) {
         let hole = Hole::new(self.since(start), tokens);
         if tokens != 0 {
           self.skipped(hole.span_ref().clone(), tokens)?;

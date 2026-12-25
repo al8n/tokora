@@ -75,12 +75,12 @@ impl<'inp> Emitter<'inp, TestLexer<'inp>, Note> for Ledger {
 
   fn rewind(&mut self, _: &usize, (): ()) {}
 
-  fn error(&mut self, span: SimpleSpan, error: Note) -> Answer<'inp, TestLexer<'inp>, Note> {
+  fn error(&mut self, span: SimpleSpan, error: Note) -> Answer<Note> {
     self.0.push(Call::Error(span, error));
     Ok(())
   }
 
-  fn lexer_error(&mut self, _: SimpleSpan, (): ()) -> Answer<'inp, TestLexer<'inp>, Note> {
+  fn lexer_error(&mut self, _: SimpleSpan, (): ()) -> Answer<Note> {
     panic!("the text has no refused byte")
   }
 
@@ -88,7 +88,7 @@ impl<'inp> Emitter<'inp, TestLexer<'inp>, Note> for Ledger {
     &mut self,
     span: SimpleSpan,
     _: P,
-  ) -> Answer<'inp, TestLexer<'inp>, Note>
+  ) -> Answer<Note>
   where
     Note: From<P>,
   {
@@ -96,12 +96,12 @@ impl<'inp> Emitter<'inp, TestLexer<'inp>, Note> for Ledger {
     Ok(())
   }
 
-  fn warning(&mut self, span: SimpleSpan, warning: Note) -> Answer<'inp, TestLexer<'inp>, Note> {
+  fn warning(&mut self, span: SimpleSpan, warning: Note) -> Answer<Note> {
     self.0.push(Call::Warning(span, warning));
     Ok(())
   }
 
-  fn skipped(&mut self, span: SimpleSpan, tokens: usize) -> Answer<'inp, TestLexer<'inp>, Note> {
+  fn skipped(&mut self, span: SimpleSpan, tokens: usize) -> Answer<Note> {
     self.0.push(Call::Skipped(span, tokens));
     Ok(())
   }

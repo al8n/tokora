@@ -12,7 +12,6 @@ use crate::{
   next::{
     context::ParserContext,
     emitter::{Answer, Emitter, Fatal},
-    failure::PResult,
     lexer::{Aside, LexErrorOf, Scan},
   },
 };
@@ -109,7 +108,7 @@ impl<'inp, L: Lexer<'inp>, S> Problem<'inp, L> for Reserved<S> {}
 
 // ── what stands for the combinators: each asks for what it can meet ──
 
-type Told<'inp, C> = PResult<'inp, (), C>;
+type Told<'inp, C> = Answer<<C as Context<'inp>>::Error>;
 
 const AT: SimpleSpan = SimpleSpan::const_new(1, 2);
 
@@ -219,15 +218,15 @@ where
 
   fn rewind(&mut self, _: &L::Offset, (): ()) {}
 
-  fn error(&mut self, _: L::Span, _: E) -> Answer<'inp, L, E> {
+  fn error(&mut self, _: L::Span, _: E) -> Answer<E> {
     Ok(())
   }
 
-  fn lexer_error(&mut self, _: L::Span, _: LexErrorOf<'inp, L>) -> Answer<'inp, L, E> {
+  fn lexer_error(&mut self, _: L::Span, _: LexErrorOf<'inp, L>) -> Answer<E> {
     Ok(())
   }
 
-  fn problem<P: Problem<'inp, L>>(&mut self, span: L::Span, problem: P) -> Answer<'inp, L, E>
+  fn problem<P: Problem<'inp, L>>(&mut self, span: L::Span, problem: P) -> Answer<E>
   where
     E: From<P>,
   {

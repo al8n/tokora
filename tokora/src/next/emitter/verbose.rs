@@ -6,16 +6,14 @@ use std::vec::Vec;
 #[cfg(all(test, feature = "std"))]
 mod tests;
 
-use super::{Answer, Emitter};
+use super::{Answer, Emitter, Ending};
 use crate::{
   SimpleSpan,
   emitter::{Diagnostic, DiagnosticKind, ReplaySafeEmitter},
   next::{
     alloc::{Alloc, DefaultAlloc},
-    failure::{Failure, Halt},
     lexer::{LexErrorOf, Lexer},
   },
-  span::Span,
 };
 
 /// Keeps every error, warning and hole that it is told, and lets the parse go on: for a compiler, or
@@ -330,22 +328,22 @@ where
   }
 
   #[inline]
-  fn error(&mut self, span: L::Span, error: E) -> Answer<'inp, L, E> {
+  fn error(&mut self, span: L::Span, error: E) -> Answer<E> {
     told::<L, E>(self, span, What::Error(error))
   }
 
   #[inline]
-  fn lexer_error(&mut self, span: L::Span, error: LexErrorOf<'inp, L>) -> Answer<'inp, L, E> {
+  fn lexer_error(&mut self, span: L::Span, error: LexErrorOf<'inp, L>) -> Answer<E> {
     told::<L, E>(self, span, What::Error(E::from(error)))
   }
 
   #[inline]
-  fn warning(&mut self, span: L::Span, warning: E) -> Answer<'inp, L, E> {
+  fn warning(&mut self, span: L::Span, warning: E) -> Answer<E> {
     told::<L, E>(self, span, What::Warning(warning))
   }
 
   #[inline]
-  fn skipped(&mut self, span: L::Span, tokens: usize) -> Answer<'inp, L, E> {
+  fn skipped(&mut self, span: L::Span, tokens: usize) -> Answer<E> {
     told::<L, E>(self, span, What::Skipped(tokens))
   }
 
@@ -375,15 +373,14 @@ fn told<'inp, L, E>(
   verbose: &mut Verbose<E, L::Span, impl Alloc>,
   span: L::Span,
   what: What<E>,
-) -> Answer<'inp, L, E>
+) -> Answer<E>
 where
   L: Lexer<'inp, Span: Ord>,
 {
-  let at = span.start();
   if verbose.keep(span, what) {
     Ok(())
   } else {
-    Err(Failure::Halt(Halt::Memory { at }))
+    Err(Ending::Memory)
   }
 }
 

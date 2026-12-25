@@ -7,6 +7,8 @@ use std::{cell::RefCell, rc::Rc};
 
 use tokora::next::Answer;
 
+use tokora::next::emitter::Ending;
+
 use crate::support::*;
 
 /// What a parse here fails with.
@@ -30,12 +32,12 @@ impl<'inp> Emitter<'inp, TestLexer<'inp>, Fail> for Strict {
 
   fn rewind(&mut self, _: &usize, (): ()) {}
 
-  fn error(&mut self, _: SimpleSpan, error: Fail) -> Answer<'inp, TestLexer<'inp>, Fail> {
-    Err(Failure::Error(error))
+  fn error(&mut self, _: SimpleSpan, error: Fail) -> Answer<Fail> {
+    Err(Ending::Error(error))
   }
 
-  fn lexer_error(&mut self, span: SimpleSpan, (): ()) -> Answer<'inp, TestLexer<'inp>, Fail> {
-    Err(Failure::Error(Fail::Lex(span)))
+  fn lexer_error(&mut self, span: SimpleSpan, (): ()) -> Answer<Fail> {
+    Err(Ending::Error(Fail::Lex(span)))
   }
 }
 
@@ -49,11 +51,11 @@ impl<'inp> Emitter<'inp, TestLexer<'inp>, Fail> for Lenient {
 
   fn rewind(&mut self, _: &usize, (): ()) {}
 
-  fn error(&mut self, _: SimpleSpan, error: Fail) -> Answer<'inp, TestLexer<'inp>, Fail> {
-    Err(Failure::Error(error))
+  fn error(&mut self, _: SimpleSpan, error: Fail) -> Answer<Fail> {
+    Err(Ending::Error(error))
   }
 
-  fn lexer_error(&mut self, span: SimpleSpan, (): ()) -> Answer<'inp, TestLexer<'inp>, Fail> {
+  fn lexer_error(&mut self, span: SimpleSpan, (): ()) -> Answer<Fail> {
     self.0.borrow_mut().push(span);
     Ok(())
   }

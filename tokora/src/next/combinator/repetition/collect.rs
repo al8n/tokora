@@ -13,7 +13,7 @@ use super::*;
 ///   C: Context<'inp>,
 ///   R: Accumulate<'inp, C, Page>,
 /// {
-///   Collect::with(rows, |_| Page::default())
+///   Collect::with(rows, |_| Ok(Page::default()))
 /// }
 /// ```
 pub trait Accumulate<'inp, C: Context<'inp>, K> {
@@ -72,8 +72,8 @@ impl<F> fmt::Debug for MadeBy<F> {
 
 /// How a `K` is made when a run of a list begins: [`FromContext`], [`FromAlloc`] or [`MadeBy`].
 pub trait Make<'inp, C: Context<'inp>, K> {
-  /// Makes one.
-  fn make(&mut self, inp: &mut Input<'inp, C>) -> K;
+  /// Makes one, or stops the parse: there may be no memory for it.
+  fn make(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, K, C>;
 }
 
 impl<'inp, C, K> Make<'inp, C, K> for FromContext
@@ -82,8 +82,8 @@ where
   K: NewIn<C::Alloc>,
 {
   #[inline(always)]
-  fn make(&mut self, inp: &mut Input<'inp, C>) -> K {
-    K::new_in(inp.alloc())
+  fn make(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, K, C> {
+    Ok(K::new_in(inp.alloc()))
   }
 }
 
@@ -94,18 +94,18 @@ where
   A: Clone,
 {
   #[inline(always)]
-  fn make(&mut self, _: &mut Input<'inp, C>) -> K {
-    K::new_in(self.0.clone())
+  fn make(&mut self, _: &mut Input<'inp, C>) -> PResult<'inp, K, C> {
+    Ok(K::new_in(self.0.clone()))
   }
 }
 
 impl<'inp, C, K, F> Make<'inp, C, K> for MadeBy<F>
 where
   C: Context<'inp>,
-  F: FnMut(&mut Input<'inp, C>) -> K,
+  F: FnMut(&mut Input<'inp, C>) -> PResult<'inp, K, C>,
 {
   #[inline(always)]
-  fn make(&mut self, inp: &mut Input<'inp, C>) -> K {
+  fn make(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, K, C> {
     (self.0)(inp)
   }
 }
@@ -153,7 +153,7 @@ impl<R, K, F> Collect<R, K, MadeBy<F>> {
   pub const fn with<'inp, C>(repetition: R, make: F) -> Self
   where
     C: Context<'inp>,
-    F: FnMut(&mut Input<'inp, C>) -> K,
+    F: FnMut(&mut Input<'inp, C>) -> PResult<'inp, K, C>,
   {
     Self::made(repetition, MadeBy(make))
   }
@@ -210,7 +210,7 @@ where
 
   #[inline]
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, K, C> {
-    let mut container = self.make.make(inp);
+    let mut container = self.make.make(inp)?;
     self.repetition.accumulate(&mut container, inp)?;
     Ok(container)
   }

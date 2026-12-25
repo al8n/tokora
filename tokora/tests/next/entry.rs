@@ -46,6 +46,38 @@ fn a_parse_needs_no_name_for_its_context() {
   );
 }
 
+/// An emitter that is lent is free again when the parse is over, also while something that borrows the
+/// text is still in use.
+#[test]
+fn a_lent_emitter_does_not_live_as_long_as_the_text() {
+  fn words<'inp, C: TestCx<'inp, Wrong>>(
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, Vec<&'inp str>, C> {
+    let mut words = Vec::new();
+    loop {
+      if let Some(word) = inp.eat(TokenKind::Ident)? {
+        words.push(inp.text(&word));
+      } else if let Some(other) = inp.next()? {
+        inp.emit(other.span, Wrong(format!("no word: {:?}", other.data)))?;
+      } else {
+        return Ok(words);
+      }
+    }
+  }
+  let text = String::from("ab , cd");
+  let mut told = Verbose::<Wrong>::new();
+  let words = {
+    type Cx<'inp, 'e> = ParserContext<'inp, TestLexer<'inp>, Wrong, &'e mut Verbose<Wrong>>;
+    words(&mut Input::<Cx<'_, '_>>::new(&text, &mut told))
+  };
+  assert_eq!(told.errors().count(), 1);
+  let again = Parser::new(sum)
+    .with_emitter(&mut told)
+    .parse_str("1 + ;+ 2");
+  assert_eq!((again, told.errors().count()), (Ok(3), 2));
+  assert_eq!(words, Ok(vec!["ab", "cd"]));
+}
+
 #[test]
 fn a_parse_has_its_options_by_name() {
   let mut told = Verbose::<Wrong>::new();
@@ -54,12 +86,9 @@ fn a_parse_has_its_options_by_name() {
     .parse_str("1 + ; + 2 + , + 4");
   assert_eq!((out, told.errors().count()), (Ok(7), 2));
 
-  let few = Limits {
-    items: 2,
-    ..Limits::DEFAULT
-  };
+  let few = Limits::DEFAULT.with_items(2);
   let out = Parser::new(sum).with_limits(few).parse_str("1 + 2");
-  assert_eq!(out, Err(Failure::Halt(Halt::Budget { at: 3, limit: 2 })));
+  assert_eq!(out, Err(Failure::Halt(Halt::budget(3, 2))));
 
   let (out, told) = Parser::new(sum)
     .with_emitter(Verbose::<Wrong>::new())

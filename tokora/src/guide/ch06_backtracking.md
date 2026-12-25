@@ -26,10 +26,10 @@ shape. Going back restores the place in the source, the lexer's state, and the e
 told since the save is taken back. The source does not change, so there is nothing to undo, and
 what was lexed is kept, as far as the context's memory holds it, so it is not lexed twice.
 
-One thing going back does **not** take back on its own: a **stop**. If the branch met one — a budget,
-a refused level, a source that may go on — then `attempt` and `look_ahead` put the input back and
-the next read gives the stop again. Only a parser that goes back by hand (a transaction's
-`rollback`, a `restore`, a session point) takes the stop back with it.
+One thing going back does **not** take back: a **stop**. If the branch met one — a budget, a refused
+level, a source that may go on — then the input goes back, and the next read gives the stop again.
+A parser that knows of the stop, and goes on all the same, lifts it first:
+`branch.lift_stop(); branch.rollback();`.
 
 Beneath all of them is the [`Checkpoint`](crate::next::Checkpoint) that
 [`save`](crate::next::Input::save) gives and [`restore`](crate::next::Input::restore) takes. The

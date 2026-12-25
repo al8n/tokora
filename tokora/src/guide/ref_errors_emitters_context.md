@@ -28,19 +28,24 @@ enum Failure<E, O = usize> {
 }
 
 enum Halt<O = usize> {
-    Budget { at },       // the budget of items is spent
-    Depth { at },        // nested too deeply, or more pending operators than there is room for
-    Incomplete { at },   // the source may go on
-    Lexer { at },        // a limit of the lexer's own
-    Stuck { at },        // nothing moves: a lexer or a parser that takes nothing for ever
-    Stopped { at },      // the caller's own: a cancelled editor, a deadline
+    Budget { at, limit },     // the budget of items is spent
+    Depth { at, limit },      // nested too deeply
+    Operators { at, limit },  // more operators wait than may
+    Bytes { at, limit },      // a session has used up its budget
+    Memory { at },            // the allocator has nothing more
+    Incomplete { at },        // the source may go on
+    Lexer { at },             // a limit of the lexer's own
+    Stuck { at },             // nothing moves: a lexer or a parser that takes nothing for ever
+    Stopped { at, reason },   // the caller's own: a cancelled editor, a deadline
 }
 ```
 
 `?` turns your error into a [`Failure`](crate::next::Failure). A [stop](crate::next::Halt) is no
 error: no recovery takes it, no look or choice reads it as "not here", and it stays — every read
-from then on gives it again, until a parser that knows of it goes back by hand or lifts it with
-[`Input::lift_stop`](crate::next::Input::lift_stop). Where one type has to hold both,
+from then on gives it again, until a parser that knows of it lifts it with
+[`Input::lift_stop`](crate::next::Input::lift_stop). A stop may come to say more, so a pattern ends
+with `..`, as in `Halt::Depth { at, .. }`; one to compare with is made by a function of its name,
+`Halt::depth(3, 128)`. Where one type has to hold both,
 `Failure::into_error` turns a stop into your error, which then needs `From<Halt>`.
 
 ---
@@ -214,10 +219,11 @@ trait Emitter<'inp, L, E> {
 }
 ```
 
-An [`Answer`](crate::next::Answer) is `Result<(), Failure<E, Offset>>`. `Ok(())` means that the parse
-goes on, `Err(error.into())` that it ends with an error of the grammar, and `Err(Failure::Halt(..))`
-that it stops, whoever would recover. `mark` and `rewind` have no body: an emitter that records must
-say how its record goes back. An emitter that wraps another one forwards each method.
+An [`Answer`](crate::next::Answer) is `Result<(), `[`Ending<E>`](crate::next::Ending)`>`. `Ok(())` means that the parse goes on,
+`Err(error.into())` that it ends with an error of the grammar, and `Err(Ending::Stopped(reason))` or
+`Err(Ending::Memory)` that it stops, whoever would recover. `mark` and `rewind` have no body: an
+emitter that records must say how its record goes back. An emitter that wraps another one forwards
+each method.
 
 A grammar that builds a tree asks for [`CstEmitter`](crate::next::CstEmitter) as well; the built-in
 diagnostics emitters are `CstEmitter`s that build nothing.
@@ -401,7 +407,11 @@ let document = document(&mut inp)?;
 - The grammar is the same. `collect()` makes its list with the context's allocator, so what a
   production gives is a `Vec<Item, C::Alloc>` there. A parser that builds something of its own has
   [`inp.alloc()`](crate::next::Input::alloc) for it, and
-  [`inp.push_into(&mut list, item)`](crate::next::Input::push_into).
+  [`inp.push_into(&mut list, item)?`](crate::next::Input::push_into).
+- A list that is long enough from the beginning is made with
+  [`inp.list_with_capacity(n)?`](crate::next::Input::list_with_capacity):
+  `row.repeated().collect_with(|inp| inp.list_with_capacity(8))`. `Vec::with_capacity_in` would end the
+  program when there is no memory.
 - A tree that holds itself needs a box: `expr.boxed()`, or [`inp.boxed(expr)?`](crate::next::Input::boxed)
   in a parser that is a function, gives a `Box<Expr, C::Alloc>`. `Box::new_in` would end the program
   when there is no memory; this one stops the parse.
@@ -410,8 +420,10 @@ let document = document(&mut inp)?;
 - **Memory that runs out stops the parse** with [`Halt::Memory`](crate::next::Halt). It does not end
   the program, and no recovery takes it for an error of the text.
 - The window alone does without. An item that it cannot keep is lexed again if it is wanted again, so
-  the answer is the same and comes later;
-  [`inp.refused_items()`](crate::next::Input::refused_items) says how often that was.
+  the answer is the same and comes later. Under a budget of items it is paid for again, too, and the
+  parse may be stopped sooner. [`inp.refused_items()`](crate::next::Input::refused_items), and the
+  [`Parts`](crate::next::Parts) that [`parse_in`](crate::next::parse_in) gives back, say how often that
+  was.
 
 ### A dialect is one trait
 

@@ -171,8 +171,8 @@ fn successful_dispatch_runs_the_selected_branch_unchanged() {
 // same hit result, same committed-failure error, same stream/cache state afterward, and
 // identical rollback — the equivalence contract `FusedDispatchOnKind`'s docs promise.
 
-const TABLE3: &[TokenKind] = &[TokenKind::Num, TokenKind::Plus, TokenKind::LParen];
-const TABLE1: &[TokenKind] = &[TokenKind::Num];
+const TABLE3: &[TokenKind; 3] = &[TokenKind::Num, TokenKind::Plus, TokenKind::LParen];
+const TABLE1: &[TokenKind; 1] = &[TokenKind::Num];
 
 /// The input matrix the equivalence tests share: a hit on each arm (with and without a
 /// trailing token), committed misses, and both end-of-input shapes.

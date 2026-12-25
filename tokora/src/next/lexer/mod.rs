@@ -45,7 +45,10 @@ pub type SliceOf<'inp, L> =
 ///   at one place. A lexer that goes back, or that gives 65,536 items in a row that take nothing, is
 ///   stopped with [`Halt::Stuck`].
 /// - **The end is the lexer's to find**: behind the last item it gives [`Scan::End`].
-/// - **Cloning a state or an offset does not panic**, and is cheap: each scan costs some.
+/// - **Cloning a state or an offset does not panic**, and costs the same however long the text is: each
+///   scan clones the state, the window keeps one with each item, and a checkpoint two. A stack of modes
+///   that grows with the nesting is paid for at every token. One of a fixed size is not, nor a list that
+///   shares its tail.
 ///
 /// A lexer that breaks one of these gives a wrong parse. It does not cause undefined behaviour.
 ///
@@ -182,6 +185,8 @@ pub enum Scan<K, O = usize> {
     start: O,
     /// Where that ends.
     end: O,
+    /// How far the lexer looked.
+    read: ReadFrontier<O>,
   },
 }
 
@@ -209,7 +214,8 @@ impl<K, O> Scan<K, O> {
         read,
       },
       Self::Error { start, end, .. } => Self::Error { start, end, read },
-      other => other,
+      Self::Halt { start, end, .. } => Self::Halt { start, end, read },
+      end @ Self::End { .. } => end,
     }
   }
 }
@@ -246,12 +252,19 @@ impl<T, E> Aside<T, E> {
   /// Stops the parse at `start..end`, because a limit of the lexer's own is met there: the emitter is
   /// told that this text was refused, and the [halt](Halt::Lexer) names its beginning.
   ///
+  /// Where more may come behind the source, a text at the end of what is there is held back first, as
+  /// any other item: with a byte more it may be one that meets no limit. See [`Scan::looked`].
+  ///
   /// The state may be left as it is: the input keeps the one from before, so the same place stops
   /// again.
   #[inline(always)]
   pub fn halt<K, O>(&mut self, error: E, start: O, end: O) -> Scan<K, O> {
     *self = Self::Error(error);
-    Scan::Halt { start, end }
+    Scan::Halt {
+      start,
+      end,
+      read: ReadFrontier::SpanEnd,
+    }
   }
 
   /// Is nothing left here?
@@ -404,7 +417,7 @@ impl<'inp, L: Lexer<'inp>> Iterator for Tokens<'inp, L> {
         (start, end, Lexed::Token(token))
       }
       Scan::Error { start, end, .. } => (start, end, Lexed::Error(refusal(out))),
-      Scan::Halt { start, end } => {
+      Scan::Halt { start, end, .. } => {
         // The state from before stays: the same place stops again.
         self.stop(Halt::Lexer { at: start.clone() });
         let span = L::span(self.src, start, end);

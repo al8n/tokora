@@ -42,14 +42,14 @@ pub trait Emitter<'inp, L: Lexer<'inp>, E> {
 
     fn mark(&mut self) -> Self::Mark;
     fn rewind(&mut self, to: &L::Offset, mark: Self::Mark);
-    fn error(&mut self, span: L::Span, error: E) -> Answer<'inp, L, E>;
-    fn lexer_error(&mut self, span: L::Span, error: LexErrorOf<'inp, L>) -> Answer<'inp, L, E>;
+    fn error(&mut self, span: L::Span, error: E) -> Answer<E>;
+    fn lexer_error(&mut self, span: L::Span, error: LexErrorOf<'inp, L>) -> Answer<E>;
 
     // Each of these has a body.
-    fn problem<P: Problem>(&mut self, span: L::Span, problem: P) -> Answer<'inp, L, E>
+    fn problem<P: Problem>(&mut self, span: L::Span, problem: P) -> Answer<E>
     where E: From<P> { … }
-    fn warning(&mut self, span: L::Span, warning: E) -> Answer<'inp, L, E> { … }
-    fn skipped(&mut self, span: L::Span, tokens: usize) -> Answer<'inp, L, E> { … }
+    fn warning(&mut self, span: L::Span, warning: E) -> Answer<E> { … }
+    fn skipped(&mut self, span: L::Span, tokens: usize) -> Answer<E> { … }
     fn enter_label(&mut self, label: &'static str) { … }
     fn exit_label(&mut self) { … }
     fn bind(&mut self, src: &'inp L::Source) { … }
@@ -59,11 +59,13 @@ pub trait Emitter<'inp, L: Lexer<'inp>, E> {
 
 The error type `E` is the context's, not the emitter's: one emitter serves every grammar.
 
-An [`Answer`](crate::next::Answer) is `Result<(), Failure<E, Offset>>`, as a parser's own result is.
-`Err(error.into())` ends the parse with an error of the grammar, and a recovery may still pick that
-up. `Err(Failure::Halt(..))` stops it, and nothing does: every read from there on gives the same
-[`Halt`](crate::next::Halt). An emitter that has seen a hundred errors and enough answers
-`Halt::Stopped`; `Verbose` answers `Halt::Memory` when there is no memory for what it is told.
+An [`Answer`](crate::next::Answer) is `Result<(), Ending<E>>`. `Err(error.into())` ends the parse with
+an error of the grammar, and a recovery may still pick that up. The two other
+[endings](crate::next::Ending) stop it, and nothing picks that up: every read from there on
+gives the same [`Halt`](crate::next::Halt). An emitter that has seen a hundred errors, and has enough,
+answers `Err(Ending::Stopped(reason))`; `Verbose` answers `Err(Ending::Memory)` when there is no
+memory for what it is told. The input fills in the place. If the branch in which the emitter said so
+goes back, the stop goes with what was told there: the emitter says it again when it is so again.
 
 **What tokora itself finds wrong** is one type for each mistake — an unexpected token, an unclosed
 pair, a list that is too short, an operator without an operand — and each has the small trait

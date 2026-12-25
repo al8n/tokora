@@ -21,6 +21,7 @@ use crate::{
     context::{FatalContext, ParserContext},
     emitter::Fatal,
     memory::{Heap, Ring, UpTo},
+    parse::parse_in,
     problem::{UnexpectedEndOf, UnexpectedTokenOf},
   },
   utils::Expected,
@@ -153,6 +154,41 @@ fn what_the_memory_refuses_is_counted() {
   assert!(spent > 4 && refused > 0, "{spent}, {refused}");
 }
 
+/// What a small memory refuses is paid for again. So a budget that is enough over a large one may stop
+/// the parse here, and what the parse gives back says why.
+#[test]
+fn a_small_memory_spends_the_budget_sooner() {
+  fn go<W>() -> (Result<usize, Option<Halt>>, bool)
+  where
+    W: Memory<Slot<'static, Lex>> + NewIn<Global>,
+  {
+    fn twice<C>(inp: &mut Input<'static, C>) -> PResult<'static, usize, C>
+    where
+      C: Context<'static, Lexer = Lex>,
+    {
+      let all = |inp: &mut Input<'static, C>| -> PResult<'static, usize, C> {
+        let mut n = 0;
+        while inp.next()?.is_some() {
+          n += 1;
+        }
+        Ok(n)
+      };
+      inp.look_ahead(all)?;
+      all(inp)
+    }
+    let parts = Parts {
+      limits: Limits::DEFAULT.with_items(6),
+      ..Parts::new(Fatal)
+    };
+    let (out, parts) = parse_in::<Cx<'static, W>, _>(twice, "a b c d", parts);
+    let out = out.map_err(|failure| failure.halt().cloned());
+    (out, parts.refused_items > 0)
+  }
+  assert_eq!(go::<Heap<_>>(), (Ok(4), false));
+  assert_eq!(go::<Ring<_, 2>>(), (Ok(4), true));
+  assert_eq!(go::<()>(), (Err(Some(Halt::budget(3, 6))), true));
+}
+
 /// A token that was passed over, and that nobody took out, is there after a rollback. One that was
 /// handed out is scanned again.
 #[test]
@@ -218,9 +254,9 @@ fn a_panic_on_the_way_back_to_a_stop_leaves_the_stop() {
   let mut inp = Input::<Cx<'_, ()>>::new("a \"one\" b", Fatal);
   let went = catch_unwind(AssertUnwindSafe(|| {
     inp.whole(|inp| {
-      inp.stop();
+      inp.stop(7);
       let point = inp.begin_point();
-      assert_eq!(inp.lift_stop(), Some(Halt::Stopped { at: 0 }));
+      assert_eq!(inp.lift_stop(), Some(Halt::stopped(0, 7)));
       assert!(matches!(inp.next(), Ok(Some(_))));
       assert_eq!(inp.peek(), Ok(Some(K::Str)));
       arm(1);
@@ -228,8 +264,8 @@ fn a_panic_on_the_way_back_to_a_stop_leaves_the_stop() {
     });
   }));
   assert!(disarm() && went.is_err());
-  assert_eq!(inp.peek(), Err(Failure::Halt(Halt::Stopped { at: 0 })));
-  assert_eq!(inp.lift_stop(), Some(Halt::Stopped { at: 0 }));
+  assert_eq!(inp.peek(), Err(Failure::Halt(Halt::stopped(0, 7))));
+  assert_eq!(inp.lift_stop(), Some(Halt::stopped(0, 7)));
   assert_eq!(inp.kinds(), Ok([K::Name, K::Str, K::Name].map(Some)));
 }
 
@@ -308,16 +344,62 @@ fn a_lexer_that_stands_still_is_stopped() {
     let mut ahead = inp.ahead();
     let seen = (0..2 * MOST).take_while(|_| ahead.next().is_ok()).count();
     assert_eq!(seen, MOST, "a look ahead, {}", std::any::type_name::<W>());
-    assert!(
-      inp.next().is_ok(),
-      "a look does not stop the parser before it comes there"
-    );
+    let stuck = Err(Failure::Halt(Halt::Stuck { at: 0 }));
+    assert_eq!(inp.peek(), stuck, "the stop is the parse's");
   }
 
   each::<()>();
   each::<Ring<Slot<'static, Stands>, 2>>();
   each::<Heap<Slot<'static, Stands>>>();
   each::<Heap<Slot<'static, Stands>, { usize::MAX }>>();
+}
+
+/// A token that a branch took out and gave back comes again for nothing, also when it has to be lexed
+/// again: whatever the grammar does, five tokens cost five.
+#[test]
+fn a_token_is_paid_for_once() {
+  const TEXT: &str = "\"a\" b \"c\" d \"e\"";
+  let run = |items| {
+    let limits = Limits {
+      items,
+      levels: 0,
+      ..Limits::DEFAULT
+    };
+    Input::<Cx<'_>>::with(TEXT, Mode::default(), Fatal, limits)
+  };
+  let all = |inp: &mut Input<'static, Cx<'static>>| {
+    let tokens = core::iter::from_fn(|| inp.next().transpose());
+    let tokens: Vec<_> = tokens.take_while(Result::is_ok).collect();
+    tokens.len()
+  };
+  let mut inp = run(5);
+  for _ in 0..3 {
+    let declined = inp.attempt(|inp| {
+      inp.attempt(|inp| (all(inp) == 5).then_some(()))?;
+      None::<()>
+    });
+    assert_eq!((declined, inp.spent()), (None, 5));
+  }
+  // A stop that is lifted: what was read behind it is still there, and the token in front of it.
+  let too_deep = inp.attempt(|inp| {
+    let _ = inp.kinds::<4>();
+    let _ = inp.descend(|_| Ok(()));
+    None::<()>
+  });
+  assert_eq!(too_deep, None);
+  assert!(matches!(inp.lift_stop(), Some(Halt::Depth { at: 0, .. })));
+  assert_eq!((all(&mut inp), inp.spent()), (5, 5));
+  assert_eq!(inp.is_end(), Ok(true));
+
+  // With less, as many come again as were paid for.
+  let mut inp = run(3);
+  inp.attempt(|inp| (all(inp) == 9).then_some(()));
+  inp.lift_stop();
+  assert_eq!((all(&mut inp), inp.spent()), (3, 3));
+  assert_eq!(
+    inp.peek(),
+    Err(Failure::Halt(Halt::Budget { at: 9, limit: 3 }))
+  );
 }
 
 /// After a rollback, items that were paid for come again, also when the budget is spent. What has to
@@ -408,6 +490,9 @@ fn what_is_unexpected_names_what_was_wanted() {
   );
   let end = inp.unexpected_end(&[K::Close, K::Dot]);
   assert_eq!(end.expected(), Some(&all));
+  // A set that is worked out where it is wanted.
+  let end = inp.unexpected_end(WANTED.iter().copied().collect::<Vec<_>>());
+  assert_eq!(end.expected(), Some(&all));
 }
 
 /// A level is given back on every way out. A refused one stops the parse, until it goes back by hand.
@@ -432,6 +517,7 @@ fn levels_come_back() {
   let mut branch = inp.begin();
   assert_eq!(deep(&mut branch, 3), Err(too_deep.clone()));
   assert_eq!(branch.kinds::<1>(), Err(too_deep));
+  branch.lift_stop();
   branch.rollback();
   let went = catch_unwind(AssertUnwindSafe(|| {
     let _ = inp.descend::<()>(|_| std::panic::resume_unwind(std::boxed::Box::new("bomb")));
@@ -773,7 +859,7 @@ fn a_session_adds_up_what_its_attempts_read() {
   fn names<'a>(inp: &mut Input<'a, Cx<'a>>) -> PResult<'a, usize, Cx<'a>> {
     let n = inp.skip_while(|token| token.data.kind() == K::Name)?;
     if inp.eat(K::Dot)?.is_some() {
-      Err(inp.stop())
+      Err(inp.stop(7))
     } else {
       Ok(n)
     }
@@ -803,7 +889,7 @@ fn a_session_adds_up_what_its_attempts_read() {
 
   let mut session = PartialSession::new(Mode::default(), Budget::Unbounded);
   let stopped = session.parse::<Cx<'_>, _>("ab cd.", false, Fatal, names);
-  assert_eq!(stopped, Err(Failure::Halt(Halt::Stopped { at: 6 })));
+  assert_eq!(stopped, Err(Failure::Halt(Halt::stopped(6, 7))));
   let again = session.parse::<Cx<'_>, _>("ab cd e", true, Fatal, names);
   assert_eq!(again, stopped, "more text does not lift it");
 }

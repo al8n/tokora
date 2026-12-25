@@ -135,10 +135,7 @@ where
   E: From<()> + From<Halt> + 'inp,
   P: ParseInput<'inp, Cx<'inp, E>>,
 {
-  let limits = Limits {
-    levels,
-    ..Limits::DEFAULT
-  };
+  let limits = Limits::DEFAULT.with_levels(levels);
   let mut inp = Input::<Cx<'inp, E>>::with(src, Default::default(), Fatal, limits);
   parser.parse_input(&mut inp).map_err(Failure::into_error)
 }
@@ -155,10 +152,7 @@ where
   M: Emitter<'inp, TestLexer<'inp>, E> + 'inp,
   P: ParseInput<'inp, ParserContext<'inp, TestLexer<'inp>, E, &'inp mut M>>,
 {
-  let limits = Limits {
-    levels,
-    ..Limits::DEFAULT
-  };
+  let limits = Limits::DEFAULT.with_levels(levels);
   let mut inp = Input::<ParserContext<'inp, TestLexer<'inp>, E, &'inp mut M>>::with(
     src,
     Default::default(),

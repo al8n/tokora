@@ -19,6 +19,7 @@ use crate::{
   span::Spanned,
   token::{IdentifierToken, KeywordToken},
   types::Ident,
+  utils::Expected,
 };
 
 /// Words, numbers, `(` and `)`, `;`, and `~`, which stands for three tokens without a width.
@@ -340,6 +341,32 @@ fn names_and_words() {
   );
 }
 
+/// Which parsers of one token leave a wrong one where it stands, for whoever recovers.
+#[test]
+fn a_wrong_token_stays() {
+  /// Where the input stands behind `parser` over the wrong token that `src` begins with.
+  fn left_at<'a, P: ParseInput<'a, Cx<'a>>>(mut parser: P, src: &'a str) -> usize {
+    let mut inp = input(src);
+    assert!(parser.parse_input(&mut inp).is_err(), "{src}");
+    let at = inp.offset();
+    // All of it is there, the text that it is made of included.
+    let first = inp.next().map(|token| token.map(|token| token.data.1));
+    assert!(at != 0 || first == Ok(Some(&src[..1])), "{first:?}");
+    at
+  }
+  assert_eq!(left_at(just(K::Semi), "a b"), 0);
+  assert_eq!(left_at(ident(), "1 b"), 0);
+  assert_eq!(left_at(ident_except::<&str, _>(&["x"]), "x b"), 0);
+  assert_eq!(left_at(ident_except::<&str, _>(&["x"]), "1 b"), 0);
+  assert_eq!(left_at(keyword(), "x b"), 0);
+  assert_eq!(left_at(keyword_exact("let"), "x b"), 0);
+  let number = |token: &Tok<'_>| match token.0 {
+    K::Number => Ok(()),
+    _ => Err(Expected::one(K::Number)),
+  };
+  assert_eq!(left_at(expect(number), "x b"), 1, "this one takes it");
+}
+
 #[test]
 fn a_selection_takes_the_token_that_picked_it() {
   fn value<'a>(inp: &mut In<'a>) -> Out<'a, (char, &'a str)> {
@@ -368,6 +395,11 @@ fn a_selection_takes_the_token_that_picked_it() {
     format!("{no_arm:?}").contains("Some(\\\";\\\")"),
     "{no_arm:?}"
   );
+  assert_eq!(
+    inp.eat(K::Semi),
+    Ok(Some(SimpleSpan::new(7, 8))),
+    "one that no arm is for stays"
+  );
   assert_eq!(value(&mut inp), wrong("end at 8"));
 
   fn attempt<'a>(inp: &mut In<'a>) -> Out<'a, ParseAttempt<&'a str>> {
@@ -376,6 +408,15 @@ fn a_selection_takes_the_token_that_picked_it() {
   let mut inp = input("a 1");
   assert_eq!(attempt(&mut inp), Ok(ParseAttempt::Accept("a")));
   assert_eq!(attempt(&mut inp), Ok(ParseAttempt::Decline));
+
+  // A kind that is in the table, and a pattern that is not met.
+  fn one<'a>(inp: &mut In<'a>) -> Out<'a, ParseAttempt<&'a str>> {
+    crate::next_try_select!(inp, { K::Number => (_, Tok(K::Number, "1")) => "one" })
+  }
+  let mut inp = input("1 2");
+  assert_eq!(one(&mut inp), Ok(ParseAttempt::Accept("one")));
+  assert_eq!(one(&mut inp), Ok(ParseAttempt::Decline));
+  assert_eq!(inp.eat(K::Number), Ok(Some(SimpleSpan::new(2, 3))));
 }
 
 /// A label holds for what is told inside of it, and ends on every way out.
@@ -407,7 +448,6 @@ fn a_label_ends_with_its_parser() {
   assert_eq!(labels, [&["outer"][..], &["outer", "inner"], &[]]);
 }
 
-/// A callback sees from the first token that its parser took to the last, and may tell something.
 /// A tree that holds itself: each step into it needs memory, and the parse stops without.
 #[test]
 fn a_box_stops_the_parse_when_there_is_no_memory() {
@@ -461,6 +501,56 @@ fn a_box_stops_the_parse_when_there_is_no_memory() {
   assert_eq!(elsewhere.map(|span| *span), Ok(SimpleSpan::new(0, 1)));
 }
 
+/// A list that finds no memory stops the parse there: when it grows, or when it asks for room before
+/// its first element.
+#[test]
+fn a_list_stops_the_parse_when_there_is_no_memory() {
+  type InFew<'a> = ParserContext<'a, Lex, Wrong, Verbose<Wrong>, (), Few<'a>, ()>;
+  type List<'a> = Vec<usize, Few<'a>>;
+  fn word<'a>(inp: &mut Input<'a, InFew<'a>>) -> PResult<'a, ParseAttempt<usize>, InFew<'a>> {
+    Ok(inp.eat(K::Word)?.map(|span| span.start()).into())
+  }
+  let text = "a b c d e f g h i j k l";
+  let pieces = Cell::new(0);
+  let input = |left| {
+    pieces.set(left);
+    Input::<InFew<'_>>::new_in(text, Verbose::new(), Few(&pieces))
+  };
+  // Two pieces are room for eight. The ninth word is taken, and finds no place.
+  let full = Err(Failure::Halt(Halt::memory(17)));
+  let mut inp = input(2);
+  let mut kept = Vec::new_in(Few(&pieces));
+  let out = word
+    .repeated()
+    .collect_into(&mut kept)
+    .parse_input(&mut inp);
+  assert_eq!(out.map(drop), full);
+  assert_eq!(kept, [0, 2, 4, 6, 8, 10, 12, 14]);
+  assert_eq!(inp.next().map(drop), full);
+  assert_eq!(inp.emitter().errors().count(), 0);
+  let list = word
+    .repeated()
+    .collect::<List<'_>>()
+    .parse_input(&mut input(2));
+  assert_eq!(list.map(drop), full);
+
+  let mut roomy = word
+    .repeated()
+    .collect_with(|inp| inp.list_with_capacity(12));
+  let mut inp = input(0);
+  let none = Err(Failure::Halt(Halt::memory(0)));
+  assert_eq!(
+    roomy.parse_input(&mut inp).map(|list: List<'_>| drop(list)),
+    none
+  );
+  assert_eq!(inp.next().map(drop), none);
+  let list: List<'_> = roomy
+    .parse_input(&mut input(1))
+    .expect("one piece is enough");
+  assert_eq!((list.len(), pieces.get()), (12, 0));
+}
+
+/// A callback sees from the first token that its parser took to the last, and may tell something.
 #[test]
 fn a_callback_sees_the_place() {
   type V<'a> = ParserContext<'a, Lex, Wrong, Verbose<Wrong>>;

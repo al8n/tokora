@@ -64,7 +64,7 @@ fn each_stop_says_what_and_where() {
     Halt::Incomplete { at: 3 },
     Halt::Lexer { at: 4 },
     Halt::Stuck { at: 5 },
-    Halt::Stopped { at: 6 },
+    Halt::Stopped { at: 6, reason: 9 },
     Halt::Operators { at: 7, limit: 70 },
     Halt::Bytes { at: 8, limit: 80 },
   ];
@@ -74,6 +74,9 @@ fn each_stop_says_what_and_where() {
     let mut end = std::format!(" at {}", i + 1);
     if let Some(limit) = halt.limit() {
       end += &std::format!(" (the limit is {limit})");
+    }
+    if let Some(reason) = halt.reason() {
+      end += &std::format!(" (reason {reason})");
     }
     assert!(halt.to_string().ends_with(&end), "{halt}");
     let fail: Failure<Own> = Failure::Halt(halt);

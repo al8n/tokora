@@ -50,17 +50,18 @@ place. What a record of the parse makes of a mark that is no longer good is the 
 | the budget of items that is spent | **not** given back |
 | the depth of descent | not a matter of a place: [`descend`](crate::next::Input::descend) puts it back on the way out |
 | that the source is whole ([`seal`](crate::next::Input::seal)) | not undone: a stream does not un-end |
-| a stop | kept by `attempt` and `look_ahead`; taken back by a rollback that was asked for by hand |
+| a stop | **kept**, however the parse goes back; [`lift_stop`](crate::next::Input::lift_stop) takes it back |
 
-**The budget** counts scans. A rollback does not give it back — that would make a loop of attempts
-free — but the items that were paid for are given again from the window, also when the budget is
-spent. What has to be lexed anew is charged.
+**The budget** counts items. A rollback does not give it back, for that would make a loop of attempts
+free. But an item is paid for once: it is given again from the window, also when the budget is spent.
+Read anew, and charged again, is what a small window did not keep, and what was read in another state
+of the lexer.
 
-**A stop** is why the last row has two answers. A speculative closure that meets a spent budget and
-makes nothing of it has not learned that the text is not there. So `attempt` and `look_ahead` give
-the place back and keep the stop: the next read gives it. A parser that goes back by hand —
-[`Transaction::rollback`](crate::next::Transaction), `restore`, a session point — knows what it
-goes back over, and takes the stop back with it.
+**A stop** is no part of a place. A speculative closure that meets a spent budget, and makes nothing
+of it, has not learned that the text is not there. So whoever goes back keeps the stop, and the next
+read gives it. A parser that knows what it met, and goes on all the same, says so with
+[`lift_stop`](crate::next::Input::lift_stop) before it goes back. One stop does go with its branch:
+the emitter's own, since what was told there goes, too.
 
 **The items** are kept by number. A new lexer state set by
 [`set_state`](crate::next::Input::set_state) starts another course: a checkpoint of another course

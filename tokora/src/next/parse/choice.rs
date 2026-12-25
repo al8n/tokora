@@ -69,12 +69,17 @@ pub trait ParseChoice<'inp, C: Context<'inp>> {
   }
 
   /// Picks by the kind of the next token, which stays for the parser that is picked: the first kind
-  /// of `table` stands for the first parser, and so on.
+  /// of `table` stands for the first parser, and so on. A table with more or fewer kinds than there are
+  /// parsers does not compile.
   #[inline(always)]
-  fn dispatch_on_kind(self, table: &'static [Kind<'inp, C>]) -> DispatchOnKind<Self, Kind<'inp, C>>
+  fn dispatch_on_kind<const KINDS: usize, const LAST: usize>(
+    self,
+    table: &'static [Kind<'inp, C>; KINDS],
+  ) -> DispatchOnKind<Self, Kind<'inp, C>>
   where
-    Self: Sized,
+    Self: Sized + ParseChoice<'inp, C, Id = Branch<LAST>>,
   {
+    const { one_kind_for_each(KINDS, LAST) }
     DispatchOnKind {
       choices: self,
       table,
@@ -99,20 +104,30 @@ pub trait ParseTokenChoice<'inp, C: Context<'inp>> {
     head: Spanned<Tok<'inp, C>, Sp<'inp, C>>,
   ) -> PResult<'inp, Self::Output, C>;
 
-  /// Picks by the kind of the next token, takes it, and hands it to the one that is picked.
+  /// Picks by the kind of the next token, takes it, and hands it to the one that is picked: see
+  /// [`dispatch_on_kind`](ParseChoice::dispatch_on_kind).
   #[inline(always)]
-  fn fused_dispatch_on_kind(
+  fn fused_dispatch_on_kind<const KINDS: usize, const LAST: usize>(
     self,
-    table: &'static [Kind<'inp, C>],
+    table: &'static [Kind<'inp, C>; KINDS],
   ) -> FusedDispatchOnKind<Self, Kind<'inp, C>>
   where
-    Self: Sized,
+    Self: Sized + ParseTokenChoice<'inp, C, Id = Branch<LAST>>,
   {
+    const { one_kind_for_each(KINDS, LAST) }
     FusedDispatchOnKind {
       choices: self,
       table,
     }
   }
+}
+
+/// The parsers of a tuple are numbered from zero to `last`.
+const fn one_kind_for_each(kinds: usize, last: usize) {
+  assert!(
+    kinds == last + 1,
+    "a table names one kind for each of the parsers, and this one has more or fewer"
+  );
 }
 
 /// The number of a parser counts from one, so each number that there is names one: `1..=N`.
@@ -252,3 +267,83 @@ macro_rules! tuples {
 tuples!(@all []
   0 P0 1 P1 2 P2 3 P3 4 P4 5 P5 6 P6 7 P7 8 P8 9 P9 10 P10 11 P11 12 P12 13 P13 14 P14 15 P15 16 P16 17 P17 18 P18 19 P19 20 P20 21 P21 22 P22 23 P23 24 P24 25 P25 26 P26 27 P27 28 P28 29 P29 30 P30 31 P31
 );
+
+/// A program that picks one of two parsers by a table. `$fence` says what comes of it.
+#[cfg(doctest)]
+macro_rules! two_parsers {
+  ($fence:literal, $table:literal) => {
+    concat!(
+      "```",
+      $fence,
+      r#"
+use tokora::{
+  ScanLookahead, SimpleSpan, Token,
+  next::{
+    Aside, Fatal, Input, Lexer, PResult, ParserContext, Scan, TryParseInput, parse::ParseChoice,
+  },
+};
+
+struct Never;
+
+impl<'inp> Lexer<'inp> for Never {
+  type Offset = usize;
+  type Source = str;
+  type Token = Nothing;
+  type State = ();
+  type Scratch = ();
+  type Span = SimpleSpan;
+
+  fn scan(_: &str, at: usize, _: &mut (), _: &mut Aside<Nothing, ()>, _: &mut ()) -> Scan<char> {
+    Scan::End { at }
+  }
+
+  fn token(kind: char, _: &str) -> Nothing {
+    Nothing(kind)
+  }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Nothing(char);
+
+impl Token<'_> for Nothing {
+  type Kind = char;
+  type Error = ();
+
+  const SCAN_LOOKAHEAD: ScanLookahead = ScanLookahead::WithinSpan;
+
+  fn kind(&self) -> char {
+    self.0
+  }
+
+  fn is_trivia(&self) -> bool {
+    false
+  }
+}
+
+type Cx<'inp> = ParserContext<'inp, Never, ()>;
+
+fn one<'inp>(inp: &mut Input<'inp, Cx<'inp>>) -> PResult<'inp, (), Cx<'inp>> {
+  Ok(drop(inp.next()?))
+}
+
+fn main() {
+  let mut inp = Input::<Cx<'_>>::new("", Fatal);
+  let picked = (one, one).dispatch_on_kind(&"#,
+      $table,
+      r#").try_parse_input(&mut inp);
+  assert!(picked.is_ok());
+}
+```
+"#
+    )
+  };
+}
+
+/// As many kinds as parsers:
+#[doc = two_parsers!("", "['a', 'b']")]
+/// One too few:
+#[doc = two_parsers!("compile_fail,E0080", "['a']")]
+/// One too many:
+#[doc = two_parsers!("compile_fail,E0080", "['a', 'b', 'c']")]
+#[cfg(doctest)]
+struct ATableNamesOneKindForEachParser;

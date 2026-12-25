@@ -6,8 +6,7 @@ use std::{vec, vec::Vec};
 use super::Chance;
 use crate::cst::EventMark;
 use crate::next::{
-  emitter::{Answer, CstEmitter, Emitter},
-  failure::{Failure, Halt},
+  emitter::{Answer, CstEmitter, Emitter, Ending},
   lexer::{Aside, KindOf, LexErrorOf, Lexer, Scan},
   problem::Problem,
 };
@@ -68,11 +67,11 @@ enum Says {
 }
 
 impl Says {
-  fn of<E, O>(answer: &Result<(), Failure<E, O>>) -> Self {
+  fn of<E>(answer: &Answer<E>) -> Self {
     match answer {
       Ok(()) => Self::GoOn,
-      Err(Failure::Error(_)) => Self::Error,
-      Err(Failure::Halt(_)) => Self::Stop,
+      Err(Ending::Error(_)) => Self::Error,
+      Err(_) => Self::Stop,
     }
   }
 }
@@ -84,16 +83,12 @@ impl Recorder {
     &self.heard
   }
 
-  fn hears<E, O: Default>(
-    &mut self,
-    what: Heard,
-    error: impl FnOnce() -> E,
-  ) -> Result<(), Failure<E, O>> {
+  fn hears<E>(&mut self, what: Heard, error: impl FnOnce() -> E) -> Answer<E> {
     self.heard.push(what);
     match self.says {
       Says::GoOn => Ok(()),
-      Says::Error => Err(Failure::Error(error())),
-      Says::Stop => Err(Failure::Halt(Halt::Stopped { at: O::default() })),
+      Says::Error => Err(Ending::Error(error())),
+      Says::Stop => Err(Ending::Stopped(0)),
     }
   }
 }
@@ -113,26 +108,26 @@ where
     self.heard.push(Heard::Rewind);
   }
 
-  fn error(&mut self, _: L::Span, error: E) -> Answer<'inp, L, E> {
+  fn error(&mut self, _: L::Span, error: E) -> Answer<E> {
     self.hears(Heard::Error, || error)
   }
 
-  fn lexer_error(&mut self, _: L::Span, error: LexErrorOf<'inp, L>) -> Answer<'inp, L, E> {
+  fn lexer_error(&mut self, _: L::Span, error: LexErrorOf<'inp, L>) -> Answer<E> {
     self.hears(Heard::LexerError, || E::from(error))
   }
 
-  fn problem<P: Problem<'inp, L>>(&mut self, _: L::Span, problem: P) -> Answer<'inp, L, E>
+  fn problem<P: Problem<'inp, L>>(&mut self, _: L::Span, problem: P) -> Answer<E>
   where
     E: From<P>,
   {
     self.hears(Heard::Problem, || E::from(problem))
   }
 
-  fn warning(&mut self, _: L::Span, warning: E) -> Answer<'inp, L, E> {
+  fn warning(&mut self, _: L::Span, warning: E) -> Answer<E> {
     self.hears(Heard::Warning, || warning)
   }
 
-  fn skipped(&mut self, _: L::Span, _: usize) -> Answer<'inp, L, E> {
+  fn skipped(&mut self, _: L::Span, _: usize) -> Answer<E> {
     self.heard.push(Heard::Skipped);
     Ok(())
   }

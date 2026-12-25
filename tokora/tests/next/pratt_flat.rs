@@ -343,10 +343,7 @@ fn the_operator_past_the_cap_is_a_full_stack() {
     let outcome = checked(input, Operand::STRICT, 0, 2)?;
     Ok(outcome)
   });
-  assert_eq!(
-    got.result,
-    Err(Fail::Halted(Halt::Operators { at: 6, limit: 2 }))
-  );
+  assert_eq!(got.result, Err(Fail::Halted(Halt::operators(6, 2))));
   assert_eq!(got.landing.handback, 6);
 }
 
@@ -382,8 +379,9 @@ fn an_adjacent_row_is_declined_chained_or_refused() {
 // ── A scanner stop ────────────────────────────────────────────────────────────────────────────
 
 /// Recovering from a stop is the caller's, once the expression has ended. Under a lexer-side limit
-/// of one token, an expression over `12` trips inside its operand parser's attempt and ends in the
-/// terminal stop. The caller then installs a wider limit, and the same expression parses.
+/// of one token, an expression over `12` trips inside its operand parser's attempt. That makes nothing
+/// of the error, and it is given again outside of it. The caller then installs a wider limit, and the
+/// same expression parses.
 #[test]
 fn the_caller_recovers_from_a_stop_by_re_keying() {
   let mut input: LimitedIr<'_> = Input::with(
@@ -403,7 +401,7 @@ fn the_caller_recovers_from_a_stop_by_re_keying() {
     Ok((first, second))
   };
   let got = parse(&mut input).expect("the parse's own error is caught");
-  assert_eq!(got, (Err(Fail::Halted(Halt::Lexer { at: 1 })), Ok(())));
+  assert_eq!(got, (Err(Fail::Lex), Ok(())));
 }
 
 // ── The handler's contract ────────────────────────────────────────────────────────────────────

@@ -980,6 +980,10 @@ fn another_word_is_the_error() {
   let word = of_words(reserved::<If, _>(), "foo");
   assert_eq!(word, Err(NoWord::Found(Some(KwTokenKind::Ident))));
   assert_eq!(of_words(reserved::<If, _>(), ""), Err(NoWord::End));
+  // It stays for whoever recovers.
+  let mut inp = Input::<WordCx<'_>>::new("let", Fatal);
+  assert!(reserved::<If, _>().parse_input(&mut inp).is_err());
+  assert!(reserved::<Let, _>().parse_input(&mut inp).is_ok());
 }
 
 /// A word that is declined stays for the next parser.

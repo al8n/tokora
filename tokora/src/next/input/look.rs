@@ -1,9 +1,12 @@
 //! Looks and takes, places, errors, the state, and levels.
 
 use super::*;
+#[cfg(any(feature = "std", feature = "alloc"))]
+use crate::utils::CowSlice;
 use crate::{
   Span,
   error::{TokenHint, UnexpectedEot, UnexpectedToken},
+  next::emitter::Answer,
   next::parse::ParseState,
   next::problem::{Problem, UnexpectedEndOf, UnexpectedTokenOf},
   parse::Check,
@@ -11,8 +14,8 @@ use crate::{
 };
 
 /// What has to stand at a place, as [`Input::unexpected`] is told: a kind, or any one of
-/// `&[Kind::Comma, Kind::Close]`.
-pub trait Wanted<K: Copy + 'static>: Copy {
+/// `&[Kind::Comma, Kind::Close]`. A set that is worked out there is a `Vec`.
+pub trait Wanted<K: Copy + 'static> {
   /// The same as an error holds it.
   fn expected<'a>(self) -> Expected<'a, K>;
 }
@@ -35,6 +38,14 @@ impl<K: Copy + 'static, const N: usize> Wanted<K> for &'static [K; N] {
   #[inline]
   fn expected<'a>(self) -> Expected<'a, K> {
     Expected::one_of(self)
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+impl<K: Copy + 'static> Wanted<K> for std::vec::Vec<K> {
+  fn expected<'a>(self) -> Expected<'a, K> {
+    Expected::OneOf(CowSlice::from_std(std::borrow::Cow::Owned(self)))
   }
 }
 
@@ -131,7 +142,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       return Ok(None);
     };
     if self.cold.lost {
-      self.regain()?;
+      self.recall();
     }
     Ok(Some(HeadRef {
       src: self.src,
@@ -150,7 +161,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     f: impl FnOnce(Shown<'_, 'inp, C>) -> O,
   ) -> PResult<'inp, Option<O>, C> {
     Ok(match self.peek()? {
-      Some(kind) => Some(self.show(kind, f)?),
+      Some(kind) => Some(self.show(kind, f)),
       None => None,
     })
   }
@@ -179,15 +190,15 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     &mut self,
     kind: Kind<'inp, C>,
     f: impl FnOnce(Shown<'_, 'inp, C>) -> O,
-  ) -> PResult<'inp, O, C> {
+  ) -> O {
     if self.cold.lost {
-      self.regain()?;
+      self.recall();
     }
     let span = self.head_span();
-    Ok(match &self.aside {
+    match &self.aside {
       Aside::Token(token) => f(Spanned::new(&span, token)),
       _ => f(Spanned::new(&span, &self.token_of(kind))),
-    })
+    }
   }
 
   /// The token that is made of the head's kind and text.
@@ -200,7 +211,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// behind it. A stop stays.
   #[cold]
   #[inline(never)]
-  fn fail(&mut self) -> FailureOf<'inp, C> {
+  pub(super) fn fail(&mut self) -> FailureOf<'inp, C> {
     match self.cold.failure.take() {
       Some(Failure::Error(error)) => {
         match self.cold.stop.take() {
@@ -213,17 +224,18 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         self.cold.failure = Some(Failure::Halt(halt.clone()));
         Failure::Halt(halt)
       }
-      None => Failure::Halt(Halt::Stopped {
-        at: self.taken.clone(),
-      }),
+      // A head is broken by a failure, and none is taken away but here.
+      None => Failure::Halt(Halt::stopped(self.taken.clone(), 0)),
     }
   }
 }
 
 /// # Takes
 impl<'inp, C: Context<'inp>> Input<'inp, C> {
-  /// Takes the head and gives its span. To be called after a look that found a token; where none is
-  /// there, nothing moves.
+  /// Takes the head and gives its span. To be called after a look that found a token.
+  ///
+  /// Where no token was found, nothing is taken, and nothing says so: the span is that of whatever was
+  /// read last. A parser that does not know writes [`next`](Self::next) or [`eat`](Self::eat).
   #[inline(always)]
   pub fn take(&mut self) -> Sp<'inp, C> {
     if let Head::Token(kind) = self.head {
@@ -306,8 +318,10 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   where
     C::Error: From<UnexpectedTokenOf<'inp, C>> + From<UnexpectedEndOf<'inp, C>>,
   {
-    match self.unexpected_head(wanted) {
-      Ok(Some(token)) => Failure::new::<UnexpectedTokenOf<'inp, C>>(token),
+    match self.peek() {
+      Ok(Some(kind)) => {
+        Failure::new::<UnexpectedTokenOf<'inp, C>>(self.unexpected_token(kind, wanted))
+      }
       Ok(None) => Failure::new::<UnexpectedEndOf<'inp, C>>(self.unexpected_end(wanted)),
       Err(failure) => failure,
     }
@@ -319,14 +333,18 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     &mut self,
     wanted: impl Wanted<Kind<'inp, C>>,
   ) -> PResult<'inp, Option<UnexpectedTokenOf<'inp, C>>, C> {
-    let Some(kind) = self.peek()? else {
-      return Ok(None);
-    };
-    let found = self.show(kind, |token| token.data.clone())?;
+    let head = self.peek()?;
+    Ok(head.map(|kind| self.unexpected_token(kind, wanted)))
+  }
+
+  fn unexpected_token(
+    &mut self,
+    kind: Kind<'inp, C>,
+    wanted: impl Wanted<Kind<'inp, C>>,
+  ) -> UnexpectedTokenOf<'inp, C> {
+    let found = self.show(kind, |token| token.data.clone());
     let span = self.head_span();
-    Ok(Some(
-      UnexpectedToken::with_expected_of(span, wanted.expected()).with_found(found),
-    ))
+    UnexpectedToken::with_expected_of(span, wanted.expected()).with_found(found)
   }
 
   /// What is wrong with a source that ends where [`wanted`](Self::unexpected) has to stand.
@@ -355,39 +373,82 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       Ok(None) => return Failure::new::<UnexpectedEndOf<'inp, C>>(self.unexpected_end(wanted)),
       Err(failure) => return failure,
     };
-    match self.show(kind, |token| token.data.clone()) {
-      Ok(found) => {
-        let found = Spanned::new(self.head_span(), found);
-        Failure::new::<UnexpectedTokenOf<'inp, C>>(error(found))
-      }
-      Err(failure) => failure,
-    }
+    let found = self.show(kind, |token| token.data.clone());
+    let found = Spanned::new(self.head_span(), found);
+    Failure::new::<UnexpectedTokenOf<'inp, C>>(error(found))
   }
 
   /// Takes the next token.
   #[inline(always)]
   #[allow(clippy::should_implement_trait)]
   pub fn next(&mut self) -> PResult<'inp, Option<Spelled<'inp, C>>, C> {
-    match self.peek()? {
-      None => Ok(None),
-      Some(kind) => self.take_token(kind).map(Some),
-    }
+    Ok(match self.peek()? {
+      None => None,
+      Some(kind) => Some(self.take_token(kind)),
+    })
   }
 
   #[inline(always)]
-  pub(in crate::next) fn take_token(
-    &mut self,
-    kind: Kind<'inp, C>,
-  ) -> PResult<'inp, Spelled<'inp, C>, C> {
+  pub(in crate::next) fn take_token(&mut self, kind: Kind<'inp, C>) -> Spelled<'inp, C> {
     if self.cold.lost {
-      self.regain()?;
+      self.recall();
     }
+    // The emitter hears of it first: if that panics, the head has all that it had.
+    self.taking(kind);
     let token = match self.aside.take() {
       Aside::Token(token) => token,
       _ => self.token_of(kind),
     };
-    self.taking(kind);
-    Ok(Spanned::new(self.head_span(), token))
+    Spanned::new(self.head_span(), token)
+  }
+
+  /// Takes the next token, which is of this kind, if `project` makes something of it. One that it gives
+  /// back stays, with all that it had.
+  #[inline]
+  pub(in crate::next) fn take_token_if<O>(
+    &mut self,
+    kind: Kind<'inp, C>,
+    project: impl FnOnce(Spelled<'inp, C>) -> Result<O, Spelled<'inp, C>>,
+  ) -> Option<O> {
+    /// The token is out of the head. If a panic passes, whoever wants it next gets it once more.
+    struct Out<'a, 'inp, C: Context<'inp>> {
+      inp: &'a mut Input<'inp, C>,
+      was_aside: bool,
+    }
+    impl<'inp, C: Context<'inp>> Drop for Out<'_, 'inp, C> {
+      fn drop(&mut self) {
+        if self.was_aside {
+          self.inp.cool();
+          self.inp.cold.lost = true;
+        }
+      }
+    }
+    if self.cold.lost {
+      self.recall();
+    }
+    let (token, was_aside) = match self.aside.take() {
+      Aside::Token(token) => (token, true),
+      _ => (self.token_of(kind), false),
+    };
+    let token = Spanned::new(self.head_span(), token);
+    let out = Out {
+      inp: self,
+      was_aside,
+    };
+    let made = project(token);
+    if made.is_ok() {
+      out.inp.taking(kind);
+    }
+    core::mem::forget(out);
+    match made {
+      Ok(made) => Some(made),
+      Err(token) => {
+        if was_aside {
+          self.aside = Aside::Token(token.data);
+        }
+        None
+      }
+    }
   }
 
   /// Takes the next token if `pred` accepts it.
@@ -399,8 +460,8 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     let Some(kind) = self.peek()? else {
       return Ok(None);
     };
-    Ok(if self.show(kind, pred)? {
-      Some(self.take_token(kind)?)
+    Ok(if self.show(kind, pred) {
+      Some(self.take_token(kind))
     } else {
       None
     })
@@ -424,8 +485,8 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     let Some(kind) = self.peek()? else {
       return Ok(None);
     };
-    Ok(match self.show(kind, f)? {
-      Some(out) => Some((out, self.take_token(kind)?)),
+    Ok(match self.show(kind, f) {
+      Some(out) => Some((out, self.take_token(kind))),
       None => None,
     })
   }
@@ -442,8 +503,8 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     let Some(kind) = self.peek()? else {
       return Ok(None);
     };
-    match self.show(kind, f)? {
-      Some(Ok(out)) => Ok(Some((out, self.take_token(kind)?))),
+    match self.show(kind, f) {
+      Some(Ok(out)) => Ok(Some((out, self.take_token(kind)))),
       Some(Err(error)) => Err(Failure::Error(error)),
       None => Ok(None),
     }
@@ -622,10 +683,13 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
 
   /// If the emitter stops the parse, every read from here on gives that stop.
   #[inline(always)]
-  fn heed(&mut self, answer: PResult<'inp, (), C>) -> PResult<'inp, (), C> {
-    match answer {
-      Err(Failure::Halt(halt)) => Err(self.stop_with(halt)),
-      answer => answer,
+  fn heed(&mut self, answer: Answer<C::Error>) -> PResult<'inp, (), C> {
+    let Err(ending) = answer else {
+      return Ok(());
+    };
+    match ending.into_failure(self.taken.clone()) {
+      Failure::Halt(halt) => Err(self.raise(halt)),
+      error => Err(error),
     }
   }
 
@@ -789,11 +853,20 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     stop
   }
 
-  /// Stops the parse here, for a reason of the caller's.
+  /// Stops the parse here, for a reason of the caller's. Every read from then on gives the
+  /// [stop](Halt::Stopped), with that number in it.
+  ///
+  /// ```ignore
+  /// const TOO_LATE: u32 = 1;
+  ///
+  /// if deadline.has_passed() {
+  ///   return Err(inp.stop(TOO_LATE));
+  /// }
+  /// ```
   #[cold]
-  pub fn stop(&mut self) -> FailureOf<'inp, C> {
+  pub fn stop(&mut self, reason: u32) -> FailureOf<'inp, C> {
     let at = self.taken.clone();
-    self.stop_with(Halt::Stopped { at })
+    self.stop_with(Halt::Stopped { at, reason })
   }
 }
 

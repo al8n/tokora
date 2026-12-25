@@ -23,6 +23,16 @@ use crate::next::problem::Problem;
 ///
 /// What it lexes stays in the window, so the parser gets it from there. Behind the end of a small
 /// memory it goes on without keeping, and those items are lexed again when the parser comes there.
+///
+/// # Stops
+///
+/// A [stop](Halt) that the look meets stops the parse: every read from then on gives it, whatever
+/// the one who looked made of it. So where a source may go on, "the third token is not there yet" is
+/// never taken for "it is not there".
+///
+/// A look tells nothing, with this one exception: if the lexer meets a limit of its own, the parse is
+/// stopped there, and the emitter is told which limit it is. What the look passed over on the way, and
+/// the lexer had refused, stays untold.
 pub struct Ahead<'a, 'inp, C: Context<'inp>> {
   input: &'a mut Input<'inp, C>,
   /// How many tokens were given.
@@ -81,10 +91,8 @@ impl<'inp, C: Context<'inp>> Ahead<'_, 'inp, C> {
   #[inline]
   #[allow(clippy::should_implement_trait)]
   pub fn next(&mut self) -> PResult<'inp, Option<Kind<'inp, C>>, C> {
-    let next = match self.next.take() {
-      None => self.find()?,
-      next => next,
-    };
+    let next = self.peek()?;
+    self.next = None;
     self.given += usize::from(next.is_some());
     Ok(next)
   }
@@ -92,7 +100,7 @@ impl<'inp, C: Context<'inp>> Ahead<'_, 'inp, C> {
   /// The kind of the next token. The look stays in front of it.
   #[inline]
   pub fn peek(&mut self) -> PResult<'inp, Option<Kind<'inp, C>>, C> {
-    if self.next.is_none() {
+    if self.next.is_none() || self.input.head == Head::Broken {
       self.next = self.find()?;
     }
     Ok(self.next)
@@ -107,15 +115,15 @@ impl<'inp, C: Context<'inp>> Ahead<'_, 'inp, C> {
     if self.given == 0 {
       return self.input.head();
     }
-    self.input.head_of(self.walk.as_ref(), kind)
+    Ok(self.input.head_of(self.walk.as_ref(), kind))
   }
 
   fn find(&mut self) -> PResult<'inp, Option<Kind<'inp, C>>, C> {
-    if self.end {
-      return Ok(None);
-    }
-    let next = if self.given == 0 {
+    let next = if self.given == 0 || self.input.head == Head::Broken {
+      // Behind the head only a stop breaks it, which this gives.
       self.input.peek()?
+    } else if self.end {
+      None
     } else {
       loop {
         match self.step()? {
@@ -190,7 +198,7 @@ impl<'inp, C: Context<'inp>> Ahead<'_, 'inp, C> {
       }
     };
     if walk.empties.too_many() {
-      return Err(Failure::Halt(Halt::Stuck {
+      return Err(inp.stop_with(Halt::Stuck {
         at: walk.at.clone(),
       }));
     }
@@ -213,9 +221,10 @@ impl<'inp, C: Context<'inp>> Ahead<'_, 'inp, C> {
         seen
       }
       None => {
-        // The state behind the item before: of the last scan, of the last slot, or of the head.
-        let state = match walk.beyond.take() {
-          Some((state, _)) => state,
+        // The state behind the item before: of the last scan, of the last slot, or of the head. It
+        // stays there until the scan has found something.
+        let state = match &walk.beyond {
+          Some((state, _)) => state.clone(),
           None => match c.slot(walk.number - 1) {
             Some(last) => last.state.clone(),
             None => inp.state.clone(),
@@ -246,18 +255,18 @@ struct Seen<'inp, C: Context<'inp>> {
 }
 
 impl<'inp, C: Context<'inp>> Input<'inp, C> {
-  /// Scans from `at` on, and keeps the item if it is the window's next. The head stays.
+  /// Scans from `at` on, and keeps the item if it is the window's next. The head stays, unless the
+  /// parse is stopped here.
   fn look_at(
     &mut self,
     at: Offset<'inp, C>,
     mut state: State<'inp, C>,
     is_next: bool,
   ) -> PResult<'inp, Seen<'inp, C>, C> {
-    let beyond_budget = match self.charge() {
-      Ok(()) => None,
-      Err(halt) if self.may_probe(&halt) => Some(halt),
-      Err(halt) => return Err(Failure::Halt(halt)),
-    };
+    let is_paid = self.pay();
+    if !is_paid && !self.may_probe() {
+      return Err(self.over_budget(at));
+    }
     let mut aside = Aside::Empty;
     let scan = LexerOf::<'inp, C>::scan(
       self.src,
@@ -266,43 +275,39 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       &mut aside,
       &mut self.scratch,
     );
-    if let Some(halt) = beyond_budget {
-      // There only the end is no stop.
-      if !matches!(scan, Scan::End { .. }) {
-        return Err(Failure::Halt(halt));
+    let waits = self.waits(&scan);
+    if waits || matches!(scan, Scan::End { .. }) {
+      // Neither is read, and beyond the budget neither is a stop of the budget.
+      self.cold.hold += usize::from(is_paid);
+      self.cold.probed &= is_paid;
+    } else if !is_paid {
+      return Err(self.over_budget(at));
+    }
+    if waits {
+      return Err(self.stop_with(Halt::Incomplete { at }));
+    }
+    let (what, start, end) = match scan {
+      Scan::Token { kind, start, end }
+      | Scan::Looked {
+        kind, start, end, ..
+      } => (What::Token(kind), start, end),
+      Scan::Error { start, end, .. } => (What::Error, start, end),
+      Scan::End { at } => (What::End, at.clone(), at),
+      Scan::Halt { start, end, .. } => {
+        self.cold.hold += 1;
+        self.stop_with(Halt::Lexer { at: start.clone() });
+        self.meet_the_limit(aside, start, end);
+        return Err(self.fail());
       }
-      self.cold.probed = false;
-    } else if let Scan::End { .. } = scan {
-      // The end is no item.
-      self.cold.hold += 1;
-    }
-    let (what, start, end, read) = match scan {
-      Scan::Token { kind, start, end } => (What::Token(kind), start, end, ReadFrontier::SpanEnd),
-      Scan::Looked {
-        kind,
-        start,
-        end,
-        read,
-      } => (What::Token(kind), start, end, read),
-      Scan::Error { start, end, read } => (What::Error, start, end, read),
-      Scan::End { at } => (What::End, at.clone(), at, ReadFrontier::Unbounded),
-      Scan::Halt { start, .. } => return Err(Failure::Halt(Halt::Lexer { at: start })),
     };
-    if !self.cold.is_final && self.may_change(&end, &read) {
-      return Err(Failure::Halt(Halt::Incomplete { at }));
-    }
-    let left = if aside.is_empty() {
-      Left::Nothing
-    } else {
-      Left::Aside
-    };
+    let had_aside = !aside.is_empty();
     let kept = is_next
       && self.cold.window.push(|| Slot {
         what,
         start: start.clone(),
         end: end.clone(),
         state: state.clone(),
-        left,
+        had_aside,
         aside: aside.take(),
       });
     if is_next && !kept {
@@ -322,34 +327,27 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     &'a mut self,
     walk: Option<&'a Walk<'inp, C>>,
     kind: Kind<'inp, C>,
-  ) -> PResult<'inp, Option<HeadRef<'a, 'inp, C>>, C> {
-    let Some(walk) = walk else {
-      return Ok(None);
-    };
+  ) -> Option<HeadRef<'a, 'inp, C>> {
+    let walk = walk?;
     let src = self.src;
     let aside = match &walk.beyond {
       Some((_, aside)) => aside,
-      None => self.aside_at(walk.number - 1)?,
+      None => self.aside_at(walk.number - 1),
     };
-    Ok(Some(HeadRef {
+    Some(HeadRef {
       src,
       kind,
       start: &walk.start,
       end: &walk.at,
       aside,
-    }))
+    })
   }
 
   /// What the item of this number left aside, which the window holds. If it was given away, and a
-  /// rollback wants it again, it is scanned again and paid for.
-  fn aside_at(&mut self, number: u64) -> PResult<'inp, &AsideOf<'inp, C>, C> {
-    let looks = self.cold.looking != 0;
+  /// rollback wants it again, it is scanned again: see [`recall`](Self::recall).
+  fn aside_at(&mut self, number: u64) -> &AsideOf<'inp, C> {
     let slot = self.cold.slot(number);
-    let (left, is_there) = slot.map_or((Left::Nothing, true), |slot| {
-      (slot.left, !slot.aside.is_empty())
-    });
-    if left != Left::Nothing && !is_there {
-      self.charge().map_err(Failure::Halt)?;
+    if slot.is_some_and(|slot| slot.had_aside && slot.aside.is_empty()) {
       let last = self.cold.slot(number - 1);
       let before = last.map(|last| (last.end.clone(), last.state.clone()));
       let (at, mut state) = before.unwrap_or_else(|| (self.end.clone(), self.state.clone()));
@@ -357,21 +355,12 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       let _ = LexerOf::<'inp, C>::scan(self.src, at, &mut state, &mut aside, &mut self.scratch);
       if let Some(slot) = self.cold.slot(number) {
         slot.aside = aside;
-        if looks {
-          slot.left = Left::ForALook;
-        }
-      }
-    } else if left == Left::ForALook && !looks {
-      // The parse takes it over.
-      self.cold.looked -= 1;
-      if let Some(slot) = self.cold.slot(number) {
-        slot.left = Left::Aside;
       }
     }
-    Ok(match self.cold.slot(number) {
+    match self.cold.slot(number) {
       Some(slot) => &slot.aside,
       None => &self.aside,
-    })
+    }
   }
 }
 

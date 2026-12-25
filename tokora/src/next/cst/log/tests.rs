@@ -55,6 +55,79 @@ fn a_wrap_stops_at_the_newest_checkpoint() {
   ));
 }
 
+/// A branch that found no memory leaves a whole log when it goes back over the place. One that began
+/// behind it does not.
+#[cfg(feature = "std")]
+#[test]
+fn a_full_log_is_whole_again_before_the_place() {
+  use crate::next::alloc::few::Few;
+  let pieces = core::cell::Cell::new(2);
+  let mut log = Log::<SimpleSpan, u8, _>::new_in(Few(&pieces));
+  log.token(0, SimpleSpan::new(0, 1));
+  let before = log.checkpoint();
+  while !log.is_full() {
+    log.start(1);
+  }
+  let behind = log.checkpoint();
+  log.start(2);
+  assert!(log.rewind(behind) && log.is_full());
+  // To remember what was cut away takes memory, too.
+  pieces.set(1);
+  assert!(log.rewind(before) && !log.is_full());
+  assert_eq!((log.len(), log.depth), (1, 0));
+  log.token(0, SimpleSpan::new(1, 2));
+  assert_eq!((log.len(), log.is_full()), (2, false));
+}
+
+/// A full log holds nothing of what a branch began or ended, so going back cuts nothing. The nodes that
+/// were open are open again all the same.
+#[cfg(feature = "std")]
+#[test]
+fn a_full_log_knows_what_is_open() {
+  use crate::next::alloc::few::Few;
+  let pieces = core::cell::Cell::new(1);
+  let mut log = Log::<SimpleSpan, u8, _>::new_in(Few(&pieces));
+  log.start(7);
+  while !log.is_full() {
+    log.token(0, SimpleSpan::new(0, 1));
+  }
+  let to = log.checkpoint();
+  log.finish(7);
+  assert!(log.rewind(to));
+  assert_eq!(log.depth, 1);
+  let to = log.checkpoint();
+  log.start(8);
+  assert!(log.rewind(to));
+  assert_eq!(log.depth, 1);
+  log.finish(7);
+  assert_eq!(log.depth, 0);
+}
+
+/// A wrap that finds no room writes no link, so going back has none to take back.
+#[cfg(feature = "std")]
+#[test]
+fn a_wrap_without_room_leaves_no_link() {
+  use crate::next::alloc::few::Few;
+  for room_for in 0..8 {
+    let pieces = core::cell::Cell::new(1);
+    let mut log = Log::<SimpleSpan, u8, _>::new_in(Few(&pieces));
+    let to = log.checkpoint();
+    let mark = log.mark();
+    for at in 0..room_for {
+      log.token(0, SimpleSpan::new(at, at + 1));
+    }
+    let len = log.len();
+    log.start_at(mark, 7);
+    assert_eq!(
+      log.unlinked,
+      if log.len() > len { log.len() as u64 } else { 0 }
+    );
+    log.finish(7);
+    assert!(log.rewind(to));
+    assert_eq!((log.len(), log.depth), (0, 0), "{room_for}");
+  }
+}
+
 /// What a test of the sink reads of its log, and writes into it.
 impl<S: Span, K> Log<S, K> {
   pub(in crate::next::cst) fn seen(&self) -> &[Event<S, K>] {

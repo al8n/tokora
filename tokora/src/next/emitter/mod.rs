@@ -1,8 +1,8 @@
 //! Where errors go, and whether a parse goes on after one.
 
 use super::{
-  failure::Failure,
-  lexer::{KindOf, LexErrorOf, Lexer, OffsetOf},
+  failure::{Failure, Halt},
+  lexer::{KindOf, LexErrorOf, Lexer},
   problem::Problem,
 };
 use crate::{emitter::ReplaySafeEmitter, utils::Ignored};
@@ -20,15 +20,44 @@ pub use {
   verbose::{Diagnostics, Verbose, VerboseMark},
 };
 
-/// What an [`Emitter`] answers: the parse goes on, or it ends with this.
+/// What an [`Emitter`] answers: the parse goes on, or it ends. `Err(error.into())` ends it with an error
+/// of the grammar.
+pub type Answer<E> = Result<(), Ending<E>>;
+
+/// How an [`Emitter`] ends the parse.
 ///
-/// - `Err(error.into())` ends it with an error of the grammar. A parser that knows how to go on after
-///   an error may do so.
-/// - `Err(Failure::Halt(halt))` stops it: every read from then on gives the
-///   [stop](super::Halt), and no recovery passes over it. `Verbose` says so when there is no memory for
-///   what it is told, and one of your own may say
-///   [`Halt::Stopped`](super::Halt::Stopped) after a hundred errors.
-pub type Answer<'inp, L, E> = Result<(), Failure<E, OffsetOf<'inp, L>>>;
+/// The two that are no error stop it: every read from then on gives the [stop](super::Halt), and no
+/// recovery passes over it. The input knows the place, so that is not said here. A branch that goes back
+/// takes such a stop with it, together with what was told in it: say it again when it is so again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Ending<E> {
+  /// With this error of the grammar. A parser that knows how to go on after an error may do so.
+  Error(E),
+  /// The emitter has enough, as after a hundred errors: [`Halt::Stopped`](super::Halt::Stopped), with
+  /// this number as the reason.
+  Stopped(u32),
+  /// There is no memory for what it was told: [`Halt::Memory`](super::Halt::Memory).
+  Memory,
+}
+
+impl<E> Ending<E> {
+  /// The same as a parser answers it, in a parse that stands at `at`.
+  pub(in crate::next) fn into_failure<O>(self, at: O) -> Failure<E, O> {
+    match self {
+      Self::Error(error) => Failure::Error(error),
+      Self::Stopped(reason) => Failure::Halt(Halt::Stopped { at, reason }),
+      Self::Memory => Failure::Halt(Halt::Memory { at }),
+    }
+  }
+}
+
+impl<E> From<E> for Ending<E> {
+  #[inline(always)]
+  fn from(error: E) -> Self {
+    Self::Error(error)
+  }
+}
 
 /// Where the errors of a parse go, and whether it goes on after one.
 ///
@@ -58,7 +87,7 @@ pub type Answer<'inp, L, E> = Result<(), Failure<E, OffsetOf<'inp, L>>>;
 /// An emitter that treats one class of problem in its own way looks at [`Problem::KIND`], a constant:
 ///
 /// ```ignore
-/// fn problem<P: Problem<'inp, L>>(&mut self, span: L::Span, problem: P) -> Answer<'inp, L, E>
+/// fn problem<P: Problem<'inp, L>>(&mut self, span: L::Span, problem: P) -> Answer<E>
 /// where
 ///   E: From<P>,
 /// {
@@ -88,14 +117,14 @@ pub trait Emitter<'inp, L: Lexer<'inp>, E> {
   fn rewind(&mut self, to: &L::Offset, mark: Self::Mark);
 
   /// An error of the grammar that a parse can go on after. `Err` ends the parse with it.
-  fn error(&mut self, span: L::Span, error: E) -> Answer<'inp, L, E>;
+  fn error(&mut self, span: L::Span, error: E) -> Answer<E>;
 
   /// The lexer refused `span`, or met a limit of its own there. `Err` ends the parse.
-  fn lexer_error(&mut self, span: L::Span, error: LexErrorOf<'inp, L>) -> Answer<'inp, L, E>;
+  fn lexer_error(&mut self, span: L::Span, error: LexErrorOf<'inp, L>) -> Answer<E>;
 
   /// What a combinator found wrong with `span`. `Err` ends the parse.
   #[inline]
-  fn problem<P: Problem<'inp, L>>(&mut self, span: L::Span, problem: P) -> Answer<'inp, L, E>
+  fn problem<P: Problem<'inp, L>>(&mut self, span: L::Span, problem: P) -> Answer<E>
   where
     E: From<P>,
   {
@@ -104,13 +133,13 @@ pub trait Emitter<'inp, L: Lexer<'inp>, E> {
 
   /// Something to say that is no error.
   #[inline]
-  fn warning(&mut self, _: L::Span, _: E) -> Answer<'inp, L, E> {
+  fn warning(&mut self, _: L::Span, _: E) -> Answer<E> {
     Ok(())
   }
 
   /// A recovery passed over `tokens` tokens in `span`.
   #[inline]
-  fn skipped(&mut self, _: L::Span, _tokens: usize) -> Answer<'inp, L, E> {
+  fn skipped(&mut self, _: L::Span, _tokens: usize) -> Answer<E> {
     Ok(())
   }
 
@@ -154,17 +183,17 @@ where
   }
 
   #[inline(always)]
-  fn error(&mut self, span: L::Span, error: E) -> Answer<'inp, L, E> {
+  fn error(&mut self, span: L::Span, error: E) -> Answer<E> {
     (**self).error(span, error)
   }
 
   #[inline(always)]
-  fn lexer_error(&mut self, span: L::Span, error: LexErrorOf<'inp, L>) -> Answer<'inp, L, E> {
+  fn lexer_error(&mut self, span: L::Span, error: LexErrorOf<'inp, L>) -> Answer<E> {
     (**self).lexer_error(span, error)
   }
 
   #[inline(always)]
-  fn problem<P: Problem<'inp, L>>(&mut self, span: L::Span, problem: P) -> Answer<'inp, L, E>
+  fn problem<P: Problem<'inp, L>>(&mut self, span: L::Span, problem: P) -> Answer<E>
   where
     E: From<P>,
   {
@@ -172,12 +201,12 @@ where
   }
 
   #[inline(always)]
-  fn warning(&mut self, span: L::Span, warning: E) -> Answer<'inp, L, E> {
+  fn warning(&mut self, span: L::Span, warning: E) -> Answer<E> {
     (**self).warning(span, warning)
   }
 
   #[inline(always)]
-  fn skipped(&mut self, span: L::Span, tokens: usize) -> Answer<'inp, L, E> {
+  fn skipped(&mut self, span: L::Span, tokens: usize) -> Answer<E> {
     (**self).skipped(span, tokens)
   }
 
@@ -220,13 +249,13 @@ where
   fn rewind(&mut self, _: &L::Offset, (): ()) {}
 
   #[inline(always)]
-  fn error(&mut self, _: L::Span, error: E) -> Answer<'inp, L, E> {
+  fn error(&mut self, _: L::Span, error: E) -> Answer<E> {
     Err(error.into())
   }
 
   #[inline(always)]
-  fn lexer_error(&mut self, _: L::Span, error: LexErrorOf<'inp, L>) -> Answer<'inp, L, E> {
-    Err(Failure::new(error))
+  fn lexer_error(&mut self, _: L::Span, error: LexErrorOf<'inp, L>) -> Answer<E> {
+    Err(Ending::Error(E::from(error)))
   }
 }
 
@@ -244,18 +273,18 @@ impl<'inp, L: Lexer<'inp>, E> Emitter<'inp, L, E> for Silent {
   fn rewind(&mut self, _: &L::Offset, (): ()) {}
 
   #[inline(always)]
-  fn error(&mut self, _: L::Span, _: E) -> Answer<'inp, L, E> {
+  fn error(&mut self, _: L::Span, _: E) -> Answer<E> {
     Ok(())
   }
 
   #[inline(always)]
-  fn lexer_error(&mut self, _: L::Span, _: LexErrorOf<'inp, L>) -> Answer<'inp, L, E> {
+  fn lexer_error(&mut self, _: L::Span, _: LexErrorOf<'inp, L>) -> Answer<E> {
     Ok(())
   }
 
   /// Not even converted.
   #[inline(always)]
-  fn problem<P: Problem<'inp, L>>(&mut self, _: L::Span, _: P) -> Answer<'inp, L, E>
+  fn problem<P: Problem<'inp, L>>(&mut self, _: L::Span, _: P) -> Answer<E>
   where
     E: From<P>,
   {
@@ -274,18 +303,18 @@ impl<'inp, L: Lexer<'inp>, E> Emitter<'inp, L, E> for Ignored<()> {
   fn rewind(&mut self, _: &L::Offset, (): ()) {}
 
   #[inline(always)]
-  fn error(&mut self, _: L::Span, _: E) -> Answer<'inp, L, E> {
+  fn error(&mut self, _: L::Span, _: E) -> Answer<E> {
     Ok(())
   }
 
   #[inline(always)]
-  fn lexer_error(&mut self, _: L::Span, _: LexErrorOf<'inp, L>) -> Answer<'inp, L, E> {
+  fn lexer_error(&mut self, _: L::Span, _: LexErrorOf<'inp, L>) -> Answer<E> {
     Ok(())
   }
 
   /// Not even converted.
   #[inline(always)]
-  fn problem<P: Problem<'inp, L>>(&mut self, _: L::Span, _: P) -> Answer<'inp, L, E>
+  fn problem<P: Problem<'inp, L>>(&mut self, _: L::Span, _: P) -> Answer<E>
   where
     E: From<P>,
   {

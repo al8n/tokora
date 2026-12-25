@@ -5,6 +5,8 @@ use std::collections::VecDeque;
 
 use tokora::next::{Answer, DefaultMemory};
 
+use tokora::next::emitter::Ending;
+
 use crate::support::*;
 
 // ── Error type ────────────────────────────────────────────────────────────────
@@ -88,16 +90,16 @@ impl<'inp> Emitter<'inp, TestLexer<'inp>, ContainerTestError> for ContainerEmitt
     &mut self,
     _: SimpleSpan,
     error: ContainerTestError,
-  ) -> Answer<'inp, TestLexer<'inp>, ContainerTestError> {
-    Err(Failure::Error(error))
+  ) -> Answer<ContainerTestError> {
+    Err(Ending::Error(error))
   }
 
   fn lexer_error(
     &mut self,
     _: SimpleSpan,
     (): (),
-  ) -> Answer<'inp, TestLexer<'inp>, ContainerTestError> {
-    Err(Failure::Error(ContainerTestError))
+  ) -> Answer<ContainerTestError> {
+    Err(Ending::Error(ContainerTestError))
   }
 }
 

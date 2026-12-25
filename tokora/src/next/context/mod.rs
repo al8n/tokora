@@ -47,7 +47,7 @@ use super::{
   label = "one of its parts does not fit the others",
   note = "a context needs a lexer, an emitter of its error for that lexer, and a memory for that lexer's items"
 )]
-pub trait Context<'inp>: Sized + 'inp {
+pub trait Context<'inp>: Sized {
   /// What reads the source.
   type Lexer: Lexer<'inp>;
   /// Which language this is. It keeps apart two languages that share an error type, since each
@@ -93,11 +93,10 @@ impl<L, E, M, Lang: ?Sized, A, W> fmt::Debug for ParserContext<'_, L, E, M, Lang
 impl<'inp, L, E, M, Lang, A, W> Context<'inp> for ParserContext<'inp, L, E, M, Lang, A, W>
 where
   L: Lexer<'inp>,
-  E: 'inp,
-  M: Emitter<'inp, L, E> + 'inp,
-  Lang: ?Sized + 'inp,
-  A: Alloc + 'inp,
-  W: Memory<Slot<'inp, L>> + NewIn<A> + 'inp,
+  M: Emitter<'inp, L, E>,
+  Lang: ?Sized,
+  A: Alloc,
+  W: Memory<Slot<'inp, L>> + NewIn<A>,
 {
   type Lexer = L;
   type Lang = Lang;

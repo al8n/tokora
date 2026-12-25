@@ -32,10 +32,10 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// Goes back to `to`.
   ///
   /// Items that were read since then come again, and are not paid for twice, unless the memory did
-  /// not hold them. The emitter forgets what it was told since then. A stop that was met since then
-  /// is taken back too.
+  /// not hold them. The emitter forgets what it was told since then. A [stop](Halt) that was met since
+  /// then stays, unless [`lift_stop`](Self::lift_stop) comes first.
   #[inline]
   pub fn restore(&mut self, to: Checkpoint<'inp, C>) {
-    self.leave(to, Level::BY_HAND, false);
+    self.leave(to, Level::BY_HAND);
   }
 }

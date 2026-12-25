@@ -173,7 +173,7 @@ fn a_failed_attempt_drops_its_seed() {
     let mut c = try_num
       .repeated()
       .at_most(1)
-      .collect_with(|_| core::mem::take(&mut seed));
+      .collect_with(|_| Ok(core::mem::take(&mut seed)));
     let first: Result<Vec<i64>, Failure<E>> = c.parse_input(inp);
     assert!(first.is_err());
     c.parse_input(inp)

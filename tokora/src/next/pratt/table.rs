@@ -131,10 +131,10 @@ where
       let Some(kind) = inp.peek()? else {
         return Err(missing_operand(inp, right));
       };
-      match inp.show(kind, |token| term_or_trivia::<_, Expr, Power>(token.data))? {
+      match inp.show(kind, |token| term_or_trivia::<_, Expr, Power>(token.data)) {
         (Term::Trivia, _) => drop(inp.take()),
         (Term::Prefix, power) => {
-          let operator = inp.take_token(kind)?;
+          let operator = inp.take_token(kind);
           return Ok(PrattLHS::Prefix(Precedenced::new(operator, power)));
         }
         (Term::Operand | Term::Other, _) => return Err(missing_operand(inp, right)),
@@ -160,17 +160,17 @@ where
       let Some(kind) = inp.peek()? else {
         return Ok(PrattRHS::End);
       };
-      let (sign, power) = inp.show(kind, |token| sign_or_trivia::<_, Expr, Power>(token.data))?;
+      let (sign, power) = inp.show(kind, |token| sign_or_trivia::<_, Expr, Power>(token.data));
       match sign {
         Sign::End => return Ok(PrattRHS::End),
         Sign::Trivia => drop(inp.take()),
         Sign::Adjacent => return Err(missing_operator(inp)),
         Sign::Postfix => {
-          let operator = inp.take_token(kind)?;
+          let operator = inp.take_token(kind);
           return Ok(PrattRHS::Postfix(Precedenced::new(operator, power)));
         }
         Sign::Left | Sign::Right | Sign::Neither => {
-          let operator = sign.infix(inp.take_token(kind)?);
+          let operator = sign.infix(inp.take_token(kind));
           return Ok(PrattRHS::Infix(Precedenced::new(operator, power)));
         }
       }
