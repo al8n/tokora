@@ -168,7 +168,8 @@ impl<'inp, const WRONG: u8> Lexer<'inp> for Numbers<WRONG> {
         let (start, end) = match WRONG {
           GOES_BACK if at > 2 => (at - 1, at + width),
           CUTS_A_LETTER if width > 1 => (at, at + 1),
-          TAKES_NOTHING => (at, at),
+          // It gives up in the end, so that a kit without its bound fails and does not hang.
+          TAKES_NOTHING if mode.signs < 100_000 => (at, at),
           _ => (at, at + width),
         };
         out.token(Tok(Kind::Sign, mode.signs as u64));
