@@ -48,7 +48,7 @@ mod collect;
 mod list;
 mod policy;
 
-pub use collect::Collect;
+pub use collect::{Accumulate, Collect, CollectInto};
 pub use list::{IdentLists, try_ident_list};
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use list::{List, Separated1, list, separated1};
@@ -247,6 +247,13 @@ impl<P, S, N, L, T, U, D> Repetition<P, S, N, L, T, U, D> {
   #[inline(always)]
   pub fn collect_with<K: Default>(self, container: K) -> Collect<Self, K> {
     Collect::new(self, container)
+  }
+
+  /// Puts the elements into `container`, which stays the caller's, behind those that are in it. A run
+  /// that fails leaves in it what was parsed so far. The parser gives the span of the whole.
+  #[inline(always)]
+  pub const fn collect_into<'a, K>(&'a mut self, container: &'a mut K) -> CollectInto<'a, Self, K> {
+    CollectInto::new(self, container)
   }
 
   #[inline(always)]

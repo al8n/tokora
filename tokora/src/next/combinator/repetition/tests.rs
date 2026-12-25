@@ -742,14 +742,10 @@ fn a_container_may_look_at_the_marks() {
   // The same into a container that stays the caller's, also when the list fails.
   let (mut list, mut seen) = (list(), Seen::default());
   let mut inp = Input::<Strict<'_>>::new("( w , w , )", Fatal);
-  let whole = Collect::new(&mut list, &mut seen).parse_input(&mut inp);
+  let whole = list.collect_into(&mut seen).parse_input(&mut inp);
   assert_eq!((whole, &seen.0), (Ok(SimpleSpan::new(0, 11)), &all));
   let mut inp = Input::<Strict<'_>>::new("( w w )", Fatal);
-  assert!(
-    Collect::new(&mut list, &mut seen)
-      .parse_input(&mut inp)
-      .is_err()
-  );
+  assert!(list.collect_into(&mut seen).parse_input(&mut inp).is_err());
   assert_eq!(seen.0[all.len()..], [('(', 0), ('w', 2)]);
 }
 

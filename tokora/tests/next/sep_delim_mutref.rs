@@ -39,7 +39,7 @@ macro_rules! sep_delim_mutref_tests {
         let inner = $wrap!(sep);
         let mut delim = inner.delimited::<Bracket<(), (), ()>>();
         let mut container = Vec::<i64>::new();
-        let mut collect = Collect::new(&mut delim, &mut container);
+        let mut collect = delim.collect_into(&mut container);
         let _span: SimpleSpan = collect.parse_input(inp)?;
         Ok(core::mem::take(&mut container))
       }

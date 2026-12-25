@@ -36,7 +36,7 @@ macro_rules! sep_mr {
         let $s = f.separated::<Comma>();
         let mut inner = $build;
         let mut container = Vec::<i64>::new();
-        let mut collect = Collect::new(&mut inner, &mut container);
+        let mut collect = inner.collect_into(&mut container);
         let _span = collect.parse_input(inp)?;
         Ok(core::mem::take(&mut container))
       }

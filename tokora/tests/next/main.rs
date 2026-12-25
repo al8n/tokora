@@ -55,6 +55,7 @@ mod misc_parsers;
 mod misc_pratt;
 mod missing_separator;
 mod nonparser;
+mod own_types;
 mod padded;
 mod parse_input;
 mod parser_basic;

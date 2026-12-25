@@ -28,9 +28,9 @@ use super::{
   combinator::repetition::{Adjacent, By, Declines, Refuse, Repetition, Unbounded, While},
   combinator::{
     Accepted, AndThen, AndThenWith, AsLong, ByRef, Fold, IgnoreThen, Ignored, InPlace, InSpan,
-    InText, InplaceRecover, Labelled, Map, MapWith, Opt, Padded, PaddedLeft, PaddedRight, PeekThen,
-    Recover, SkipThenRetry, Then, ThenIgnore, ThenValue, TryFold, TryFoldWith, Unwrapped, Validate,
-    ValidateWith,
+    InText, InplaceRecover, InplaceRecoverInput, Labelled, Map, MapWith, Opt, Padded, PaddedLeft,
+    PaddedRight, PeekThen, Recover, RecoverInput, SkipThenRetry, Then, ThenIgnore, ThenValue,
+    TryFold, TryFoldWith, Unwrapped, Validate, ValidateWith,
   },
   context::Context,
   failure::PResult,
@@ -320,6 +320,33 @@ pub trait ParseInput<'inp, C: Context<'inp>> {
     R: FnMut(&mut Input<'inp, C>, C::Error) -> PResult<'inp, Self::Output, C>,
   {
     Recover {
+      parser: self,
+      recovery,
+    }
+  }
+
+  /// [`recover`](Self::recover) by a strategy that is a type: a [`RecoverInput`].
+  #[inline(always)]
+  fn recover_with<R>(self, recovery: R) -> Recover<Self, R>
+  where
+    Self: Sized,
+    R: RecoverInput<'inp, C, Self::Output>,
+  {
+    Recover {
+      parser: self,
+      recovery,
+    }
+  }
+
+  /// [`inplace_recover`](Self::inplace_recover) by a strategy that is a type: an
+  /// [`InplaceRecoverInput`].
+  #[inline(always)]
+  fn inplace_recover_with<R>(self, recovery: R) -> InplaceRecover<Self, R>
+  where
+    Self: Sized,
+    R: InplaceRecoverInput<'inp, C, Self::Output>,
+  {
+    InplaceRecover {
       parser: self,
       recovery,
     }

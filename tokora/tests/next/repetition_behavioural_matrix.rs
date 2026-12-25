@@ -750,7 +750,7 @@ macro_rules! borrowed_variants {
             let mut container = Vec::<i64>::new();
             let mut inner = $build;
             let out: Result<SimpleSpan, Failure<Diag>> = {
-              let mut collect = Collect::new(&mut inner, &mut container);
+              let mut collect = inner.collect_into(&mut container);
               collect.parse_input(inp)
             };
             Ok((container, out.is_err(), take_accepts()))

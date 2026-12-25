@@ -11,6 +11,93 @@ use crate::{
   pratt::PrattFloor,
 };
 
+/// How an expression of tokens becomes one token: see [`Input::pratt_by`].
+///
+/// Three functions are one: `(prefix, infix, postfix)`, as [`Input::pratt`] takes them. A type of
+/// one's own can have what its folds share as fields.
+pub trait PrattFoldTokens<'inp, C: Context<'inp>> {
+  /// A prefix operator and its operand.
+  fn fold_prefix(
+    &mut self,
+    operator: Spelled<'inp, C>,
+    operand: Spelled<'inp, C>,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, Spelled<'inp, C>, C>;
+
+  /// An operator between its operands. It says how it associates.
+  fn fold_infix(
+    &mut self,
+    left: Spelled<'inp, C>,
+    right: Spelled<'inp, C>,
+    operator: SpelledSides<'inp, C>,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, Spelled<'inp, C>, C>;
+
+  /// An operand and a postfix operator.
+  fn fold_postfix(
+    &mut self,
+    operand: Spelled<'inp, C>,
+    operator: Spelled<'inp, C>,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, Spelled<'inp, C>, C>;
+}
+
+/// The token of an infix operator, by how it associates, with its span.
+pub type SpelledSides<'inp, C> =
+  Spanned<PrattInfix<Tok<'inp, C>, Tok<'inp, C>, Tok<'inp, C>>, Sp<'inp, C>>;
+
+impl<'inp, C, Prefix, Infix, Postfix> PrattFoldTokens<'inp, C> for (Prefix, Infix, Postfix)
+where
+  C: Context<'inp>,
+  Prefix: FnMut(
+    Spelled<'inp, C>,
+    Spelled<'inp, C>,
+    &mut Input<'inp, C>,
+  ) -> PResult<'inp, Spelled<'inp, C>, C>,
+  Infix: FnMut(
+    Spelled<'inp, C>,
+    Spelled<'inp, C>,
+    SpelledSides<'inp, C>,
+    &mut Input<'inp, C>,
+  ) -> PResult<'inp, Spelled<'inp, C>, C>,
+  Postfix: FnMut(
+    Spelled<'inp, C>,
+    Spelled<'inp, C>,
+    &mut Input<'inp, C>,
+  ) -> PResult<'inp, Spelled<'inp, C>, C>,
+{
+  #[inline(always)]
+  fn fold_prefix(
+    &mut self,
+    operator: Spelled<'inp, C>,
+    operand: Spelled<'inp, C>,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, Spelled<'inp, C>, C> {
+    (self.0)(operator, operand, inp)
+  }
+
+  #[inline(always)]
+  fn fold_infix(
+    &mut self,
+    left: Spelled<'inp, C>,
+    right: Spelled<'inp, C>,
+    operator: SpelledSides<'inp, C>,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, Spelled<'inp, C>, C> {
+    (self.1)(left, right, operator, inp)
+  }
+
+  #[inline(always)]
+  fn fold_postfix(
+    &mut self,
+    operand: Spelled<'inp, C>,
+    operator: Spelled<'inp, C>,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, Spelled<'inp, C>, C> {
+    (self.2)(operand, operator, inp)
+  }
+}
+
 /// # Expressions
 #[cfg_attr(docsrs, doc(cfg(feature = "pratt")))]
 impl<'inp, C: Context<'inp>> Input<'inp, C> {
@@ -44,7 +131,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     Infix: FnMut(
       Spelled<'inp, C>,
       Spelled<'inp, C>,
-      Spanned<PrattInfix<Tok<'inp, C>, Tok<'inp, C>, Tok<'inp, C>>, Sp<'inp, C>>,
+      SpelledSides<'inp, C>,
       &mut Self,
     ) -> PResult<'inp, Spelled<'inp, C>, C>,
     Postfix:
@@ -58,10 +145,10 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   #[inline]
   pub fn pratt_with_min_precedence<Expr: ?Sized, Power, Prefix, Infix, Postfix>(
     &mut self,
-    _: PrattTable<Expr, Power>,
-    mut prefix: Prefix,
-    mut infix: Infix,
-    mut postfix: Postfix,
+    table: PrattTable<Expr, Power>,
+    prefix: Prefix,
+    infix: Infix,
+    postfix: Postfix,
     min_precedence: Power,
   ) -> PResult<'inp, Option<Spelled<'inp, C>>, C>
   where
@@ -75,22 +162,23 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     Infix: FnMut(
       Spelled<'inp, C>,
       Spelled<'inp, C>,
-      Spanned<PrattInfix<Tok<'inp, C>, Tok<'inp, C>, Tok<'inp, C>>, Sp<'inp, C>>,
+      SpelledSides<'inp, C>,
       &mut Self,
     ) -> PResult<'inp, Spelled<'inp, C>, C>,
     Postfix:
       FnMut(Spelled<'inp, C>, Spelled<'inp, C>, &mut Self) -> PResult<'inp, Spelled<'inp, C>, C>,
   {
-    let floor = PrattFloor::Inclusive(min_precedence);
-    self.pratt_in(&floor, &mut prefix, &mut infix, &mut postfix)
+    self.pratt_by(table, &mut (prefix, infix, postfix), min_precedence)
   }
 
-  fn pratt_in<Expr: ?Sized, Power, Prefix, Infix, Postfix>(
+  /// [`pratt_with_min_precedence`](Self::pratt_with_min_precedence) with the three folds as one type.
+  /// It is lent, so what it keeps can be read when the expression has ended.
+  #[inline]
+  pub fn pratt_by<Expr: ?Sized, Power, Folds>(
     &mut self,
-    floor: &PrattFloor<Power>,
-    prefix: &mut Prefix,
-    infix: &mut Infix,
-    postfix: &mut Postfix,
+    _: PrattTable<Expr, Power>,
+    folds: &mut Folds,
+    min_precedence: Power,
   ) -> PResult<'inp, Option<Spelled<'inp, C>>, C>
   where
     C::Error: From<UnexpectedEndOfLhsOf<'inp, C>>
@@ -98,16 +186,23 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       + From<NonAssociativeChainOf<'inp, C>>,
     Tok<'inp, C>: PrattToken<'inp, Expr, Power>,
     Power: PrattPower,
-    Prefix:
-      FnMut(Spelled<'inp, C>, Spelled<'inp, C>, &mut Self) -> PResult<'inp, Spelled<'inp, C>, C>,
-    Infix: FnMut(
-      Spelled<'inp, C>,
-      Spelled<'inp, C>,
-      Spanned<PrattInfix<Tok<'inp, C>, Tok<'inp, C>, Tok<'inp, C>>, Sp<'inp, C>>,
-      &mut Self,
-    ) -> PResult<'inp, Spelled<'inp, C>, C>,
-    Postfix:
-      FnMut(Spelled<'inp, C>, Spelled<'inp, C>, &mut Self) -> PResult<'inp, Spelled<'inp, C>, C>,
+    Folds: PrattFoldTokens<'inp, C>,
+  {
+    self.pratt_in::<Expr, Power, Folds>(&PrattFloor::Inclusive(min_precedence), folds)
+  }
+
+  fn pratt_in<Expr: ?Sized, Power, Folds>(
+    &mut self,
+    floor: &PrattFloor<Power>,
+    folds: &mut Folds,
+  ) -> PResult<'inp, Option<Spelled<'inp, C>>, C>
+  where
+    C::Error: From<UnexpectedEndOfLhsOf<'inp, C>>
+      + From<UnexpectedEndOfRhsOf<'inp, C>>
+      + From<NonAssociativeChainOf<'inp, C>>,
+    Tok<'inp, C>: PrattToken<'inp, Expr, Power>,
+    Power: PrattPower,
+    Folds: PrattFoldTokens<'inp, C>,
   {
     self.descend(|inp| {
       crate::native_stack::maybe_grow(|| {
@@ -120,8 +215,8 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
           Term::Prefix => {
             let operator = inp.take_token(kind)?;
             let below = PrattFloor::Inclusive(power);
-            match inp.pratt_in(&below, prefix, infix, postfix)? {
-              Some(operand) => prefix(operator, operand, inp)?,
+            match inp.pratt_in::<Expr, Power, Folds>(&below, folds)? {
+              Some(operand) => folds.fold_prefix(operator, operand, inp)?,
               None => {
                 let at = inp.offset();
                 let problem = UnexpectedEoLhs::eolhs_of(at.clone());
@@ -144,7 +239,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
             _ if !floor.admits(&power) => return Ok(Some(expression)),
             Sign::Postfix => {
               let operator = inp.take_token(kind)?;
-              expression = postfix(expression, operator, inp)?;
+              expression = folds.fold_postfix(expression, operator, inp)?;
               continue;
             }
             _ if neither.as_ref() == Some(&power) => return Err(chain(inp)),
@@ -156,12 +251,12 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
             Sign::Left | Sign::Neither => PrattFloor::Exclusive(power),
           };
           let operator = inp.take_token(kind)?;
-          let Some(right) = inp.pratt_in(&below, prefix, infix, postfix)? else {
+          let Some(right) = inp.pratt_in::<Expr, Power, Folds>(&below, folds)? else {
             no_right(inp)?;
             return Ok(Some(expression));
           };
           let operator = Spanned::new(operator.span, sign.infix(operator.data));
-          expression = infix(expression, right, operator, inp)?;
+          expression = folds.fold_infix(expression, right, operator, inp)?;
           neither = match below {
             PrattFloor::Exclusive(power) if sign == Sign::Neither => Some(power),
             _ => None,

@@ -414,7 +414,7 @@ fn a_seeded_borrowed_destination_reports_the_refusal_at_its_first_element() {
     let mut inner = try_num.repeated();
     let mut container = Some(100i64);
     {
-      let mut collect = Collect::new(&mut inner, &mut container);
+      let mut collect = inner.collect_into(&mut container);
       let _span = collect.parse_input(inp)?;
     }
     assert_eq!(
@@ -452,7 +452,7 @@ fn an_empty_borrowed_destination_reports_the_refusal_at_its_second_element() {
     let mut inner = try_num.repeated();
     let mut container: Option<i64> = None;
     {
-      let mut collect = Collect::new(&mut inner, &mut container);
+      let mut collect = inner.collect_into(&mut container);
       let _span = collect.parse_input(inp)?;
     }
     assert_eq!(container, Some(1), "the first element fits");
