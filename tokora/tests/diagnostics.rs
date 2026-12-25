@@ -25,7 +25,7 @@
 //! rustc's diagnostic rendering churns between releases — note ordering, `help:` wording,
 //! and the underline art all move — so a `.stderr` committed against stable would go red
 //! on a schedule nobody controls. The files here are therefore generated on the crate's
-//! **MSRV toolchain** (currently 1.95; see [`PINNED_RUSTC`]), and the test **skips itself on
+//! **MSRV toolchain** (currently 1.100; see [`PINNED_RUSTC`]), and the test **skips itself on
 //! any other rustc**.
 //!
 //! The cost of that is exact and worth stating rather than glossing: **this rail proves
@@ -43,7 +43,7 @@
 /// report this version skips the cases rather than diffing against another release's
 /// rendering. Kept in step with the workspace `Cargo.toml`'s `rust-version` — see the module
 /// docs above.
-const PINNED_RUSTC: &str = "1.95.0";
+const PINNED_RUSTC: &str = "1.100.1";
 
 /// The rustc trybuild's inner `cargo` will use: the `RUSTC` override if the environment
 /// sets one, otherwise whatever `rustc` resolves to on `PATH` — which is the rustup shim,
@@ -57,7 +57,7 @@ fn rustc_version() -> Option<String> {
   if !out.status.success() {
     return None;
   }
-  // `rustc 1.95.0 (59807616e 2026-04-14)` -> `1.95.0`
+  // `rustc 1.100.1 (<commit> <date>)` -> `1.100.1`
   String::from_utf8(out.stdout)
     .ok()?
     .split_whitespace()
@@ -84,7 +84,7 @@ fn on_unimplemented_messages_match_their_committed_stderr() {
       eprintln!(
         "R8 skipped: the committed .stderr is pinned to rustc {PINNED_RUSTC}, this is {}. \
          Run under the toolchain the workspace Cargo.toml declares as `rust-version` (e.g. \
-         `cargo +1.95 test -p tokora --all-features --test diagnostics`).",
+         `cargo +1.100 test -p tokora --all-features --test diagnostics`).",
         other.as_deref().unwrap_or("unknown")
       );
       return;
@@ -226,6 +226,9 @@ fn every_ui_case_file_is_registered() {
 ///
 /// The two `next_repetition_*` cases pin the same for the rules of a list: a maximum asks for its own
 /// problem and a list without one does not, and a rule is said once.
+///
+/// `next_list_elsewhere` pins that no list goes to the heap of the program unseen: in a context with an
+/// allocator of its own, a `Vec` without that allocator is refused.
 const BOUND_CASES: &[&str] = &[
   "tests/ui/session_sink.rs",
   "tests/ui/bundle1_policy.rs",
@@ -242,6 +245,7 @@ const BOUND_CASES: &[&str] = &[
   "tests/ui/next_problem_not_listed.rs",
   "tests/ui/next_repetition_problem.rs",
   "tests/ui/next_repetition_twice.rs",
+  "tests/ui/next_list_elsewhere.rs",
 ];
 
 /// Per case: the ui file, the curated headline its trait's attribute must produce, and
