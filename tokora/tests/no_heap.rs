@@ -28,9 +28,9 @@ use tokora::{
   ScanLookahead, SimpleSpan, Token,
   error::{MissingSyntax, NonAssociativeChain, Unclosed, UnexpectedEnd, UnexpectedToken},
   next::{
-    Aside, Context, Failure, Halt, Input, Lexer, PResult, ParseAttempt, ParseInput, ParserContext,
-    Parts, Scan, TryParseInput, Verbose,
-    alloc::{DefaultAlloc, NewIn},
+    Aside, Context, Failure, Fatal, Halt, Input, Lexer, PResult, ParseAttempt, ParseInput,
+    ParserContext, Parts, Scan, TryParseInput, Verbose,
+    alloc::{DefaultAlloc, NewIn, NoHeap},
     combinator::{braces, just, labelled, parens, until},
     parse::parse_in,
     pratt::{PrattInfix, PrattLHS, PrattRHS, PrattTable, Precedenced, Spelled, flat},
@@ -573,6 +573,30 @@ fn a_block_serves_one_text_after_the_other() {
     used.push(arena.used.get());
   }
   assert_eq!(used[1], used[5], "the same text takes the same memory");
+}
+
+/// With no memory at all, what needs none has its answer, and the first thing that needs some stops the
+/// parse.
+#[test]
+fn a_parse_may_have_no_memory() {
+  type Cx<'inp> = ParserContext<'inp, Lex, Wrong, Fatal, (), NoHeap>;
+  fn arguments<'inp, C: Lang<'inp>>(inp: &mut Input<'inp, C>) -> PResult<'inp, i64, C> {
+    let mut sum = 0;
+    while let ParseAttempt::Accept(value) = argument(inp)? {
+      sum += value;
+    }
+    Ok(sum)
+  }
+  let ((twice, list), asked) = asks(|| {
+    // A branch that goes back, and the same once more: what the window did not keep is lexed again.
+    let mut inp = Input::<Cx<'_>>::new_in("1,2,3", Fatal, NoHeap);
+    let twice = (inp.look_ahead(arguments), arguments(&mut inp));
+    let mut inp = Input::<Cx<'_>>::new_in("1,2,3", Fatal, NoHeap);
+    let list = argument.repeated().collect::<Vec<_, _>>();
+    (twice, list.map(|list| list.len()).parse_input(&mut inp))
+  });
+  assert_eq!((twice, asked), ((Ok(6), Ok(6)), 0));
+  assert_eq!(list, Err(Failure::Halt(Halt::memory(2))));
 }
 
 /// One list in another memory than the others: what lives longer than the parse, or shorter.

@@ -56,9 +56,28 @@ pub type DefaultAlloc = std::alloc::Global;
 #[cfg(not(any(feature = "std", feature = "alloc")))]
 pub type DefaultAlloc = NoHeap;
 
-/// Stands for an allocator in a build that has no heap.
+/// A memory that has nothing: every request is refused. It is the [`DefaultAlloc`] of a build without a
+/// heap, and an allocator in every build.
+///
+/// A parse over it takes no memory: the first thing that needs some stops it, with
+/// [`Halt::Memory`](super::Halt::Memory).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NoHeap;
+
+// SAFETY: it hands out no block, so there is none that could be wrong. All of its clones do the same.
+unsafe impl core::alloc::Allocator for NoHeap {
+  #[inline]
+  fn allocate(
+    &self,
+    _: core::alloc::Layout,
+  ) -> Result<core::ptr::NonNull<[u8]>, core::alloc::AllocError> {
+    Err(core::alloc::AllocError)
+  }
+
+  /// Nobody has a block to give back.
+  #[inline]
+  unsafe fn deallocate(&self, _: core::ptr::NonNull<u8>, _: core::alloc::Layout) {}
+}
 
 /// A box of `value` in the memory of `alloc`, or an error if there is none. `value` is dropped then.
 ///
