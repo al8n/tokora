@@ -13,7 +13,7 @@ use rowan::GreenNode;
 
 use super::{programs::*, *};
 use crate::next::{
-  Failure, Fatal, Halt, Limits, PResult, ParseAttempt, ParseInput, combinator::node, fuzz::seeds,
+  Failure, Fatal, Halt, Limits, PResult, ParseInput, combinator::node, fuzz::seeds,
 };
 
 /// Twenty thousand programs; more with `TOKORA_ORACLE`, one alone with `TOKORA_SEED`.
@@ -267,9 +267,12 @@ fn a_stopped_parse_leaves_its_tree() {
 #[cfg(feature = "pratt")]
 mod expressions {
   use super::*;
-  use crate::next::pratt::{
-    PrattFoldOp, PrattInfix, PrattLHS, PrattRHS, PrattTable, PrattToken, Precedenced, Spelled,
-    SpelledInfix, flat, pratt,
+  use crate::next::{
+    ParseAttempt,
+    pratt::{
+      PrattFoldOp, PrattInfix, PrattLHS, PrattRHS, PrattTable, PrattToken, Precedenced, Spelled,
+      SpelledInfix, flat, pratt,
+    },
   };
 
   struct Expr;
