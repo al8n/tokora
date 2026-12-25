@@ -426,8 +426,9 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   ///
   /// Once the parse was stopped nothing is known to be wrong, and the [stop](Halt) is given instead.
   #[inline]
-  pub fn problem<P: Problem>(&mut self, span: Sp<'inp, C>, problem: P) -> PResult<'inp, (), C>
+  pub fn problem<P>(&mut self, span: Sp<'inp, C>, problem: P) -> PResult<'inp, (), C>
   where
+    P: Problem<'inp, C::Lexer>,
     C::Error: From<P>,
   {
     if self.head == Head::Broken

@@ -1121,7 +1121,11 @@ impl<'inp> Emitter<'inp, CountLexer<'inp>, RetErr> for CollectingEm {
     Ok(())
   }
 
-  fn problem<P: Problem>(&mut self, _: SimpleSpan, _: P) -> Result<(), RetErr>
+  fn problem<P: Problem<'inp, CountLexer<'inp>>>(
+    &mut self,
+    _: SimpleSpan,
+    _: P,
+  ) -> Result<(), RetErr>
   where
     RetErr: From<P>,
   {

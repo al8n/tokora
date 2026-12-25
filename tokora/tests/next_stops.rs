@@ -19,7 +19,7 @@ use tokora::{
     emitter::{Emitter, Fatal, Silent},
     lexer::{Aside, Scan},
     pratt::{PrattHandler, PrattTable, Spelled, SpelledInfix, flat, pratt},
-    problem::Problem,
+    problem::BuiltIn,
   },
   pratt::{PrattInfix, PrattLHS, PrattRHS, Precedenced},
   punct::{CloseParen, Comma, OpenParen},
@@ -119,7 +119,7 @@ impl From<Full> for Oops {
   }
 }
 
-impl<P: Problem> From<P> for Oops {
+impl<P: BuiltIn> From<P> for Oops {
   fn from(_: P) -> Self {
     Self::Problem
   }

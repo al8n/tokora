@@ -92,7 +92,7 @@ trait Dialect<'inp>:
 /// The dialect's own problem.
 struct Reserved<S>(S);
 
-impl<S> Problem for Reserved<S> {}
+impl<'inp, L: Lexer<'inp>, S> Problem<'inp, L> for Reserved<S> {}
 
 // ── what stands for the combinators: each asks for what it can meet ──
 
@@ -214,7 +214,7 @@ where
     Ok(())
   }
 
-  fn problem<P: Problem>(&mut self, span: L::Span, problem: P) -> Result<(), E>
+  fn problem<P: Problem<'inp, L>>(&mut self, span: L::Span, problem: P) -> Result<(), E>
   where
     E: From<P>,
   {
