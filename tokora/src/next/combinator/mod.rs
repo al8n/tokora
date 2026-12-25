@@ -31,6 +31,8 @@ pub use fold::RFold;
 pub use fold::{AsLong, Fold, TryFold, TryFoldWith};
 pub use label::{Labelled, labelled};
 pub use map::{AndThen, AndThenWith, Ignored, Map, MapWith, Unwrapped, Validate, ValidateWith};
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub use map::{Boxed, BoxedIn};
 pub use node::{Node, NodeAt, NodeOpt, node, node_at, node_opt};
 pub use peek::{
   Action, Decide, DispatchOnKind, FusedDispatchOnKind, PeekThen, PeekThenChoice, Until, UntilHead,

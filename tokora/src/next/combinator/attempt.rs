@@ -48,6 +48,14 @@ impl<P> Accepted<P> {
     Accepted(AndThen { parser: self.0, f })
   }
 
+  /// The output in a box, if there is one: see [`ParseInput::boxed`].
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+  #[inline(always)]
+  pub fn boxed(self) -> Accepted<Boxed<P>> {
+    Accepted(Boxed(self.0))
+  }
+
   /// The output with its span.
   #[inline(always)]
   pub fn spanned(self) -> Accepted<InSpan<P>> {

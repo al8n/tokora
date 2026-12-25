@@ -402,10 +402,16 @@ let document = document(&mut inp)?;
   production gives is a `Vec<Item, C::Alloc>` there. A parser that builds something of its own has
   [`inp.alloc()`](crate::next::Input::alloc) for it, and
   [`inp.push_into(&mut list, item)`](crate::next::Input::push_into).
+- A tree that holds itself needs a box: `expr.boxed()`, or [`inp.boxed(expr)?`](crate::next::Input::boxed)
+  in a parser that is a function, gives a `Box<Expr, C::Alloc>`. `Box::new_in` would end the program
+  when there is no memory; this one stops the parse.
 - One list may lie elsewhere: `collect_in(&scratch)`, or `collect_with(|inp| ..)` for any container.
   So may the operators of one expression, with [`stack_in`](crate::next::pratt::Flat::stack_in).
 - **Memory that runs out stops the parse** with [`Halt::Memory`](crate::next::Halt). It does not end
   the program, and no recovery takes it for an error of the text.
+- The window alone does without. An item that it cannot keep is lexed again if it is wanted again, so
+  the answer is the same and comes later;
+  [`inp.refused_items()`](crate::next::Input::refused_items) says how often that was.
 
 ### A dialect is one trait
 

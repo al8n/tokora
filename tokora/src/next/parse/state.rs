@@ -4,6 +4,7 @@ use super::*;
 use crate::next::{
   cst::EventMark,
   emitter::CstEmitter,
+  failure::FailureOf,
   input::{Offset, Sp, State, Text},
   problem::Problem,
 };
@@ -98,6 +99,46 @@ impl<'a, 'inp, C: Context<'inp>> ParseState<'a, 'inp, C> {
   #[inline]
   pub fn state_mut(&mut self) -> &mut State<'inp, C> {
     self.inp.state_mut()
+  }
+}
+
+/// # Memory
+///
+/// As for the [input](Input::alloc).
+impl<'inp, C: Context<'inp>> ParseState<'_, 'inp, C> {
+  /// Where the parse takes its memory from.
+  #[inline(always)]
+  pub fn alloc(&self) -> C::Alloc {
+    self.inp.alloc()
+  }
+
+  /// `value` in a box, or the parse stops: see [`Input::boxed`].
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+  #[inline]
+  pub fn boxed<T>(&mut self, value: T) -> PResult<'inp, std::boxed::Box<T, C::Alloc>, C> {
+    self.inp.boxed(value)
+  }
+
+  /// `item` behind the `items`, or the parse stops: see [`Input::push_into`].
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+  #[inline]
+  pub fn push_into<T, A>(
+    &mut self,
+    items: &mut std::vec::Vec<T, A>,
+    item: T,
+  ) -> PResult<'inp, (), C>
+  where
+    A: core::alloc::Allocator,
+  {
+    self.inp.push_into(items, item)
+  }
+
+  /// Stops the parse, since there is no memory for something: see [`Input::out_of_memory`].
+  #[inline]
+  pub fn out_of_memory(&mut self) -> FailureOf<'inp, C> {
+    self.inp.out_of_memory()
   }
 }
 

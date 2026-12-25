@@ -48,6 +48,21 @@ pub struct ValidateWith<P, F> {
 #[derive(Debug, Clone, Copy)]
 pub struct Ignored<P>(pub(in crate::next) P);
 
+/// See [`ParseInput::boxed`].
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+#[derive(Debug, Clone, Copy)]
+pub struct Boxed<P>(pub(in crate::next) P);
+
+/// See [`ParseInput::boxed_in`].
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+#[derive(Debug, Clone, Copy)]
+pub struct BoxedIn<P, A> {
+  pub(in crate::next) parser: P,
+  pub(in crate::next) alloc: A,
+}
+
 /// See [`ParseInput::unwrap`].
 #[derive(Debug, Clone, Copy)]
 pub struct Unwrapped<P>(pub(in crate::next) P);
@@ -215,6 +230,82 @@ impl<'inp, C: Context<'inp>, P: ParseInput<'inp, C>> ParseInput<'inp, C> for Ign
   #[inline(always)]
   fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, (), C> {
     self.0.parse_input(inp).map(drop)
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+impl<'inp, C, P> ParseInput<'inp, C> for Boxed<P>
+where
+  C: Context<'inp>,
+  P: ParseInput<'inp, C>,
+{
+  type Output = std::boxed::Box<P::Output, C::Alloc>;
+
+  #[inline(always)]
+  fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, Self::Output, C> {
+    let out = self.0.parse_input(inp)?;
+    inp.boxed(out)
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+impl<'inp, C, P> TryParseInput<'inp, C> for Boxed<P>
+where
+  C: Context<'inp>,
+  P: TryParseInput<'inp, C>,
+{
+  type Output = std::boxed::Box<P::Output, C::Alloc>;
+
+  #[inline(always)]
+  fn try_parse_input(
+    &mut self,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, ParseAttempt<Self::Output>, C> {
+    Ok(match self.0.try_parse_input(inp)? {
+      ParseAttempt::Accept(out) => ParseAttempt::Accept(inp.boxed(out)?),
+      ParseAttempt::Decline => ParseAttempt::Decline,
+    })
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+impl<'inp, C, P, A> ParseInput<'inp, C> for BoxedIn<P, A>
+where
+  C: Context<'inp>,
+  P: ParseInput<'inp, C>,
+  A: core::alloc::Allocator + Clone,
+{
+  type Output = std::boxed::Box<P::Output, A>;
+
+  #[inline(always)]
+  fn parse_input(&mut self, inp: &mut Input<'inp, C>) -> PResult<'inp, Self::Output, C> {
+    let out = self.parser.parse_input(inp)?;
+    inp.boxed_in(out, self.alloc.clone())
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+impl<'inp, C, P, A> TryParseInput<'inp, C> for BoxedIn<P, A>
+where
+  C: Context<'inp>,
+  P: TryParseInput<'inp, C>,
+  A: core::alloc::Allocator + Clone,
+{
+  type Output = std::boxed::Box<P::Output, A>;
+
+  #[inline(always)]
+  fn try_parse_input(
+    &mut self,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, ParseAttempt<Self::Output>, C> {
+    Ok(match self.parser.try_parse_input(inp)? {
+      ParseAttempt::Accept(out) => ParseAttempt::Accept(inp.boxed_in(out, self.alloc.clone())?),
+      ParseAttempt::Decline => ParseAttempt::Decline,
+    })
   }
 }
 

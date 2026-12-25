@@ -20,7 +20,7 @@ pub use crate::parse::ParseAttempt;
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 use super::combinator::{
-  RFold,
+  Boxed, BoxedIn, RFold,
   repetition::{List, Separated1},
 };
 use super::{
@@ -230,6 +230,34 @@ pub trait ParseInput<'inp, C: Context<'inp>> {
     Self: Sized,
   {
     Ignored(self)
+  }
+
+  /// The output in a box that lies in the parse's memory: see [`Input::boxed`].
+  ///
+  /// It is what a rule needs whose tree holds itself: `minus.ignore_then(expr.boxed())`.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+  #[inline(always)]
+  fn boxed(self) -> Boxed<Self>
+  where
+    Self: Sized,
+  {
+    Boxed(self)
+  }
+
+  /// [`boxed`](Self::boxed) in another memory than the parse's.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+  #[inline(always)]
+  fn boxed_in<A>(self, alloc: A) -> BoxedIn<Self, A>
+  where
+    Self: Sized,
+    A: core::alloc::Allocator + Clone,
+  {
+    BoxedIn {
+      parser: self,
+      alloc,
+    }
   }
 
   /// Unwraps an output that is always `Some`.

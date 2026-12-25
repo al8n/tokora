@@ -77,6 +77,10 @@ fn every_door_of_the_input_is_driven() {
     ("made of `Ahead::next`", &["kinds"]),
     ("a view of the input for a callback", &["parse_state"]),
     (
+      "a count, see `what_the_memory_refuses_is_counted`",
+      &["refused_items"],
+    ),
+    (
       "the emitter's alone: see `conformance::emitter_forgets`",
       &["enter_label", "exit_label"],
     ),
@@ -90,6 +94,8 @@ fn every_door_of_the_input_is_driven() {
         "into_parts",
         "parse_in",
         "alloc",
+        "boxed",
+        "boxed_in",
         "push_into",
         "out_of_memory",
       ],

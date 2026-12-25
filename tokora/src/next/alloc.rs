@@ -13,10 +13,13 @@
 //! ```
 //!
 //! Memory that runs out stops the parse with [`Halt::Memory`](super::Halt::Memory). It does not end
-//! the program.
+//! the program. The window alone does without: see
+//! [`refused_items`](super::Input::refused_items).
 
 #[cfg(all(test, any(feature = "std", feature = "alloc")))]
 pub(in crate::next) mod few;
+#[cfg(all(test, any(feature = "std", feature = "alloc")))]
+mod tests;
 
 /// Where a parse takes its memory from: every
 /// [`Allocator`](core::alloc::Allocator) that can be cloned.
@@ -52,6 +55,28 @@ pub type DefaultAlloc = NoHeap;
 /// Stands for an allocator in a build that has no heap.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NoHeap;
+
+/// A box of `value`, or `None` if there is no memory for it: `Box::try_new_in`, which is not stable.
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[inline]
+pub(in crate::next) fn try_box_in<T, A>(value: T, alloc: A) -> Option<std::boxed::Box<T, A>>
+where
+  A: core::alloc::Allocator,
+{
+  let layout = core::alloc::Layout::new::<T>();
+  let place = if layout.size() == 0 {
+    core::ptr::NonNull::<T>::dangling()
+  } else {
+    alloc.allocate(layout).ok()?.cast()
+  };
+  // SAFETY: `place` is a block of `alloc` for the layout of a `T`, or an aligned address for a `T`
+  // that has no size. So it may be written to, and nobody else has it. The box takes it over with the
+  // allocator that it is from, and gives it back with the same layout.
+  unsafe {
+    place.write(value);
+    Some(std::boxed::Box::from_raw_in(place.as_ptr(), alloc))
+  }
+}
 
 /// Something that is made with an allocator at hand: the memory of a window, the container of a list.
 ///

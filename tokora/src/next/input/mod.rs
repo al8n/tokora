@@ -40,6 +40,11 @@ pub use look::{HeadMark, HeadRef, Wanted};
 pub use session::{Budget, PartialSession, Resume};
 pub use skip::Missed;
 
+#[cfg(any(feature = "std", feature = "alloc"))]
+use super::alloc::try_box_in;
+#[cfg(any(feature = "std", feature = "alloc"))]
+use std::boxed::Box;
+
 use super::{
   alloc::NewIn,
   context::Context,
@@ -259,6 +264,8 @@ struct Cold<'inp, C: Context<'inp>> {
   looked: usize,
   /// How many look-aheads run.
   looking: usize,
+  /// How often the window refused an item.
+  refused: u64,
   /// The number of the window's first item that the parse has not come to: only a look-ahead has read
   /// it. [`NOBODY`] if there is none.
   unmet: u64,
@@ -363,6 +370,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         branches: 0,
         changes: 0,
         looked: 0,
+        refused: 0,
         looking: 0,
         unmet: NOBODY,
         home: 0,
@@ -409,6 +417,40 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   #[inline(always)]
   pub fn alloc(&self) -> C::Alloc {
     self.cold.alloc.clone()
+  }
+
+  /// Puts `value` into a box in the parse's memory, for a tree that holds itself. If there is no
+  /// memory for it the parse stops, where `Box::new_in` ends the program.
+  ///
+  /// ```ignore
+  /// enum Expr<A: Allocator> {
+  ///   Number(i64),
+  ///   Negated(Box<Expr<A>, A>),
+  /// }
+  ///
+  /// Ok(Expr::Negated(inp.boxed(inner)?))
+  /// ```
+  ///
+  /// A box holds its allocator: over the heap of the program it is one word, over an `&Arena` two.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+  #[inline]
+  pub fn boxed<T>(&mut self, value: T) -> PResult<'inp, Box<T, C::Alloc>, C> {
+    self.boxed_in(value, self.alloc())
+  }
+
+  /// [`boxed`](Self::boxed) in another memory than the parse's.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+  #[inline]
+  pub fn boxed_in<T, A>(&mut self, value: T, alloc: A) -> PResult<'inp, Box<T, A>, C>
+  where
+    A: core::alloc::Allocator,
+  {
+    match try_box_in(value, alloc) {
+      Some(boxed) => Ok(boxed),
+      None => Err(self.out_of_memory()),
+    }
   }
 
   /// Puts `item` behind the `items`. If there is no memory for it the parse stops.
@@ -665,7 +707,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     };
     // A look-ahead takes the token out of the head, and the parse finds it here.
     let is_copied = left == Left::Aside && self.cold.looking != 0;
-    self.cold.window.push(|| Slot {
+    let is_kept = self.cold.window.push(|| Slot {
       what,
       start: start.clone(),
       end: end.clone(),
@@ -678,6 +720,9 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         Aside::Empty
       },
     });
+    if !is_kept {
+      self.cold.refused += 1;
+    }
   }
 
   /// The head is this item, and its borders are there. An error is told, and the stream goes on
@@ -826,6 +871,16 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   #[inline]
   pub const fn look_ahead_spent(&self) -> usize {
     self.cold.looked
+  }
+
+  /// How often the window's [memory](Context::Memory) refused an item, because it was full or because
+  /// there was no more memory.
+  ///
+  /// A refused item is lexed again if it is wanted again. So this says nothing about the answer, and
+  /// something about the time: over a memory that is large enough it stays zero.
+  #[inline]
+  pub const fn refused_items(&self) -> u64 {
+    self.cold.refused
   }
 
   // ── the window ──────────────────────────────────────────────────────────────────────────────

@@ -1,12 +1,14 @@
 //! What no test of the old layer asks. Those that do were moved: `tests/next/`.
 
-use std::{format, string::String, vec::Vec};
+use core::cell::Cell;
+use std::{alloc::Global, format, string::String, vec::Vec};
 
 use super::*;
 use crate::{
   ScanLookahead, SimpleSpan, Token,
   input::Balance,
   next::{
+    alloc::few::Few,
     context::{FatalContext, ParserContext},
     emitter::{Fatal, Verbose},
     failure::Halt,
@@ -406,6 +408,59 @@ fn a_label_ends_with_its_parser() {
 }
 
 /// A callback sees from the first token that its parser took to the last, and may tell something.
+/// A tree that holds itself: each step into it needs memory, and the parse stops without.
+#[test]
+fn a_box_stops_the_parse_when_there_is_no_memory() {
+  enum Tree<'a> {
+    Word(&'a str),
+    Within(std::boxed::Box<Tree<'a>, Few<'a>>),
+  }
+  type InFew<'a> = ParserContext<'a, Lex, Wrong, Fatal, (), Few<'a>, ()>;
+  fn open<'a>(inp: &mut Input<'a, InFew<'a>>) -> PResult<'a, ParseAttempt<()>, InFew<'a>> {
+    let mark = inp.eat(K::Open)?;
+    Ok(mark.map_or(ParseAttempt::Decline, |_| ParseAttempt::Accept(())))
+  }
+  fn tree<'a>(inp: &mut Input<'a, InFew<'a>>) -> PResult<'a, Tree<'a>, InFew<'a>> {
+    if let ParseAttempt::Accept(inner) = open.accepted().boxed().try_parse_input(inp)? {
+      assert_eq!(*inner, (), "a box without a size takes no memory");
+      let inner = tree.boxed().parse_input(inp)?;
+      inp.expect(K::Close)?;
+      return Ok(Tree::Within(inner));
+    }
+    let word = inp.expect(K::Word)?;
+    Ok(Tree::Word(inp.text(&word)))
+  }
+  fn depth(tree: &Tree<'_>) -> usize {
+    match tree {
+      Tree::Word(word) => word.len(),
+      Tree::Within(inner) => 10 + depth(inner),
+    }
+  }
+  let pieces = Cell::new(0);
+  for left in 0..4 {
+    pieces.set(left);
+    let mut inp = Input::<InFew<'_>>::new_in("(((ab)))", Fatal, Few(&pieces));
+    let out = tree(&mut inp).map(|tree| depth(&tree));
+    if left == 3 {
+      assert_eq!(out, Ok(32));
+    } else {
+      // The innermost box is the first one that is asked for.
+      let at = 5 + left;
+      assert_eq!(out, Err(Failure::Halt(Halt::Memory { at })));
+      assert_eq!(
+        inp.next().map(drop),
+        Err(Failure::Halt(Halt::Memory { at }))
+      );
+    }
+  }
+
+  // One box elsewhere.
+  pieces.set(0);
+  let mut inp = Input::<InFew<'_>>::new_in("a b", Fatal, Few(&pieces));
+  let elsewhere = just(K::Word).boxed_in(Global).parse_input(&mut inp);
+  assert_eq!(elsewhere.map(|span| *span), Ok(SimpleSpan::new(0, 1)));
+}
+
 #[test]
 fn a_callback_sees_the_place() {
   type V<'a> = ParserContext<'a, Lex, Wrong, Verbose<Wrong>>;

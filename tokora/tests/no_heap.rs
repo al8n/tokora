@@ -334,11 +334,16 @@ struct Item<'inp, A: Allocator> {
   name: &'inp str,
   value: i64,
   inner: Vec<Item<'inp, A>, A>,
+  negated: Option<Box<Item<'inp, A>, A>>,
 }
 
 impl<A: Allocator> fmt::Debug for Item<'_, A> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    write!(f, "{}={}{:?}", self.name, self.value, &self.inner[..])
+    write!(f, "{}={}{:?}", self.name, self.value, &self.inner[..])?;
+    match &self.negated {
+      Some(item) => write!(f, "-{item:?}"),
+      None => Ok(()),
+    }
   }
 }
 
@@ -369,11 +374,22 @@ fn broken<'inp, C: Lang<'inp>>(
     name: "?",
     value: 0,
     inner,
+    negated: None,
   })
 }
 
 /// Whether it is a call is known only behind the closing mark, so a branch is tried and given up.
 fn item<'inp, C: Lang<'inp>>(inp: &mut Input<'inp, C>) -> PResult<'inp, Item<'inp, C::Alloc>, C> {
+  if inp.eat(Kind::Minus)?.is_some() {
+    let negated = Some(item.boxed().parse_input(inp)?);
+    let inner = NewIn::new_in(inp.alloc());
+    return Ok(Item {
+      name: "-",
+      value: 0,
+      inner,
+      negated,
+    });
+  }
   let name = just(Kind::Name)
     .map_with(|_, state| state.text())
     .parse_input(inp)?;
@@ -390,7 +406,12 @@ fn item<'inp, C: Lang<'inp>>(inp: &mut Input<'inp, C>) -> PResult<'inp, Item<'in
     };
     (value, NewIn::new_in(inp.alloc()))
   };
-  Ok(Item { name, value, inner })
+  Ok(Item {
+    name,
+    value,
+    inner,
+    negated: None,
+  })
 }
 
 /// `(1,2,3)`, and no operator behind it. The last one counts most: a fold from the right.
@@ -472,7 +493,7 @@ fn document<'inp, C: Lang<'inp>>(inp: &mut Input<'inp, C>) -> PResult<'inp, Item
 }
 
 const TEXT: &str =
-  "a=1,b{c(1,2,3,4,5),d(1)^2^3^4^5^6^7+1,e{f=------2,g{}},h?=1},i=1+,1 2 3,j=(1+(2^(3))),k{l=1";
+  "a=1,b{c(1,2,3,4,5),d(1)^2^3^4^5^6^7+1,e{f=------2,---g{}},h?=1},i=1+,1 2 3,j=(1+(2^(3))),-k{l=1";
 
 type InArena<'inp, 'a> =
   ParserContext<'inp, Lex, Wrong, Verbose<Wrong, SimpleSpan, &'a Arena>, (), &'a Arena>;
