@@ -44,3 +44,15 @@ fn a_checker_answers_yes_or_no_over_lists_and_pairs() {
   assert!(check(one, "(a)"));
   assert!(!check(one, "(a"));
 }
+
+/// Today's `error_extra::unclosed_from_into_unit`: `()` takes an unclosed pair as it takes every
+/// other problem.
+#[test]
+fn unclosed_from_into_unit() {
+  let unclosed = tokora::error::Unclosed::<char, tokora::SimpleSpan>::new(
+    tokora::SimpleSpan::new(5, 6),
+    tokora::delimiter::DelimiterKind::Custom("probe"),
+    "{".into(),
+  );
+  let _: () = unclosed.into();
+}
