@@ -4,7 +4,7 @@ error[E0521]: borrowed data escapes outside of closure
 54 |   let id: SessionPointId<'closure> = input.begin_point();
    |       -- `id` declared here, outside of the closure body
 55 |   node(K_NODE, move |inner: &mut InputRef<'inp, '_, L, Ctx, ()>| {
-   |                      ----- `inner` is a reference that is only valid in the closure body
+   |                      ----- `inner` is only valid in the closure body
 ...
 58 |     inner.rollback_point(id);
    |     ^^^^^^^^^^^^^^^^^^^^^^^^ `inner` escapes the closure body here

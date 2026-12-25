@@ -3,13 +3,13 @@
 #![allow(dead_code)]
 
 use tokora::next::{
-  Context, Emitter, Lexer,
+  Context, Emitter, Lexer, PResult,
   problem::{TooManyOf, UnclosedOf},
 };
 
 trait Dialect<'inp>: Context<'inp, Error: From<UnclosedOf<'inp, Self>>> {}
 
-fn delimited<'inp, C>(_: &mut C::Emitter) -> Result<(), C::Error>
+fn delimited<'inp, C>(_: &mut C::Emitter) -> PResult<'inp, (), C>
 where
   C: Context<'inp>,
   C::Error: From<UnclosedOf<'inp, C>>,
@@ -21,7 +21,7 @@ fn at_most<'inp, C>(
   emitter: &mut C::Emitter,
   span: <C::Lexer as Lexer<'inp>>::Span,
   problem: TooManyOf<'inp, C>,
-) -> Result<(), C::Error>
+) -> PResult<'inp, (), C>
 where
   C: Context<'inp>,
   C::Error: From<TooManyOf<'inp, C>>,
@@ -33,7 +33,7 @@ fn production<'inp, C: Dialect<'inp>>(
   emitter: &mut C::Emitter,
   span: <C::Lexer as Lexer<'inp>>::Span,
   problem: TooManyOf<'inp, C>,
-) -> Result<(), C::Error> {
+) -> PResult<'inp, (), C> {
   delimited::<C>(emitter)?;
   at_most::<C>(emitter, span, problem)
 }
