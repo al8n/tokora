@@ -11,15 +11,21 @@
 //!
 //! # What is told, and when
 //!
-//! A repetition tells what is wrong and goes on if the emitter does. Each thing is told when it is
-//! known:
+//! A repetition tells what is wrong and goes on if the emitter does. Each thing is told in the order of
+//! the text:
 //!
-//! - a separator without an element, or an element without a separator, there;
+//! - a separator without an element, or an element without a separator, there, and before anything that
+//!   the element tells itself;
 //! - the first element too many when it was parsed, and one that the container refuses behind that;
-//! - at the end the closing mark that is not there, then a separator that is missing or one too many
-//!   behind the last element, then that there are too few.
+//! - at the end a separator that is missing or one too many behind the last element, then the closing
+//!   mark that is not there, then that there are too few.
 //!
-//! The elements are counted as they are parsed, whatever the container keeps.
+//! The elements are counted as they are parsed, whatever the container keeps. An element that is broken
+//! was one: it is told as broken, and leads to no report that there are too few, or that a separator
+//! has none.
+//!
+//! Whether a separator is missing is known only once an element was found. Where the element's own parser
+//! says so, it runs in a branch there, and once more if it had told something: that comes second.
 //!
 //! # Where it ends
 //!
@@ -365,8 +371,8 @@ impl<P, S, N, L, T, U, D> Repetition<P, S, N, L, T, U, D> {
     let start = inp.here()?;
     let open = D::open(into, inp)?;
     let mut row = S::begin();
-    // What is broken was an element. It is told as broken, and leads to no other report: no separator
-    // lacks an element for it, and no list has too few of them.
+    // What is broken was an element, whether it took a token or not. It is told as broken, and leads to
+    // no other report: no separator lacks an element for it, and no list has too few of them.
     let (mut n, mut broken, mut refused) = (0, 0, false);
     loop {
       match inp.peek()? {
@@ -382,13 +388,22 @@ impl<P, S, N, L, T, U, D> Repetition<P, S, N, L, T, U, D> {
         break;
       }
       let (at, before) = (inp.here()?, inp.step()?);
-      if U::DECIDES {
+      // What is wrong in front of the element is still to be told, if there is one.
+      let mut in_front = !U::DECIDES;
+      let out = if U::DECIDES {
         S::element(&mut row, &at, inp)?;
-      }
-      match self.elements.element(&mut self.parser, inp) {
+        self.elements.element(&mut self.parser, inp)
+      } else if S::lacks(&row) {
+        let (out, is_told) = self.behind_none::<C, K>(&mut row, &at, inp)?;
+        in_front = !is_told;
+        out
+      } else {
+        self.elements.element(&mut self.parser, inp)
+      };
+      match out {
         Ok(ParseAttempt::Accept(element)) => {
           let moved = inp.moved(&before);
-          if !U::DECIDES {
+          if in_front {
             S::element(&mut row, &at, inp)?;
           }
           self.count.element(n, &start, inp)?;
@@ -404,10 +419,10 @@ impl<P, S, N, L, T, U, D> Repetition<P, S, N, L, T, U, D> {
         Ok(ParseAttempt::Decline) => break,
         Err(Failure::Error(error)) if !U::DECIDES => {
           let moved = inp.moved(&before);
-          if moved {
-            S::broken(&mut row);
-            broken += 1;
+          if in_front {
+            S::element(&mut row, &at, inp)?;
           }
+          broken += 1;
           inp.emit(inp.since(at), error)?;
           if !moved {
             break;
@@ -416,11 +431,43 @@ impl<P, S, N, L, T, U, D> Repetition<P, S, N, L, T, U, D> {
         Err(failure) => return Err(failure),
       }
     }
-    let behind = inp.offset();
+    S::end(row, inp.offset(), inp)?;
     D::close(open, into, inp)?;
-    S::end(row, behind, inp)?;
     self.count.end(n + broken, &start, inp)?;
     Ok(inp.since(start))
+  }
+
+  /// The next element, where a separator is missing in front of it if there is one. That is told before
+  /// all that the element tells: if it tells something, it is parsed once more behind that. Says, too,
+  /// whether it was told.
+  ///
+  /// A list that no mark closes comes here once at its end, and finds no element.
+  #[inline(never)]
+  fn behind_none<'inp, C, K>(
+    &mut self,
+    row: &mut S::Row,
+    at: &Offset<'inp, C>,
+    inp: &mut Input<'inp, C>,
+  ) -> PResult<'inp, (PResult<'inp, ParseAttempt<U::Output>, C>, bool), C>
+  where
+    C: Context<'inp>,
+    S: Separation<'inp, C, L, T, K>,
+    U: Elements<'inp, C, P>,
+  {
+    let mut is_told = false;
+    loop {
+      let told = inp.told();
+      let mut branch = inp.begin();
+      let out = self.elements.element(&mut self.parser, &mut branch);
+      let is_there = matches!(out, Ok(ParseAttempt::Accept(_)) | Err(Failure::Error(_)));
+      if is_told || !is_there || branch.told() == told {
+        branch.commit();
+        return Ok((out, is_told));
+      }
+      branch.rollback();
+      S::element(row, at, inp)?;
+      is_told = true;
+    }
   }
 }
 

@@ -260,6 +260,10 @@ pub trait AtEdge<'inp, C: Context<'inp>, At: Edge>: Rule {
   #[doc(hidden)]
   const REFUSES: bool = false;
 
+  /// Does it tell that none stands there?
+  #[doc(hidden)]
+  const REQUIRES: bool = false;
+
   /// A separator stands there.
   #[doc(hidden)]
   #[inline(always)]
@@ -324,6 +328,8 @@ where
   C::Error: From<MissingSeparatorOf<'inp, C, At>>,
   At: Edge,
 {
+  const REQUIRES: bool = true;
+
   #[inline(always)]
   fn is_missing(
     called: Called<Kind<'inp, C>>,
@@ -386,17 +392,17 @@ pub trait Separation<'inp, C: Context<'inp>, L, T, K>: Rule {
     inp: &mut Input<'inp, C>,
   ) -> PResult<'inp, (), C>;
 
-  /// An element begins at `at`.
+  /// Would an element here lack a separator in front of it?
+  #[doc(hidden)]
+  fn lacks(row: &Self::Row) -> bool;
+
+  /// An element begins at `at`. Tells the separator that it lacks.
   #[doc(hidden)]
   fn element(
     row: &mut Self::Row,
     at: &Offset<'inp, C>,
     inp: &mut Input<'inp, C>,
   ) -> PResult<'inp, (), C>;
-
-  /// An element was there, and it was broken.
-  #[doc(hidden)]
-  fn broken(row: &mut Self::Row);
 
   /// Nothing comes any more. The last element or separator ends at `at`.
   #[doc(hidden)]
@@ -433,12 +439,14 @@ impl<'inp, C: Context<'inp>, L, T, K> Separation<'inp, C, L, T, K> for Adjacent 
   }
 
   #[inline(always)]
-  fn element((): &mut (), _: &Offset<'inp, C>, _: &mut Input<'inp, C>) -> PResult<'inp, (), C> {
-    Ok(())
+  fn lacks((): &()) -> bool {
+    false
   }
 
   #[inline(always)]
-  fn broken((): &mut ()) {}
+  fn element((): &mut (), _: &Offset<'inp, C>, _: &mut Input<'inp, C>) -> PResult<'inp, (), C> {
+    Ok(())
+  }
 
   #[inline(always)]
   fn end((): (), _: Offset<'inp, C>, _: &mut Input<'inp, C>) -> PResult<'inp, (), C> {
@@ -519,6 +527,15 @@ where
   }
 
   #[inline(always)]
+  fn lacks(row: &Self::Row) -> bool {
+    match row {
+      Row::Nothing => L::REQUIRES,
+      Row::Element => true,
+      Row::Leading(_) | Row::Separator(_) => false,
+    }
+  }
+
+  #[inline(always)]
   fn element(
     row: &mut Self::Row,
     at: &Offset<'inp, C>,
@@ -529,11 +546,6 @@ where
       Row::Nothing => L::is_missing(called::<C, Sep>(), at.clone(), inp),
       Row::Element => missing::<C, problem::Between>(called::<C, Sep>(), at.clone(), inp),
     }
-  }
-
-  #[inline(always)]
-  fn broken(row: &mut Self::Row) {
-    *row = Row::Element;
   }
 
   #[inline(always)]
@@ -570,10 +582,9 @@ pub trait Elements<'inp, C: Context<'inp>, P>: Rule {
 
   /// Is it known before an element that there is one?
   ///
-  /// If it is, what is wrong in front of an element is told before it is parsed, and its error ends
-  /// the repetition. If it is not, that is told once an element was found, and the error of one that
-  /// is broken goes to the emitter: if that goes on, so does the repetition, behind what the element
-  /// has taken.
+  /// If it is, the error of an element ends the repetition. If it is not, the error of one that is
+  /// broken goes to the emitter: if that goes on, so does the repetition, behind what the element has
+  /// taken.
   #[doc(hidden)]
   const DECIDES: bool;
 

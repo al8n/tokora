@@ -465,6 +465,16 @@ fn seq_recorded(em: &Verbose<SeqE>) -> Vec<SeqE> {
 /// Asserts exactly one `Unclosed` (with `name`, at the opener) plus at least one
 /// secondary were recorded, the `Unclosed` stamped strictly BEFORE every secondary.
 fn assert_unclosed_first(diags: &[SeqE], name: &str) {
+  assert_unclosed(diags, name, |unclosed, other| unclosed < other);
+}
+
+/// The same with the `Unclosed` stamped strictly BEHIND every secondary: a separator stands in front of
+/// the closer that is not there.
+fn assert_unclosed_last(diags: &[SeqE], name: &str) {
+  assert_unclosed(diags, name, |unclosed, other| unclosed > other);
+}
+
+fn assert_unclosed(diags: &[SeqE], name: &str, in_order: fn(usize, usize) -> bool) {
   let unclosed: Vec<&SeqE> = diags
     .iter()
     .filter(|e| matches!(&e.kind, SeqKind::Unclosed { .. }))
@@ -491,8 +501,8 @@ fn assert_unclosed_first(diags: &[SeqE], name: &str) {
   );
   for s in &secondaries {
     assert!(
-      unclosed[0].seq < s.seq,
-      "Unclosed (seq {}) must be emitted before the secondary (seq {}): {diags:?}",
+      in_order(unclosed[0].seq, s.seq),
+      "Unclosed (seq {}) and the secondary (seq {}) stand in the wrong order: {diags:?}",
       unclosed[0].seq,
       s.seq
     );
@@ -576,23 +586,20 @@ fn sep_at_least_zero_fatal_is_unclosed() {
   );
 }
 
-// Fatal, trailing separator at EOF: `[1,2,` ⇒ Unclosed (primary), not the
-// trailing-separator diagnostic.
+// Fatal, trailing separator at EOF: `[1,2,` ⇒ the separator, which stands in front of the closer that
+// is not there.
 #[test]
-fn sep_trailing_eof_fatal_is_unclosed() {
+fn sep_trailing_eof_fatal_is_the_separator() {
   let r: Result<Vec<i64>, SeqE> = run(sep_trailing_eof, "[1,2,");
   let err = r.unwrap_err();
   assert_eq!(
     err.kind,
-    SeqKind::Unclosed {
-      name: "[]".to_string(),
-      start: 0
-    },
-    "trailing-separator `[1,2,` at EOF must fail with Unclosed, got {err:?}"
+    SeqKind::Secondary,
+    "`[1,2,` at EOF must fail with its separator, got {err:?}"
   );
 }
 
-// Recovering twins: Unclosed recorded FIRST, then the secondary, then the elements.
+// Recovering twins, in the order of the text: a trailing separator, the Unclosed, too few elements.
 #[test]
 fn sep_at_least_zero_verbose_unclosed_first() {
   fn go<'inp>(
@@ -607,7 +614,7 @@ fn sep_at_least_zero_verbose_unclosed_first() {
 }
 
 #[test]
-fn sep_trailing_eof_verbose_unclosed_first() {
+fn sep_trailing_eof_verbose_unclosed_last() {
   fn go<'inp>(
     inp: &mut Input<'inp, SeqVerboseCtx<'inp>>,
   ) -> PResult<'inp, (Vec<i64>, Vec<SeqE>), SeqVerboseCtx<'inp>> {
@@ -616,7 +623,7 @@ fn sep_trailing_eof_verbose_unclosed_first() {
   }
   let (items, diags) = run_verbose(go, "[1,2,").unwrap();
   assert_eq!(items, vec![1, 2]);
-  assert_unclosed_first(&diags, "[]");
+  assert_unclosed_last(&diags, "[]");
 }
 
 // ── separated_while (`separated_by_comma_while`) ──────────────────────────────
@@ -657,16 +664,13 @@ fn sw_at_least_zero_fatal_is_unclosed() {
 }
 
 #[test]
-fn sw_trailing_eof_fatal_is_unclosed() {
+fn sw_trailing_eof_fatal_is_the_separator() {
   let r: Result<Vec<i64>, SeqE> = run(sw_trailing_eof, "[1,2,");
   let err = r.unwrap_err();
   assert_eq!(
     err.kind,
-    SeqKind::Unclosed {
-      name: "[]".to_string(),
-      start: 0
-    },
-    "trailing-separator `[1,2,` at EOF must fail with Unclosed, got {err:?}"
+    SeqKind::Secondary,
+    "`[1,2,` at EOF must fail with its separator, got {err:?}"
   );
 }
 
@@ -684,7 +688,7 @@ fn sw_at_least_zero_verbose_unclosed_first() {
 }
 
 #[test]
-fn sw_trailing_eof_verbose_unclosed_first() {
+fn sw_trailing_eof_verbose_unclosed_last() {
   fn go<'inp>(
     inp: &mut Input<'inp, SeqVerboseCtx<'inp>>,
   ) -> PResult<'inp, (Vec<i64>, Vec<SeqE>), SeqVerboseCtx<'inp>> {
@@ -693,7 +697,7 @@ fn sw_trailing_eof_verbose_unclosed_first() {
   }
   let (items, diags) = run_verbose(go, "[1,2,").unwrap();
   assert_eq!(items, vec![1, 2]);
-  assert_unclosed_first(&diags, "[]");
+  assert_unclosed_last(&diags, "[]");
 }
 
 // ── plain drivers: ordering pins (already correct — Unclosed before on_stop) ──

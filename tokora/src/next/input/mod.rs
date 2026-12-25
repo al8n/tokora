@@ -308,6 +308,8 @@ struct Cold<'inp, C: Context<'inp>> {
   looking: usize,
   /// How often the window refused an item.
   refused: u64,
+  /// How often the emitter was told something, taken back or not.
+  told: u64,
   /// The number of the window's first item that the parse has not come to: only a look-ahead has read
   /// it. [`NOBODY`] if there is none.
   unmet: u64,
@@ -423,6 +425,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         changes: 0,
         looked: 0,
         refused: refused_items,
+        told: 0,
         looking: 0,
         unmet: NOBODY,
         home: 0,
@@ -860,6 +863,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     end: Offset<'inp, C>,
   ) -> Answer<C::Error> {
     trace!(self, "error {start:?}..{end:?}, of the lexer: {error:?}");
+    self.cold.told += 1;
     let span = LexerOf::<'inp, C>::span(self.src, start, end);
     self.emitter.lexer_error(span, error)
   }
@@ -1066,6 +1070,12 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   #[inline]
   pub const fn refused_items(&self) -> u64 {
     self.cold.refused
+  }
+
+  /// How often the emitter was told something so far. What was taken back counts, too.
+  #[inline(always)]
+  pub(in crate::next) const fn told(&self) -> u64 {
+    self.cold.told
   }
 
   // ── the window ──────────────────────────────────────────────────────────────────────────────
