@@ -244,6 +244,10 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     self.head_span()
   }
 
+  // The one place that moves a parse forward: every way to take a token ends here. It writes the two
+  // borders together, and behind the emitter, which may panic. Going back writes them in `install` alone.
+  // A body of its own that wrote one of them, or both in front of something that panics, would be found by
+  // no test.
   #[inline(always)]
   fn taking(&mut self, kind: Kind<'inp, C>) {
     trace!(self, "take {kind:?} {:?}..{:?}", self.start, self.end);

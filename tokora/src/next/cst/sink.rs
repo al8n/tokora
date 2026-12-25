@@ -36,6 +36,13 @@ mod tests;
 /// [`Cst::finish`](super::Cst::finish) says [`FinishError::OutOfMemory`]. A token is taken without an
 /// answer, so the parse goes on up to the next thing that is told, and stops there with
 /// [`Halt::Memory`].
+///
+/// # Panics
+///
+/// Where an input over another text begins with a sink that has heard one already: the tree would have
+/// the nodes of the first text and the words of the second. Each parse has a sink of its own. A parse
+/// that [goes on](crate::next::Input::from_parts) keeps its own, over a text that begins with what was
+/// read.
 pub struct Sink<'inp, L: Lexer<'inp>, E, A: Alloc = DefaultAlloc> {
   inner: E,
   log: Log<Borders<'inp, L>, KindOf<'inp, L>, A>,
@@ -256,6 +263,16 @@ where
   /// of it.
   #[inline]
   fn bind(&mut self, src: &'inp L::Source) {
+    if let Some(end) = self.log.known_to()
+      && let Some(heard) = self.source
+    {
+      let is_the_same = src.slice(..end.clone()) == heard.slice(..end.clone());
+      assert!(
+        is_the_same,
+        "a parse of another text begins with the sink of an earlier one, whose events it holds: each \
+         parse has a sink of its own"
+      );
+    }
     self.source = Some(src);
     self.log.make_room(src.as_slice().len());
     self.inner.bind(src);

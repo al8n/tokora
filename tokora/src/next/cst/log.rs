@@ -97,6 +97,18 @@ impl<S: Span, K, A: Alloc> Log<S, K, A> {
     self.full_at != NOT_FULL
   }
 
+  /// Up to where the log knows of the text: the end of the last token, or of the last text that the
+  /// lexer refused.
+  pub(super) fn known_to(&self) -> Option<&S::Offset> {
+    self.events.iter().rev().find_map(|event| match event {
+      Event::Token { span, .. }
+      | Event::Diag {
+        error_span: Some(span),
+      } => Some(span.end_ref()),
+      _ => None,
+    })
+  }
+
   #[cold]
   #[inline(never)]
   fn has_grown(&mut self) -> bool {

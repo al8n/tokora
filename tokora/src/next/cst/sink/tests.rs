@@ -3045,6 +3045,37 @@ fn a_tree_takes_a_step_for_each_node_from_a_mark_on() {
   assert_eq!(steps, events + links + looked);
 }
 
+/// A sink holds the events of one parse. A second one over another text would give a tree with the nodes
+/// of the first and the words of the second, so it is refused where it begins. One that goes on, over a
+/// text that begins with what was read, is the same parse.
+#[test]
+fn a_parse_of_another_text_does_not_begin_with_a_sink_that_was_used() {
+  type In<'a> = Input<'a, Over<'a, VerboseSink<'a>>>;
+  fn after<'a>(first: &'a str, tokens: usize, second: &'a str) -> std::thread::Result<In<'a>> {
+    let mut inp = In::new(first, Sink::new(Verbose::new(), profile()));
+    for _ in 0..tokens {
+      assert!(inp.next().expect("no stop").is_some());
+    }
+    let sink = inp.into_emitter();
+    std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| In::new(second, sink)))
+  }
+
+  for (first, tokens, second) in [
+    ("ab", 2, "xb"),
+    ("ab", 2, "a"),
+    ("a!", 1, "x!"),
+    ("!a", 1, ""),
+  ] {
+    let why = after(first, tokens, second).expect_err("it is another text");
+    let why = why.downcast::<&str>().expect("a message");
+    assert!(why.contains("each parse has a sink of its own"), "{why}");
+  }
+  // What was read is there, or nothing was.
+  for (first, tokens, second) in [("ab", 1, "axyz"), ("ab", 2, "ab"), ("ab", 0, "xy")] {
+    assert!(after(first, tokens, second).is_ok(), "{first} {second}");
+  }
+}
+
 /// A parser may refuse a text as the lexer does: no token has to cover it then.
 #[cfg(feature = "std")]
 #[test]
