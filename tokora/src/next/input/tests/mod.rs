@@ -1,7 +1,14 @@
+use core::{
+  alloc::{AllocError, Allocator, Layout},
+  cell::Cell,
+  ptr::NonNull,
+};
 use std::{
+  alloc::Global,
   collections::HashSet,
+  format,
   panic::{AssertUnwindSafe, catch_unwind},
-  string::String,
+  string::{String, ToString},
   vec,
   vec::Vec,
 };
@@ -10,10 +17,10 @@ use super::{oracle::lexers::*, *};
 use crate::{
   ScanLookahead, SimpleSpan, Token,
   next::{
-    alloc::{DefaultAlloc, NewIn},
+    alloc::{DefaultAlloc, NewIn, few::Few},
     context::{FatalContext, ParserContext},
     emitter::Fatal,
-    memory::{Heap, Ring},
+    memory::{Heap, Ring, UpTo},
     problem::{UnexpectedEndOf, UnexpectedTokenOf},
   },
   utils::Expected,
@@ -105,6 +112,45 @@ fn what_a_look_ahead_takes_is_there_for_the_parse() {
   assert_eq!((inp.spent(), inp.look_ahead_spent()), (3, 2));
   assert_eq!(take_all(&mut inp), seen[1..]);
   assert_eq!((inp.spent(), inp.look_ahead_spent()), (3, 0));
+}
+
+/// A memory that is full, or that gets no more, refuses an item: that is counted, the item is scanned
+/// again when it is wanted, and the answer is the same.
+#[test]
+fn what_the_memory_refuses_is_counted() {
+  fn go<C>(memory: C::Memory, alloc: C::Alloc) -> (Vec<Lexeme>, usize, u64)
+  where
+    C: Context<'static, Lexer = Lex, Error = Oops, Emitter = Fatal>,
+  {
+    let parts = Parts {
+      memory,
+      ..Parts::new_in(Fatal, alloc)
+    };
+    let mut inp = Input::<C>::from_parts("a b c d", parts);
+    inp.look_ahead(|inp| while let Ok(Some(_)) = inp.next() {});
+    let tokens = core::iter::from_fn(|| inp.next().ok().flatten());
+    let tokens = tokens.map(|token| token.data).collect();
+    (tokens, inp.spent(), inp.refused_items())
+  }
+  type Bounded = UpTo<Heap<Slot<'static, Lex>>>;
+  let bounded = |most| {
+    let memory = UpTo::new(Heap::new_in(Global), most);
+    go::<Cx<'static, Bounded>>(memory, Global)
+  };
+  let (whole, spent, refused) = bounded(usize::MAX);
+  assert_eq!((whole.len(), spent, refused), (4, 4, 0));
+  for most in 0..4 {
+    let (tokens, spent, refused) = bounded(most);
+    assert_eq!(tokens, whole);
+    assert!(spent > 4 && refused > 0, "{most}: {spent}, {refused}");
+  }
+
+  type InFew = ParserContext<'static, Lex, Oops, Fatal, (), Few<'static>>;
+  let none = std::boxed::Box::leak(std::boxed::Box::new(Cell::new(0)));
+  let few = Few(none);
+  let (tokens, spent, refused) = go::<InFew>(Heap::new_in(few), few);
+  assert_eq!(tokens, whole);
+  assert!(spent > 4 && refused > 0, "{spent}, {refused}");
 }
 
 /// A token that was passed over, and that nobody took out, is there after a rollback. One that was
@@ -467,6 +513,62 @@ fn a_point_is_settled_by_its_own_name_and_in_order() {
   assert_eq!((moved.points(), moved.offset()), (0, 1));
   assert!(message(|| moved.commit_point(first)).starts_with("stale session point"));
   assert!(message(|| other.commit_point(first)).starts_with("foreign session point"));
+}
+
+/// Hands out the block again that came back last, as an arena does that is set back for each parse.
+#[derive(Clone, Copy)]
+struct Again<'a>(&'a Cell<Option<(NonNull<u8>, Layout)>>);
+
+impl Again<'_> {
+  fn put(self, block: Option<(NonNull<u8>, Layout)>) {
+    if let Some((block, layout)) = self.0.replace(block) {
+      // SAFETY: the block is the heap's and had this layout there, and it has left the cell.
+      unsafe { Global.deallocate(block, layout) }
+    }
+  }
+}
+
+// SAFETY: every block is the heap's, and is nobody's while it lies in the cell, which all clones share.
+unsafe impl Allocator for Again<'_> {
+  fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+    match self.0.get() {
+      Some((block, its)) if its == layout => {
+        self.0.set(None);
+        Ok(NonNull::slice_from_raw_parts(block, layout.size()))
+      }
+      _ => Global.allocate(layout),
+    }
+  }
+
+  unsafe fn deallocate(&self, block: NonNull<u8>, layout: Layout) {
+    self.put(Some((block, layout)));
+  }
+}
+
+/// The name of a point says which input it is of, also when that one is gone and the next one has its
+/// memory.
+#[test]
+fn a_point_of_a_parse_that_is_over_is_refused() {
+  type InOne<'a> = ParserContext<'static, Lex, Oops, Fatal, (), Again<'a>, ()>;
+  fn block(point: SessionPointId<'_>) -> String {
+    let text = format!("{point:?}");
+    let (_, rest) = text.split_once("block: ").expect("the address");
+    rest.split(',').next().expect("a number").to_string()
+  }
+  let cell = Cell::new(None);
+  // The context has to live as long as the source.
+  let again = Again(std::boxed::Box::leak(std::boxed::Box::new(cell)));
+  let mut inp = Input::<InOne<'static>>::new_in("a b", Fatal, again);
+  let old = inp.begin_point();
+  drop(inp);
+  let mut inp = Input::<InOne<'static>>::new_in("a b", Fatal, again);
+  assert!(message(|| inp.commit_point(old)).starts_with("foreign session point"));
+  let point = inp.begin_point();
+  assert_eq!(block(old), block(point), "the memory is the same");
+  assert!(message(|| inp.commit_point(old)).starts_with("foreign session point"));
+  inp.commit_point(point);
+  drop(inp);
+  again.put(None);
 }
 
 /// A guard that stays leaves the points open that were begun in it.

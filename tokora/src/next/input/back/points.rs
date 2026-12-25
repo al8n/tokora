@@ -16,8 +16,49 @@ use super::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SessionPointId<'inp> {
   number: u64,
-  input: usize,
+  input: Identity,
   _source: PhantomData<fn(&'inp ()) -> &'inp ()>,
+}
+
+/// Tells an input from every other one, wherever it is moved.
+///
+/// Two that are alive when they get theirs have two blocks of memory, whatever becomes of the numbers.
+/// An input that is gone had another number: its block may be given to the next one, and an arena that
+/// is set back for each parse gives the same block each time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Identity {
+  /// The address of the list of points when the first one was begun. The list may move later.
+  block: usize,
+  /// How many inputs got one before, which begins again after as many as a `usize` can count.
+  number: usize,
+}
+
+impl Identity {
+  /// Of an input that has not begun a point. No block is at zero.
+  const NONE: Self = Self {
+    block: 0,
+    number: 0,
+  };
+
+  /// `points` has a block.
+  fn new<T, A: core::alloc::Allocator>(points: &Vec<T, A>) -> Self {
+    use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    #[cfg(target_has_atomic = "ptr")]
+    let number = NEXT.fetch_add(1, Relaxed);
+    // Such a target has one core. If it begins another parse just between the two, both get one
+    // number, and both have their block by now.
+    #[cfg(not(target_has_atomic = "ptr"))]
+    let number = {
+      let number = NEXT.load(Relaxed);
+      NEXT.store(number.wrapping_add(1), Relaxed);
+      number
+    };
+    Self {
+      block: points.as_ptr().addr(),
+      number,
+    }
+  }
 }
 
 /// What an input keeps to come back to, oldest first.
@@ -27,8 +68,7 @@ pub(in crate::next::input) struct Points<'inp, C: Context<'inp>> {
   numbers: u64,
   /// Numbers up to this are older than something that has to end whole, and is not over.
   pub(super) older: u64,
-  /// Tells this input from any other, wherever it is moved. Zero before the first point.
-  identity: usize,
+  identity: Identity,
 }
 
 /// What a point is called that there was no memory for. The numbers begin behind it.
@@ -55,7 +95,7 @@ impl<'inp, C: Context<'inp>> Points<'inp, C> {
       kept: Vec::new_in(alloc),
       numbers: NO_POINT,
       older: 0,
-      identity: 0,
+      identity: Identity::NONE,
     }
   }
 
@@ -78,24 +118,6 @@ impl<'inp, C: Context<'inp>> Points<'inp, C> {
   }
 }
 
-/// A number that no other input of this program has.
-fn new_identity() -> usize {
-  use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-  static LAST: AtomicUsize = AtomicUsize::new(0);
-  #[cfg(target_has_atomic = "ptr")]
-  let last = LAST.fetch_add(1, Relaxed);
-  // Such a target has one core. Two inputs share a number if an interrupt that begins a parse comes
-  // just here, and then a name of the one is not refused by the other.
-  #[cfg(not(target_has_atomic = "ptr"))]
-  let last = {
-    let last = LAST.load(Relaxed);
-    LAST.store(last.wrapping_add(1), Relaxed);
-    last
-  };
-  // Zero is none.
-  last.wrapping_add(1).max(1)
-}
-
 /// # Going back: session points
 impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// Marks this place as a point that the input itself keeps.
@@ -108,14 +130,14 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// stays leaves them open.
   #[must_use = "a point is settled by its name"]
   pub fn begin_point(&mut self) -> SessionPointId<'inp> {
-    let identity = &mut self.cold.points.identity;
-    if *identity == 0 {
-      *identity = new_identity();
+    let number = self.keep_place(None, Holder::Point);
+    let points = &mut self.cold.points;
+    if points.identity == Identity::NONE && number != NO_POINT {
+      points.identity = Identity::new(&points.kept);
     }
-    let input = *identity;
     SessionPointId {
-      number: self.keep_place(None, Holder::Point),
-      input,
+      number,
+      input: points.identity,
       _source: PhantomData,
     }
   }
@@ -168,14 +190,14 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
 
   /// Where the point is kept. `None` if there was no memory for it.
   fn place_of(&self, point: SessionPointId<'inp>) -> Option<usize> {
+    if point.number == NO_POINT {
+      return None;
+    }
     let points = &self.cold.points;
     assert!(
       points.identity == point.input,
       "foreign session point: it belongs to another input"
     );
-    if point.number == NO_POINT {
-      return None;
-    }
     let mut is_newest = true;
     for (place, kept) in points.kept.iter().enumerate().rev() {
       if !matches!(kept.by, Holder::Point(_)) {

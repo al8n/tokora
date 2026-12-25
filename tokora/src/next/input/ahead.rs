@@ -305,6 +305,9 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         left,
         aside: aside.take(),
       });
+    if is_next && !kept {
+      self.cold.refused += 1;
+    }
     let beyond = if kept { None } else { Some((state, aside)) };
     Ok(Seen {
       what,
