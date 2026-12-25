@@ -45,7 +45,7 @@ use super::{
   emitter::Emitter,
   failure::{Failure, FailureOf, Halt, PResult},
   lexer::{Aside, Empties, KindOf, LexErrorOf, Lexer, Scan, SliceOf, text},
-  memory::{Memory, Slot, What},
+  memory::{Left, Memory, Slot, What},
 };
 use crate::{Source, lexer::ReadFrontier, span::Spanned};
 
@@ -146,6 +146,13 @@ pub struct Input<'inp, C: Context<'inp>> {
 /// somebody may come back, it is read again under the number before the next one.
 const FIRST: u64 = 1 << 63;
 
+/// No item has this number.
+const NOBODY: u64 = u64::MAX;
+
+/// The number of the window's first item while the window is [away](Cold::away): no item is in it, and
+/// none is the next to be kept.
+const AWAY: u64 = u64::MAX - 1;
+
 /// What the hot path does not touch.
 struct Cold<'inp, C: Context<'inp>> {
   failure: Option<FailureOf<'inp, C>>,
@@ -176,11 +183,21 @@ struct Cold<'inp, C: Context<'inp>> {
   branches: u64,
   /// How often the state was changed from outside.
   changes: u64,
-  /// How many of the scans were for a [look-ahead](Input::look_ahead).
+  /// How many scans were made in a [look-ahead](Input::look_ahead), of items that the parse has not
+  /// come to.
   looked: usize,
   /// How many look-aheads run.
   looking: usize,
-  /// The head left something aside, and that was given away before a rollback.
+  /// The number of the window's first item that the parse has not come to: only a look-ahead has read
+  /// it. [`NOBODY`] if there is none.
+  unmet: u64,
+  /// The branch in which the outermost look-ahead began.
+  home: u64,
+  /// The look-ahead has changed the state there, or was stopped. The window holds what the parse comes
+  /// back to, and the look-ahead does without it: here is the number of its first item.
+  away: Option<u64>,
+  /// The head left something aside, and that was given away before a rollback. The hot path does not
+  /// look here, so no read is hot meanwhile.
   lost: bool,
   /// The operand that is read next stands on the right of an infix operator.
   #[cfg(feature = "pratt")]
@@ -257,6 +274,9 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         changes: 0,
         looked: 0,
         looking: 0,
+        unmet: NOBODY,
+        home: 0,
+        away: None,
         #[cfg(feature = "pratt")]
         right: false,
         #[cfg(all(feature = "pratt", debug_assertions))]
@@ -380,7 +400,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   #[inline(never)]
   fn read_cold(&mut self) {
     self.cool();
-    self.give_back();
+    drop(self.give_back());
     while self.head == Head::Unread {
       if self.cold.empties.too_many() {
         self.halt(Halt::Stuck {
@@ -487,14 +507,26 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   #[inline(always)]
   fn keep(&mut self, what: What<Kind<'inp, C>>) {
     let (start, end, state) = (&self.start, &self.end, &self.state);
-    let had_aside = !self.aside.is_empty();
+    let aside = &self.aside;
+    let left = if aside.is_empty() {
+      Left::Nothing
+    } else {
+      Left::Aside
+    };
+    // A look-ahead takes the token out of the head, and the parse finds it here.
+    let is_copied = left == Left::Aside && self.cold.looking != 0;
     self.cold.window.push(|| Slot {
       what,
       start: start.clone(),
       end: end.clone(),
       state: state.clone(),
-      had_aside,
-      aside: Aside::Empty,
+      left,
+      // Nothing that is refused is made, and dropped here: the item is not in its place yet.
+      aside: if is_copied {
+        aside.clone()
+      } else {
+        Aside::Empty
+      },
     });
   }
 
@@ -562,6 +594,7 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       && c.is_final
       && c.empties == Empties::NONE
       && c.window.is_empty()
+      && !c.lost
     {
       self.fuel += mem::take(&mut c.hold);
     }
@@ -627,22 +660,19 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       .wrapping_sub(self.cold.hold)
   }
 
-  /// How many of [`spent`](Self::spent)'s scans were made for a
-  /// [look-ahead](Self::look_ahead).
+  /// How many of [`spent`](Self::spent)'s scans only a [look-ahead](Self::look_ahead) has wanted so
+  /// far.
   ///
-  /// Never more than `spent()`. The difference `spent() - look_ahead_spent()` is what the parse
-  /// spent outside every look-ahead: its own reads, and its kept and its refused attempts alike. A
-  /// look-ahead leaves that difference where it found it, however the parse goes back later.
+  /// So `spent() - look_ahead_spent()` is at any moment what the same parse would have spent without
+  /// its look-aheads: its own reads, and its kept and its refused attempts alike.
   ///
-  /// So the difference is what the same parse spends without its look-aheads, with any memory:
-  /// [`look_ahead`](Self::look_ahead) leaves the input as it found it, and what it scanned is
-  /// scanned again, and paid again, when the parse comes to it. [`ahead`](Self::ahead) is the look
-  /// whose items the memory keeps. A look-ahead that meets a [stop](Halt) stops the parse, and
-  /// then nothing is promised.
+  /// What a look-ahead has scanned stays in the memory. When the parse comes to such an item it takes
+  /// it over without a scan, and the count goes down by one. An item that the parse never comes to, or
+  /// that the memory had no room for, stays in the count.
   ///
-  /// The count moves when a look-ahead ends, not while it reads: inside one it still says what it
-  /// said when that look-ahead began. No rollback lowers it, and a look-ahead inside another is
-  /// counted once.
+  /// The count moves when a look-ahead ends and not while it reads, and one inside of another is
+  /// counted once. A look-ahead that meets a [stop](Halt) stops the parse, and then nothing is
+  /// promised.
   #[inline]
   pub const fn look_ahead_spent(&self) -> usize {
     self.cold.looked
@@ -664,21 +694,26 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// Gives the next item from the window, if it is there. It was paid for when it was scanned.
   fn replay(&mut self) -> bool {
     let c = &mut self.cold;
-    let slot = if c.open == back::Level::NONE && c.first == c.next {
+    let (number, looks) = (c.next, c.looking != 0);
+    let slot = if c.open == back::Level::NONE && c.first == number {
       // Nobody comes back for it.
       let slot = c.window.pop_front();
       c.first += u64::from(slot.is_some());
       slot
     } else {
-      let place = c.next.checked_sub(c.first);
-      let slot = place.and_then(|i| c.window.get_mut(i as usize));
+      let slot = c.slot(number);
       slot.map(|slot| Slot {
         what: slot.what,
         start: slot.start.clone(),
         end: slot.end.clone(),
         state: slot.state.clone(),
-        had_aside: slot.had_aside,
-        aside: slot.aside.take(),
+        left: slot.left,
+        aside: match slot.left {
+          // What the parse finds here stays for the parse.
+          _ if looks => slot.aside.clone(),
+          Left::ForALook => Aside::Empty,
+          _ => slot.aside.take(),
+        },
       })
     };
     let Some(Slot {
@@ -686,13 +721,21 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       start,
       end,
       state,
-      had_aside,
-      aside,
+      left,
+      mut aside,
     }) = slot
     else {
       return false;
     };
-    c.lost = had_aside && aside.is_empty();
+    let unpaid = if left == Left::ForALook && !looks {
+      aside.take()
+    } else {
+      Aside::Empty
+    };
+    if number >= c.unmet && !looks {
+      c.meet(number, what == What::End);
+    }
+    c.lost = left != Left::Nothing && aside.is_empty();
     c.next += 1;
     c.empties = match what {
       What::End => Empties::NONE,
@@ -718,17 +761,30 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     } else {
       self.place(what);
     }
-    drop(old);
+    drop((old, unpaid));
     true
   }
 
   /// What was read behind the next item goes, and the head was given back: a parser that goes on
   /// from here reads it again. The items go before the numbers change: the `Drop` of a token may
   /// panic, and what is left has to be in its place then.
+  ///
+  /// In a look-ahead they stay: the parse comes back to them.
   fn forget_ahead(&mut self) {
     let c = &mut self.cold;
+    if c.looking != 0 && c.branch == c.home && c.away.is_none() && !c.window.is_empty() {
+      c.away = Some(mem::replace(&mut c.first, AWAY));
+    }
+    if c.away.is_some() {
+      return self.aside.clear();
+    }
     let keep = c.next.saturating_sub(c.first) as usize;
     c.window.truncate(keep);
+    c.unmet = if c.looking != 0 {
+      c.unmet.min(c.next)
+    } else {
+      NOBODY
+    };
     if keep == 0 {
       c.first = c.next;
     }
@@ -738,21 +794,18 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// The slot of the last item that was read, if the window holds it.
   #[inline]
   fn last_slot(&mut self) -> Option<&mut Slot<'inp, LexerOf<'inp, C>>> {
-    let c = &mut self.cold;
-    let place = c.next.checked_sub(1 + c.first)?;
-    c.window.get_mut(place as usize)
+    let last = self.cold.next.checked_sub(1)?;
+    self.cold.slot(last)
   }
 
-  /// What the last item left aside and nobody took goes back to its slot.
-  fn give_back(&mut self) {
+  /// What the last item left aside and nobody took goes back to its slot. Gives what found no place.
+  #[must_use = "it is dropped once the input is whole"]
+  fn give_back(&mut self) -> AsideOf<'inp, C> {
     if self.aside.is_empty() {
-      return;
+      return Aside::Empty;
     }
     let aside = self.aside.take();
-    match self.last_slot() {
-      Some(slot) => slot.aside = aside,
-      None => self.aside = aside,
-    }
+    self.cold.give_to(self.cold.next, aside)
   }
 
   /// Gets what the head left aside once more: from its slot, if nobody took it out, or by another
@@ -760,12 +813,14 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   #[cold]
   #[inline(never)]
   fn recall(&mut self) -> Result<(), Halt<Offset<'inp, C>>> {
-    let aside = self.last_slot().map(|slot| slot.aside.take());
-    if let Some(aside) = aside
-      && !aside.is_empty()
+    let looks = self.cold.looking != 0;
+    if let Some(slot) = self.last_slot()
+      && !slot.aside.is_empty()
     {
+      let (aside, is_taken_over) = slot.hand_over(looks);
       self.aside = aside;
       self.cold.lost = false;
+      self.cold.looked -= usize::from(is_taken_over);
       return Ok(());
     }
     self.charge()?;
@@ -786,11 +841,13 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   fn unread(&mut self) {
     match self.head {
       Head::Token(_) | Head::End => {
-        self.give_back();
+        let gone = self.give_back();
         (self.end, self.state) = self.before.clone();
         self.cold.empties = self.cold.empties.without_one();
         self.cold.next -= 1;
+        self.cold.lost = false;
         self.head = Head::Unread;
+        drop(gone);
       }
       Head::Broken => {
         self.head = Head::Unread;
@@ -799,6 +856,62 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
       }
       Head::Unread => {}
     }
+  }
+}
+
+impl<'inp, C: Context<'inp>> Cold<'inp, C> {
+  /// The item of this number, if the window holds it.
+  #[inline]
+  fn slot(&mut self, number: u64) -> Option<&mut Slot<'inp, LexerOf<'inp, C>>> {
+    let place = number.checked_sub(self.first)?;
+    if place < self.window.len() as u64 {
+      self.window.get_mut(place as usize)
+    } else {
+      None
+    }
+  }
+
+  /// The parse comes to an item that only a look-ahead has read. The end of the source is none: to
+  /// find it costs nothing.
+  #[cold]
+  fn meet(&mut self, number: u64, is_end: bool) {
+    self.looked -= usize::from(!is_end);
+    let behind = self.first + self.window.len() as u64;
+    self.unmet = if number + 1 == behind {
+      NOBODY
+    } else {
+      number + 1
+    };
+  }
+
+  /// `aside` is what the item before `next` left and nobody took: it goes back to its slot. Gives
+  /// what has no place there, or had the place before.
+  ///
+  /// A look-ahead reads copies, and the slot has what the parse finds there. So only what was given
+  /// away before goes in.
+  #[cold]
+  fn give_to(&mut self, next: u64, aside: AsideOf<'inp, C>) -> AsideOf<'inp, C> {
+    let looks = self.looking != 0;
+    let Some(slot) = next.checked_sub(1).and_then(|last| self.slot(last)) else {
+      return aside;
+    };
+    if looks && !slot.aside.is_empty() {
+      return aside;
+    }
+    slot.left = if looks { Left::ForALook } else { Left::Aside };
+    mem::replace(&mut slot.aside, aside)
+  }
+}
+
+impl<'inp, L: Lexer<'inp>> Slot<'inp, L> {
+  /// Hands out what lies aside here: to a look-ahead as a copy. With `true`, the parse takes over what
+  /// a look-ahead had scanned.
+  fn hand_over(&mut self, looks: bool) -> (Aside<L::Token, LexErrorOf<'inp, L>>, bool) {
+    if looks {
+      return (self.aside.clone(), false);
+    }
+    let was_for_a_look = mem::replace(&mut self.left, Left::Aside) == Left::ForALook;
+    (self.aside.take(), was_for_a_look)
   }
 }
 

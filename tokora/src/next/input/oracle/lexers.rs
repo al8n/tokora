@@ -61,6 +61,10 @@ pub fn hook() {
   if left != 0 && ARMED.get() {
     BOMB.set(left - 1);
     if left == 1 && !std::thread::panicking() {
+      if std::env::var_os("TOKORA_SEED").is_some() {
+        let here = std::backtrace::Backtrace::force_capture();
+        std::eprintln!("a hook panics: {here}");
+      }
       // No hook of the panic's own: the test wants thousands of these.
       std::panic::resume_unwind(std::boxed::Box::new("bomb"));
     }

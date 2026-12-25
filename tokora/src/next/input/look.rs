@@ -667,12 +667,12 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     if !stays {
       self.unread();
     }
+    // What was read further was read under the old state.
+    self.forget_ahead();
     let c = &mut self.cold;
     c.changes += 1;
     c.branches += 1;
     c.branch = c.branches;
-    // What was read further was read under the old state.
-    self.forget_ahead();
     &mut self.state
   }
 

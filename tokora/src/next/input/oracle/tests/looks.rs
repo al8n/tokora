@@ -44,6 +44,17 @@ fn act(rng: &mut Rng, depth: u32) -> Act {
   }
 }
 
+/// The step without those that it holds.
+fn name(act: &Act) -> String {
+  match act {
+    Act::Look(_) => "Look".into(),
+    Act::Attempt(..) => "Attempt".into(),
+    Act::Guard(..) => "Guard".into(),
+    Act::Save(..) => "Save".into(),
+    act => format!("{act:?}"),
+  }
+}
+
 /// A look-ahead has stopped the parse: the two runs are compared up to here.
 const STOPPED: &str = "a look met a stop";
 
@@ -127,18 +138,28 @@ fn play<S, M, W>(
         String::new()
       }
     };
+    if std::env::var_os("TOKORA_SEED").is_some() {
+      let c = &inp.cold;
+      std::eprintln!(
+        "{} {} | {inp:?} spent {} looked {} window {} to {} of {}, unmet {}, lost {}, aside {}",
+        if inside { "  in a look" } else { "" },
+        name(act),
+        inp.spent(),
+        c.looked,
+        c.first.wrapping_sub(FIRST) as i64,
+        c.next.wrapping_sub(FIRST) as i64,
+        c.window.len(),
+        c.unmet.wrapping_sub(FIRST) as i64,
+        c.lost,
+        !inp.aside.is_empty(),
+      );
+    }
     if !inside {
       let (spent, looked) = (inp.spent(), inp.look_ahead_spent());
       assert!(looked <= spent);
-      let what = match act {
-        Act::Look(_) => "Look".into(),
-        Act::Attempt(..) => "Attempt".into(),
-        Act::Guard(..) => "Guard".into(),
-        Act::Save(..) => "Save".into(),
-        act => format!("{act:?}"),
-      };
       seen.push(format!(
-        "{what}: {saw} {:?} spent {}",
+        "{}: {saw} {:?} spent {}",
+        name(act),
         inp.emitter().log(),
         spent - looked
       ));

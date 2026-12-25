@@ -199,19 +199,30 @@ impl<'inp, C: Context<'inp>> Ahead<'_, 'inp, C> {
     if len == 0 && walk.beyond.is_none() {
       c.first = walk.number;
     }
-    let i = (walk.number - c.first) as usize;
-    let (what, start, end) = match c.window.get_mut(i) {
-      Some(slot) if walk.beyond.is_none() => (slot.what, slot.start.clone(), slot.end.clone()),
-      _ => {
+    let seen = if walk.beyond.is_none() {
+      let slot = c.slot(walk.number);
+      slot.map(|slot| (slot.what, slot.start.clone(), slot.end.clone()))
+    } else {
+      None
+    };
+    let (what, start, end) = match seen {
+      Some(seen) => {
+        if walk.number >= c.unmet && c.looking == 0 {
+          c.meet(walk.number, seen.0 == What::End);
+        }
+        seen
+      }
+      None => {
         // The state behind the item before: of the last scan, of the last slot, or of the head.
         let state = match walk.beyond.take() {
           Some((state, _)) => state,
-          None => match i.checked_sub(1).and_then(|i| c.window.get_mut(i)) {
+          None => match c.slot(walk.number - 1) {
             Some(last) => last.state.clone(),
             None => inp.state.clone(),
           },
         };
-        let seen = inp.look_at(walk.at.clone(), state, i == len)?;
+        let is_next = walk.number.wrapping_sub(inp.cold.first) == len as u64;
+        let seen = inp.look_at(walk.at.clone(), state, is_next)?;
         walk.beyond = seen.beyond;
         (seen.what, seen.start, seen.end)
       }
@@ -280,14 +291,18 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     if !self.cold.is_final && self.may_change(&end, &read) {
       return Err(Failure::Halt(Halt::Incomplete { at }));
     }
-    let had_aside = !aside.is_empty();
+    let left = if aside.is_empty() {
+      Left::Nothing
+    } else {
+      Left::Aside
+    };
     let kept = is_next
       && self.cold.window.push(|| Slot {
         what,
         start: start.clone(),
         end: end.clone(),
         state: state.clone(),
-        had_aside,
+        left,
         aside: aside.take(),
       });
     let beyond = if kept { None } else { Some((state, aside)) };
@@ -325,25 +340,32 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   /// What the item of this number left aside, which the window holds. If it was given away, and a
   /// rollback wants it again, it is scanned again and paid for.
   fn aside_at(&mut self, number: u64) -> PResult<'inp, &AsideOf<'inp, C>, C> {
-    let i = (number - self.cold.first) as usize;
-    let is_lost = match self.cold.window.get_mut(i) {
-      Some(slot) => slot.had_aside && slot.aside.is_empty(),
-      None => false,
-    };
-    if is_lost {
+    let looks = self.cold.looking != 0;
+    let slot = self.cold.slot(number);
+    let (left, is_there) = slot.map_or((Left::Nothing, true), |slot| {
+      (slot.left, !slot.aside.is_empty())
+    });
+    if left != Left::Nothing && !is_there {
       self.charge().map_err(Failure::Halt)?;
-      let before = i
-        .checked_sub(1)
-        .and_then(|i| self.cold.window.get_mut(i))
-        .map(|last| (last.end.clone(), last.state.clone()));
+      let last = self.cold.slot(number - 1);
+      let before = last.map(|last| (last.end.clone(), last.state.clone()));
       let (at, mut state) = before.unwrap_or_else(|| (self.end.clone(), self.state.clone()));
       let mut aside = Aside::Empty;
       let _ = LexerOf::<'inp, C>::scan(self.src, at, &mut state, &mut aside, &mut self.scratch);
-      if let Some(slot) = self.cold.window.get_mut(i) {
+      if let Some(slot) = self.cold.slot(number) {
         slot.aside = aside;
+        if looks {
+          slot.left = Left::ForALook;
+        }
+      }
+    } else if left == Left::ForALook && !looks {
+      // The parse takes it over.
+      self.cold.looked -= 1;
+      if let Some(slot) = self.cold.slot(number) {
+        slot.left = Left::Aside;
       }
     }
-    Ok(match self.cold.window.get_mut(i) {
+    Ok(match self.cold.slot(number) {
       Some(slot) => &slot.aside,
       None => &self.aside,
     })

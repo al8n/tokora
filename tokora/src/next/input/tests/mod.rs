@@ -34,7 +34,7 @@ type Cx<'a, W = Heap<Slot<'a, Lex>>> = ParserContext<'a, Lex, Oops, Fatal, (), W
 fn nothing_is_scanned_twice() {
   fn go<'a>(inp: &mut Input<'a, Cx<'a>>, rng: &mut Rng, depth: u32) {
     for _ in 0..rng.below(8) {
-      match rng.below(7) {
+      match rng.below(8) {
         0 => drop(inp.peek()),
         1 | 2 => drop(inp.next()),
         3 => {
@@ -54,6 +54,7 @@ fn nothing_is_scanned_twice() {
             inp.rollback_point(point)
           }
         }
+        5 if depth < 4 => inp.look_ahead(|inp| go(inp, rng, depth + 1)),
         _ if depth < 4 => {
           let keep = rng.below(2) == 0;
           inp.attempt(|inp| {
@@ -73,6 +74,7 @@ fn nothing_is_scanned_twice() {
     PLACES.with_borrow_mut(Vec::clear);
     go(&mut inp, &mut rng, 0);
     while let Ok(Some(_)) = inp.next() {}
+    assert_eq!(inp.look_ahead_spent(), 0, "the parse came to everything");
     PLACES.with_borrow(|places| {
       let mut seen = HashSet::new();
       for place in places {
@@ -83,6 +85,24 @@ fn nothing_is_scanned_twice() {
       }
     });
   }
+}
+
+/// A look-ahead takes tokens, and the parse still finds them in the memory.
+#[test]
+fn what_a_look_ahead_takes_is_there_for_the_parse() {
+  fn take_all<'a>(inp: &mut Input<'a, Cx<'a>>) -> Vec<Lexeme> {
+    let tokens = core::iter::from_fn(|| inp.next().ok().flatten());
+    tokens.map(|token| token.data).collect()
+  }
+  let mut inp = Input::<Cx<'_>>::new("\"one\" \"two\" a", Fatal);
+  let seen = inp.look_ahead(take_all);
+  assert_eq!((inp.spent(), inp.look_ahead_spent()), (3, 3));
+  assert_eq!(inp.look_ahead(take_all), seen);
+  assert_eq!((inp.spent(), inp.look_ahead_spent()), (3, 3));
+  assert!(matches!(inp.next(), Ok(Some(_))));
+  assert_eq!((inp.spent(), inp.look_ahead_spent()), (3, 2));
+  assert_eq!(take_all(&mut inp), seen[1..]);
+  assert_eq!((inp.spent(), inp.look_ahead_spent()), (3, 0));
 }
 
 /// A token that was passed over, and that nobody took out, is there after a rollback. One that was
@@ -121,6 +141,23 @@ fn a_panic_while_the_state_changes_moves_nothing() {
   let went = catch_unwind(AssertUnwindSafe(|| real(|| inp.set_state(Mode::default()))));
   assert!(disarm() && went.is_err());
   assert_eq!(inp.kinds(), Ok(kinds));
+}
+
+/// A token was given away in an attempt that went back, and is then taken by its kind alone. The one
+/// behind it lost nothing, and is scanned once.
+#[test]
+fn a_token_that_was_given_away_costs_the_next_one_nothing() {
+  let mut inp = Input::<Cx<'_>>::new("\"a\" \"b\" c", Fatal);
+  assert_eq!(inp.peek(), Ok(Some(K::Str)));
+  let gone: Option<()> = inp.attempt(|inp| {
+    assert!(matches!(inp.next(), Ok(Some(_))));
+    None
+  });
+  assert_eq!(gone, None);
+  assert!(matches!(inp.eat(K::Str), Ok(Some(_))));
+  let next = inp.next().map(|token| token.map(|token| token.data));
+  assert_eq!(next, Ok(Some(Lexeme::Str(Owned("b".into())))));
+  assert_eq!(inp.spent(), 2);
 }
 
 /// Inside of something that ends whole, the parse goes back by hand to a point that stood at a stop,
