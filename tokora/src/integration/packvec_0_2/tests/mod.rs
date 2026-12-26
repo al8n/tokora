@@ -1,3 +1,5 @@
+#[cfg(feature = "std")]
+mod allocators;
 // `CstText` exists only with `rowan`, which turns on `std`.
 #[cfg(feature = "rowan_0_17")]
 mod cst_text;

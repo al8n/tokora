@@ -4,11 +4,8 @@
 #![cfg_attr(docsrs, allow(unused_attributes))]
 #![allow(clippy::double_parens, clippy::type_complexity)]
 #![deny(missing_docs, warnings)]
-// With `unstable-raw` off, `InputRef::{save, restore, commit}` are `pub(crate)`, so the many
-// public items documenting the raw checkpoint contract (the `Checkpoint` type, the transaction
-// guards, `ParseState`, `attempt`) link to crate-private methods. Those links are intentionally
-// inert in that build and fully live under the feature (and on docs.rs, which builds all
-// features); relax the lint only when the feature is off so the on-feature docs stay strict.
+// Without `unstable-raw` the raw checkpoints are not public, and the documentation of what they are part
+// of links to them all the same. The links are live under the feature, and on docs.rs.
 #![cfg_attr(not(feature = "unstable-raw"), allow(rustdoc::private_intra_doc_links))]
 
 #[cfg(all(not(feature = "std"), feature = "alloc"))]
@@ -17,9 +14,7 @@ extern crate alloc as std;
 #[cfg(feature = "std")]
 extern crate std;
 
-// Declared before the combinator modules so the internal `trace_event!` hook macro is in
-// scope for them. With the `trace` feature off the macro expands to nothing, so every hook
-// site compiles away entirely.
+// The macro `trace!` of this module is in scope for all that come behind it.
 #[macro_use]
 mod trace;
 
@@ -57,51 +52,61 @@ pub extern crate rowan_0_17 as rowan;
 #[cfg_attr(docsrs, doc(cfg(feature = "rowan_0_17")))]
 pub use rowan_0_17;
 
-// The crate root is an explicit list, by one criterion: a name a production must have in scope —
-// the traits whose methods it calls, the types its signature spells, and the drivers. Every item
-// here also lives in the module of its concept, and nothing else is re-exported into the root;
-// in particular no glob is, so adding a root name is a deliberate edit to this list (and to the
-// census's frozen `ci/layout/root.txt`).
-pub use emitter::{Emitter, EmitterView};
-pub use input::InputRef;
-pub use lexer::{Lexer, ReadFrontier, ScanLookahead};
-pub use parse::{
-  Accumulator, Action, ComposableParseContext, ErrorOf, FatalContext, Parse, ParseAttempt,
-  ParseChoice, ParseContext, ParseInput, ParseTokenChoice, Parser, ParserContext, TryParseInput,
-  parse, parse_partial, parse_with, parse_with_state,
+// The crate root is an explicit list, by one criterion: a name that a grammar has to have in scope, the
+// traits whose methods it calls, the types that its signatures spell, and what runs it. Each stands in
+// the module of its concept, too, and nothing else is exported here.
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+pub use alloc::try_box_in;
+pub use context::{Context, FatalContext, ParserContext};
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+pub use emitter::Verbose;
+pub use emitter::{Answer, CstEmitter, Emitter, Ending, Fatal, Silent};
+pub use failure::{Failure, FailureOf, Halt, PResult};
+#[cfg(feature = "unstable-raw")]
+#[cfg_attr(docsrs, doc(cfg(feature = "unstable-raw")))]
+pub use input::Checkpoint;
+pub use input::{Ahead, Input, Limits, Parts, Transaction};
+pub use lexer::{
+  Aside, KindOf, LexErrorOf, Lexer, OffsetOf, ReadFrontier, Scan, ScanLookahead, SliceOf, Tokens,
 };
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+pub use memory::Heap;
+pub use memory::{DefaultMemory, Memory, Ring, Slot};
+pub use parse::{
+  Action, ParseAttempt, ParseInput, ParseState, Parser, TryParseInput, parse, parse_with,
+};
+pub use problem::{BuiltIn, Problem, ProblemKind, ProblemView};
 pub use slice::Slice;
 pub use source::Source;
 pub use span::{SimpleSpan, Span};
 pub use token::Token;
 
-// Each module is documented in exactly one place. A module whose file opens with an inner `//!`
-// header carries no outer `///` comment here, because rustdoc resolves the links of a module
-// documented from both sides differently per toolchain: stable 1.99 resolves the merged fragments
-// from the crate root when the first fragment is outer, while nightly resolves the inner header
-// in the module itself, so a header that links correctly on one breaks on the other. With the
-// header alone, every link in it resolves in the module's own scope on both: a name the module
-// defines or imports is written bare, anything else crate-absolute. (Spelling a header's links
-// crate-absolute to suit the root scope instead trades an unresolved link for a redundant one, and
-// ties the correct spelling to the root's re-export list.) The modules below that do carry an
-// outer comment have no inner header; their links resolve from the crate root on both toolchains.
-pub mod cst;
+// Each module is documented in one place, its own header or here: rustdoc resolves the links of a module
+// that is documented from both sides differently on each toolchain.
 
-/// Lexical analysis and token extraction.
-///
-/// Contains the [`Lexer`] trait and [`Lexed`](lexer::Lexed) type for converting source text into
-/// tokens. Tokens flow on demand to parsers and are cached only when explicit lookahead or
-/// backtracking needs them.
-pub mod lexer;
+// ── a parse ──
 
+pub mod alloc;
 pub mod combinator;
-
+pub mod context;
+pub mod cst;
+pub mod emitter;
+pub mod failure;
+pub mod input;
+pub mod keyword;
+pub mod lexer;
+pub mod memory;
 pub mod parse;
-
-// The Pratt subsystem: one module behind one feature.
 #[cfg(feature = "pratt")]
 #[cfg_attr(docsrs, doc(cfg(feature = "pratt")))]
 pub mod pratt;
+pub mod problem;
+pub mod repetition;
+
+// ── what it is made of ──
 
 pub mod types;
 
@@ -129,23 +134,6 @@ pub mod utils;
 /// types above are stacks too, but for `Option` and tinyvec's vectors.
 pub mod container;
 
-/// Atomically composable error handling and reporting.
-///
-/// Provides the [`Emitter`] trait and related traits for flexible error handling during
-/// parsing. The atomic design allows implementing only needed traits for specific use
-/// cases. Includes pre-built emitters:
-/// - [`Fatal`](emitter::Fatal): Fail-fast on first error (for runtime/REPL)
-#[cfg_attr(
-  any(feature = "std", feature = "alloc"),
-  doc = " - [`Verbose`](emitter::Verbose): Collect every error, or up to a ceiling (for compiler diagnostics)"
-)]
-#[cfg_attr(
-  not(any(feature = "std", feature = "alloc")),
-  doc = " - `Verbose`: Collect every error, or up to a ceiling (for compiler diagnostics)"
-)]
-/// - [`Silent`](emitter::Silent): Suppress errors (for speculative parsing)
-pub mod emitter;
-
 /// Comprehensive error types for lexer and parser diagnostics.
 ///
 /// Contains detailed error types organized by category:
@@ -172,18 +160,6 @@ pub mod punct;
 /// for working with delimited constructs in parsing.
 pub mod delimiter;
 
-/// The dialect anchor: one type per language, naming its lexer and its brand.
-///
-/// A grammar's productions all need the same block of lexer equalities — source, slice, token,
-/// span, offset, token capabilities — and Rust cannot name that block once. The
-/// [`Dialect`](dialect::Dialect) trait is the anchor it hangs off: a consumer writes one impl per
-/// language, pins the projections in a one-line subtrait, and each production then carries two
-/// `where`-clause lines. The [`LexerOf`](dialect::LexerOf) / [`LangOf`](dialect::LangOf) /
-/// [`DialectSlice`](dialect::DialectSlice) / [`DialectInput`](dialect::DialectInput) /
-/// [`DialectErrorOf`](dialect::DialectErrorOf) aliases spell the projections a signature actually
-/// mentions.
-pub mod dialect;
-
 /// Source text abstraction for lexers.
 ///
 /// Defines the [`Source`] trait for accessing source text during lexing.
@@ -192,74 +168,11 @@ pub mod dialect;
 /// for binary sources.
 pub mod source;
 
-/// Source location tracking and span types.
+/// Places in a source: the [`Span`] trait, and [`SimpleSpan`].
 ///
-/// Defines the [`span::Span`] trait for representing source code ranges with
-/// start and end offsets. Provides operations for creating, manipulating, and querying
-/// spans. Implemented for `Range<usize>` and custom span types.
-///
-/// # The two span rules
-///
-/// What a parser consumed can be measured two ways, and tokora offers both:
-///
-/// - **The lookahead span** runs from lookahead position to lookahead position: from
-///   [`InputRef::cursor`] before the parser runs to `cursor` after it. `cursor` is the front of the
-///   token cache — the start of the first cached token, or the end of the last committed token
-///   when nothing is cached. [`spanned`](ParseInput::spanned), [`sliced`](ParseInput::sliced),
-///   [`located`](ParseInput::located), [`InputRef::spanning`], [`InputRef::span_since`] and
-///   [`InputRef::slice_since`] measure it.
-/// - **The trimmed span** runs from the start of the first token the parser consumes to the
-///   committed position after it, [`span().end()`](InputRef::span).
-///   [`spanned_trimmed`](ParseInput::spanned_trimmed),
-///   [`sliced_trimmed`](ParseInput::sliced_trimmed),
-///   [`located_trimmed`](ParseInput::located_trimmed), [`InputRef::spanning_trimmed`],
-///   [`InputRef::span_since_trimmed`] and [`InputRef::slice_since_trimmed`] measure it, from a
-///   start taken by [`InputRef::cursor_trimmed`].
-///
-/// They differ only under a lexer that **skips** bytes between tokens — whitespace or comments it
-/// never hands to the parser. A peek moves `cursor` onto the next token, across the skipped bytes,
-/// and a cold cache leaves it at the previous token's end, in front of them. So a lookahead span
-/// takes in the skipped bytes after a node whose parser peeked past its last token (to rule out an
-/// optional tail, say), and the skipped bytes before a node entered with nothing cached. The
-/// trimmed span takes in neither. Under a lexer that skips nothing — every byte is in some token,
-/// as under one that hands its trivia to the parser as tokens
-/// ([`Token::SURFACES_TRIVIA`]) — the two rules agree, and trivia a
-/// parser consumes (with [`padded`](ParseInput::padded), say) is inside both. On compact input
-/// they agree as well, which is why a corpus of tightly written source cannot tell them apart.
-///
-/// The trimmed span is the one to use for a node's span — an AST node's or a diagnostic's — under
-/// a lexer that skips trivia. The lookahead span is the original measurement, unchanged, and exact
-/// under a lexer that skips nothing.
-///
-/// ## What the trimmed span costs
-///
-/// Its start needs the next token's start, and only a peek can provide it, so
-/// [`InputRef::cursor_trimmed`] peeks one token before the measured parser runs. Under a cache that
-/// retains tokens that costs no second lex; under a zero-capacity cache it does, except for a token
-/// a non-final input withholds, which is lexed once under either cache. The early lex can
-/// also change an outcome — a lexer-error diagnostic or a fatal rejection that a parser consuming
-/// nothing would never have met — and a production that switches the lexer state must switch it
-/// before the start is taken. `cursor_trimmed` states all of it.
-///
-/// Its end is the committed position, which is a token's end except after a skip or a recovery
-/// sync that reaches end of input: those commit the lexer's end, trailing skipped bytes included.
-/// [`InputRef::span_since_trimmed`] names the cases.
-///
-/// ## What stays lookahead-measured
-///
-/// Only the items above measure the trimmed span. Every other span tokora reports is measured from
-/// the lookahead position, as it always was:
-///
-/// - [`ParseState::span`](crate::parse::ParseState::span) and
-///   [`ParseState::slice`](crate::parse::ParseState::slice), which the `*_with` combinators'
-///   callbacks read;
-/// - the span of a collection, owning and borrowed alike (see
-///   [`Collect`](crate::combinator::Collect)), and the spans the repetition drivers hand their
-///   handlers;
-/// - the span of a [`delimited`](crate::combinator::delimited) shape.
-///
-/// To measure one of those constructs as a trimmed span, wrap the construct:
-/// `.spanned_trimmed()` over a collection gives the collection's trimmed span.
+/// A span runs from one offset to another. What a parser took has one from the start of the first token
+/// that it took to the end of the last: see [`ParseInput::spanned`]. With the blanks around it, it is
+/// [`ParseInput::spanned_padded`].
 pub mod span;
 
 /// Slice abstractions for different string types.
@@ -271,7 +184,7 @@ pub mod span;
 /// - `bytes`: `bytes::Bytes`
 /// - `bstr`: `bstr::BStr` (byte strings)
 /// - `hipstr`: `hipstr::HipStr` and `hipstr::HipByt` (inline/heap strings)
-/// - `packvec`: packvec's byte and UTF-8 vectors, for every inline budget
+/// - `packvec`: packvec's byte and UTF-8 vectors, for every inline budget and allocator
 pub mod slice;
 
 /// State management for lexers.
@@ -286,22 +199,6 @@ pub mod slice;
 ///   tracking
 pub mod state;
 
-/// Token caching for lookahead and backtracking.
-///
-/// Defines the [`Cache`](cache::Cache) trait for buffering tokens to enable lookahead
-/// and backtracking operations. The complete set of implementations is three, all
-/// bounded at compile time:
-/// - `ArrayDeque<_, N>`: a fixed-capacity ring (`DefaultCache` is this at `U3`)
-/// - `Option<CachedToken<..>>`: capacity 1
-/// - `()`: capacity 0 — no caching, for streaming-only scenarios
-///
-/// There is no dynamic, allocator-backed cache, and `alloc` does not add one: it enables
-/// allocator-backed containers and drivers and forwards the sub-crates' `alloc` features.
-/// Nor would one buy unbounded lookahead — [`Window`](parse::Window) is sealed at U1–U32, so no
-/// cache can serve a public peek past 32 tokens. Lookahead beyond the window is what
-/// transactions are for: they speculate arbitrarily far and re-lex on rollback.
-pub mod cache;
-
 /// Token trait and related types.
 ///
 /// Defines the [`Token`] trait that bridges lexical analysis (Logos) and
@@ -310,7 +207,7 @@ pub mod cache;
 /// provides.
 pub mod token;
 
-pub mod input;
+// ── what checks and shows it ──
 
 #[cfg(feature = "conformance")]
 #[cfg_attr(docsrs, doc(cfg(feature = "conformance")))]
@@ -319,24 +216,24 @@ pub mod conformance;
 #[cfg(feature = "fuzz")]
 #[cfg_attr(docsrs, doc(cfg(feature = "fuzz")))]
 pub mod fuzz;
+#[cfg(all(test, feature = "std", not(feature = "fuzz")))]
+mod fuzz;
 
-#[cfg(all(feature = "std", feature = "logos_0_16", feature = "combinators"))]
+#[cfg(all(feature = "std", feature = "logos_0_16", feature = "pratt"))]
 #[cfg_attr(
   docsrs,
-  doc(cfg(all(feature = "std", feature = "logos_0_16", feature = "combinators")))
+  doc(cfg(all(feature = "std", feature = "logos_0_16", feature = "pratt")))
 )]
 pub mod guide;
 
 /// API_DIGEST_CENSUS — the guide's re-declarations of public items, read against the items.
 ///
-/// Gated on `std` rather than on the guide's own `all(std, logos_0_16, combinators)`: the census
-/// walks `src/` with `std::fs` and needs no other feature, so matching the guide's cfg would run
-/// it under `--all-features` alone instead of every leg that has `std`.
+/// It walks `src/` with `std::fs` and needs no other feature, so it runs in every build that has `std`,
+/// and not only where the guide is.
 #[cfg(all(test, feature = "std"))]
 mod api_digest_census;
 mod check;
 mod integration;
-mod keyword;
 mod located;
 #[cfg(feature = "pratt")]
 mod native_stack;

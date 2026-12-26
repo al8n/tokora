@@ -9,7 +9,7 @@ use crate::utils::{IntoEquivalent, ToEquivalent, to_equivalent::sealed};
 // input. No budget is `SharedSize` without packvec's `alloc` or `std` and a target with atomic
 // compare-and-swap, so these impls exist only where packvec has shared storage.
 const _: () = {
-  use packvec_0_1::{SharedSize, Utf8Vec, Vec as PackVec};
+  use packvec_0_2::{SharedSize, Utf8Vec, Vec as PackVec};
   use sealed::Sealed;
 
   impl<S: SharedSize> Sealed<PackVec<u8, S>> for [u8] {}

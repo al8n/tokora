@@ -1,6 +1,6 @@
 [package]
 name = "tokora"
-version = "0.13.2"
+version = "0.14.0"
 edition.workspace = true
 repository.workspace = true
 homepage.workspace = true
@@ -12,8 +12,8 @@ categories = ["parsing", "text-processing", "no-std", "no-std::no-alloc"]
 keywords = ["parser", "combinator", "token", "logos", "error-recovery"]
 
 [features]
-default = ["std", "combinators"]
-alloc = ["hybrid-arraydeque/alloc", "mayber/alloc", "packvec_0_1?/alloc", "tinyvec_1?/alloc", "cower/alloc"]
+default = ["std", "pratt"]
+alloc = ["hybrid-arraydeque/alloc", "mayber/alloc", "packvec_0_2?/alloc", "tinyvec_1?/alloc", "cower/alloc"]
 std = [
   "hybrid-arraydeque/default",
   "thiserror/default",
@@ -21,7 +21,7 @@ std = [
   "bytes_1?/default",
   "hipstr_0_8?/default",
   "bstr_1?/default",
-  "packvec_0_1?/std",
+  "packvec_0_2?/std",
   "tinyvec_1?/alloc",
 
   "logos_0_16?/default",
@@ -31,98 +31,29 @@ std = [
 
 logos = ["logos_0_16"]
 logos_0_16 = ["dep:logos_0_16"]
-combinators = [
-  "any",
-  "fail",
-  "filter",
-  "fold",
-  "ident",
-  "keyword",
-  "many",
-  "map",
-  "peek",
-  "pratt",
-  "punct",
-  "then",
-  "validate",
-]
 
-# `Any` — accept one token of any kind, plus its `spanned`/`sliced`/`located` shapes.
-any = []
-# `fail` / `fail_with` — a parser that always errors.
-fail = []
-# `filter`/`filter_with` and `filter_map`/`filter_map_with`. One feature: the two modules are
-# the same conceptual family, are the same size, and their `ParseInput` methods sit together.
-filter = []
-# The `fold` drivers (`fold_while`, `try_fold_while`, `rfold_while`, ...). They reuse `many`'s
-# absence-gate error construction (`many::absence_after_element`), so they pull `many` in.
-fold = ["many"]
-# `Ident::parse` / `try_parse` (+ `_except`) — identifier-token parsers on `types::Ident`.
-# `try_ident_list` needs this AND `many`; it is one item and is gated on both.
-ident = []
-# `Keyword::parse` / `try_parse` (+ `_exact`, `_sliced`) on `types::Keyword`.
-keyword = []
-# The repetition family: `repeated`, `repeated_while`, `separated*`, `delim*`, the eight
-# leading/trailing delimiter handlers, the four cardinality bounds, and the `Vec`-sinking
-# `list`/`separated1` shapes built on them (those also keep their `alloc`/`std` gate).
-many = []
-# `map` / `map_with`.
-map = []
-# The lookahead family: `peek_then`, `peek_then_choice`, `peek_kind`, `dispatch_on_kind` and
-# its fused twin.
-peek = []
-# Pratt expression parsing: the typed `pratt(...)` driver and the token-level
-# `InputRef::pratt*` driver, their `PrattToken` classification vocabulary, the `PrattEmitter`
-# capability and the CST kind wiring. `token::PrattToken` and the `InputRef` driver live
-# outside `src/pratt/`, but they are the same family and are gated with it.
+# Expressions with operators, by precedence: `Input::pratt`, `pratt()` and `flat()`, with what a token
+# says of itself for them.
 pratt = []
-# The punctuator parsers — `Comma::parse`/`try_parse` and the other seventy-five markers — and
-# `delimited`'s `parens`/`braces`/`brackets`/`angles` shapes, which run them. NOT the
-# `Punctuator` trait impls for those markers: `delimited`, `TypedDelimiter` and every
-# `separated_by_*` read them, so they are vocabulary and stay unconditional.
-punct = []
-# The sequencing family: `then`, `then_ignore`, `ignore_then`, `then_value`, `and_then`,
-# `and_then_with`.
-then = []
-# `validate` / `validate_with`.
-validate = []
 
 stacker = ["dep:stacker", "std", "pratt"]
 
-# Parser tracing. Turns on `traced(name, parser)` — a wrapper that prints an indented
-# enter / exit-ok / exit-err / rollback event tree to stderr with an input preview — and
-# instruments the crate's own combinators (`try_expect`, `peek`, the `sync` family, the
-# transaction guards' begin/commit/rollback, `attempt`/`try_attempt`, and the
-# separated/repeated drivers) to emit their name at the current depth. Std-implied (uses
-# stderr and thread-locals) and zero extra dependencies. Zero-cost when off: `traced` is the
-# identity and every internal hook site is `#[cfg]`'d out of existence, not runtime-guarded.
+# What a parse does, on stderr: `traced(name, parser)` and tokora's own parsers print where they begin and
+# how they end, with a line for each way that is given up. Without the feature `traced` gives its parser
+# back as it is, and nothing else is built.
 trace = ["std"]
 
-# Exposes the raw, unstable checkpoint backtracking API — `InputRef::{save, restore, commit}`
-# and, with them, the `Checkpoint` type's construction and consumption. Off by default: the
-# supported backtracking surface is the transaction guards (`begin`/`begin_stacked`), the
-# `InputRef` session points, and `attempt`/`try_attempt`. No dependencies; opting in only
-# flips those three methods from crate-internal to public.
+# Checkpoints by hand: `Input::{save, restore, commit}`. What a parser needs is there without them:
+# `attempt`, the guards and the savepoints.
 unstable-raw = []
 
-# The lexer conformance test kit (`tokora::conformance`): a `Harness` that drives a custom
-# `Lexer` against the trait-level lexer contract and, through the input machinery, a set of
-# deterministic save/peek/drain/restore schedules. It is a test-time tool, but it needs only
-# `alloc`: `assert!` and formatted `panic!` are `core`, and `Vec`/`String` come from `alloc`.
-# It required `std` until 2026-08; that forced `std` on for every consumer who enabled it,
-# including through `[dev-dependencies]`, where feature unification silently switched the
-# whole dependency graph's tokora to `std` and made no-std testing of tokora vacuous.
-# Off by default; enabling it only compiles the `conformance` module.
+# The kits that hold a lexer, an emitter or a memory of your own to its contract: `tokora::conformance`. It
+# is for tests, and needs `alloc` alone, so that it switches no `std` on in a graph that has none.
 conformance = ["alloc"]
 
-# The public fuzz harness (`tokora::fuzz`): a deterministic operation-script fuzzer that drives
-# the input/backtracking machinery (consume, peek, the `sync` family, `attempt`, transaction
-# guards, stacked savepoints, session points, partial-mode chunking) against a scriptable
-# synthetic lexer and checks the documented laws after every operation. It asserts, owns
-# `Vec`/`String`, and drives the allocator-gated guards, so it requires `std` (which provides the
-# `alloc` the guards and session stack need). Off by default; enabling it only compiles the
-# `fuzz` module, which runs as ordinary `#[test]`s on stable Rust.
-fuzz = ["std"]
+# Random programs over the input, checked against the laws after each step: `tokora::fuzz`. The programs
+# save, restore and commit by hand, so it needs `unstable-raw`.
+fuzz = ["std", "unstable-raw"]
 
 rowan = ["rowan_0_17"]
 rowan_0_17 = ["dep:rowan_0_17", "std"]
@@ -136,8 +67,8 @@ bstr_1 = ["dep:bstr_1"]
 hipstr = ["hipstr_0_8"]
 hipstr_0_8 = ["dep:hipstr_0_8"]
 
-packvec = ["packvec_0_1"]
-packvec_0_1 = ["dep:packvec_0_1"]
+packvec = ["packvec_0_2"]
+packvec_0_2 = ["dep:packvec_0_2"]
 
 smallvec = ["smallvec_1"]
 smallvec_1 = ["dep:smallvec_1"]
@@ -174,7 +105,7 @@ thiserror = { version = "2", default-features = false }
 bstr_1 = { package = "bstr", version = "1", default-features = false, optional = true }
 bytes_1 = { package = "bytes", version = "1", default-features = false, optional = true }
 hipstr_0_8 = { package = "hipstr", version = "0.8", default-features = false, optional = true }
-packvec_0_1 = { package = "packvec", version = "0.1", default-features = false, optional = true }
+packvec_0_2 = { package = "packvec", version = "0.2", default-features = false, optional = true }
 
 # Third-party Container Types
 heapless_0_9 = { package = "heapless", version = "0.9", default-features = false, optional = true }
@@ -216,22 +147,27 @@ bench = false
 [[example]]
 name = "json"
 path = "examples/json.rs"
-required-features = ["std", "logos", "combinators"]
+required-features = ["std", "logos", "pratt"]
 
 [[example]]
 name = "calculator"
 path = "examples/calculator.rs"
-required-features = ["std", "logos", "combinators"]
+required-features = ["std", "logos", "pratt"]
 
 [[example]]
 name = "s_expression"
 path = "examples/s_expression.rs"
-required-features = ["std", "logos", "combinators"]
+required-features = ["std", "logos", "pratt"]
 
 [[example]]
 name = "c_expression"
 path = "examples/c_expression.rs"
-required-features = ["std", "logos", "combinators"]
+required-features = ["std", "logos", "pratt"]
+
+[[example]]
+name = "tokens_first"
+path = "examples/tokens_first.rs"
+required-features = ["std"]
 
 # Lossless-CST twins of the four examples above: each parses the same grammar as its twin but
 # builds a rowan concrete syntax tree through a `cst::Sink`, so it needs `rowan_0_17` as well.
@@ -241,27 +177,27 @@ required-features = ["std", "logos", "combinators"]
 [[example]]
 name = "expr_recovery"
 path = "examples/expr_recovery.rs"
-required-features = ["std", "logos", "rowan_0_17", "combinators"]
+required-features = ["std", "logos", "rowan_0_17", "pratt"]
 
 [[example]]
 name = "calculator_cst"
 path = "examples/calculator_cst.rs"
-required-features = ["std", "logos", "rowan_0_17", "combinators"]
+required-features = ["std", "logos", "rowan_0_17", "pratt"]
 
 [[example]]
 name = "s_expression_cst"
 path = "examples/s_expression_cst.rs"
-required-features = ["std", "logos", "rowan_0_17", "combinators"]
+required-features = ["std", "logos", "rowan_0_17", "pratt"]
 
 [[example]]
 name = "json_cst"
 path = "examples/json_cst.rs"
-required-features = ["std", "logos", "rowan_0_17", "combinators"]
+required-features = ["std", "logos", "rowan_0_17", "pratt"]
 
 [[example]]
 name = "c_expression_cst"
 path = "examples/c_expression_cst.rs"
-required-features = ["std", "logos", "rowan_0_17", "combinators"]
+required-features = ["std", "logos", "rowan_0_17", "pratt"]
 
 [package.metadata.docs.rs]
 all-features = true

@@ -1,8 +1,8 @@
-use packvec_0_1::{InlineSize, Utf8Vec, Vec as PackVec};
+use packvec_0_2::{Allocator, InlineSize, Utf8Vec, Vec as PackVec};
 
 use crate::Slice;
 
-impl<S: InlineSize> Slice<'_> for PackVec<u8, S> {
+impl<'source, S: InlineSize, A: Allocator + 'source> Slice<'source> for PackVec<u8, S, A> {
   type Char = u8;
 
   type Iter<'a>
@@ -33,11 +33,11 @@ impl<S: InlineSize> Slice<'_> for PackVec<u8, S> {
 
   #[inline(always)]
   fn len(&self) -> usize {
-    <PackVec<u8, S>>::len(self)
+    <PackVec<u8, S, A>>::len(self)
   }
 }
 
-impl<S: InlineSize> Slice<'_> for Utf8Vec<S> {
+impl<'source, S: InlineSize, A: Allocator + 'source> Slice<'source> for Utf8Vec<S, A> {
   type Char = char;
 
   type Iter<'a>
@@ -68,6 +68,6 @@ impl<S: InlineSize> Slice<'_> for Utf8Vec<S> {
 
   #[inline(always)]
   fn len(&self) -> usize {
-    <Utf8Vec<S>>::len(self)
+    <Utf8Vec<S, A>>::len(self)
   }
 }
