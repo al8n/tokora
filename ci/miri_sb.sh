@@ -174,7 +174,7 @@ esac
 # A second config covering `unstable-raw` — see the note in `miri_tb.sh` for the scope
 # reasoning and for what this pass was measured to actually cover. In short: it was written
 # `--lib --tests` under a comment claiming "`--lib` only", and `--tests` won, so it has always
-# re-interpreted the whole integration suite. The sharded form preserves that exactly, each
-# shard running its own slice under `logos,unstable-raw` as well.
+# re-interpreted the whole integration suite. The sharded form preserves that exactly: each
+# target runs once more under `logos,unstable-raw`, one shard further on than in the first pass.
 # shellcheck disable=SC2086
 cargo miri test --target "$TARGET" $RAW_FLAGS --features logos,unstable-raw

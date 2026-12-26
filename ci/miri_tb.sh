@@ -147,7 +147,7 @@ export RUSTFLAGS="--cfg test_$CONFIG_FLAGS"
 # them, which is what makes the unquoted expansion safe rather than an injection.
 #
 # `--lib` appears on exactly one shard per pass, and the two passes pin it to different shards,
-# so the two ~32-minute lib runs overlap instead of queueing behind each other.
+# so the two lib runs overlap instead of queueing behind each other.
 #
 # The old form was `--tests --lib`, which selected the same 102 targets `--tests` selects on its
 # own — verified with `cargo test --no-run --message-format=json`, the two sets are equal and
@@ -185,8 +185,8 @@ esac
 # as well, so the comment and the command disagreed and the command won: on
 # `miri-tb-x86_64-unknown-linux-gnu` this pass was 57.2 minutes of a 116.9-minute job — 32.1
 # for the lib and 25.1 re-interpreting all 98 integration targets. The sharded form below
-# preserves that coverage exactly, every shard running its own slice under
-# `logos,unstable-raw` too, and now describes it correctly.
+# preserves that coverage exactly: each target runs once more under `logos,unstable-raw`, one
+# shard further on than in the first pass.
 #
 # If the original `--lib`-only intent is what is wanted, this is the line to change and the
 # saving is real — roughly 25 minutes per Tree-Borrows cell and 10 per Stacked-Borrows cell.
