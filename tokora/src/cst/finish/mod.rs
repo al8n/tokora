@@ -33,24 +33,22 @@
 //! *span* is what licenses its gap. The token-channel wall reads that **same** evidence — it
 //! fires only where a byte is left unexplained — so the crossing stays one coupling with two
 //! readers, not two couplings. The channels are otherwise separate; this law crosses
-//! them on purpose, and only at materialization. [`Cst::finish_partial`](super::super::Cst::finish_partial)
+//! them on purpose, and only at materialization. [`Cst::finish_partial`](super::Cst::finish_partial)
 //! is exempt — it tiles every gap, tolerating an incomplete parse the way it tolerates open
 //! nodes (see its own boundary note on the fail-fast emitter case).
 
+use core::alloc::Allocator;
 use std::vec::Vec;
 
 use rowan::{GreenNode, GreenNodeBuilder, SyntaxKind};
 
-use crate::{Lexer, span::Span};
+use crate::span::Span;
 
+#[cfg(doc)]
+use super::{Cst, MAX_TREE_DEPTH, Sink};
 use super::{
-  super::{
-    MAX_TREE_DEPTH,
-    event::{Event, TOMBSTONE},
-    profile::KindValidator,
-    text::CstText,
-  },
-  Sink, TriviaPolicy,
+  KindValidator,
+  event::{Event, TOMBSTONE},
 };
 
 /// Why a materialization was refused. Every variant that names a *law the recorded stream
@@ -103,16 +101,16 @@ pub enum FinishError {
   /// walk has not reached yet, erasing that node from a buffer that stays balanced — the
   /// silent class, so it is refused positionally before the slot is even read.
   ///
-  /// The double demote is the one a caller can actually reach: `cst_demote` appends rather
-  /// than rewrites, so the slot cannot witness an earlier demote of itself and the emission
-  /// wall cannot refuse a **double demote** in a release build. It is refused here instead,
-  /// by the canonicalization pass — the release half of the two-tier calibration whose
-  /// at-cause half is `cst_demote`'s debug suffix scan (the prior `Demote`'s −1 dips the
-  /// running sum). Both materialization doors refuse: canonicalization runs before the walk,
+  /// Two shapes a caller can actually reach: a node that has **ended**, and one that was taken back
+  /// before, a **double demote**. `cst_demote` appends rather than rewrites, so the slot says neither, and
+  /// the emission wall cannot refuse them in a release build. They are refused here instead, by the pass
+  /// that knows which nodes are open — the release half of the two-tier calibration whose
+  /// at-cause half is `cst_demote`'s scan in a debug build.
+  /// Both materialization doors refuse: canonicalization runs before the walk,
   /// and `finish_partial` tolerates incompleteness, not a corrupt stream.
   #[error(
-    "demote event at index {index} targets {target}, which is not a live open node start (a \
-     double demote, or a target that is not this bracket's own start)"
+    "demote event at index {index} targets {target}, which is not a live open node start (the node \
+     has ended or was demoted before, or the target is not this bracket's own start)"
   )]
   StaleDemote {
     /// The buffer index of the `Demote` event.
@@ -166,7 +164,7 @@ pub enum FinishError {
   /// source — the half-forwarding-wrapper signature. A wrapper emitter that forwards the
   /// [`CstEmitter`](crate::emitter::CstEmitter) structuring surface (satisfying the
   /// `node()` bound) but inherits the defaulted no-op
-  /// [`Emitter::commit_token`](crate::emitter::Emitter::commit_token) produces exactly
+  /// [`Emitter::token`](crate::Emitter::token) produces exactly
   /// this shape: the parse succeeds, every structuring event flows, and every committed
   /// token silently vanishes between the input layer and the sink. Gap tiling would
   /// happily return a *plausible* tree (full text, empty nodes), so `finish` refuses
@@ -189,12 +187,12 @@ pub enum FinishError {
   ///   one error span and one open-then-closed document. Refusing it made a half-typed
   ///   string a crash.
   ///
-  /// A fatally-aborted parse inspected through [`Cst::finish_partial`](super::super::Cst::finish_partial)
+  /// A fatally-aborted parse inspected through [`Cst::finish_partial`](super::Cst::finish_partial)
   /// still has its open nodes as the abort witness and is likewise not refused.
   #[error(
     "the event stream builds structure but carries no committed token over a nonempty \
      source (a wrapper emitter forwarding the CstEmitter structuring surface without \
-     Emitter::commit_token produces exactly this shape)"
+     Emitter::token produces exactly this shape)"
   )]
   StructureWithoutTokens,
 
@@ -206,7 +204,7 @@ pub enum FinishError {
   /// signature the zero-token wall ([`StructureWithoutTokens`](Self::StructureWithoutTokens))
   /// cannot see because a token *did* survive — or, under a fail-fast emitter, an unconsumed
   /// tail an abort left un-diagnosed. `finish` refuses it rather than tile a plausible-but-lossy
-  /// tree; [`Cst::finish_partial`](super::super::Cst::finish_partial) tiles it (the tooling door that tolerates
+  /// tree; [`Cst::finish_partial`](super::Cst::finish_partial) tiles it (the tooling door that tolerates
   /// an incomplete parse). The first (leftmost) uncovered run is named.
   #[error(
     "source bytes {start}..{end} are covered by neither a committed token nor a recorded \
@@ -305,9 +303,9 @@ pub enum FinishError {
   },
 
   /// The sink was asked for a rewind it had no correct way to perform and could not report:
-  /// an **unpaired settle** (a truncating rewind to a mid-log mark no live row captured)
-  /// detected while a panic was already unwinding, where panicking would have aborted the
-  /// process. [`Sink::rewind`](crate::emitter::Emitter::rewind) panics on that condition in
+  /// a rewind to a **dead mark** (one whose events an older rewind had already cut away), or
+  /// to a mark of another sink, asked for while a panic was already unwinding, where
+  /// panicking would have aborted the process. [`Sink::rewind`](crate::emitter::Emitter::rewind) panics on that condition in
   /// every build; mid-unwind it degrades to a total no-op and latches this instead.
   ///
   /// The refusal is the point. The events above the mark are still in the log and the inner
@@ -316,22 +314,40 @@ pub enum FinishError {
   /// for a branch the parser abandoned, which is precisely the class of silent wrongness the
   /// unconditional wall exists to remove; a host that catches the original panic and asks for
   /// the tree anyway gets this error rather than that tree. Both doors refuse — this is
-  /// corruption, not the incompleteness [`Cst::finish_partial`](super::super::Cst::finish_partial) tolerates.
+  /// corruption, not the incompleteness [`Cst::finish_partial`](super::Cst::finish_partial) tolerates.
   ///
-  /// The fix is always at the call site: some capture is being settled twice, or a mark is
-  /// being rewound to after it was released. See the `# Panics` section on
+  /// The fix is always at the call site: a raw checkpoint is restored after an older one was, or
+  /// a mark is handed to a sink that did not make it.
+  /// See the `# Panics` section on
   /// [`Emitter::rewind`](crate::emitter::Emitter::rewind)'s `Sink` implementation.
   #[error(
-    "a rewind to mid-log mark {mark} of a {len}-event log was refused mid-unwind (no live row \
-     captured it, and reporting it would have aborted the process): the event log describes a \
-     rollback that never happened"
+    "a rewind to checkpoint {mark} over a {len}-event log was refused mid-unwind (an older rewind \
+     had cut the log below it, or it is another sink's, and reporting it would have aborted the process): \
+     the event log describes a rollback that never happened"
   )]
   UnpairedSettle {
-    /// The mark the refused rewind named.
+    /// The event-log length that the refused mark names.
     mark: u64,
     /// The event-log length at the refused rewind.
     len: u64,
   },
+
+  /// The sink was never told which source is read.
+  ///
+  /// An input tells its emitter so before anything else. So the sink was in no input, or an emitter
+  /// around it does not pass on `bind`.
+  #[error(
+    "the sink was never told its source (was it in an input, and does each emitter around it pass \
+     on `bind`?)"
+  )]
+  NoSource,
+
+  /// There was no memory for the log of the parse, or for the lists that the tree is made with.
+  ///
+  /// The allocator that these come from is the caller's to choose. The tree itself is rowan's, and comes
+  /// from the heap of the program.
+  #[error("there is no memory left for the log of the tree, or for making the tree of it")]
+  OutOfMemory,
 
   /// A `FinishNode` names a different kind than the frame it would close — the leaked-finish
   /// shape, where the intended start was rolled back and the finish lands on an ancestor
@@ -357,7 +373,7 @@ pub enum FinishError {
     found: u16,
   },
 
-  /// The tree would nest deeper than [`MAX_TREE_DEPTH`](super::super::MAX_TREE_DEPTH), which
+  /// The tree would nest deeper than [`MAX_TREE_DEPTH`](super::MAX_TREE_DEPTH), which
   /// `rowan` could not **release**: a green tree's destructor descends into its children, so a
   /// deep enough one ends the process in its own drop glue — an abort, with no unwind, no
   /// diagnostic and nothing to catch.
@@ -368,8 +384,8 @@ pub enum FinishError {
   /// because the property is the whole tree's rather than any one event's.
   ///
   /// **Both materialization doors refuse, and so does
-  /// [`SyntaxTreeBuilder::finish`](super::super::SyntaxTreeBuilder::finish).**
-  /// [`Cst::finish_partial`](super::super::Cst::finish_partial) tolerates incompleteness, not a
+  /// [`SyntaxTreeBuilder::finish`](crate::cst::SyntaxTreeBuilder::finish).**
+  /// [`Cst::finish_partial`](super::Cst::finish_partial) tolerates incompleteness, not a
   /// value that cannot be dropped — and the tolerance it offers, closing the open nodes, would
   /// build exactly the tree being refused. The refusal is raised at the open that would cross
   /// the ceiling, so what the failing call drops is a tree at or under it.
@@ -381,7 +397,7 @@ pub enum FinishError {
   /// for a left-associative chain, and one whose depth is **linear in the operator count**. So
   /// a flat `1 + 1 + 1 + …` past the ceiling arrives here, having spent one recursion level and
   /// having never had more than one node open in the event log. See
-  /// [`MAX_TREE_DEPTH`](super::super::MAX_TREE_DEPTH) for the measurement the ceiling is
+  /// [`MAX_TREE_DEPTH`](super::MAX_TREE_DEPTH) for the measurement the ceiling is
   /// derived from and for what would be needed to lift it.
   #[error(
     "the tree would nest deeper than {depth} levels, which rowan could not release: a green \
@@ -389,7 +405,8 @@ pub enum FinishError {
      is dropped"
   )]
   TooDeep {
-    /// The ceiling — [`MAX_TREE_DEPTH`](super::super::MAX_TREE_DEPTH).
+    /// The ceiling — [`MAX_TREE_DEPTH`](super::MAX_TREE_DEPTH), unless the caller has set
+    /// another.
     depth: u64,
   },
 }
@@ -408,19 +425,27 @@ pub enum FinishError {
 /// exactly what the Pratt CST hook emits for an `n`-operator expression. A ceiling on the
 /// recorded depth would leave the abort reachable through this crate's own blessed path.
 #[inline]
-fn open_frame(
+fn open_frame<A: Allocator>(
   builder: &mut GreenNodeBuilder<'_>,
-  stack: &mut Vec<Frame>,
+  stack: &mut Vec<Frame, A>,
+  most: usize,
   kind: u16,
   frame: Frame,
 ) -> Result<(), FinishError> {
-  if stack.len() >= MAX_TREE_DEPTH {
-    return Err(FinishError::TooDeep {
-      depth: MAX_TREE_DEPTH as u64,
-    });
+  if stack.len() >= most {
+    return Err(FinishError::TooDeep { depth: most as u64 });
   }
   builder.start_node(SyntaxKind(kind));
-  stack.push(frame);
+  put(stack, frame)
+}
+
+/// Puts `item` behind the others, if there is memory for it.
+#[inline(always)]
+fn put<T, A: Allocator>(items: &mut Vec<T, A>, item: T) -> Result<(), FinishError> {
+  if items.len() == items.capacity() && items.try_reserve(1).is_err() {
+    return Err(FinishError::OutOfMemory);
+  }
+  items.push(item);
   Ok(())
 }
 
@@ -466,104 +491,48 @@ enum Frame {
   /// A retro-wrap hoisted to its target's position: the `StartAt`'s own buffer index (a
   /// finish may close it only at or after that position) and its kind.
   Wrap(u64, u16),
+  /// What a recovery has passed over, and its kind. The walk closes it behind its last token.
+  Hole(u16),
 }
 
-impl<'inp, L, E> Sink<'inp, L, E>
-where
-  L: Lexer<'inp>,
-{
-  /// The body of [`Cst::finish`](super::super::Cst::finish), which is the public door; this
-  /// twin is crate-private so the in-crate suites can materialize a sink they built directly.
-  pub(crate) fn finish(self, root_kind: u16) -> (Result<GreenNode, FinishError>, E)
-  where
-    L::Offset: TryInto<u32>,
-    L::Source: CstText,
-  {
-    self.materialize(root_kind, false)
-  }
+/// The node of an [`Event::Wrap`].
+struct Hole {
+  kind: u16,
+  first: u64,
+  /// Behind its last token.
+  end: u64,
+  /// Where the event is.
+  at: usize,
+}
 
-  /// The body of [`Cst::finish_partial`](super::super::Cst::finish_partial), which is the
-  /// public door; crate-private for the same reason as [`finish`](Self::finish).
-  pub(crate) fn finish_partial(self, root_kind: u16) -> (Result<GreenNode, FinishError>, E)
-  where
-    L::Offset: TryInto<u32>,
-    L::Source: CstText,
-  {
-    self.materialize(root_kind, true)
-  }
-
-  /// The one replay walk behind [`finish`](Self::finish) and
-  /// [`finish_partial`](Self::finish_partial).
-  fn materialize(
-    self,
-    root_kind: u16,
-    close_open_nodes: bool,
-  ) -> (Result<GreenNode, FinishError>, E)
-  where
-    L::Offset: TryInto<u32>,
-    L::Source: CstText,
-  {
-    // The poison, read before anything else: a sink that refused a rewind mid-unwind holds a
-    // log describing a rollback that never happened, and every law below would pass over it
-    // happily — the events are internally consistent, they are simply the wrong events. This
-    // is the same posture the neighbouring emission-time walls take (a debug assert at cause,
-    // a typed `FinishError` as the release backstop), except that here the at-cause report is
-    // suppressed by the unwind rather than by the profile, which makes the backstop the ONLY
-    // signal a caller can ever see. So it is checked through both doors: `finish_partial`
-    // tolerates incompleteness, not corruption.
-    if let Some(degraded) = self.degraded {
-      return (
-        Err(FinishError::UnpairedSettle {
-          mark: degraded.mark,
-          len: degraded.len,
-        }),
-        self.inner,
-      );
+/// The first node around what a recovery has passed over that is told from the event `from` on. They lie
+/// side by side, in the order in which they are told: none reaches over the event of another. The walk has
+/// come to `walked`, and one that begins in front of that, or that ends behind its own event, is refused:
+/// only an event that was put in by hand can say so.
+fn next_hole<S, K>(
+  events: &[Event<S, K>],
+  from: usize,
+  walked: u64,
+) -> Result<Option<Hole>, FinishError> {
+  for (at, event) in events.iter().enumerate().skip(from) {
+    w_tick(); // W row 9
+    if let Event::Wrap { kind, first, len } = *event {
+      let end = first.saturating_add(u64::from(len));
+      if first < walked || len == 0 || end > at as u64 {
+        return Err(FinishError::StaleStartAt {
+          index: at as u64,
+          target: first,
+        });
+      }
+      return Ok(Some(Hole {
+        kind,
+        first,
+        end,
+        at,
+      }));
     }
-
-    let mut events = self.events;
-    let has_demotes = self.demotes;
-    let profile = self.profile;
-    let inner = self.inner;
-    // TriviaPolicy::AsEmitted is the only variant today: the replay below IS that policy
-    // (tokens land in whichever node is open at their buffer position).
-    let TriviaPolicy::AsEmitted = self.trivia;
-
-    // The canonicalization pass, and the one place an interior kind write is unconditionally
-    // safe: the sink has been consumed, so no `EventMark` and no checkpoint row can still be
-    // live, and nothing can observe the buffer between here and the walk.
-    //
-    // The latch keeps the pass off a parse that never took a failing bracket exit — which is
-    // EVERY parse of a predictive grammar, and is measured rather than assumed. The latch can
-    // only ever be over-set (see `Sink::demotes`), so skipping here provably skips a pass with
-    // nothing to do; the assert holds that direction rather than trusting it.
-    debug_assert!(
-      has_demotes || !events.iter().any(|ev| matches!(ev, Event::Demote { .. })),
-      "the demote latch was clear over a buffer holding a Demote: canonicalization would be \
-       skipped and an abandoned node would materialize"
-    );
-    if has_demotes && let Err(err) = canonicalize_demotes(&mut events) {
-      return (Err(err), inner);
-    }
-
-    // The source is the one the sink was constructed with, so the spans and the text they
-    // slice can never come from different buffers. A byte-backed source validates here, once,
-    // rather than per token.
-    let result = match self.source.cst_text() {
-      Ok(source) => replay(
-        &events,
-        root_kind,
-        profile.gap_kind(),
-        profile.validator(),
-        source,
-        close_open_nodes,
-      ),
-      Err(err) => Err(FinishError::NonUtf8Source {
-        valid_up_to: u32::try_from(err.valid_up_to()).unwrap_or(u32::MAX),
-      }),
-    };
-    (result, inner)
   }
+  Ok(None)
 }
 
 /// Applies every surviving [`Event::Demote`] to its target, turning the abandoned node's
@@ -575,19 +544,17 @@ where
 /// The law forbids rewriting an earlier slot **during the parse**, because a truncation that
 /// erases the deciding branch does not erase the slot the decision was written on. This pass
 /// runs on the buffer `materialize` **owns**: the sink is consumed, every `EventMark` is
-/// unspendable, every checkpoint row is gone, and no rewind can follow. It is the same bucket
-/// the hole wrap's floored splice sits in — "provably beyond every live mark" — made absolute
-/// rather than argued.
+/// unspendable, every checkpoint row is gone, and no rewind can follow.
 ///
 /// # What it refuses
 ///
-/// A `Demote` whose target is not a live, un-demoted `StartNode`, **or does not sit strictly
-/// below the `Demote` itself**. Through the validated emission surface exactly one shape
-/// reaches that: a **double demote**, whose second event finds the slot its predecessor
-/// already tombstoned. `cst_demote` cannot refuse it in a release build — appending leaves the
+/// A `Demote` whose target is not a live `StartNode` **that is still open there**, or does not sit
+/// strictly below the `Demote` itself. Through the validated emission surface two shapes reach that: a
+/// node that has **ended**, and one that was taken back before, a **double demote**. `cst_demote`
+/// cannot refuse them in a release build — appending leaves the
 /// slot unchanged, so the emission wall has nothing to read — so this is the release half of
-/// that misuse's two-tier calibration (the debug half is `cst_demote`'s own suffix scan, where
-/// the prior `Demote`'s −1 dips the running sum). Every other shape — an out-of-range target,
+/// that misuse's two-tier calibration (the debug half is `cst_demote`'s own scan, which follows the open
+/// nodes in the same way). Every other shape — an out-of-range target,
 /// a target holding a token, a `cst_mark` tombstone, a real-kind start carrying a
 /// `forward_parent`, **a target at or above the `Demote`'s own index** — is unreachable
 /// through the emission walls and refused here as the backstop for the raw in-crate injection
@@ -601,16 +568,31 @@ where
 ///
 /// # Cost
 ///
-/// One linear pass over the owned buffer with a single well-predicted branch per event, ahead
-/// of a walk that reads the same events again. It is deliberately **not** ticked into the
+/// One pass over the owned buffer, ahead of a walk that reads the same events again. It keeps the
+/// starts that are open, in the log's own memory, and finds a target among them by bisection. It is deliberately **not** ticked into the
 /// [`W`](w) instrument: `W`'s obligation is over [`replay`] and its helpers, and folding an
 /// out-of-walk pass into that counter would move its bounds for a reason unrelated to the
 /// walk's own shape. It is linear by construction and stated here instead.
-fn canonicalize_demotes<S>(events: &mut [Event<S>]) -> Result<(), FinishError> {
+pub(crate) fn canonicalize_demotes<S, K, A: Allocator + Clone>(
+  events: &mut Vec<Event<S, K>, A>,
+) -> Result<(), FinishError> {
+  // Where the nodes began that are open, the outermost first.
+  let mut open: Vec<u64, A> = Vec::new_in(events.allocator().clone());
   for index in 0..events.len() {
     // `target` is a `Copy` scalar, so this read releases its borrow before the write below.
-    let Event::Demote { target } = events[index] else {
-      continue;
+    let target = match &events[index] {
+      Event::StartNode { kind, .. } if *kind == TOMBSTONE => continue,
+      Event::StartNode { .. } | Event::StartAt { .. } => {
+        put(&mut open, index as u64)?;
+        continue;
+      }
+      Event::FinishNode { .. } => {
+        // One too many is the walk's to refuse.
+        open.pop();
+        continue;
+      }
+      Event::Token { .. } | Event::Diag { .. } | Event::Wrap { .. } => continue,
+      Event::Demote { target } => *target,
     };
     // The **positional** half of the documented invariant — `target` is strictly below the
     // `Demote`'s own index — mirroring the `StartAt` replay arm's `*target < index` term. The
@@ -630,6 +612,15 @@ fn canonicalize_demotes<S>(events: &mut [Event<S>]) -> Result<(), FinishError> {
         target,
       });
     }
+    // A node that has ended has given its end away already: without its start that would close the node
+    // around it, and the tree would look right.
+    let Ok(place) = open.binary_search(&target) else {
+      return Err(FinishError::StaleDemote {
+        index: index as u64,
+        target,
+      });
+    };
+    open.remove(place);
     // A `forward_parent` on the target is refused with the rest: only `cst_start_at` writes
     // that field and its wall demands a tombstone, so a real-kind start can never carry one —
     // and a tombstoned target that does is a slot this demote does not own.
@@ -745,17 +736,17 @@ fn ceil_log2(k: u64) -> u64 {
 /// deleting the gather pass won.
 #[inline]
 #[allow(clippy::too_many_arguments)]
-fn tile_pending_run<S>(
-  events: &[Event<S>],
+fn tile_pending_run<S, K, A: Allocator>(
+  events: &[Event<S, K>],
   source: &str,
   source_len: u32,
   gap_kind: u16,
   from: usize,
   probe: usize,
   covered: u32,
-  tiled: &mut Vec<(u32, u32)>,
+  tiled: &mut Vec<(u32, u32), A>,
   builder: &mut GreenNodeBuilder<'_>,
-) -> (usize, u32)
+) -> Result<(usize, u32), FinishError>
 where
   S: Span,
   S::Offset: TryInto<u32>,
@@ -772,14 +763,14 @@ where
     }
   };
   let Some(run_end) = run_end.filter(|&end| end > covered) else {
-    return (at, covered);
+    return Ok((at, covered));
   };
   let Some(gap) = source.get(covered as usize..run_end as usize) else {
-    return (at, covered);
+    return Ok((at, covered));
   };
-  tiled.push((covered, run_end));
+  put(tiled, (covered, run_end))?;
   builder.token(SyntaxKind(gap_kind), gap);
-  (at, run_end)
+  Ok((at, run_end))
 }
 
 /// The validating replay: **one pass — linear in events, plus one `k log k` ordering of
@@ -835,18 +826,27 @@ where
 /// open in. That replaces a `BTreeMap<target, Vec<…>>` rebuilt on every `finish`. A flat
 /// reachability bitset keeps the integrity the unconditional rebuild used to give for free: a
 /// `StartAt` no chain reaches is refused, never silently dropped.
-fn replay<S>(
-  events: &[Event<S>],
+///
+/// Its own lists come from the allocator of `events`. The tree is rowan's, and comes from the heap of
+/// the program. It is no deeper than `most`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn replay<S, K, A>(
+  events: &Vec<Event<S, K>, A>,
+  kind_of: impl Fn(&K, &str) -> Result<u16, u16>,
   root_kind: u16,
   gap_kind: u16,
   validator: KindValidator,
   source: &str,
   close_open_nodes: bool,
+  most: usize,
+  has_holes: bool,
 ) -> Result<GreenNode, FinishError>
 where
   S: Span,
   S::Offset: TryInto<u32>,
+  A: Allocator + Clone,
 {
+  let alloc = events.allocator();
   // The root kind is validated in every build: it is one check per materialization, not per
   // event, so it costs nothing measurable.
   //
@@ -894,12 +894,12 @@ where
   // The recorded lexer-error spans, gathered by the `Diag` arm below and merged into the
   // coverage set *after* the walk — the order-independence the two-pass shape used to buy
   // with a whole pass (see this function's own docs).
-  let mut error_spans: Vec<(u32, u32)> = Vec::new();
+  let mut error_spans: Vec<(u32, u32), A> = Vec::new_in(alloc.clone());
 
   // Every uncovered run the walk actually tiled, in source order. The coverage verdict is
   // decided against this list once the walk is done; it is empty for a source every token
   // covers, which is the ordinary case — one `(u32, u32)` per gap, nothing per event.
-  let mut tiled: Vec<(u32, u32)> = Vec::new();
+  let mut tiled: Vec<(u32, u32), A> = Vec::new_in(alloc.clone());
 
   // The monotone lookahead cursor into `events` — see `tile_pending_run`.
   let mut probe: usize = 0;
@@ -910,8 +910,8 @@ where
 
   // ── The walk ────────────────────────────────────────────────────────────────
   let mut builder = GreenNodeBuilder::new();
-  let mut stack: Vec<Frame> = Vec::new();
-  open_frame(&mut builder, &mut stack, root_kind, Frame::Root)?;
+  let mut stack: Vec<Frame, A> = Vec::new_in(alloc.clone());
+  open_frame(&mut builder, &mut stack, most, root_kind, Frame::Root)?;
 
   // The tiling cursor: the end of the last covered source byte, in u32 space.
   let mut covered: u32 = 0;
@@ -933,253 +933,335 @@ where
   // `ceil(events / 64)` words: no per-event iteration and no keyed structure, which is why
   // it is a *justified* row of the `W` inventory rather than a ticked one, and why it is
   // not the allocation class the chain exists to delete.
-  let mut reached: Vec<u64> = Vec::new();
+  let mut reached: Vec<u64, A> = Vec::new_in(alloc.clone());
 
-  for (index, event) in events.iter().enumerate() {
-    w_tick(); // W row 1
-    let index = index as u64;
-    match event {
-      Event::StartNode {
-        kind: TOMBSTONE,
-        forward_parent,
-      } => {
-        // An inert mark — unless retro-wraps target it. They open HERE, newest first (the
-        // later wrap's finish comes later, so it is the outer node), which is exactly the
-        // order the chain is threaded in.
-        //
-        // A tombstone with no wrap is structurally silent, so it does not force a pending
-        // run; one that opens wraps does — the run belongs to the node the trailing token
-        // settled in, not inside the wrap about to open around it.
-        if pending_run && forward_parent.is_some() {
-          pending_run = false;
-          (probe, covered) = tile_pending_run(
-            events,
-            source,
-            source_len,
-            gap_kind,
-            index as usize,
-            probe,
-            covered,
-            &mut tiled,
-            &mut builder,
-          );
-        }
-        let mut link = *forward_parent;
-        let mut previous: Option<u32> = None;
-        while let Some(relative) = link {
-          w_tick(); // W row 3 — one chain hop
-          // Strictly decreasing offsets: an older `StartAt` sits at a smaller index. This
-          // is what makes the chain terminating and fork-free, so a corrupt link is a
-          // refusal rather than a hang.
-          if previous.is_some_and(|p| relative.get() >= p) {
-            return Err(FinishError::DanglingForwardParent { index });
-          }
-          previous = Some(relative.get());
+  // The next node around what a recovery has passed over. No event stands at its two borders, since it is
+  // told behind them: the walk stops at each, and goes on from there.
+  let mut hole = if has_holes {
+    next_hole(events, 0, 0)?
+  } else {
+    None
+  };
+  let mut from = 0;
+  let mut until = hole
+    .as_ref()
+    .map_or(events.len(), |hole| hole.first as usize);
 
-          let at = index + u64::from(relative.get());
-          let Some(Event::StartAt { kind, target, prev }) = events.get(at as usize) else {
-            return Err(FinishError::DanglingForwardParent { index });
-          };
-          if *target != index {
-            return Err(FinishError::DanglingForwardParent { index });
+  loop {
+    for (index, event) in (from as u64..).zip(&events[from..until]) {
+      w_tick(); // W row 1
+      match event {
+        Event::StartNode {
+          kind: TOMBSTONE,
+          forward_parent,
+        } => {
+          // An inert mark — unless retro-wraps target it. They open HERE, newest first (the
+          // later wrap's finish comes later, so it is the outer node), which is exactly the
+          // order the chain is threaded in.
+          //
+          // A tombstone with no wrap is structurally silent, so it does not force a pending
+          // run; one that opens wraps does — the run belongs to the node the trailing token
+          // settled in, not inside the wrap about to open around it.
+          if pending_run && forward_parent.is_some() {
+            pending_run = false;
+            (probe, covered) = tile_pending_run(
+              events,
+              source,
+              source_len,
+              gap_kind,
+              index as usize,
+              probe,
+              covered,
+              &mut tiled,
+              &mut builder,
+            )?;
           }
-
-          if reached.is_empty() {
-            reached = std::vec![0u64; events.len().div_ceil(64)];
-          }
-          if let Some(word) = reached.get_mut((at / 64) as usize) {
-            *word |= 1u64 << (at % 64);
-          }
-
-          open_frame(&mut builder, &mut stack, *kind, Frame::Wrap(at, *kind))?;
-          link = *prev;
-        }
-      }
-      Event::StartNode { kind, .. } => {
-        if cfg!(debug_assertions) && !validator.admits(*kind) {
-          return Err(FinishError::InvalidDialectKind { index, kind: *kind });
-        }
-        if pending_run {
-          pending_run = false;
-          (probe, covered) = tile_pending_run(
-            events,
-            source,
-            source_len,
-            gap_kind,
-            index as usize,
-            probe,
-            covered,
-            &mut tiled,
-            &mut builder,
-          );
-        }
-        saw_structure = true;
-        open_frame(&mut builder, &mut stack, *kind, Frame::Start(*kind))?;
-      }
-      Event::Token { kind, span } => {
-        if *kind == TOMBSTONE {
-          return Err(FinishError::ReservedKind { index });
-        }
-        if cfg!(debug_assertions) && !validator.admits(*kind) {
-          return Err(FinishError::InvalidDialectKind { index, kind: *kind });
-        }
-        saw_token = true;
-        let start = offset_to_u32(span.start(), index)?;
-        let end = offset_to_u32(span.end(), index)?;
-        if start < covered || end < start {
-          return Err(FinishError::OverlappingSpans { index });
-        }
-        if end > source_len {
-          return Err(FinishError::SpanOutOfBounds { index });
-        }
-        // Whatever run was pending is resolved right here, for free: this token's own start
-        // is the far end the lookahead would have gone looking for, so the arm never consults
-        // `pending_run` — it re-arms it below either way. The same branch tiles the **leading**
-        // run — bytes before the first committed token, which no token trails, and which
-        // therefore has no opening moment of its own.
-        if start > covered {
-          let gap = source
-            .get(covered as usize..start as usize)
-            .ok_or(FinishError::SpanOutOfBounds { index })?;
-          tiled.push((covered, start));
-          builder.token(SyntaxKind(gap_kind), gap);
-        }
-        let text = source
-          .get(start as usize..end as usize)
-          .ok_or(FinishError::SpanOutOfBounds { index })?;
-        builder.token(SyntaxKind(*kind), text);
-        covered = end;
-        // This token may have OPENED a run — the bytes between it and whatever comes next that
-        // no token will ever claim. Its far end is not knowable here, so the tile is armed and
-        // forced at the last moment that still lands it in this node: the next builder-visible
-        // event, or the end of the walk. Nothing between the two touches the builder, so the
-        // run goes in the node the parse was in when it stopped covering the source, and no
-        // later event can move it. The end of the stream is not a case — a run trailing the
-        // last committed token is tiled before the finishes that close over it.
-        pending_run = true;
-      }
-      Event::FinishNode { kind } => {
-        if pending_run {
-          pending_run = false;
-          (probe, covered) = tile_pending_run(
-            events,
-            source,
-            source_len,
-            gap_kind,
-            index as usize,
-            probe,
-            covered,
-            &mut tiled,
-            &mut builder,
-          );
-        }
-        // Precedence is deliberate and unchanged at the top: the two STRUCTURAL walls first
-        // (a finish with nothing to close; a wrap closed before it was declared), then the
-        // identity check, which describes a structurally-valid close of the wrong node.
-        let expected = match stack.last() {
-          None | Some(Frame::Root) => {
-            // The sink's own wall: rowan would silently absorb one level of imbalance
-            // under the root wrapper; the walk refuses before the builder sees it.
-            return Err(FinishError::OrphanFinish { index });
-          }
-          Some(Frame::Wrap(start_at, frame_kind)) => {
-            // A hoisted wrap may only close at or after its declaration: closing
-            // earlier means the wrap crosses a node boundary (the mark was taken
-            // inside a node that closed before the wrap was declared).
-            if *start_at > index {
-              return Err(FinishError::ImproperWrap {
-                start_at: *start_at,
-                finish: index,
-              });
+          let mut link = *forward_parent;
+          let mut previous: Option<u32> = None;
+          while let Some(relative) = link {
+            w_tick(); // W row 3 — one chain hop
+            // Strictly decreasing offsets: an older `StartAt` sits at a smaller index. This
+            // is what makes the chain terminating and fork-free, so a corrupt link is a
+            // refusal rather than a hang.
+            if previous.is_some_and(|p| relative.get() >= p) {
+              return Err(FinishError::DanglingForwardParent { index });
             }
-            *frame_kind
+            previous = Some(relative.get());
+
+            let at = index + u64::from(relative.get());
+            let Some(Event::StartAt { kind, target, prev }) = events.get(at as usize) else {
+              return Err(FinishError::DanglingForwardParent { index });
+            };
+            if *target != index {
+              return Err(FinishError::DanglingForwardParent { index });
+            }
+
+            if reached.is_empty() {
+              let words = events.len().div_ceil(64);
+              if reached.try_reserve_exact(words).is_err() {
+                return Err(FinishError::OutOfMemory);
+              }
+              reached.resize(words, 0u64);
+            }
+            if let Some(word) = reached.get_mut((at / 64) as usize) {
+              *word |= 1u64 << (at % 64);
+            }
+
+            open_frame(
+              &mut builder,
+              &mut stack,
+              most,
+              *kind,
+              Frame::Wrap(at, *kind),
+            )?;
+            link = *prev;
           }
-          Some(Frame::Start(frame_kind)) => *frame_kind,
-        };
-        if expected != *kind {
-          // The leaked finish: the start this call names died with a rewind, so the finish
-          // lands on an ancestor. Nothing about the buffer's *shape* distinguishes that from
-          // a legal cross-checkpoint close — only the named kind does.
-          return Err(FinishError::MismatchedFinish {
-            index,
-            expected,
-            found: *kind,
+        }
+        Event::StartNode { kind, .. } => {
+          if cfg!(debug_assertions) && !validator.admits(*kind) {
+            return Err(FinishError::InvalidDialectKind { index, kind: *kind });
+          }
+          if pending_run {
+            pending_run = false;
+            (probe, covered) = tile_pending_run(
+              events,
+              source,
+              source_len,
+              gap_kind,
+              index as usize,
+              probe,
+              covered,
+              &mut tiled,
+              &mut builder,
+            )?;
+          }
+          saw_structure = true;
+          open_frame(&mut builder, &mut stack, most, *kind, Frame::Start(*kind))?;
+        }
+        Event::Token { kind, span } => {
+          saw_token = true;
+          let start = offset_to_u32(span.start(), index)?;
+          let end = offset_to_u32(span.end(), index)?;
+          if start < covered || end < start {
+            return Err(FinishError::OverlappingSpans { index });
+          }
+          if end > source_len {
+            return Err(FinishError::SpanOutOfBounds { index });
+          }
+          // Whatever run was pending is resolved right here, for free: this token's own start
+          // is the far end the lookahead would have gone looking for, so the arm never consults
+          // `pending_run` — it re-arms it below either way. The same branch tiles the **leading**
+          // run — bytes before the first committed token, which no token trails, and which
+          // therefore has no opening moment of its own.
+          if start > covered {
+            let gap = source
+              .get(covered as usize..start as usize)
+              .ok_or(FinishError::SpanOutOfBounds { index })?;
+            put(&mut tiled, (covered, start))?;
+            builder.token(SyntaxKind(gap_kind), gap);
+          }
+          let text = source
+            .get(start as usize..end as usize)
+            .ok_or(FinishError::SpanOutOfBounds { index })?;
+          // The reserved kind first: no dialect admits it, and it is what is wrong then.
+          let kind = match kind_of(kind, text) {
+            Ok(TOMBSTONE) | Err(TOMBSTONE) => return Err(FinishError::ReservedKind { index }),
+            Err(kind) => return Err(FinishError::InvalidDialectKind { index, kind }),
+            Ok(kind) => kind,
+          };
+          if cfg!(debug_assertions) && !validator.admits(kind) {
+            return Err(FinishError::InvalidDialectKind { index, kind });
+          }
+          builder.token(SyntaxKind(kind), text);
+          covered = end;
+          // This token may have OPENED a run — the bytes between it and whatever comes next that
+          // no token will ever claim. Its far end is not knowable here, so the tile is armed and
+          // forced at the last moment that still lands it in this node: the next builder-visible
+          // event, or the end of the walk. Nothing between the two touches the builder, so the
+          // run goes in the node the parse was in when it stopped covering the source, and no
+          // later event can move it. The end of the stream is not a case — a run trailing the
+          // last committed token is tiled before the finishes that close over it.
+          pending_run = true;
+        }
+        Event::FinishNode { kind } => {
+          if pending_run {
+            pending_run = false;
+            (probe, covered) = tile_pending_run(
+              events,
+              source,
+              source_len,
+              gap_kind,
+              index as usize,
+              probe,
+              covered,
+              &mut tiled,
+              &mut builder,
+            )?;
+          }
+          // Precedence is deliberate and unchanged at the top: the two STRUCTURAL walls first
+          // (a finish with nothing to close; a wrap closed before it was declared), then the
+          // identity check, which describes a structurally-valid close of the wrong node.
+          let expected = match stack.last() {
+            None | Some(Frame::Root) => {
+              // The sink's own wall: rowan would silently absorb one level of imbalance
+              // under the root wrapper; the walk refuses before the builder sees it.
+              return Err(FinishError::OrphanFinish { index });
+            }
+            Some(Frame::Wrap(start_at, frame_kind)) => {
+              // A hoisted wrap may only close at or after its declaration: closing
+              // earlier means the wrap crosses a node boundary (the mark was taken
+              // inside a node that closed before the wrap was declared).
+              if *start_at > index {
+                return Err(FinishError::ImproperWrap {
+                  start_at: *start_at,
+                  finish: index,
+                });
+              }
+              *frame_kind
+            }
+            Some(Frame::Start(frame_kind) | Frame::Hole(frame_kind)) => *frame_kind,
+          };
+          if expected != *kind {
+            // The leaked finish: the start this call names died with a rewind, so the finish
+            // lands on an ancestor. Nothing about the buffer's *shape* distinguishes that from
+            // a legal cross-checkpoint close — only the named kind does.
+            return Err(FinishError::MismatchedFinish {
+              index,
+              expected,
+              found: *kind,
+            });
+          }
+          stack.pop();
+          // A close decides nothing about gap placement, and that is deliberate. Two earlier
+          // shapes of this rule read a trailing run's owner off *where the event log ends*
+          // relative to this close — first "was it the last event to drive the builder", then
+          // "was it the last event at all". Both made the answer a function of what happened
+          // after the run was already determined, and each time a different ordering escaped.
+          // The run is now tiled at the token it trails, before this close is even read.
+          builder.finish_node();
+        }
+        Event::StartAt { kind, target, .. } => {
+          // Its node was opened at the target's position (the hoist above); the declaration
+          // slot itself is structural silence — except that this is the only place every
+          // `StartAt` is guaranteed to be seen, so it is where its kind, its target and its
+          // reachability are all asked.
+          if *kind == TOMBSTONE {
+            return Err(FinishError::ReservedKind { index });
+          }
+          if cfg!(debug_assertions) && !validator.admits(*kind) {
+            return Err(FinishError::InvalidDialectKind { index, kind: *kind });
+          }
+          let live = *target < index && events[*target as usize].is_tombstone();
+          if !live {
+            return Err(FinishError::StaleStartAt {
+              index,
+              target: *target,
+            });
+          }
+          saw_structure = true;
+          // The old shape materialized every `StartAt` from a keyed index, so an unreachable
+          // one was impossible by construction. Following chains instead makes it
+          // expressible, and a silently dropped node is the failure class this walk exists to
+          // refuse — so the bit is checked rather than trusted.
+          let unreachable = reached
+            .get((index / 64) as usize)
+            .is_none_or(|word| (word >> (index % 64)) & 1 == 0);
+          if unreachable {
+            return Err(FinishError::DanglingForwardParent { index: *target });
+          }
+        }
+        // Structural silence, exactly like an unwrapped tombstone or a `StartAt` declaration:
+        // canonicalization has already applied this event to its target (and refused it if the
+        // target was not the demote's own live start), so the slot it names is a tombstone the
+        // walk will skip or has already skipped. It deliberately does NOT force a pending gap
+        // tile — it touches the builder not at all, so the run still belongs to the node the
+        // trailing token settled in, which is the placement the eager in-place demote produced
+        // by emitting no event whatsoever. That equality is what keeps the corpus hashes exact.
+        Event::Demote { .. } => {}
+        // Its node has begun and ended in front of it.
+        Event::Wrap { kind, .. } => {
+          if *kind == TOMBSTONE {
+            return Err(FinishError::ReservedKind { index });
+          }
+          if cfg!(debug_assertions) && !validator.admits(*kind) {
+            return Err(FinishError::InvalidDialectKind { index, kind: *kind });
+          }
+        }
+        Event::Diag {
+          error_span: Some(span),
+        } => {
+          // A diagnostic order-slot is invisible to the tree, but a **lexer error's** span
+          // covers the bytes it refused — and covering a byte is what *licenses* tiling it.
+          // That makes the span evidence, so it gets the token-span discipline rather than a
+          // clamp: a clamped endpoint quietly re-aims the evidence at a range the lexer never
+          // refused, excusing exactly the dropped committed token `UncoveredGap` exists to
+          // catch. The gap tile slices the source at these offsets, so they must also be char
+          // boundaries.
+          let start = diag_offset_to_u32(span.start(), index)?;
+          let end = diag_offset_to_u32(span.end(), index)?;
+          if start > end
+            || end > source_len
+            || !source.is_char_boundary(start as usize)
+            || !source.is_char_boundary(end as usize)
+          {
+            return Err(FinishError::InvalidDiagnosticSpan { index });
+          }
+          // A zero-width span covers nothing, so it licenses nothing: legal, and dropped. The
+          // rest are merged into the coverage set AFTER the walk, which is what keeps the
+          // verdict a function of the set rather than of the arrival order.
+          if start < end {
+            put(&mut error_spans, (start, end))?;
+          }
+        }
+        Event::Diag { error_span: None } => {}
+      }
+    }
+    let Some(Hole {
+      kind,
+      first,
+      end,
+      at,
+    }) = hole
+    else {
+      break;
+    };
+    from = until;
+    let index = from as u64;
+    if pending_run {
+      pending_run = false;
+      (probe, covered) = tile_pending_run(
+        events,
+        source,
+        source_len,
+        gap_kind,
+        from - 1,
+        probe,
+        covered,
+        &mut tiled,
+        &mut builder,
+      )?;
+    }
+    if index == first {
+      open_frame(&mut builder, &mut stack, most, kind, Frame::Hole(kind))?;
+      until = end as usize;
+    } else {
+      match stack.last() {
+        Some(Frame::Hole(_)) => {}
+        // A mark in it was spent behind it.
+        Some(Frame::Wrap(start_at, _)) => {
+          return Err(FinishError::ImproperWrap {
+            start_at: *start_at,
+            finish: index,
           });
         }
-        stack.pop();
-        // A close decides nothing about gap placement, and that is deliberate. Two earlier
-        // shapes of this rule read a trailing run's owner off *where the event log ends*
-        // relative to this close — first "was it the last event to drive the builder", then
-        // "was it the last event at all". Both made the answer a function of what happened
-        // after the run was already determined, and each time a different ordering escaped.
-        // The run is now tiled at the token it trails, before this close is even read.
-        builder.finish_node();
+        _ => return Err(FinishError::OrphanFinish { index }),
       }
-      Event::StartAt { kind, target, .. } => {
-        // Its node was opened at the target's position (the hoist above); the declaration
-        // slot itself is structural silence — except that this is the only place every
-        // `StartAt` is guaranteed to be seen, so it is where its kind, its target and its
-        // reachability are all asked.
-        if *kind == TOMBSTONE {
-          return Err(FinishError::ReservedKind { index });
-        }
-        if cfg!(debug_assertions) && !validator.admits(*kind) {
-          return Err(FinishError::InvalidDialectKind { index, kind: *kind });
-        }
-        let live = *target < index && events[*target as usize].is_tombstone();
-        if !live {
-          return Err(FinishError::StaleStartAt {
-            index,
-            target: *target,
-          });
-        }
-        saw_structure = true;
-        // The old shape materialized every `StartAt` from a keyed index, so an unreachable
-        // one was impossible by construction. Following chains instead makes it
-        // expressible, and a silently dropped node is the failure class this walk exists to
-        // refuse — so the bit is checked rather than trusted.
-        let unreachable = reached
-          .get((index / 64) as usize)
-          .is_none_or(|word| (word >> (index % 64)) & 1 == 0);
-        if unreachable {
-          return Err(FinishError::DanglingForwardParent { index: *target });
-        }
-      }
-      // Structural silence, exactly like an unwrapped tombstone or a `StartAt` declaration:
-      // canonicalization has already applied this event to its target (and refused it if the
-      // target was not the demote's own live start), so the slot it names is a tombstone the
-      // walk will skip or has already skipped. It deliberately does NOT force a pending gap
-      // tile — it touches the builder not at all, so the run still belongs to the node the
-      // trailing token settled in, which is the placement the eager in-place demote produced
-      // by emitting no event whatsoever. That equality is what keeps the corpus hashes exact.
-      Event::Demote { .. } => {}
-      Event::Diag {
-        error_span: Some(span),
-      } => {
-        // A diagnostic order-slot is invisible to the tree, but a **lexer error's** span
-        // covers the bytes it refused — and covering a byte is what *licenses* tiling it.
-        // That makes the span evidence, so it gets the token-span discipline rather than a
-        // clamp: a clamped endpoint quietly re-aims the evidence at a range the lexer never
-        // refused, excusing exactly the dropped committed token `UncoveredGap` exists to
-        // catch. The gap tile slices the source at these offsets, so they must also be char
-        // boundaries.
-        let start = diag_offset_to_u32(span.start(), index)?;
-        let end = diag_offset_to_u32(span.end(), index)?;
-        if start > end
-          || end > source_len
-          || !source.is_char_boundary(start as usize)
-          || !source.is_char_boundary(end as usize)
-        {
-          return Err(FinishError::InvalidDiagnosticSpan { index });
-        }
-        // A zero-width span covers nothing, so it licenses nothing: legal, and dropped. The
-        // rest are merged into the coverage set AFTER the walk, which is what keeps the
-        // verdict a function of the set rather than of the arrival order.
-        if start < end {
-          error_spans.push((start, end));
-        }
-      }
-      Event::Diag { error_span: None } => {}
+      stack.pop();
+      builder.finish_node();
+      hole = next_hole(events, at + 1, end)?;
+      until = hole
+        .as_ref()
+        .map_or(events.len(), |hole| hole.first as usize);
     }
   }
 
@@ -1197,7 +1279,7 @@ where
       .ok_or(FinishError::SpanOutOfBounds {
         index: events.len() as u64,
       })?;
-    tiled.push((covered, source_len));
+    put(&mut tiled, (covered, source_len))?;
     builder.token(SyntaxKind(gap_kind), gap);
   }
 
@@ -1216,14 +1298,21 @@ where
   let k = error_spans.len() as u64;
   w_tick_n(k * ceil_log2(k)); // W row 4
   error_spans.sort_unstable();
-  let mut error_cover: Vec<(u32, u32)> = Vec::with_capacity(error_spans.len());
-  for (s, e) in error_spans {
+  // Merged in place: the merged ones are never more than those read.
+  let mut merged = 0;
+  for at in 0..error_spans.len() {
     w_tick(); // W row 5
-    match error_cover.last_mut() {
+    let (s, e) = error_spans[at];
+    match error_spans[..merged].last_mut() {
       Some((_, last_end)) if s <= *last_end => *last_end = (*last_end).max(e),
-      _ => error_cover.push((s, e)),
+      _ => {
+        error_spans[merged] = (s, e);
+        merged += 1;
+      }
     }
   }
+  error_spans.truncate(merged);
+  let error_cover = error_spans;
 
   // The leftmost source run no committed token covers and no lexer error explains — the
   // dropped-committed-token signature (see `UncoveredGap`). The tiled runs arrive in source
@@ -1255,7 +1344,7 @@ where
   } else if saw_structure && !saw_token && source_len > 0 && first_uncovered_gap.is_some() {
     // The token-channel wall: a *balanced* stream that builds structure without one
     // committed token over a nonempty source is the half-forwarding-wrapper signature
-    // (structuring forwarded, `Emitter::commit_token` inherited as the core no-op), and
+    // (structuring forwarded, `Emitter::token` inherited as the core no-op), and
     // gap tiling would return a plausible tree instead of a witness. Balanced-only on
     // purpose: a fatally-aborted parse inspected through `finish_partial` still has its
     // open nodes (the `open > 0` arm above), so the abort shape is never refused here.
@@ -1322,9 +1411,10 @@ where
 /// | 6 | the post-walk sweep of the tiled runs | **ticked** (W row 6) — one per tiled run, and it stops at the first uncovered one |
 /// | 7 | `first_uncovered`'s sweep of the merged cover | **ticked** (W row 7) — and bounded by `cover.len() + gaps` in total, because the cursor is shared and monotone. This is the construct the defect made quadratic |
 /// | 8 | the end-of-walk close `for _ in 0..open` | **ticked** (W row 8) — the loop the first instrument missed |
-/// | 9 | reachability bitset `std::vec![0u64; events.len().div_ceil(64)]` | justified: one lazy `alloc_zeroed` of `ceil(events/64)` words, no per-event iteration, no keyed structure — allocated only when a chain is actually walked |
-/// | 10 | `builder.start_node` / `token` / `finish_node`, `source.get`, `stack` push/pop, and `open_frame`'s depth-ceiling comparison against `stack.len()` | justified O(1) amortized per event |
-/// | 11 | the tiled-run list `tiled` | justified: one `Vec::push` per *gap*, nothing per event, and the `Vec` is never allocated for a source every token covers |
+/// | 9 | `next_hole`'s search for the next recovery's node | **ticked** (W row 9) — monotone, so one more pass in total, and none where no recovery has told of one |
+/// | 10 | reachability bitset `std::vec![0u64; events.len().div_ceil(64)]` | justified: one lazy `alloc_zeroed` of `ceil(events/64)` words, no per-event iteration, no keyed structure — allocated only when a chain is actually walked |
+/// | 11 | `builder.start_node` / `token` / `finish_node`, `source.get`, `stack` push/pop, and `open_frame`'s depth-ceiling comparison against `stack.len()` | justified O(1) amortized per event |
+/// | 12 | the tiled-run list `tiled` | justified: one `Vec::push` per *gap*, nothing per event, and the `Vec` is never allocated for a source every token covers |
 ///
 /// Deleted by the single-pass rewrite: the gather loop over every event (its former W row 1),
 /// the precomputed uncovered-run list and its cursor. Deleted by the chain rewrite before it:
