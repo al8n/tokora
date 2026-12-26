@@ -1,7 +1,7 @@
 //! The lossless-CST twin of `calculator.rs`.
 //!
 //! The twin evaluates arithmetic with the **token-level** Pratt API
-//! ([`InputRef::pratt`](tokora::InputRef::pratt)), which folds into synthetic tokens and is
+//! ([`Input::pratt`](tokora::Input::pratt)), which folds into synthetic tokens and is
 //! documented CST-unsupported. So this twin uses the **typed** Pratt driver
 //! ([`pratt`](tokora::pratt::pratt)) and its CST seam,
 //! [`with_cst_kinds`](tokora::pratt::Pratt::with_cst_kinds): the driver holds one mark per
@@ -16,11 +16,10 @@
 
 use tokora::rowan::{Language, NodeOrToken, SyntaxNode};
 use tokora::{
-  Emitter, InputRef, ParseContext, ParseInput, Token as TokenT,
-  cache::DefaultCache,
-  cst::{CstProfile, KindValidator, parse_lossless},
-  emitter::{CstEmitter, Fatal},
-  error::UnexpectedTokenOf,
+  Context, CstEmitter, Fatal, Input, Limits, PResult, ParseInput, Token as TokenT,
+  cst::{CstProfile, KindValidator, LosslessContext, parse_lossless},
+  error::UnexpectedToken,
+  lexer::LogosLexer,
   logos::{self, Logos},
   pratt::{PrattFoldOp, PrattInfix, PrattLHS, PrattPower, PrattRHS, Precedenced, pratt},
 };
@@ -94,7 +93,32 @@ impl TokenT<'_> for Token {
   }
 }
 
-type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Token>;
+type CalcLexer<'a> = LogosLexer<'a, Token>;
+
+/// What the productions ask of their context: its lexer, its error, and an emitter that writes a
+/// tree.
+trait CalcCx<'inp, E>:
+  Context<
+    'inp,
+    Lexer = CalcLexer<'inp>,
+    Error = E,
+    Lang = (),
+    Emitter: CstEmitter<'inp, CalcLexer<'inp>, E>,
+  >
+{
+}
+impl<'inp, E, C> CalcCx<'inp, E> for C where
+  C: Context<
+      'inp,
+      Lexer = CalcLexer<'inp>,
+      Error = E,
+      Lang = (),
+      Emitter: CstEmitter<'inp, CalcLexer<'inp>, E>,
+    >
+{
+}
+
+type Cx<'inp> = LosslessContext<'inp, CalcLexer<'inp>, CalcError, Fatal>;
 
 // ── Error ───────────────────────────────────────────────────────────────────────
 
@@ -111,8 +135,8 @@ impl From<LexError> for CalcError {
   }
 }
 
-impl<'inp> From<UnexpectedTokenOf<'inp, CalcLexer<'inp>>> for CalcError {
-  fn from(_: UnexpectedTokenOf<'inp, CalcLexer<'inp>>) -> Self {
+impl<'a, T, K: Clone, S, G: ?Sized> From<UnexpectedToken<'a, T, K, S, G>> for CalcError {
+  fn from(_: UnexpectedToken<'a, T, K, S, G>) -> Self {
     CalcError::UnexpectedToken
   }
 }
@@ -133,12 +157,6 @@ impl<O, Lang: ?Sized, Set: Clone + 'static> From<tokora::error::UnexpectedEoRhs<
   for CalcError
 {
   fn from(_: tokora::error::UnexpectedEoRhs<O, Lang, Set>) -> Self {
-    CalcError::UnexpectedEot
-  }
-}
-
-impl<O, Lang: ?Sized> From<tokora::error::RecursionLimitReached<O, Lang>> for CalcError {
-  fn from(_: tokora::error::RecursionLimitReached<O, Lang>) -> Self {
     CalcError::UnexpectedEot
   }
 }
@@ -180,7 +198,7 @@ impl SyntaxKind {
   }
 }
 
-fn map_token(tok: &Token) -> u16 {
+fn map_token(tok: <Token as TokenT<'_>>::Kind, _: &str) -> u16 {
   (match tok {
     Token::Whitespace => K::Whitespace,
     Token::Num => K::Num,
@@ -243,22 +261,17 @@ const PREC_EXP: Power = Power(4); // ^ (right-assoc)
 // requires. `O = ()` throughout: no value is computed, so operands and folds carry the unit
 // type and the tree — built by the driver's CST seam — is the sole result.
 
-type CalcIn<'inp, 'x, Ctx> = InputRef<'inp, 'x, CalcLexer<'inp>, Ctx>;
+type CalcIn<'inp, Ctx> = Input<'inp, Ctx>;
 
 /// Left-hand side: an operand (number, or a parenthesized sub-expression) or a prefix `-`.
 /// Skips leading trivia first, so the whitespace is committed and kept.
-fn parse_lhs<'inp, Ctx>(
-  inp: &mut CalcIn<'inp, '_, Ctx>,
-) -> Result<PrattLHS<(), (), Power>, CalcError>
-where
-  Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-  Ctx::Emitter:
-    CstEmitter<'inp, CalcLexer<'inp>> + Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-{
+fn parse_lhs<'inp, Ctx: CalcCx<'inp, CalcError>>(
+  inp: &mut CalcIn<'inp, Ctx>,
+) -> PResult<'inp, PrattLHS<(), (), Power>, Ctx> {
   inp.skip_while(|t| t.is_trivia())?;
   match inp.next()? {
-    None => Err(CalcError::UnexpectedEot),
-    Some(tok) => match tok.into_data() {
+    None => Err(CalcError::UnexpectedEot.into()),
+    Some(tok) => match tok.data {
       Token::Num => Ok(PrattLHS::Operand(())),
       Token::Minus => Ok(PrattLHS::Prefix(Precedenced::new((), PREC_NEG))),
       // Grouping: `(` expr `)`. The parens land as bare tokens inside whatever node later
@@ -266,28 +279,24 @@ where
       Token::LParen => {
         parse_expr(inp)?;
         inp.skip_while(|t| t.is_trivia())?;
-        match inp.try_expect(|t| matches!(t.data().kind(), Token::RParen))? {
+        match inp.try_expect(|t| matches!(t.data.kind(), Token::RParen))? {
           Some(_) => Ok(PrattLHS::Operand(())),
-          None => Err(CalcError::UnexpectedToken),
+          None => Err(CalcError::UnexpectedToken.into()),
         }
       }
-      _ => Err(CalcError::UnexpectedToken),
+      _ => Err(CalcError::UnexpectedToken.into()),
     },
   }
 }
 
 /// Right-hand side: an infix operator, or the end of the expression.
-fn parse_rhs<'inp, Ctx>(
-  inp: &mut CalcIn<'inp, '_, Ctx>,
-) -> Result<PrattRHS<(), (), (), (), Power>, CalcError>
-where
-  Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-{
+fn parse_rhs<'inp, Ctx: CalcCx<'inp, CalcError>>(
+  inp: &mut CalcIn<'inp, Ctx>,
+) -> PResult<'inp, PrattRHS<(), (), (), (), Power>, Ctx> {
   inp.skip_while(|t| t.is_trivia())?;
   match inp.next()? {
     None => Ok(PrattRHS::End),
-    Some(tok) => Ok(match tok.into_data() {
+    Some(tok) => Ok(match tok.data {
       Token::Plus | Token::Minus => {
         PrattRHS::Infix(Precedenced::new(PrattInfix::Left(()), PREC_SUM))
       }
@@ -301,40 +310,28 @@ where
   }
 }
 
-fn fold_prefix<'inp, Ctx>(
-  _inp: &mut CalcIn<'inp, '_, Ctx>,
+fn fold_prefix<'inp, Ctx: CalcCx<'inp, CalcError>>(
+  _inp: &mut CalcIn<'inp, Ctx>,
   _operand: (),
   _op: Precedenced<(), Power>,
-) -> Result<(), CalcError>
-where
-  Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-{
+) -> PResult<'inp, (), Ctx> {
   Ok(()) // the tree records the fold; there is no value to build
 }
 
-fn fold_infix<'inp, Ctx>(
-  _inp: &mut CalcIn<'inp, '_, Ctx>,
+fn fold_infix<'inp, Ctx: CalcCx<'inp, CalcError>>(
+  _inp: &mut CalcIn<'inp, Ctx>,
   _left: (),
   _right: (),
   _op: Precedenced<PrattInfix<(), (), ()>, Power>,
-) -> Result<(), CalcError>
-where
-  Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-{
+) -> PResult<'inp, (), Ctx> {
   Ok(())
 }
 
-fn fold_postfix<'inp, Ctx>(
-  _inp: &mut CalcIn<'inp, '_, Ctx>,
+fn fold_postfix<'inp, Ctx: CalcCx<'inp, CalcError>>(
+  _inp: &mut CalcIn<'inp, Ctx>,
   _operand: (),
   _op: Precedenced<(), Power>,
-) -> Result<(), CalcError>
-where
-  Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-{
+) -> PResult<'inp, (), Ctx> {
   Ok(()) // this grammar declares no postfix operator, so nothing folds here
 }
 
@@ -349,12 +346,9 @@ fn calc_kinds(op: PrattFoldOp<'_, (), (), (), (), ()>) -> Option<u16> {
 }
 
 /// One full expression through the typed Pratt driver, with the CST seam configured.
-fn parse_expr<'inp, Ctx>(inp: &mut CalcIn<'inp, '_, Ctx>) -> Result<(), CalcError>
-where
-  Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-  Ctx::Emitter:
-    CstEmitter<'inp, CalcLexer<'inp>> + Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-{
+fn parse_expr<'inp, Ctx: CalcCx<'inp, CalcError>>(
+  inp: &mut CalcIn<'inp, Ctx>,
+) -> PResult<'inp, (), Ctx> {
   pratt(parse_lhs, parse_rhs, fold_prefix, fold_infix, fold_postfix)
     .with_cst_kinds(calc_kinds)
     .parse_input(inp)
@@ -362,12 +356,9 @@ where
 
 /// Top-level: leading trivia, one expression, trailing trivia — every byte committed, so the
 /// round trip holds. The trivia at the edges commits at depth 0, under the synthetic `Root`.
-fn program<'inp, Ctx>(inp: &mut CalcIn<'inp, '_, Ctx>) -> Result<(), CalcError>
-where
-  Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-  Ctx::Emitter:
-    CstEmitter<'inp, CalcLexer<'inp>> + Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-{
+fn program<'inp, Ctx: CalcCx<'inp, CalcError>>(
+  inp: &mut CalcIn<'inp, Ctx>,
+) -> PResult<'inp, (), Ctx> {
   inp.skip_while(|t| t.is_trivia())?;
   parse_expr(inp)?;
   inp.skip_while(|t| t.is_trivia())?;
@@ -392,14 +383,8 @@ fn parse_to_tree(src: &str) -> SyntaxNode<CalcLang> {
   // argument is the lexer's `State`: `LogosLexer` inherits logos' `Extras`, which this grammar
   // leaves at `()`. Spell the unit literal rather than `Default::default()` — the latter is a
   // `clippy::unit_arg` and reads as though a state were being configured.
-  let (cst, parsed) = parse_lossless(
-    src,
-    (),
-    Fatal::<CalcError>::new(),
-    profile,
-    DefaultCache::<CalcLexer<'_>>::default(),
-    program,
-  );
+  let (cst, parsed) =
+    parse_lossless::<Cx<'_>, _, _>(src, (), Fatal, profile, Limits::DEFAULT, program);
   parsed.expect("parse succeeds");
   let (green, _emitter) = cst.finish(K::Root.raw());
   SyntaxNode::<CalcLang>::new_root(green.expect("well-formed tree"))

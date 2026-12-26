@@ -451,10 +451,10 @@ fn hipstr_equivalent_both_directions() {
 // ── packvec `Equivalent` (both directions) ──────────────────────────────────
 
 // The `U0` budget keeps its bytes on the heap, which `packvec` has under `std` or `alloc`.
-#[cfg(all(feature = "packvec_0_1", any(feature = "std", feature = "alloc")))]
+#[cfg(all(feature = "packvec_0_2", any(feature = "std", feature = "alloc")))]
 #[test]
 fn packvec_equivalent_both_directions() {
-  use packvec_0_1::{
+  use packvec_0_2::{
     DefaultSize, Utf8Vec, Vec as PackVec,
     typenum::{U0, U64},
   };

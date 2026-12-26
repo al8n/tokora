@@ -171,9 +171,18 @@ check_absent "a pair that moves together gets no split note" 1 "paid once per CO
 check_absent "in neither direction" 1 "A per-element cost reads slightly higher" -- \
   "$tmp/base.json" "$tmp/both.json" --threshold 1.0
 
-# Two ways the two sides can stop being comparable. Both must red rather than answer.
-check "a workload set mismatch is refused" 1 "measured different workloads" -- \
+# A row with no partner is named and not compared; the others are.
+check "a workload that one side has not got is named" 0 "not compared, base alone has them: repeated, scan_drain, sep_while_shallow" -- \
   "$tmp/base.json" "$tmp/short.json" --threshold 1.0
+
+# Two ways the two sides can stop being comparable. Both must red rather than answer.
+python3 - "$tmp/other.json" <<'PY'
+import json, sys
+json.dump({"iters_lo": 8, "iters_hi": 104,
+           "workloads": {"another": {"ir_delta": 10_000_000}}}, open(sys.argv[1], "w"))
+PY
+check "sides with no workload in common are refused" 1 "no workload in common" -- \
+  "$tmp/base.json" "$tmp/other.json" --threshold 1.0
 
 check "an iteration-count mismatch is refused" 1 "read at different iters_lo" -- \
   "$tmp/base.json" "$tmp/lo16.json" --threshold 1.0

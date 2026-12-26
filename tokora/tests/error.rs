@@ -54,7 +54,7 @@ fn unexpected_end_eorhs() {
   assert_eq!(e.name(), Some("expression (right hand side)"));
   assert_eq!(
     e.to_string(),
-    "unexpected end of expression (right hand side), expected either an infix or a postfix"
+    "unexpected end of expression (right hand side), expected an operator or its operand"
   );
 }
 
@@ -66,7 +66,7 @@ fn unexpected_end_eolhs() {
   assert_eq!(e.name(), Some("expression (left hand side)"));
   assert_eq!(
     e.to_string(),
-    "unexpected end of expression (left hand side), expected one of an operand, an infix or a postfix"
+    "unexpected end of expression (left hand side), expected an operand or a prefix operator"
   );
 }
 
@@ -256,11 +256,8 @@ fn hint_displays() {
 #[cfg(feature = "pratt")]
 #[test]
 fn pratt_hint_displays() {
-  assert_eq!(PrattRhsHint.to_string(), "either an infix or a postfix");
-  assert_eq!(
-    PrattLhsHint.to_string(),
-    "one of an operand, an infix or a postfix"
-  );
+  assert_eq!(PrattRhsHint.to_string(), "an operator or its operand");
+  assert_eq!(PrattLhsHint.to_string(), "an operand or a prefix operator");
 }
 
 #[test]
@@ -1100,7 +1097,7 @@ fn missing_new_before_only() {
   let m: Missing<ExprSyntax, SimpleSpan, TestLang> = Missing::new(SimpleSpan::new(5, 10));
   assert_eq!(m.before(), SimpleSpan::new(5, 10));
   assert_eq!(m.after(), None);
-  assert_eq!(m.span(), SimpleSpan::new(5, 10));
+  assert_eq!(m.span(), SimpleSpan::new(10, 10));
 }
 
 #[test]
@@ -1143,7 +1140,7 @@ fn missing_set_after() {
 #[test]
 fn missing_span_ref() {
   let m: Missing<ExprSyntax, SimpleSpan, TestLang> = Missing::new(SimpleSpan::new(5, 10));
-  assert_eq!(*m.span_ref(), SimpleSpan::new(5, 10));
+  assert_eq!(*m.span_ref(), SimpleSpan::new(10, 10));
 }
 
 #[test]
@@ -1159,6 +1156,39 @@ fn missing_bump() {
   m.bump(&10usize);
   assert_eq!(m.before(), SimpleSpan::new(15, 20));
   assert_eq!(m.after(), Some(SimpleSpan::new(25, 30)));
+}
+
+/// The gap is the same however the two anchors came to it, and moves with them.
+#[test]
+fn missing_has_one_gap() {
+  type M = Missing<ExprSyntax, SimpleSpan, TestLang>;
+  let at = SimpleSpan::new;
+  assert_eq!(
+    M::new(at(10, 11)).span(),
+    at(11, 11),
+    "behind what stands there"
+  );
+  for (before, after, gap) in [
+    (at(10, 11), at(12, 13), at(11, 12)),
+    (at(10, 11), at(11, 13), at(11, 11)),
+    // They overlap: the gap is where the second one begins.
+    (at(5, 12), at(10, 15), at(10, 10)),
+  ] {
+    let mut set = M::new(before);
+    set.set_after(after);
+    for mut missing in [
+      M::between(before, after),
+      M::new(before).with_after(after),
+      set,
+    ] {
+      assert_eq!(missing.span(), gap);
+      assert_eq!(missing.bump(&0).span(), gap, "it did not move");
+      let moved = at(gap.start() + 7, gap.end() + 7);
+      assert_eq!(missing.bump(&7).span(), moved);
+      assert_eq!(*missing.span_ref(), moved);
+    }
+  }
+  assert_eq!(M::new(at(10, 11)).bump(&7).span(), at(18, 18));
 }
 
 #[test]
