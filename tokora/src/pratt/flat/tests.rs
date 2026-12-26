@@ -1,33 +1,27 @@
-//! A kept driver in `Checked` mode reuses its stack, and holds nothing after a parse returns,
-//! whichever way it returns. A parse that unwinds leaves its frames, and the next one's start
-//! removes them.
+//! What a kept driver holds between two parses. Its stack is of its own, so nobody else can look.
 
-use core::{cell::RefCell, panic::AssertUnwindSafe};
-use std::{format, panic, string::String, thread_local, vec, vec::Vec};
-
-use crate::{
-  InputRef, Lexer, ParseAttempt, ReadFrontier, ScanLookahead, SimpleSpan, Token,
-  cache::DefaultCache,
-  emitter::Fatal,
-  error::{
-    NonAssociativeChain, PrattStackFull, UnexpectedEoLhs, UnexpectedEoRhs, UnexpectedEot,
-    UnexpectedToken,
-  },
-  input::{Input, InputContext},
-  pratt::{PrattInfix, PrattLHS, PrattPower, PrattRHS, PrattTable, Precedenced, flat},
-  span::Spanned,
-  token::PrattToken,
+use std::{
+  cell::RefCell,
+  panic::{AssertUnwindSafe, catch_unwind},
+  string::String,
+  vec::Vec,
 };
 
+use super::*;
+use crate::{
+  Fatal, FatalContext, ScanLookahead, SimpleSpan, Token,
+  container::Container as _,
+  lexer::{Aside, Lexer, Scan},
+  pratt::mode::Pending,
+};
+
+/// A digit, a `-` or a `^`, each one byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Tok(u8);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct LexErr;
-
 impl Token<'_> for Tok {
   type Kind = u8;
-  type Error = LexErr;
+  type Error = ();
 
   const SCAN_LOOKAHEAD: ScanLookahead = ScanLookahead::Unbounded;
 
@@ -40,311 +34,45 @@ impl Token<'_> for Tok {
   }
 }
 
-/// One token for each byte.
-struct ByteLexer<'inp> {
-  src: &'inp str,
-  tok_start: usize,
-  pos: usize,
-  state: (),
-}
+struct Bytes;
 
-impl<'inp> Lexer<'inp> for ByteLexer<'inp> {
-  type State = ();
+impl<'a> Lexer<'a> for Bytes {
+  type Offset = usize;
   type Source = str;
   type Token = Tok;
+  type State = ();
+  type Scratch = ();
   type Span = SimpleSpan;
-  type Offset = usize;
 
-  fn new(src: &'inp str) -> Self {
-    Self::with_state(src, ())
-  }
-
-  fn with_state(src: &'inp str, state: ()) -> Self {
-    Self {
-      src,
-      tok_start: 0,
-      pos: 0,
-      state,
+  fn scan(src: &'a str, at: usize, _: &mut (), _: &mut Aside<Tok, ()>, _: &mut ()) -> Scan<u8> {
+    match src.as_bytes().get(at) {
+      Some(&kind) => Scan::Token {
+        kind,
+        start: at,
+        end: at + 1,
+      },
+      None => Scan::End { at },
     }
   }
 
-  fn check(&self) -> Result<(), LexErr> {
-    Ok(())
+  fn token(kind: u8, _: &'a str) -> Tok {
+    Tok(kind)
   }
-
-  fn state(&self) -> &Self::State {
-    &self.state
-  }
-
-  fn state_mut(&mut self) -> &mut Self::State {
-    &mut self.state
-  }
-
-  fn into_state(self) -> Self::State {
-    self.state
-  }
-
-  fn source(&self) -> &'inp str {
-    self.src
-  }
-
-  fn span(&self) -> SimpleSpan {
-    SimpleSpan::new(self.tok_start, self.pos)
-  }
-
-  fn slice(&self) -> &'inp str {
-    &self.src[self.tok_start..self.pos]
-  }
-
-  fn lex(&mut self) -> Option<Result<Tok, LexErr>> {
-    let byte = *self.src.as_bytes().get(self.pos)?;
-    self.tok_start = self.pos;
-    self.pos += 1;
-    Some(Ok(Tok(byte)))
-  }
-
-  fn read_frontier(&self) -> ReadFrontier<usize> {
-    ReadFrontier::SpanEnd
-  }
-
-  fn bump(&mut self, n: &usize) {
-    self.pos += *n;
-    self.tok_start = self.pos;
-  }
-}
-
-/// The table's marker.
-struct Expr;
-
-const TABLE: PrattTable<Expr, u8> = PrattTable::new();
-
-/// Digits are operands, `-` is a prefix operator, `+` is left- and `^` right-associative.
-impl PrattToken<'_, Expr, u8> for Tok {
-  fn try_pratt_lhs(&self) -> Option<PrattLHS<(), (), u8>> {
-    match self.0 {
-      b'0'..=b'9' => Some(PrattLHS::Operand(())),
-      b'-' => Some(PrattLHS::Prefix(Precedenced::new((), 9))),
-      _ => None,
-    }
-  }
-
-  fn try_pratt_rhs(&self) -> Option<PrattRHS<(), (), (), (), u8>> {
-    match self.0 {
-      b'+' => Some(PrattRHS::Infix(Precedenced::new(PrattInfix::Left(()), 1))),
-      b'^' => Some(PrattRHS::Infix(Precedenced::new(PrattInfix::Right(()), 2))),
-      _ => None,
-    }
-  }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Fail {
-  Lex,
-  Unexpected,
-  Driver,
-  Handler,
-}
-
-impl From<LexErr> for Fail {
-  fn from(_: LexErr) -> Self {
-    Fail::Lex
-  }
-}
-
-impl<'a, T, Kind: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, Kind, S, Lang>> for Fail {
-  fn from(_: UnexpectedToken<'a, T, Kind, S, Lang>) -> Self {
-    Fail::Unexpected
-  }
-}
-
-impl<O, Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEot<O, Lang, Set>> for Fail {
-  fn from(_: UnexpectedEot<O, Lang, Set>) -> Self {
-    Fail::Driver
-  }
-}
-
-impl<O, Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEoLhs<O, Lang, Set>> for Fail {
-  fn from(_: UnexpectedEoLhs<O, Lang, Set>) -> Self {
-    Fail::Driver
-  }
-}
-
-impl<O, Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEoRhs<O, Lang, Set>> for Fail {
-  fn from(_: UnexpectedEoRhs<O, Lang, Set>) -> Self {
-    Fail::Driver
-  }
-}
-
-impl<O, Lang: ?Sized> From<NonAssociativeChain<O, Lang>> for Fail {
-  fn from(_: NonAssociativeChain<O, Lang>) -> Self {
-    Fail::Driver
-  }
-}
-
-impl<O, Lang: ?Sized> From<PrattStackFull<O, Lang>> for Fail {
-  fn from(_: PrattStackFull<O, Lang>) -> Self {
-    Fail::Driver
-  }
-}
-
-type Lex = ByteLexer<'static>;
-type Ctx = (Fatal<Fail>, DefaultCache<'static, Lex>);
-type Ir<'c> = InputRef<'static, 'c, Lex, Ctx>;
-
-/// Runs `f` over an input of `src`.
-fn over<O>(src: &'static str, f: impl FnOnce(&mut Ir<'_>) -> O) -> O {
-  let mut input = Input::<Lex, Ctx, ()>::with_state_and_context(
-    src,
-    (),
-    InputContext::new(
-      Fatal::<Fail>::new(),
-      DefaultCache::<'static, Lex>::default(),
-    ),
-  );
-  let mut inp = input.as_ref();
-  f(&mut inp)
-}
-
-/// Accepts a digit, and declines anything else.
-fn digit(inp: &mut Ir<'_>) -> Result<ParseAttempt<u8>, Fail> {
-  Ok(match inp.try_expect(|tok| tok.data().0.is_ascii_digit())? {
-    Some(tok) => ParseAttempt::Accept(tok.into_data().0),
-    None => ParseAttempt::Decline,
-  })
-}
-
-/// Writes each item down, and fails or panics at the item numbered `fail_at` or `panic_at`.
-struct Probe {
-  items: Vec<String>,
-  fail_at: usize,
-  panic_at: usize,
-}
-
-impl Probe {
-  fn new(fail_at: usize, panic_at: usize) -> Self {
-    Self {
-      items: Vec::new(),
-      fail_at,
-      panic_at,
-    }
-  }
-
-  fn tell(&mut self, item: String) -> Result<(), Fail> {
-    self.items.push(item);
-    let told = self.items.len();
-    if told == self.panic_at {
-      panic!("the probe panics at item {told}, as asked");
-    }
-    if told == self.fail_at {
-      return Err(Fail::Handler);
-    }
-    Ok(())
-  }
-}
-
-impl crate::pratt::PrattHandler<'static, u8, Lex, u8, Ctx> for Probe {
-  fn on_prefix(
-    &mut self,
-    _input: &mut InputRef<'static, '_, Lex, Ctx>,
-    operator: Precedenced<Spanned<Tok, SimpleSpan>, u8>,
-  ) -> Result<(), Fail> {
-    self.tell(format!(
-      "pre {}",
-      char::from(operator.into_data().into_data().0)
-    ))
-  }
-
-  fn on_operand(
-    &mut self,
-    _input: &mut InputRef<'static, '_, Lex, Ctx>,
-    operand: u8,
-  ) -> Result<(), Fail> {
-    self.tell(format!("operand {}", char::from(operand)))
-  }
-
-  fn on_infix(
-    &mut self,
-    _input: &mut InputRef<'static, '_, Lex, Ctx>,
-    operator: Precedenced<
-      PrattInfix<Spanned<Tok, SimpleSpan>, Spanned<Tok, SimpleSpan>, Spanned<Tok, SimpleSpan>>,
-      u8,
-    >,
-  ) -> Result<(), Fail> {
-    let (PrattInfix::Left(tok) | PrattInfix::Right(tok) | PrattInfix::Neither(tok)) =
-      operator.into_data();
-    self.tell(format!("infix {}", char::from(tok.into_data().0)))
-  }
-
-  fn on_postfix(
-    &mut self,
-    _input: &mut InputRef<'static, '_, Lex, Ctx>,
-    operator: Precedenced<Spanned<Tok, SimpleSpan>, u8>,
-  ) -> Result<(), Fail> {
-    self.tell(format!(
-      "post {}",
-      char::from(operator.into_data().into_data().0)
-    ))
-  }
-}
-
-/// One driver, three parses: a handler that fails in the middle of a right-associative chain, one
-/// that panics there, and a valid parse. The first leaves nothing on the stack; the unwind leaves
-/// its frames, which the third parse's start removes; and the third tells every item, in order,
-/// and leaves nothing.
-#[test]
-fn a_kept_checked_driver_holds_nothing_once_a_parse_returns() {
-  const CHAIN: &str = "1^2^3^4^5^6^7^8;";
-  let mut driver = flat(TABLE, digit);
-
-  // The ninth item is the operand `5`, with four `^` pending.
-  let mut failing = Probe::new(9, usize::MAX);
-  let failed = over(CHAIN, |inp| driver.parse_into(inp, &mut failing));
-  assert_eq!(failed, Err(Fail::Handler));
-  assert_eq!(failing.items.len(), 9);
-  assert_eq!(driver.mode.held(), 0, "an `Err` empties the stack");
-
-  // The eleventh item is the operand `6`, with five `^` pending: past the four inline frames.
-  let mut panicking = Probe::new(usize::MAX, 11);
-  let unwound = panic::catch_unwind(AssertUnwindSafe(|| {
-    over(CHAIN, |inp| driver.parse_into(inp, &mut panicking))
-  }));
-  assert!(unwound.is_err(), "the probe panicked");
-  assert_eq!(
-    driver.mode.held(),
-    5,
-    "an unwind runs no exit, so the frames pending at it stay"
-  );
-
-  let mut valid = Probe::new(usize::MAX, usize::MAX);
-  let parsed = over("-1+2^3;", |inp| driver.parse_into(inp, &mut valid));
-  assert_eq!(parsed, Ok(()));
-  assert_eq!(
-    valid.items,
-    vec![
-      "pre -",
-      "operand 1",
-      "infix +",
-      "operand 2",
-      "infix ^",
-      "operand 3"
-    ]
-  );
-  assert_eq!(driver.mode.held(), 0, "an `Ok` empties the stack too");
 }
 
 thread_local! {
-  /// Each clone and each drop of a `Logged` power on this thread, in order, with its rank.
+  /// Each copy and each drop of a precedence.
   static LOG: RefCell<Vec<(char, u8)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// A power that writes down each clone of itself, as `'c'`, and each drop, as `'d'`.
+/// A precedence that writes down when it is copied, `c`, and when it is dropped, `d`.
 #[derive(Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Logged(u8);
 
 impl Clone for Logged {
   fn clone(&self) -> Self {
     LOG.with_borrow_mut(|log| log.push(('c', self.0)));
-    Logged(self.0)
+    Self(self.0)
   }
 }
 
@@ -356,13 +84,11 @@ impl Drop for Logged {
 
 impl PrattPower for Logged {}
 
-/// The marker of a table whose powers are `Logged`.
-struct Logs;
+struct Expr;
 
-const LOGGED: PrattTable<Logs, Logged> = PrattTable::new();
+const TABLE: PrattTable<Expr, Logged> = PrattTable::new();
 
-/// Digits are operands, and `-` is a prefix operator at 9.
-impl PrattToken<'_, Logs, Logged> for Tok {
+impl PrattToken<'_, Expr, Logged> for Tok {
   fn try_pratt_lhs(&self) -> Option<PrattLHS<(), (), Logged>> {
     match self.0 {
       b'0'..=b'9' => Some(PrattLHS::Operand(())),
@@ -372,72 +98,137 @@ impl PrattToken<'_, Logs, Logged> for Tok {
   }
 
   fn try_pratt_rhs(&self) -> Option<PrattRHS<(), (), (), (), Logged>> {
-    None
+    let power = Precedenced::new(PrattInfix::Right(()), Logged(7));
+    (self.0 == b'^').then_some(PrattRHS::Infix(power))
   }
 }
 
-/// Panics when it is told of a prefix operator.
-struct PanicsAtPrefix;
+type Cx<'a> = FatalContext<'a, Bytes, ()>;
 
-impl crate::pratt::PrattHandler<'static, Logged, Lex, u8, Ctx> for PanicsAtPrefix {
-  fn on_prefix(
-    &mut self,
-    _input: &mut InputRef<'static, '_, Lex, Ctx>,
-    _operator: Precedenced<Spanned<Tok, SimpleSpan>, Logged>,
-  ) -> Result<(), Fail> {
-    panic!("the handler panics at a prefix operator, as asked");
+fn digit<'a>(inp: &mut Input<'a, Cx<'a>>) -> PResult<'a, ParseAttempt<u8>, Cx<'a>> {
+  let digit = inp.try_expect(|token| token.data.0.is_ascii_digit())?;
+  Ok(digit.map_or(ParseAttempt::Decline, |digit| {
+    ParseAttempt::Accept(digit.data.0)
+  }))
+}
+
+/// Writes the items down. It fails or panics at the item of a given number.
+struct Until {
+  items: String,
+  fails: usize,
+  panics: usize,
+}
+
+impl Until {
+  fn new(fails: usize, panics: usize) -> Self {
+    Self {
+      items: String::new(),
+      fails,
+      panics,
+    }
   }
 
-  fn on_operand(
-    &mut self,
-    _input: &mut InputRef<'static, '_, Lex, Ctx>,
-    _operand: u8,
-  ) -> Result<(), Fail> {
+  fn hear<'a>(&mut self, item: char) -> PResult<'a, (), Cx<'a>> {
+    self.items.push(item);
+    assert_ne!(self.items.len(), self.panics, "as asked");
+    if self.items.len() == self.fails {
+      return Err(().into());
+    }
     Ok(())
+  }
+}
+
+impl<'a> PrattHandler<'a, Logged, u8, Cx<'a>> for Until {
+  fn on_prefix(
+    &mut self,
+    _: &mut Input<'a, Cx<'a>>,
+    _: Precedenced<Spelled<'a, Cx<'a>>, Logged>,
+  ) -> PResult<'a, (), Cx<'a>> {
+    self.hear('-')
+  }
+
+  fn on_operand(&mut self, _: &mut Input<'a, Cx<'a>>, operand: u8) -> PResult<'a, (), Cx<'a>> {
+    self.hear(char::from(operand))
   }
 
   fn on_infix(
     &mut self,
-    _input: &mut InputRef<'static, '_, Lex, Ctx>,
-    _operator: Precedenced<
-      PrattInfix<Spanned<Tok, SimpleSpan>, Spanned<Tok, SimpleSpan>, Spanned<Tok, SimpleSpan>>,
-      Logged,
-    >,
-  ) -> Result<(), Fail> {
-    Ok(())
+    _: &mut Input<'a, Cx<'a>>,
+    _: Precedenced<SpelledInfix<'a, Cx<'a>>, Logged>,
+  ) -> PResult<'a, (), Cx<'a>> {
+    self.hear('^')
   }
 
   fn on_postfix(
     &mut self,
-    _input: &mut InputRef<'static, '_, Lex, Ctx>,
-    _operator: Precedenced<Spanned<Tok, SimpleSpan>, Logged>,
-  ) -> Result<(), Fail> {
-    Ok(())
+    _: &mut Input<'a, Cx<'a>>,
+    _: Precedenced<Spelled<'a, Cx<'a>>, Logged>,
+  ) -> PResult<'a, (), Cx<'a>> {
+    unreachable!("there is none in the table")
   }
 }
 
-/// A parse drops the frames an unwound one left before it clones the driver's floor for its
-/// machine: no code of the new floor's runs while a power of the stale frames is still held.
-#[test]
-fn a_parse_drops_the_frames_an_unwound_one_left_before_it_clones_the_floor() {
-  let mut driver = flat(LOGGED, digit);
-  let unwound = panic::catch_unwind(AssertUnwindSafe(|| {
-    over("-1;", |inp| driver.parse_into(inp, &mut PanicsAtPrefix))
-  }));
-  assert!(unwound.is_err(), "the handler panicked");
-  assert_eq!(driver.mode.held(), 1, "the frame of the `-` stays");
+type OnAStack<P> =
+  Flat<Expr, Logged, P, Checked<Logged, Open, Kept<DefaultPrattStack<Pending<Logged>>>>>;
 
-  LOG.with_borrow_mut(Vec::clear);
-  let parsed = over("1;", |inp| driver.parse_into(inp, &mut ()));
-  assert_eq!(parsed, Ok(()));
-  let log = LOG.take();
-  let stale_dropped = log.iter().rposition(|&event| event == ('d', 9));
-  let floor_cloned = log.iter().position(|&event| event == ('c', 0));
-  assert!(
-    matches!(
-      (stale_dropped, floor_cloned),
-      (Some(dropped), Some(cloned)) if dropped < cloned
-    ),
-    "the stale `-`'s power is dropped before the floor is cloned: {log:?}"
+fn kept() -> OnAStack<impl for<'a> TryParseInput<'a, Cx<'a>, Output = u8>> {
+  flat(TABLE, digit).with_stack(PrattStack::new())
+}
+
+/// How many operators the driver holds.
+fn held<P>(driver: &OnAStack<P>) -> usize {
+  driver.mode.stack().0.len()
+}
+
+/// However a parse ends, the next one finds nothing of it.
+#[test]
+fn a_kept_driver_begins_anew() {
+  const NEVER: usize = usize::MAX;
+  const CHAIN: &str = "1^2^3^4^5^6^7;";
+  let mut driver = kept();
+  let mut parse = |text: &str, fails, panics| {
+    let mut until = Until::new(fails, panics);
+    let went = catch_unwind(AssertUnwindSafe(|| {
+      driver.parse_into(&mut Input::new(text, Fatal), &mut until)
+    }));
+    (went, until.items, held(&driver))
+  };
+  let (went, items, held) = parse(CHAIN, 9, NEVER);
+  assert_eq!(went.ok(), Some(Err(().into())));
+  assert_eq!((items.len(), held), (9, 0), "an error empties the stack");
+  // The operand `6`, with five operators pending: more than lie in the driver itself.
+  let (went, items, held) = parse(CHAIN, NEVER, 11);
+  assert!(went.is_err());
+  assert_eq!(
+    (items.len(), held),
+    (11, 5),
+    "a panic runs no code of the driver's"
   );
+  let (went, items, held) = parse("-1^2;", NEVER, NEVER);
+  assert_eq!(went.ok(), Some(Ok(())));
+  assert_eq!((items.as_str(), held), ("-1^2", 0));
+}
+
+/// What a panic left is dropped before the next parse copies anything: no code of a precedence runs
+/// while one of the last parse is still held.
+#[test]
+fn what_a_panic_left_goes_first() {
+  let mut driver = kept();
+  let went = catch_unwind(AssertUnwindSafe(|| {
+    driver.parse_into(
+      &mut Input::new("-1;", Fatal),
+      &mut Until::new(usize::MAX, 1),
+    )
+  }));
+  assert!(went.is_err());
+  assert_eq!(held(&driver), 1, "the `-`");
+  LOG.with_borrow_mut(Vec::clear);
+  assert_eq!(
+    driver.parse_into(&mut Input::new("1;", Fatal), &mut ()),
+    Ok(())
+  );
+  let log = LOG.take();
+  let dropped = log.iter().rposition(|event| *event == ('d', 9));
+  let copied = log.iter().position(|event| *event == ('c', 0));
+  assert!(dropped.is_some() && dropped < copied, "{log:?}");
 }
