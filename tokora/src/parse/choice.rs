@@ -1,578 +1,346 @@
+//! One of several parsers, picked by a look.
+
+use super::*;
 use crate::{
-  Emitter, Lexer,
-  input::{Complete, Completeness, InputRef},
-  parse::{ParseContext, try_parse::input::ParseAttempt},
+  combinator::{DispatchOnKind, FusedDispatchOnKind, PeekThenChoice},
+  input::{Kind, Sp, Tok},
   span::Spanned,
 };
 
-// The four dispatch constructors below hand their arms to a `peek` combinator; the choice
-// traits themselves — and the `Branch` id they dispatch on — are substrate.
-#[cfg(feature = "peek")]
-use crate::{
-  Token,
-  cache::Peeked,
-  combinator::{DispatchOnKind, FusedDispatchOnKind, PeekThenChoice},
-  emitter::EmitterView,
-  parse::Window,
-};
-
-use super::*;
-
-/// A choice of multiple parsers.
-pub trait ParseChoice<'inp, L, O, Ctx, Lang: ?Sized = (), Cmpl = Complete> {
-  /// The id of the parser branch.
+/// Several parsers with one output, of which a look picks one.
+///
+/// A tuple of up to 32 parsers is one, and its [`Id`](Self::Id) is a [`Branch`]. An array of parsers
+/// of one type is one, with an [`ArrayBranch`], and a slice of them, whose [`Id`](Self::Id) is an index.
+pub trait ParseChoice<'inp, C: Context<'inp>> {
+  /// What names one of them.
   type Id;
+  /// What each of them gives.
+  type Output;
 
-  /// Parses using branch identified by `id`.
+  /// Runs the one that `id` names.
   fn parse_choice(
     &mut self,
-    inp: &mut InputRef<'inp, '_, L, Ctx, Lang, Cmpl>,
+    inp: &mut Input<'inp, C>,
     id: &Self::Id,
-  ) -> Result<O, <Ctx::Emitter as Emitter<'inp, L, Lang>>::Error>
-  where
-    L: Lexer<'inp>,
-    Ctx: ParseContext<'inp, L, Lang>,
-    Cmpl: Completeness;
+  ) -> PResult<'inp, Self::Output, C>;
 
-  /// Parses using branch identified by `id`.
+  /// Runs the one that `id` names, or declines if there is none.
   #[inline(always)]
   fn try_parse_choice(
     &mut self,
-    inp: &mut InputRef<'inp, '_, L, Ctx, Lang, Cmpl>,
+    inp: &mut Input<'inp, C>,
     id: Option<&Self::Id>,
-  ) -> Result<ParseAttempt<O>, <Ctx::Emitter as Emitter<'inp, L, Lang>>::Error>
-  where
-    L: Lexer<'inp>,
-    Ctx: ParseContext<'inp, L, Lang>,
-    Cmpl: Completeness,
-  {
+  ) -> PResult<'inp, ParseAttempt<Self::Output>, C> {
     match id {
       Some(id) => self.parse_choice(inp, id).map(ParseAttempt::Accept),
       None => Ok(ParseAttempt::Decline),
     }
   }
 
-  /// Creates a `PeekThenChoice` combinator that peeks at most `N` tokens first from the input before parsing.
-  ///
-  /// If the condition handler `H` returns `Ok(id)`, the inner choice parser is applied with the given id, otherwise,
-  /// parsing is stopped and return the error from the handler.
-  ///
-  /// The handler owns its failure diagnostic — including any `expected one of …` set. To derive
-  /// that set automatically from a static table of viable first-token kinds instead, see
-  /// [`dispatch_on_kind`](Self::dispatch_on_kind).
-  #[cfg(feature = "peek")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "peek")))]
+  /// Lets `pick` look ahead, as far as it likes, and say which one.
   #[inline(always)]
-  fn peek_then_choice<H, W: Window>(self, condition: H) -> PeekThenChoice<Self, H, L, Ctx, W, Lang>
+  fn peek_then_choice<F>(self, pick: F) -> PeekThenChoice<Self, F>
   where
     Self: Sized,
-    L: Lexer<'inp>,
-    Ctx: ParseContext<'inp, L, Lang>,
-    H: FnMut(
-      Peeked<'_, 'inp, L, W>,
-      EmitterView<'_, 'inp, L, Ctx::Emitter, Lang>,
-    ) -> Result<Self::Id, <Ctx::Emitter as Emitter<'inp, L, Lang>>::Error>,
+    F: FnMut(&mut Ahead<'_, 'inp, C>) -> PResult<'inp, Self::Id, C>,
   {
-    PeekThenChoice::of(self, condition)
+    PeekThenChoice {
+      choices: self,
+      pick,
+    }
   }
 
-  /// Creates a `PeekThenChoice` combinator that peeks at most `N` tokens first from the input before parsing.
-  ///
-  /// If the condition handler `H` returns `Ok(id)`, the inner choice parser is applied with the given id, otherwise,
-  /// parsing is stopped and return the error from the handler.
-  #[cfg(feature = "peek")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "peek")))]
+  /// [`peek_then_choice`](Self::peek_then_choice) whose `pick` may say none: then the parser that
+  /// this makes declines.
   #[inline(always)]
-  fn peek_then_try_choice<H, W: Window>(
-    self,
-    condition: H,
-  ) -> PeekThenChoice<Self, H, L, Ctx, W, Lang>
+  fn peek_then_try_choice<F>(self, pick: F) -> PeekThenChoice<Self, F>
   where
     Self: Sized,
-    L: Lexer<'inp>,
-    Ctx: ParseContext<'inp, L, Lang>,
-    H: FnMut(
-      Peeked<'_, 'inp, L, W>,
-      EmitterView<'_, 'inp, L, Ctx::Emitter, Lang>,
-    ) -> Result<Option<Self::Id>, <Ctx::Emitter as Emitter<'inp, L, Lang>>::Error>,
+    F: FnMut(&mut Ahead<'_, 'inp, C>) -> PResult<'inp, Option<Self::Id>, C>,
   {
-    PeekThenChoice::of(self, condition)
+    PeekThenChoice {
+      choices: self,
+      pick,
+    }
   }
 
-  /// Creates a [`DispatchOnKind`] combinator that dispatches on the kind of the next token
-  /// using a **static table** of viable first-token kinds.
-  ///
-  /// `table[i]` is the viable first-token [`Kind`](Token::Kind) for branch `i`, in branch
-  /// order. The combinator peeks a single token, looks its kind up in the table, and runs the
-  /// matching branch. On a **committed dispatch failure** — the next token's kind is absent from
-  /// the table — the returned [`UnexpectedToken`](crate::error::UnexpectedToken) carries
-  /// the *whole* table as its expected set (`expected one of …`, an
-  /// [`Expected::OneOf`](crate::utils::Expected::OneOf)); at end-of-input it returns an
-  /// [`UnexpectedEot`](crate::error::UnexpectedEot). The expected set is exact and never
-  /// speculative because the viable set is precisely the table.
-  ///
-  /// Unlike [`peek_then_choice`](Self::peek_then_choice), whose handler must build any failure
-  /// diagnostic by hand, `dispatch_on_kind` derives the expected set from the table automatically.
-  /// For many-to-one dispatch (several kinds routing to one branch) use
-  /// [`peek_then_choice`](Self::peek_then_choice) instead.
-  #[cfg(feature = "peek")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "peek")))]
+  /// Picks by the kind of the next token, which stays for the parser that is picked: the first kind
+  /// of `table` stands for the first parser, and so on. A table with more or fewer kinds than there are
+  /// parsers does not compile.
   #[inline(always)]
-  fn dispatch_on_kind(
+  fn dispatch_on_kind<const KINDS: usize, const LAST: usize>(
     self,
-    table: &'static [<L::Token as Token<'inp>>::Kind],
-  ) -> DispatchOnKind<Self, <L::Token as Token<'inp>>::Kind, L, Ctx, Lang>
+    table: &'static [Kind<'inp, C>; KINDS],
+  ) -> DispatchOnKind<Self, Kind<'inp, C>>
   where
-    Self: Sized,
-    L: Lexer<'inp>,
-    Ctx: ParseContext<'inp, L, Lang>,
+    Self: Sized + ParseChoice<'inp, C, Id = Branch<LAST>>,
   {
-    DispatchOnKind::of(self, table)
+    const { one_kind_for_each(KINDS, LAST) }
+    DispatchOnKind {
+      choices: self,
+      table,
+    }
   }
 }
 
-/// A choice of parsers whose selected branch receives the **already-lexed** head token.
+/// Several parsers with one output, each of which is handed the token that picked it.
 ///
-/// `ParseTokenChoice` is the arm surface of the *fused* dispatch shape
-#[cfg_attr(
-  feature = "peek",
-  doc = " ([`FusedDispatchOnKind`]). Its peek-shaped sibling [`ParseChoice`] leaves the head"
-)]
-#[cfg_attr(
-  not(feature = "peek"),
-  doc = " (`FusedDispatchOnKind`). Its peek-shaped sibling [`ParseChoice`] leaves the head"
-)]
-/// token on the input — the dispatcher peeks (staging the token in the cache) and the
-/// winning branch consumes it back out. The fused shape instead lexes **once**: the
-/// dispatcher consumes the head token as part of classifying it and hands it to the
-/// winning branch, which parses only the *rest* of its production from the input. The
-/// cache round trip — staging a [`CachedToken`](crate::cache::CachedToken) (including a
-/// lexer-state clone) only to unstage it on the very next consume — is skipped entirely.
-///
-/// Implemented for tuples of up to 32 arms, each an
-/// `FnMut(Spanned<Token, Span>, &mut InputRef<…>) -> Result<O, Error>` (a closure or a
-/// plain `fn`); branch `i` is tuple position `i`, identified by [`Branch`].
-pub trait ParseTokenChoice<'inp, L, O, Ctx, Lang: ?Sized = (), Cmpl = Complete> {
-  /// The id of the parser branch.
+/// A tuple of up to 32 functions from that token and the input is one.
+pub trait ParseTokenChoice<'inp, C: Context<'inp>> {
+  /// What names one of them.
   type Id;
+  /// What each of them gives.
+  type Output;
 
-  /// Parses using the branch identified by `id`, handing it the already-lexed `head`
-  /// token (the token the dispatcher consumed to make its decision).
+  /// Runs the one that `id` names behind `head`, which is taken.
   fn parse_token_choice(
     &mut self,
-    inp: &mut InputRef<'inp, '_, L, Ctx, Lang, Cmpl>,
+    inp: &mut Input<'inp, C>,
     id: &Self::Id,
-    head: Spanned<L::Token, L::Span>,
-  ) -> Result<O, <Ctx::Emitter as Emitter<'inp, L, Lang>>::Error>
-  where
-    L: Lexer<'inp>,
-    Ctx: ParseContext<'inp, L, Lang>,
-    Cmpl: Completeness;
+    head: Spanned<Tok<'inp, C>, Sp<'inp, C>>,
+  ) -> PResult<'inp, Self::Output, C>;
 
-  /// Creates a [`FusedDispatchOnKind`] combinator: the **fused** twin of
-  /// [`dispatch_on_kind`](ParseChoice::dispatch_on_kind), driven by the same kind of
-  /// **static table** of viable first-token kinds.
-  ///
-  /// `table[i]` is the viable first-token [`Kind`](Token::Kind) for branch `i`, in branch
-  /// order. The combinator lexes a single token **once**, looks its kind up in the table,
-  /// and on a hit hands the already-lexed token to the matching branch — no peek round
-  /// trip through the cache. When driven as [`ParseInput`], a miss or end of input fails
-  /// exactly like [`dispatch_on_kind`](ParseChoice::dispatch_on_kind): the same
-  /// [`UnexpectedToken`](crate::error::UnexpectedToken) /
-  /// [`UnexpectedEot`](crate::error::UnexpectedEot) carrying the whole table as the
-  /// expected set, with the missed token put back for whatever runs next. When driven as
-  /// [`TryParseInput`], a table miss or end of input instead returns
-  /// [`ParseAttempt::Decline`] without consuming valid input; an error from a selected arm
-  /// remains an `Err`. See
-  /// [`FusedDispatchOnKind`] for the full shape comparison and the equivalence contract.
-  #[cfg(feature = "peek")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "peek")))]
+  /// Picks by the kind of the next token, takes it, and hands it to the one that is picked: see
+  /// [`dispatch_on_kind`](ParseChoice::dispatch_on_kind).
   #[inline(always)]
-  fn fused_dispatch_on_kind(
+  fn fused_dispatch_on_kind<const KINDS: usize, const LAST: usize>(
     self,
-    table: &'static [<L::Token as Token<'inp>>::Kind],
-  ) -> FusedDispatchOnKind<Self, <L::Token as Token<'inp>>::Kind, L, Ctx, Lang>
+    table: &'static [Kind<'inp, C>; KINDS],
+  ) -> FusedDispatchOnKind<Self, Kind<'inp, C>>
   where
-    Self: Sized,
-    L: Lexer<'inp>,
-    Ctx: ParseContext<'inp, L, Lang>,
+    Self: Sized + ParseTokenChoice<'inp, C, Id = Branch<LAST>>,
   {
-    FusedDispatchOnKind::of(self, table)
+    const { one_kind_for_each(KINDS, LAST) }
+    FusedDispatchOnKind {
+      choices: self,
+      table,
+    }
   }
 }
 
-macro_rules! tuple_choice {
-  (@output $end:literal; $($param:literal),+ $(,)?) => {
-    ::paste::paste! {
-      impl<'inp, L, O, Ctx, Lang: ?Sized, $([< P $param >]),+>
-        ParseChoice<'inp, L, O, Ctx, Lang>
-        for ($([< P $param >],)+)
-      where
-        L: Lexer<'inp>,
-        Ctx: ParseContext<'inp, L, Lang>,
-        $([< P $param >]: ParseInput<'inp, L, O, Ctx, Lang>),+
-      {
-        type Id = Branch<$end>;
-
-        fn parse_choice(
-          &mut self,
-          inp: &mut InputRef<'inp, '_, L, Ctx, Lang>,
-          id: &Self::Id,
-        ) -> Result<O, <Ctx::Emitter as Emitter<'inp, L, Lang>>::Error> {
-          match id.id() {
-            $($param => self.$param.parse_input(inp),)+
-            _ => unreachable!(concat!("Branch<", stringify!($end), "> guarantees in-bounds")),
-          }
-        }
-      }
-    }
-  };
-  (@mid $end:literal) => {
-    seq_macro::seq!(N in 0..=$end {
-      tuple_choice!(@output $end; #(N,)*);
-    });
-  };
-  ($end:literal) => {
-    seq_macro::seq!(E in 0..=$end {
-      tuple_choice!(@mid E);
-    });
-  };
+/// The parsers of a tuple are numbered from zero to `last`.
+const fn one_kind_for_each(kinds: usize, last: usize) {
+  assert!(
+    kinds == last + 1,
+    "a table names one kind for each of the parsers, and this one has more or fewer"
+  );
 }
 
-// `ParseChoice`/`TryParseChoice` are implemented for choice tuples from `(P0,)` up to
-// `(P0, .., P32)` (the largest being `Branch<32>`). Tuples larger than this are
-// unsupported; nest an inner `choice(..)` to exceed the cap.
-tuple_choice!(32);
+/// Which parser of an array of `N`: the [`Id`](ParseChoice::Id) of `[P; N]`. It counts from one, so each
+/// number that there is names one: `1..=N`.
+pub type ArrayBranch<const N: usize> = deranged::RangedUsize<1, N>;
 
-macro_rules! fused_tuple_choice {
-  (@output $end:literal; $($param:literal),+ $(,)?) => {
-    ::paste::paste! {
-      impl<'inp, L, O, Ctx, Lang: ?Sized, $([< F $param >]),+>
-        ParseTokenChoice<'inp, L, O, Ctx, Lang>
-        for ($([< F $param >],)+)
-      where
-        L: Lexer<'inp>,
-        Ctx: ParseContext<'inp, L, Lang>,
-        $([< F $param >]: FnMut(
-          Spanned<L::Token, L::Span>,
-          &mut InputRef<'inp, '_, L, Ctx, Lang>,
-        ) -> Result<O, <Ctx::Emitter as Emitter<'inp, L, Lang>>::Error>),+
-      {
-        type Id = Branch<$end>;
-
-        fn parse_token_choice(
-          &mut self,
-          inp: &mut InputRef<'inp, '_, L, Ctx, Lang>,
-          id: &Self::Id,
-          head: Spanned<L::Token, L::Span>,
-        ) -> Result<O, <Ctx::Emitter as Emitter<'inp, L, Lang>>::Error> {
-          match id.id() {
-            $($param => (self.$param)(head, inp),)+
-            _ => unreachable!(concat!("Branch<", stringify!($end), "> guarantees in-bounds")),
-          }
-        }
-      }
-    }
-  };
-  (@mid $end:literal) => {
-    seq_macro::seq!(N in 0..=$end {
-      fused_tuple_choice!(@output $end; #(N,)*);
-    });
-  };
-  ($end:literal) => {
-    seq_macro::seq!(E in 0..=$end {
-      fused_tuple_choice!(@mid E);
-    });
-  };
-}
-
-// `ParseTokenChoice` mirrors the same arities: fused-arm tuples from `(F0,)` up to
-// `(F0, .., F32)`, each arm an `FnMut(head, inp) -> Result<O, E>`.
-fused_tuple_choice!(32);
-
-/// The array choice's branch ids are **1-based**, and that is what makes an out-of-bounds id
-/// unrepresentable rather than merely undocumented.
-///
-/// `RangedUsize<0, N>`'s bounds are *inclusive*, so it admitted `N` — one past the last index —
-/// and dispatching it panicked. `[P; 0]` was worse: `RangedUsize<0, 0>` admits `0`, so **every**
-/// id for an empty array panicked. The whole point of a ranged id is that an out-of-range value
-/// cannot be built, and an inclusive-upper range over `0..N` cannot deliver that.
-///
-/// `RangedUsize<1, N>` is the bijection: exactly `N` representable values, `1..=N`, mapping onto
-/// the indices `0..N`. Every id that exists is a valid index, so the dispatch's subtraction
-/// cannot go out of bounds.
-///
-/// The obvious alternative — `RangedUsize<0, { N - 1 }>` — is not writable on stable: a
-/// generic `N` in a const operation is `error: generic parameters may not be used in const
-/// operations`, and `generic_const_exprs` is unstable on every toolchain this crate supports.
-///
-/// ## `[P; 0]`
-///
-/// `RangedUsize<1, 0>` is an **empty** range. Declaring the type is fine and an unused `[P; 0]`
-/// choice still compiles; *constructing* an id for one is a post-monomorphization const-eval
-/// error (`E0080`, from `deranged`'s own range assertion). So an empty array choice moves from
-/// "every dispatch panics at runtime" to "no id exists, and building one is a compile error" —
-/// unrepresentable-invalid in the strongest form stable Rust offers. The error comes from
-/// `deranged`, not from here, which is why it is documented rather than wrapped.
-impl<'inp, L, O, Ctx, Lang: ?Sized, P, const N: usize> ParseChoice<'inp, L, O, Ctx, Lang> for [P; N]
+impl<'inp, C, P, const N: usize> ParseChoice<'inp, C> for [P; N]
 where
-  L: Lexer<'inp>,
-  Ctx: ParseContext<'inp, L, Lang>,
-  P: ParseInput<'inp, L, O, Ctx, Lang>,
+  C: Context<'inp>,
+  P: ParseInput<'inp, C>,
 {
-  type Id = deranged::RangedUsize<1, N>;
+  type Id = ArrayBranch<N>;
+  type Output = P::Output;
 
   #[inline(always)]
   fn parse_choice(
     &mut self,
-    inp: &mut InputRef<'inp, '_, L, Ctx, Lang>,
+    inp: &mut Input<'inp, C>,
     id: &Self::Id,
-  ) -> Result<O, <Ctx::Emitter as Emitter<'inp, L, Lang>>::Error> {
-    // `id.get()` is in `1..=N` by construction, so the subtraction lands in `0..N` and the
-    // index cannot be out of bounds. This is the bijection doing the work the type promised.
+  ) -> PResult<'inp, P::Output, C> {
     self[id.get() - 1].parse_input(inp)
   }
 }
 
-/// `Id = usize` because a slice's length is a runtime fact — there is no compile-time repair
-/// available here, unlike the array impl above.
+/// # Panics
 ///
-/// What there is instead is a **named** refusal. An out-of-range id used to reach the raw slice
-/// index and panic with `index out of bounds`, which says nothing about the contract that was
-/// broken. The check below panics with the contract in the message. The bounds are also now
-/// documented.
-///
-/// ## Panics
-///
-/// If `id` is not a valid index into this slice.
-impl<'inp, L, O, Ctx, Lang: ?Sized, P> ParseChoice<'inp, L, O, Ctx, Lang> for [P]
+/// If `id` is no index into the slice.
+impl<'inp, C, P> ParseChoice<'inp, C> for [P]
 where
-  L: Lexer<'inp>,
-  Ctx: ParseContext<'inp, L, Lang>,
-  P: ParseInput<'inp, L, O, Ctx, Lang>,
+  C: Context<'inp>,
+  P: ParseInput<'inp, C>,
 {
   type Id = usize;
+  type Output = P::Output;
 
   #[inline(always)]
   fn parse_choice(
     &mut self,
-    inp: &mut InputRef<'inp, '_, L, Ctx, Lang>,
+    inp: &mut Input<'inp, C>,
     id: &Self::Id,
-  ) -> Result<O, <Ctx::Emitter as Emitter<'inp, L, Lang>>::Error> {
+  ) -> PResult<'inp, P::Output, C> {
     let len = self.len();
     assert!(*id < len, "choice id {id} out of bounds for {len} branches");
     self[*id].parse_input(inp)
   }
 }
 
-/// `Id = usize` because a slice's length is a runtime fact — there is no compile-time repair
-/// available here, unlike the array impl above.
-///
-/// What there is instead is a **named** refusal. An out-of-range id used to reach the raw slice
-/// index and panic with `index out of bounds`, which says nothing about the contract that was
-/// broken. The check below panics with the contract in the message. The bounds are also now
-/// documented.
-///
-/// ## Panics
-///
-/// If `id` is not a valid index into this slice.
-impl<'inp, L, O, Ctx, Lang: ?Sized, P> ParseChoice<'inp, L, O, Ctx, Lang> for &mut [P]
+impl<'inp, C, T> ParseChoice<'inp, C> for &mut T
 where
-  L: Lexer<'inp>,
-  Ctx: ParseContext<'inp, L, Lang>,
-  P: ParseInput<'inp, L, O, Ctx, Lang>,
+  C: Context<'inp>,
+  T: ParseChoice<'inp, C> + ?Sized,
 {
-  type Id = usize;
+  type Id = T::Id;
+  type Output = T::Output;
 
   #[inline(always)]
   fn parse_choice(
     &mut self,
-    inp: &mut InputRef<'inp, '_, L, Ctx, Lang>,
+    inp: &mut Input<'inp, C>,
     id: &Self::Id,
-  ) -> Result<O, <Ctx::Emitter as Emitter<'inp, L, Lang>>::Error> {
-    let len = self.len();
-    assert!(*id < len, "choice id {id} out of bounds for {len} branches");
-    self[*id].parse_input(inp)
+  ) -> PResult<'inp, T::Output, C> {
+    (**self).parse_choice(inp, id)
   }
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
-#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
-const _: () = {
-  use std::boxed::Box;
+impl<'inp, C, T> ParseChoice<'inp, C> for std::boxed::Box<T>
+where
+  C: Context<'inp>,
+  T: ParseChoice<'inp, C> + ?Sized,
+{
+  type Id = T::Id;
+  type Output = T::Output;
 
-  impl<'inp, L, O, Ctx, T, Lang: ?Sized> ParseChoice<'inp, L, O, Ctx, Lang> for Box<T>
-  where
-    L: Lexer<'inp>,
-    Ctx: ParseContext<'inp, L, Lang>,
-    T: ParseChoice<'inp, L, O, Ctx, Lang>,
-  {
-    type Id = T::Id;
-
-    #[inline(always)]
-    fn parse_choice(
-      &mut self,
-      inp: &mut InputRef<'inp, '_, L, Ctx, Lang>,
-      id: &Self::Id,
-    ) -> Result<O, <Ctx::Emitter as Emitter<'inp, L, Lang>>::Error> {
-      (**self).parse_choice(inp, id)
-    }
+  #[inline(always)]
+  fn parse_choice(
+    &mut self,
+    inp: &mut Input<'inp, C>,
+    id: &Self::Id,
+  ) -> PResult<'inp, T::Output, C> {
+    (**self).parse_choice(inp, id)
   }
+}
+
+macro_rules! tuples {
+  (@all [$($done:tt)*]) => {};
+  (@all [$($i:tt $P:ident)*] $end:tt $Last:ident $($rest:tt)*) => {
+    tuples!(@one $end; $($i $P)* $end $Last);
+    tuples!(@all [$($i $P)* $end $Last] $($rest)*);
+  };
+  (@one $end:tt; $($i:tt $P:ident)+) => {
+    impl<'inp, C, T, $($P),+> ParseChoice<'inp, C> for ($($P,)+)
+    where
+      C: Context<'inp>,
+      $($P: ParseInput<'inp, C, Output = T>,)+
+    {
+      type Id = Branch<$end>;
+      type Output = T;
+
+      #[inline]
+      fn parse_choice(
+        &mut self,
+        inp: &mut Input<'inp, C>,
+        id: &Self::Id,
+      ) -> PResult<'inp, T, C> {
+        match id.id() {
+          $($i => self.$i.parse_input(inp),)+
+          _ => unreachable!("a `Branch` is within its bound"),
+        }
+      }
+    }
+
+    impl<'inp, C, T, $($P),+> ParseTokenChoice<'inp, C> for ($($P,)+)
+    where
+      C: Context<'inp>,
+      $($P: FnMut(
+        Spanned<Tok<'inp, C>, Sp<'inp, C>>,
+        &mut Input<'inp, C>,
+      ) -> PResult<'inp, T, C>,)+
+    {
+      type Id = Branch<$end>;
+      type Output = T;
+
+      #[inline]
+      fn parse_token_choice(
+        &mut self,
+        inp: &mut Input<'inp, C>,
+        id: &Self::Id,
+        head: Spanned<Tok<'inp, C>, Sp<'inp, C>>,
+      ) -> PResult<'inp, T, C> {
+        match id.id() {
+          $($i => (self.$i)(head, inp),)+
+          _ => unreachable!("a `Branch` is within its bound"),
+        }
+      }
+    }
+  };
+}
+
+tuples!(@all []
+  0 P0 1 P1 2 P2 3 P3 4 P4 5 P5 6 P6 7 P7 8 P8 9 P9 10 P10 11 P11 12 P12 13 P13 14 P14 15 P15 16 P16 17 P17 18 P18 19 P19 20 P20 21 P21 22 P22 23 P23 24 P24 25 P25 26 P26 27 P27 28 P28 29 P29 30 P30 31 P31
+);
+
+/// A program that picks one of two parsers by a table. `$fence` says what comes of it.
+#[cfg(doctest)]
+macro_rules! two_parsers {
+  ($fence:literal, $table:literal) => {
+    concat!(
+      "```",
+      $fence,
+      r#"
+use tokora::{
+  ScanLookahead, SimpleSpan, Token,
+  Aside, Fatal, Input, Lexer, PResult, ParserContext, Scan, TryParseInput, parse::ParseChoice,
 };
 
-/// Branch identifier for choice parsers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Branch<const N: usize>(usize);
+struct Never;
 
-impl<const N: usize> Branch<N> {
-  /// Returns the matched branch id.
-  #[inline(always)]
-  pub const fn id(&self) -> usize {
+impl<'inp> Lexer<'inp> for Never {
+  type Offset = usize;
+  type Source = str;
+  type Token = Nothing;
+  type State = ();
+  type Scratch = ();
+  type Span = SimpleSpan;
+
+  fn scan(_: &str, at: usize, _: &mut (), _: &mut Aside<Nothing, ()>, _: &mut ()) -> Scan<char> {
+    Scan::End { at }
+  }
+
+  fn token(kind: char, _: &str) -> Nothing {
+    Nothing(kind)
+  }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Nothing(char);
+
+impl Token<'_> for Nothing {
+  type Kind = char;
+  type Error = ();
+
+  const SCAN_LOOKAHEAD: ScanLookahead = ScanLookahead::WithinSpan;
+
+  fn kind(&self) -> char {
     self.0
   }
 
-  /// Constructs a branch from a raw index.
-  ///
-  /// Crate-internal: the caller must guarantee `index <= N` (the in-bounds contract every
-  /// `ParseChoice` dispatch relies on). Used by [`DispatchOnKind`](crate::combinator::DispatchOnKind)
-  /// after a table lookup, where the matched table position is a valid branch index.
-  #[cfg(feature = "peek")]
-  #[inline(always)]
-  pub(crate) const fn from_index(index: usize) -> Self {
-    debug_assert!(index <= N, "Branch index out of range");
-    Branch(index)
+  fn is_trivia(&self) -> bool {
+    false
   }
 }
 
-#[allow(non_upper_case_globals)]
-mod sealed {
-  use super::Branch;
+type Cx<'inp> = ParserContext<'inp, Never, ()>;
 
-  macro_rules! bound {
-    ($($param: literal),+$(,)?) => {
-      paste::paste! {
-        $(
-          #[doc(hidden)]
-          pub trait [< _ $param >] {}
-        )*
-      }
-    };
-  }
-
-  seq_macro::seq!(N in 1..=32 {
-    bound!(#(N,)*);
-  });
-
-  impl<const N: usize> Branch<N> {
-    /// The zeroth branch.
-    pub const B0: Self = Branch(0);
-  }
-
-  macro_rules! const_value {
-    ($(
-      $(#[$meta:meta])*
-      $id:literal
-    ),+$(,)?) => {
-      paste::paste! {
-        $(
-          impl<const N: usize> Branch<N>
-          where
-            Self: [< _ $id >],
-          {
-            $(#[$meta])*
-            pub const [<B $id>]: Self = Branch($id);
-          }
-        )*
-      }
-    };
-  }
-
-  macro_rules! impl_bound {
-    (@inner $end:literal; $($param:literal),+ $(,)?) => {
-      ::paste::paste! {
-        $(
-          impl [< _ $param >] for Branch<$end>
-          {}
-        )*
-      }
-    };
-    ($end:literal) => {
-      paste::paste! {
-        seq_macro::seq!(P in 1..=$end {
-          impl_bound!(@inner $end; P);
-        });
-      }
-    };
-  }
-
-  seq_macro::seq!(E in 1..=32 {
-    impl_bound!(E);
-  });
-
-  const_value!(
-    /// The first branch.
-    1,
-    /// The second branch.
-    2,
-    /// The third branch.
-    3,
-    /// The fourth branch.
-    4,
-    /// The fifth branch.
-    5,
-    /// The sixth branch.
-    6,
-    /// The seventh branch.
-    7,
-    /// The eighth branch.
-    8,
-    /// The ninth branch.
-    9,
-    /// The tenth branch.
-    10,
-    /// The eleventh branch.
-    11,
-    /// The twelfth branch.
-    12,
-    /// The thirteenth branch.
-    13,
-    /// The fourteenth branch.
-    14,
-    /// The fifteenth branch.
-    15,
-    /// The sixteenth branch.
-    16,
-    /// The seventeenth branch.
-    17,
-    /// The eighteenth branch.
-    18,
-    /// The nineteenth branch.
-    19,
-    /// The twentieth branch.
-    20,
-    /// The twenty-first branch.
-    21,
-    /// The twenty-second branch.
-    22,
-    /// The twenty-third branch.
-    23,
-    /// The twenty-fourth branch.
-    24,
-    /// The twenty-fifth branch.
-    25,
-    /// The twenty-sixth branch.
-    26,
-    /// The twenty-seventh branch.
-    27,
-    /// The twenty-eighth branch.
-    28,
-    /// The twenty-ninth branch.
-    29,
-    /// The thirtieth branch.
-    30,
-    /// The thirty-first branch.
-    31,
-    /// The thirty-second branch.
-    32,
-  );
+fn one<'inp>(inp: &mut Input<'inp, Cx<'inp>>) -> PResult<'inp, (), Cx<'inp>> {
+  Ok(drop(inp.next()?))
 }
+
+fn main() {
+  let mut inp = Input::<Cx<'_>>::new("", Fatal);
+  let picked = (one, one).dispatch_on_kind(&"#,
+      $table,
+      r#").try_parse_input(&mut inp);
+  assert!(picked.is_ok());
+}
+```
+"#
+    )
+  };
+}
+
+/// As many kinds as parsers:
+#[doc = two_parsers!("", "['a', 'b']")]
+/// One too few:
+#[doc = two_parsers!("compile_fail,E0080", "['a']")]
+/// One too many:
+#[doc = two_parsers!("compile_fail,E0080", "['a', 'b', 'c']")]
+#[cfg(doctest)]
+struct ATableNamesOneKindForEachParser;
