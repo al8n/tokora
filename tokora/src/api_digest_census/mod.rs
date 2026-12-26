@@ -6,8 +6,7 @@
 //! *shadow copy* and says nothing about the real item, and `text` is honest and silent. Four
 //! drifts of exactly this kind lived in that gap:
 //!
-//! * `Lexer::read_frontier` written `-> ReadFrontier<usize>` where the trait says `Self::Offset`,
-//!   in two chapters;
+//! * a method of `Lexer` written with `usize` where the trait says `Self::Offset`, in two chapters;
 //! * the same line written **with a body**, which asserts a default the trait does not have —
 //!   the half that costs somebody writing a custom lexer;
 //! * `Syntax::{COMPONENTS, REQUIRED}` written `: ArraySize` where both carry
@@ -61,8 +60,15 @@
 //! annotation grammar does not have. A census that silently covers less than it claims is the
 //! defect class this module exists for.
 //!
+//! One thing it cannot read is not refused at once: a trait whose declaration has members that a
+//! macro writes, as `next`'s `ParseInput` does. A digest of it that does not claim to be
+//! `complete` is checked member by member, and one that names a macro-written member reds as
+//! undeclared. A `complete` digest of such a trait is refused.
+//!
+//! Where two items have one name, a digest says in which file it is: `Emitter @ emitter/mod.rs`.
+//!
 //! `names-only` is the one downgrade, for a digest written as prose rather than as Rust
-//! (`fn rewind(.., u64);`, `fn enter_label / exit_label`). It keeps level 1 in both directions —
+//! (`fn rewind(.., Mark);`, `fn enter_label / exit_label`). It keeps level 1 in both directions —
 //! which is what catches a missing member — and gives up 2 and 3. It is a word in the tree, so it
 //! shows in a diff, and the census still refuses any line of such a digest it cannot read.
 //!
@@ -77,17 +83,17 @@
 //! arrive without the coverage assertion noticing:
 //!
 //! * **A headless excerpt** — a fence quoting members without their header, the way
-//!   `arch_parsing_engine.md` quotes three of `Lexer`'s. Four exist. Nothing in such a fence says
-//!   which item it belongs to, so an annotation is the only thing that can attribute it, and one
-//!   arriving unannotated is invisible here.
-//! * **A struct or enum digest** — nine in the guide (`Checkpoint`, `InputRef`, `ParserContext`,
-//!   `Recoverable`, the three Pratt step enums, `PrattFoldOp`, `Expected`). The comparison is the
+//!   `arch_parsing_engine.md` quotes two of `Lexer`'s and `ref_pratt.md` those of `PrattHandler`.
+//!   Nothing in such a fence says which item it belongs to, so an annotation is the only thing
+//!   that can attribute it, and one arriving unannotated is invisible here.
+//! * **A struct or enum digest** — `Checkpoint`, `Input`, `ParserContext`, `Failure`, `Halt`,
+//!   `Recoverable`, the three Pratt step enums, `PrattFoldOp`, `Expected`. The comparison is the
 //!   same shape over fields and variants instead of trait members, and is not written. The name
 //!   test is weaker there too: `struct Parser` and `enum Expected` occur in *example* code as
 //!   well, so a discovery rule keyed on struct names would flag three fences that re-declare
 //!   nothing of the crate's.
 //! * **A callback-shape digest** — `ch05_pratt.md` and `ref_pratt.md` twice quote the shapes of
-//!   the `fold_prefix` / `fold_infix` / `fold_postfix` arguments to `InputRef::pratt`. Those are
+//!   the `fold_prefix` / `fold_infix` / `fold_postfix` arguments to `Input::pratt`. Those are
 //!   bounds on generic parameters rather than members of any item, so there is nothing to resolve
 //!   them against; no level of this census reaches them.
 //!
@@ -149,27 +155,7 @@ const ELIDED: &str = "__Elided";
 /// clearance: it records that a fence exists and carries no annotation, and nothing about whether
 /// its text is right. A discovered digest in neither this list nor an annotation reds, and an
 /// entry here that matches no discovered digest reds too.
-const PENDING: &[(&str, &str)] = &[
-  ("guide/arch_atomic_emitter.md", "ComposableEmitter"),
-  ("guide/arch_parsing_engine.md", "ParseInput"),
-  ("guide/arch_source_slice.md", "Slice"),
-  ("guide/arch_source_slice.md", "Source"),
-  ("guide/ref_errors_emitters_context.md", "ComposableEmitter"),
-  (
-    "guide/ref_errors_emitters_context.md",
-    "ComposableParseContext",
-  ),
-  ("guide/ref_errors_emitters_context.md", "MaybeIncomplete"),
-  ("guide/ref_errors_emitters_context.md", "ParseContext"),
-  ("guide/ref_pratt.md", "PrattEmitter"),
-  ("guide/ref_pratt.md", "PrattPower"),
-  ("guide/ref_pratt.md", "PrattToken"),
-  ("guide/ref_types_syntax.md", "AstNode"),
-  ("guide/ref_types_syntax.md", "ErrorNode"),
-  ("guide/ref_types_syntax.md", "Language"),
-  ("guide/ref_types_syntax.md", "Span"),
-  ("guide/ref_vocabulary_macros_features.md", "Delimiter"),
-];
+const PENDING: &[(&str, &str)] = &[];
 
 /// `tokora/src`, the root of everything the census reads.
 fn src_root() -> PathBuf {
@@ -500,8 +486,9 @@ fn declared_trait(
     if !file.ends_with(".rs") || !text.contains(&needle) {
       continue;
     }
-    if file_hint.is_some_and(|hint| file != hint) {
-      continue;
+    match file_hint {
+      Some(hint) if file != hint => continue,
+      _ => {}
     }
     let parsed = syn::parse_file(text).unwrap_or_else(|e| {
       panic!("API_DIGEST_CENSUS: {at}: `{file}` must parse for the census to read it: {e}")
@@ -846,7 +833,24 @@ fn compare(
   drift: &mut Vec<String>,
 ) {
   let subject = &annotation.subject;
-  let real = members(at, "declaration", declared);
+  // The census cannot read the members a macro writes. A digest that does not claim to be
+  // complete needs only those it names, and one it names that a macro writes reds as undeclared.
+  // A complete one cannot be checked, and `members` refuses it.
+  let mut declared = declared.clone();
+  if !annotation.complete {
+    declared
+      .items
+      .retain(|item| !matches!(item, syn::TraitItem::Macro(_)));
+  }
+  // A method that has two forms, with a feature and without it, is one member.
+  declared.items.retain(|item| {
+    let syn::TraitItem::Fn(item) = item else {
+      return true;
+    };
+    let gate = item.attrs.iter().find(|attr| attr.path().is_ident("cfg"));
+    !gate.is_some_and(|attr| attr.to_token_stream().to_string().contains("not (feature"))
+  });
+  let real = members(at, "declaration", &declared);
   let quoted = members(at, "digest", digest);
 
   let real_by_name: BTreeMap<&str, &Member<'_>> =
@@ -1006,6 +1010,15 @@ fn compare(
 /// Returns `(checked, discovered)` so the callers can pin both counts: a census that checked
 /// nothing must never read as agreement.
 fn census(files: &[(String, String)], traits: &BTreeMap<String, Vec<String>>) -> (usize, usize) {
+  census_against(files, traits, PENDING)
+}
+
+/// [`census`], with the list of the digests it does not check.
+fn census_against(
+  files: &[(String, String)],
+  traits: &BTreeMap<String, Vec<String>>,
+  pending: &[(&str, &str)],
+) -> (usize, usize) {
   let mut drift: Vec<String> = Vec::new();
   let mut checked = 0usize;
   let mut discovered: BTreeSet<(String, String)> = BTreeSet::new();
@@ -1092,7 +1105,7 @@ fn census(files: &[(String, String)], traits: &BTreeMap<String, Vec<String>>) ->
     }
   }
 
-  let pending: BTreeSet<(String, String)> = PENDING
+  let pending: BTreeSet<(String, String)> = pending
     .iter()
     .map(|(f, n)| ((*f).to_string(), (*n).to_string()))
     .collect();

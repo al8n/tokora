@@ -1,4 +1,4 @@
-use packvec_0_1::{
+use packvec_0_2::{
   DefaultSize, Utf8Vec, Vec as PackVec,
   typenum::{U0, U64},
 };

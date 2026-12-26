@@ -32,11 +32,11 @@
 //!
 //! With the feature on, a frame that is inside `RED_ZONE` bytes of the end of its stack runs on a
 //! fresh `SEGMENT`-byte heap allocation instead. **The ceiling stops being a hardware constant and
-//! becomes a number someone chose** — whatever `InputContext::with_recursion_limiter` says.
+//! becomes a number someone chose** — whatever `Limits::with_levels` says.
 //!
 //! **FOR THESE FRAMES ONLY, and the feature therefore moves no default.** `maybe_grow` is called
 //! from the two Pratt frame prologues and from nowhere else, while
-//! `RecursionLimiter::PARSE_DEFAULT_DEPTH` seeds every `InputContext` — including the budget a
+//! `RecursionLimiter::PARSE_DEFAULT_DEPTH` seeds every `Limits` — including the budget a
 //! consumer's own `descending` production draws on, which is an ordinary unsegmented frame on an
 //! ordinary thread stack. For one revision this feature raised that shared constant from 16 to
 //! 1024, which authorised ~41 MiB of unsegmented native stack against a 2 MiB thread: the abort
@@ -45,13 +45,13 @@
 //! `RecursionLimiter::SEGMENTED_PRATT_DEPTH`, and a caller opts into it because only a caller
 //! knows whether the precondition holds of their grammar.
 //!
-//! **That is the whole of what it buys, and it is not a safety mechanism.** `InputRef::descend`
+//! **That is the whole of what it buys, and it is not a safety mechanism.** `Input::descend`
 //! stays, every call site of it stays, and the reason is measurable rather than cautious:
 //!
 //! * a segment is a heap allocation, so N levels cost N × (one level's frame) of memory, and at a
 //!   large enough N that is more than the machine has;
 //! * stacker's allocator is `mmap` followed by `assert_ne!(.., MAP_FAILED)` — **not** a fallible
-//!   reserve. There is no `Err` for the parse to return, no `MaybeTerminal` for a recoverer to
+//!   reserve. There is no `Err` for the parse to return, no `Halt` for a recoverer to
 //!   consult, and under `panic = "abort"` there is not even an unwind. It does not go through the
 //!   Rust global allocator either, so a consumer who installs a limiting or fallible allocator
 //!   does not bound it;
@@ -63,7 +63,7 @@
 //!
 //! # Where the check goes
 //!
-//! The **frame prologue of both Pratt engines** — the same line `InputRef::descend` already
+//! The **frame prologue of both Pratt engines** — the same line `Input::descend` already
 //! occupies, composed with it rather than substituted for it:
 //!
 //! ```rust,ignore
@@ -145,7 +145,7 @@
 //!   allocate stack: Cannot allocate memory (os error 12)`, exit **101** — and exit **134**,
 //!   `SIGABRT`, from the same binary built with `-C panic=abort`.
 //!
-//! So there is no `Err` to return, no `MaybeTerminal` for a recoverer to consult, and no `?` that
+//! So there is no `Err` to return, no `Halt` for a recoverer to consult, and no `?` that
 //! could carry it. That is the property this module exists to state: **the budget is what makes
 //! deep input refusable; `stacker` is not a substitute for it.**
 
@@ -168,7 +168,7 @@
 /// **It is a prediction, and predictions can be wrong.** A grammar whose non-pratt recursion
 /// between two levels exceeds 256 KiB overruns the segment, and nothing here can detect that:
 /// stacker measures the stack pointer, not the frame about to be pushed. The repair, if a consumer
-/// ever meets it, is to make this pair configurable through `InputContext` — not built today,
+/// ever meets it, is to make this pair configurable through `Limits` — not built today,
 /// because no consumer needs it and this crate does not publish API on speculation.
 #[cfg(feature = "stacker")]
 pub(crate) const RED_ZONE: usize = 256 * 1024;
@@ -202,7 +202,7 @@ pub(crate) const SEGMENT: usize = 2 * 1024 * 1024;
 ///
 /// A panic inside `frame` is caught on the segment and resumed on the calling stack by stacker
 /// itself, so the frame's own guards release on an unwind exactly as they do without the feature —
-/// including the `Descent` this call is nested inside, which lives in the *caller's* frame on the
+/// including the guard of the level this call is nested inside, which lives in the *caller's* frame on the
 /// *caller's* stack and is therefore not even on the segment that goes away.
 #[cfg(feature = "stacker")]
 #[inline(always)]
