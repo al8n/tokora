@@ -38,6 +38,8 @@
 //! );
 //! ```
 
+use core::ops::AddAssign;
+
 use crate::{
   span::{SimpleSpan, Span},
   utils::Expected,
@@ -266,6 +268,7 @@ impl<'a, F, S> UnexpectedKeyword<'a, F, S> {
   pub fn bump(&mut self, offset: &S::Offset) -> &mut Self
   where
     S: Span,
+    S::Offset: for<'n> AddAssign<&'n S::Offset>,
   {
     self.span.bump(offset);
     self

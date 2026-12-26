@@ -1,24 +1,15 @@
 pub use errors::{DefaultContainer, Errors};
 pub use hex_escape::*;
-pub use incomplete::*;
 pub use incomplete_syntax::*;
 pub use incomplete_token::*;
 pub use invalid::*;
 pub use invalid_hex_digits::*;
 pub use malformed::*;
 pub use missing::*;
-// The Pratt family's own errors, behind its feature: the chain refusal and the full stack here,
-// and the two end-of-expression aliases with their hints in `unexpected_end`.
-// `RecursionLimitReached` stays ungated: it is the general recursion budget's error, raised by
-// `InputRef::descend` for any recursive grammar.
+// The errors that only expressions have. The two for a missing operand are in `unexpected_end`.
 #[cfg(feature = "pratt")]
 #[cfg_attr(docsrs, doc(cfg(feature = "pratt")))]
 pub use non_associative_chain::*;
-#[cfg(feature = "pratt")]
-#[cfg_attr(docsrs, doc(cfg(feature = "pratt")))]
-pub use pratt_stack_full::*;
-pub use recursion_limit_reached::*;
-pub use terminal::MaybeTerminal;
 pub use unclosed::*;
 pub use undelimited::*;
 pub use unexpected_end::*;
@@ -50,7 +41,6 @@ pub(crate) mod token;
 pub(crate) mod syntax;
 
 mod hex_escape;
-mod incomplete;
 mod incomplete_syntax;
 mod incomplete_token;
 mod invalid;
@@ -58,10 +48,6 @@ mod malformed;
 mod missing;
 #[cfg(feature = "pratt")]
 mod non_associative_chain;
-#[cfg(feature = "pratt")]
-mod pratt_stack_full;
-mod recursion_limit_reached;
-mod terminal;
 mod unclosed;
 mod undelimited;
 mod unexpected_end;
@@ -696,7 +682,7 @@ const _: () = {
 
     #[inline]
     fn iter(&self) -> Self::Iter<'_> {
-      self.as_slice().iter()
+      <[E]>::iter(self)
     }
 
     #[inline]

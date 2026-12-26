@@ -104,7 +104,7 @@ use crate::{
   span::{SimpleSpan, Span},
   utils::CowStr,
 };
-use core::marker::PhantomData;
+use core::{marker::PhantomData, ops::AddAssign};
 
 /// Content missing both opening `[` and closing `]`
 pub type UndelimitedBracket<S = SimpleSpan, Lang = ()> =
@@ -513,6 +513,7 @@ impl<Delimiter, S, Lang: ?Sized> Undelimited<Delimiter, S, Lang> {
   pub fn bump(&mut self, offset: &S::Offset) -> &mut Self
   where
     S: Span,
+    S::Offset: for<'a> AddAssign<&'a S::Offset>,
   {
     self.span.bump(offset);
     self
