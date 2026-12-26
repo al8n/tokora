@@ -1,4 +1,6 @@
-use super::{CastNode, Language, NodeChildren, SyntaxNode};
+use rowan::{Language, SyntaxNode};
+
+use super::{CastNode, NodeChildren};
 
 /// Returns the first child of a specific typed node type.
 ///
