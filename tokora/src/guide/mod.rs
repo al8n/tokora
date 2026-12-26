@@ -7,10 +7,16 @@
 //! chapter covers lossless CSTs. Every non-ignored Rust fence is a doctest, so the guide cannot
 //! drift quietly from the API. Start at [`ch01_tokens`].
 //!
-//! Documentation-only: the module defines no items. It requires the `std` and `logos`
-//! features (the same set the repository's `examples/` build with).
+//! Documentation-only: the module defines no items. It is there with `std`, `logos` and `pratt`, which the
+//! repository's examples need as well.
 //!
 #![doc = include_str!("README.md")]
+// Some chapters link to the trees and to the checkpoints by hand, which are there with their features and
+// on docs.rs.
+#![cfg_attr(
+  not(all(feature = "rowan_0_17", feature = "unstable-raw")),
+  allow(rustdoc::broken_intra_doc_links)
+)]
 
 // The chapters are markdown so the same source renders as rustdoc *and* as the mdbook book
 // (`tokora/book.toml`); `include_str!` keeps every code block a compiled doctest. The files must

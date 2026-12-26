@@ -7,14 +7,14 @@ This walkthrough builds the maintained
 end to end, inline. Where [chapter 12](super::ch12_calculator_example) folded tokens straight to an
 `f64` with the *token-level* Pratt engine, this is the **AST-level** engine
 ([`pratt`](crate::pratt::pratt)): `parse_lhs` and `parse_rhs` are full parser *functions*
-with the [`InputRef`](crate::InputRef) in hand, and the folds build a typed `Expr` tree over your
+with the [`Input`](crate::Input) in hand, and the folds build a typed `Expr` tree over your
 own node type. Three things here are unique to this chapter, worth watching for as they appear
 below:
 
 - **The classifiers are parsers, not a token trait.** `parse_lhs`/`parse_rhs` return
   [`PrattLHS`](crate::pratt::PrattLHS)/[`PrattRHS`](crate::pratt::PrattRHS) values; a
   non-operator is [`PrattRHS::End`](crate::pratt::PrattRHS), not a `None`.
-- **Postfix operators that consume more input.** `fold_postfix` receives the `InputRef` *first*, so
+- **Postfix operators that consume more input.** `fold_postfix` receives the `Input` *first*, so
   `[i]`, `(args...)`, and `? t : f` read the tokens they need — the token-level postfix fold could
   not.
 - **C's deep precedence ladder**, with the ternary as a *low-precedence* postfix.
@@ -27,15 +27,15 @@ leaving the page.
 | --- | --- |
 | [`c_expression.rs`](https://github.com/al8n/tokora/blob/main/tokora/examples/c_expression.rs) | `parse_lhs`, `parse_rhs`, `fold_prefix`, `fold_infix`, `fold_postfix`, `parse_cexpr` |
 
-This chapter's public surface is [`pratt::pratt`](crate::pratt::pratt),
+This chapter's public surface is [`pratt`](crate::pratt::pratt),
 [`pratt::PrattLHS`](crate::pratt::PrattLHS), [`pratt::PrattRHS`](crate::pratt::PrattRHS),
 [`pratt::PrattInfix`](crate::pratt::PrattInfix),
 [`pratt::Precedenced`](crate::pratt::Precedenced),
-[`pratt::PrattPower`](crate::pratt::PrattPower), [`InputRef::next`](crate::InputRef::next),
-[`InputRef::try_expect`](crate::InputRef::try_expect),
-[`ParseInput::parse_input`](crate::ParseInput::parse_input), and
-[`Parse::parse_str`](crate::Parse::parse_str). The [Pratt reference](super::ref_pratt) catalogs the
-whole surface, token-level and AST-level, side by side.
+[`pratt::PrattPower`](crate::pratt::PrattPower), [`Input::next`](crate::Input::next),
+[`Input::try_expect`](crate::Input::try_expect),
+[`ParseInput::parse_input`](crate::ParseInput::parse_input) and
+[`parse`](crate::parse::parse). The [Pratt reference](super::ref_pratt) catalogs the whole
+surface, token-level and AST-level, side by side.
 
 ## Define the lexer, token kinds, and `CExprError`
 
@@ -46,20 +46,16 @@ the calculator, classification lives on a separate fieldless `TokenKind` (so it 
 `Copy + Eq + Hash`, as [`Token`](crate::Token) requires of its `Kind`), and `Display` on the kind
 doubles as the diagnostic name.
 
-The error family is *simpler* than the calculator's: AST-level Pratt does not route
-expression-end errors through a `PrattEmitter` (`parse_lhs` reports "ran out of operand" itself, as
-you will see) — an ordinary `From` impl is enough, where the token-level engine needs the extra
-capability trait. That does not make `From<UnexpectedEoLhs>` and `From<UnexpectedEoRhs>` optional,
-though: the Pratt engine raises them itself, marked terminal, when `parse_lhs`/`parse_rhs` breaks its
-own contract — reports an operator and consumes nothing, a grammar bug rather than the ordinary end
-of input `parse_lhs` already reports as `UnexpectedEot`. `CExprError` carries both conversions below,
-alongside the lexical error and the unexpected token.
+The error family asks for the same two ends of an expression as the calculator's,
+`From<UnexpectedEoLhs>` and `From<UnexpectedEoRhs>`: the engine tells them for an operator that has
+no operand. `parse_lhs` itself reports the end of the source where an operand should be, as
+`UnexpectedEot`. `CExprError` carries the conversions below, alongside the lexical error and the unexpected token.
 
 ```rust
 use tokora::{
   Token as TokenT,
   error::{
-    NonAssociativeChain, RecursionLimitReached, UnexpectedEoLhs, UnexpectedEoRhs, UnexpectedTokenOf,
+    NonAssociativeChain, UnexpectedEoLhs, UnexpectedEoRhs,
   },
   logos::{self, Logos},
 };
@@ -168,24 +164,16 @@ type CExprLexer<'a> = tokora::lexer::LogosLexer<'a, Token>;
 enum CExprError { Lex(LexError), UnexpectedToken, UnexpectedEot }
 
 impl From<LexError> for CExprError { fn from(e: LexError) -> Self { Self::Lex(e) } }
-impl<'inp> From<UnexpectedTokenOf<'inp, CExprLexer<'inp>>> for CExprError {
-  fn from(_: UnexpectedTokenOf<'inp, CExprLexer<'inp>>) -> Self { Self::UnexpectedToken }
+impl<'a, T, K: Clone, S, G: ?Sized> From<tokora::error::UnexpectedToken<'a, T, K, S, G>> for CExprError {
+  fn from(_: tokora::error::UnexpectedToken<'a, T, K, S, G>) -> Self { Self::UnexpectedToken }
 }
-// The Pratt engine's own terminal exits — required by `Pratt`'s `ParseInput` impl regardless of
-// whether this grammar ever trips them. Both name a contract violation in `parse_lhs`/`parse_rhs`
-// (an operator reported but not consumed), never ordinary operand exhaustion, so both fold into
-// the same `UnexpectedEot` this parser already reports for that.
+// The ends of an expression: an operator without its operand, and a chain of operators that do
+// not associate.
 impl<O, Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEoLhs<O, Lang, Set>> for CExprError {
   fn from(_: UnexpectedEoLhs<O, Lang, Set>) -> Self { Self::UnexpectedEot }
 }
 impl<O, Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEoRhs<O, Lang, Set>> for CExprError {
   fn from(_: UnexpectedEoRhs<O, Lang, Set>) -> Self { Self::UnexpectedEot }
-}
-// The two the engines RETURN rather than emit: a recursion-limit trip at a frame prologue, and a
-// second same-power non-associative operator. No `emit_*` hook sees either, so neither is part of
-// the `FromPrattError` bundle — the pratt entry points name these two `From`s themselves.
-impl<O, Lang: ?Sized> From<RecursionLimitReached<O, Lang>> for CExprError {
-  fn from(_: RecursionLimitReached<O, Lang>) -> Self { Self::UnexpectedEot }
 }
 impl<O, Lang: ?Sized> From<NonAssociativeChain<O, Lang>> for CExprError {
   fn from(_: NonAssociativeChain<O, Lang>) -> Self { Self::UnexpectedEot }
@@ -344,8 +332,8 @@ assert!(PREC_MUL > PREC_ADD);
 `parse_lhs` reads the left edge of a (sub-)expression: an operand (number or identifier), a
 parenthesised group, or a prefix operator (`-`, `+`, `!`, `~`, `++`, `--`). Unlike the calculator's
 [`PrattToken::try_pratt_lhs`](crate::token::PrattToken) — a pure classifier *on the token* — this
-is a full parser function with the `InputRef` in hand, which is exactly what lets the `(` arm
-recurse into `parse_cexpr` and then consume its own `)` with [`try_expect`](crate::InputRef::try_expect).
+is a full parser function with the `Input` in hand, which is exactly what lets the `(` arm
+recurse into `parse_cexpr` and then consume its own `)` with [`try_expect`](crate::Input::try_expect).
 Running out of input here is *this function's* error to report (`CExprError::UnexpectedEot`); the
 AST engine does not synthesize one.
 
@@ -359,8 +347,8 @@ of a token-level `try_pratt_rhs` returning `None`: `parse_rhs` must always retur
 
 ```rust
 # use tokora::{
-#   ParseInput, Token as TokenT, error::UnexpectedTokenOf, logos::{self, Logos},
-#   pratt::{PrattPower, pratt},
+#   Token as TokenT, logos::{self, Logos},
+#   ParseInput, pratt::{PrattPower, pratt},
 # };
 # #[derive(Clone, Debug, Default, PartialEq)] struct LexError;
 # impl From<()> for LexError { fn from(_: ()) -> Self { Self } }
@@ -396,10 +384,11 @@ of a token-level `try_pratt_rhs` returning `None`: `parse_rhs` must always retur
 # impl<O, Lang: ?Sized, Set: Clone + 'static> From<tokora::error::UnexpectedEot<O, Lang, Set>> for CExprError { fn from(_: tokora::error::UnexpectedEot<O, Lang, Set>) -> Self { Self::UnexpectedEot } }
 # impl<O, Lang: ?Sized, Set: Clone + 'static> From<tokora::error::UnexpectedEoLhs<O, Lang, Set>> for CExprError { fn from(_: tokora::error::UnexpectedEoLhs<O, Lang, Set>) -> Self { Self::UnexpectedEot } }
 # impl<O, Lang: ?Sized, Set: Clone + 'static> From<tokora::error::UnexpectedEoRhs<O, Lang, Set>> for CExprError { fn from(_: tokora::error::UnexpectedEoRhs<O, Lang, Set>) -> Self { Self::UnexpectedEot } }
-# impl<O, Lang: ?Sized> From<tokora::error::RecursionLimitReached<O, Lang>> for CExprError { fn from(_: tokora::error::RecursionLimitReached<O, Lang>) -> Self { Self::UnexpectedEot } }
 # impl<O, Lang: ?Sized> From<tokora::error::NonAssociativeChain<O, Lang>> for CExprError { fn from(_: tokora::error::NonAssociativeChain<O, Lang>) -> Self { Self::UnexpectedEot } }
-# impl<'inp, L: tokora::Lexer<'inp>, Lang: ?Sized> tokora::emitter::FromUnclosed<'inp, L, Lang> for CExprError { fn from_unclosed<D>(_: tokora::error::Unclosed<D, L::Span, Lang>) -> Self { Self::UnexpectedEot } }
-# impl<'inp> From<UnexpectedTokenOf<'inp, CExprLexer<'inp>>> for CExprError { fn from(_: UnexpectedTokenOf<'inp, CExprLexer<'inp>>) -> Self { Self::UnexpectedToken } }
+# impl<'a, T, K: Clone, S, G: ?Sized> From<tokora::error::UnexpectedToken<'a, T, K, S, G>> for CExprError { fn from(_: tokora::error::UnexpectedToken<'a, T, K, S, G>) -> Self { Self::UnexpectedToken } }
+# trait CExpr<'inp>: tokora::Context<'inp, Lexer = CExprLexer<'inp>, Error = CExprError> {}
+# impl<'inp, C> CExpr<'inp> for C where C: tokora::Context<'inp, Lexer = CExprLexer<'inp>, Error = CExprError> {}
+# type Cx<'inp> = tokora::FatalContext<'inp, CExprLexer<'inp>, CExprError>;
 # #[derive(Clone, Copy, Debug)] enum UnaryOp { Neg, Pos, Not, BNot, PreInc, PreDec }
 # #[derive(Clone, Copy, Debug)] enum BinOp { Add, Sub, Mul, Div, Mod, Or, And, BOr, BXor, BAnd, Eq, Neq, Lt, Gt, Lte, Gte, Shl, Shr }
 # #[derive(Clone, Copy, Debug)] enum PostfixOp { Inc, Dec, Index, Call, Ternary }
@@ -422,40 +411,38 @@ of a token-level `try_pratt_rhs` returning `None`: `parse_rhs` must always retur
 # const PREC_MUL: Power = Power(12);
 # const PREC_PREFIX: Power = Power(13);
 # const PREC_POSTFIX: Power = Power(14);
-# fn fold_prefix<'inp, Ctx>(_inp: &mut InputRef<'inp, '_, CExprLexer<'inp>, Ctx>, operand: Box<Expr>, op: Precedenced<UnaryOp, Power>) -> Result<Box<Expr>, CExprError> where Ctx: ParseContext<'inp, CExprLexer<'inp>>, Ctx::Emitter: Emitter<'inp, CExprLexer<'inp>, Error = CExprError> { Ok(Box::new(Expr::Prefix { op: op.into_data(), operand })) }
-# fn fold_infix<'inp, Ctx>(_inp: &mut InputRef<'inp, '_, CExprLexer<'inp>, Ctx>, left: Box<Expr>, right: Box<Expr>, op: Precedenced<PrattInfix<BinOp, BinOp, BinOp>, Power>) -> Result<Box<Expr>, CExprError> where Ctx: ParseContext<'inp, CExprLexer<'inp>>, Ctx::Emitter: Emitter<'inp, CExprLexer<'inp>, Error = CExprError> { let (PrattInfix::Left(op) | PrattInfix::Right(op) | PrattInfix::Neither(op)) = op.into_data(); Ok(Box::new(Expr::Binary { op, left, right })) }
-# fn fold_postfix<'inp, Ctx>(inp: &mut InputRef<'inp, '_, CExprLexer<'inp>, Ctx>, operand: Box<Expr>, op: Precedenced<PostfixOp, Power>) -> Result<Box<Expr>, CExprError> where Ctx: ParseContext<'inp, CExprLexer<'inp>>, Ctx::Emitter: Emitter<'inp, CExprLexer<'inp>, Error = CExprError> {
+# fn fold_prefix<'inp, Ctx>(_inp: &mut Input<'inp, Ctx>, operand: Box<Expr>, op: Precedenced<UnaryOp, Power>) -> PResult<'inp, Box<Expr>, Ctx> where Ctx: CExpr<'inp>, { Ok(Box::new(Expr::Prefix { op: op.into_data(), operand })) }
+# fn fold_infix<'inp, Ctx>(_inp: &mut Input<'inp, Ctx>, left: Box<Expr>, right: Box<Expr>, op: Precedenced<PrattInfix<BinOp, BinOp, BinOp>, Power>) -> PResult<'inp, Box<Expr>, Ctx> where Ctx: CExpr<'inp>, { let (PrattInfix::Left(op) | PrattInfix::Right(op) | PrattInfix::Neither(op)) = op.into_data(); Ok(Box::new(Expr::Binary { op, left, right })) }
+# fn fold_postfix<'inp, Ctx>(inp: &mut Input<'inp, Ctx>, operand: Box<Expr>, op: Precedenced<PostfixOp, Power>) -> PResult<'inp, Box<Expr>, Ctx> where Ctx: CExpr<'inp>, {
 #   match op.into_data() {
 #     PostfixOp::Inc => Ok(Box::new(Expr::PostfixInc(operand))),
 #     PostfixOp::Dec => Ok(Box::new(Expr::PostfixDec(operand))),
-#     PostfixOp::Index => { let index = parse_cexpr(inp)?; if inp.try_expect(|t| matches!(t.data, Token::RBracket))?.is_none() { return Err(CExprError::UnexpectedToken); } Ok(Box::new(Expr::Index { base: operand, index })) }
-#     PostfixOp::Call => { let mut args: Vec<Expr> = Vec::new(); if inp.try_expect(|t| matches!(t.data, Token::RParen))?.is_some() { return Ok(Box::new(Expr::Call { func: operand, args })); } args.push(*parse_cexpr(inp)?); loop { if inp.try_expect(|t| matches!(t.data, Token::RParen))?.is_some() { break; } if inp.try_expect(|t| matches!(t.data, Token::Comma))?.is_none() { return Err(CExprError::UnexpectedToken); } args.push(*parse_cexpr(inp)?); } Ok(Box::new(Expr::Call { func: operand, args })) }
-#     PostfixOp::Ternary => { let then = parse_cexpr(inp)?; if inp.try_expect(|t| matches!(t.data, Token::Colon))?.is_none() { return Err(CExprError::UnexpectedToken); } let otherwise = parse_cexpr(inp)?; Ok(Box::new(Expr::Ternary { cond: operand, then, otherwise })) }
+#     PostfixOp::Index => { let index = parse_cexpr(inp)?; if inp.try_expect(|t| matches!(t.data, Token::RBracket))?.is_none() { return Err(CExprError::UnexpectedToken.into()); } Ok(Box::new(Expr::Index { base: operand, index })) }
+#     PostfixOp::Call => { let mut args: Vec<Expr> = Vec::new(); if inp.try_expect(|t| matches!(t.data, Token::RParen))?.is_some() { return Ok(Box::new(Expr::Call { func: operand, args })); } args.push(*parse_cexpr(inp)?); loop { if inp.try_expect(|t| matches!(t.data, Token::RParen))?.is_some() { break; } if inp.try_expect(|t| matches!(t.data, Token::Comma))?.is_none() { return Err(CExprError::UnexpectedToken.into()); } args.push(*parse_cexpr(inp)?); } Ok(Box::new(Expr::Call { func: operand, args })) }
+#     PostfixOp::Ternary => { let then = parse_cexpr(inp)?; if inp.try_expect(|t| matches!(t.data, Token::Colon))?.is_none() { return Err(CExprError::UnexpectedToken.into()); } let otherwise = parse_cexpr(inp)?; Ok(Box::new(Expr::Ternary { cond: operand, then, otherwise })) }
 #   }
 # }
-# fn parse_cexpr<'inp, Ctx>(inp: &mut InputRef<'inp, '_, CExprLexer<'inp>, Ctx>) -> Result<Box<Expr>, CExprError> where Ctx: ParseContext<'inp, CExprLexer<'inp>>, Ctx::Emitter: Emitter<'inp, CExprLexer<'inp>, Error = CExprError> { pratt(parse_lhs, parse_rhs, fold_prefix, fold_infix, fold_postfix).parse_input(inp) }
+# fn parse_cexpr<'inp, Ctx>(inp: &mut Input<'inp, Ctx>) -> PResult<'inp, Box<Expr>, Ctx> where Ctx: CExpr<'inp>, { pratt(parse_lhs, parse_rhs, fold_prefix, fold_infix, fold_postfix).parse_input(inp) }
 use tokora::{
-  Emitter, InputRef, Parse, ParseContext, Parser,
-  pratt::{PrattInfix, PrattLHS, PrattRHS, Precedenced},
+  Input, PResult, parse::parse, pratt::{PrattInfix, PrattLHS, PrattRHS, Precedenced},
 };
 
 fn parse_lhs<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, CExprLexer<'inp>, Ctx>,
-) -> Result<PrattLHS<Box<Expr>, UnaryOp, Power>, CExprError>
+  inp: &mut Input<'inp, Ctx>,
+) -> PResult<'inp, PrattLHS<Box<Expr>, UnaryOp, Power>, Ctx>
 where
-  Ctx: ParseContext<'inp, CExprLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, CExprLexer<'inp>, Error = CExprError>,
+  Ctx: CExpr<'inp>,
 {
   match inp.next()? {
-    None => Err(CExprError::UnexpectedEot),
-    Some(tok) => match tok.into_data() {
+    None => Err(CExprError::UnexpectedEot.into()),
+    Some(tok) => match tok.data {
       Token::Num(n) => Ok(PrattLHS::Operand(Box::new(Expr::Num(n)))),
       Token::Ident(s) => Ok(PrattLHS::Operand(Box::new(Expr::Var(s)))),
       // Grouping: recurse, then require the matching `)`. The parser owns the delimiter.
       Token::LParen => {
         let e = parse_cexpr(inp)?;
         if inp.try_expect(|t| matches!(t.data, Token::RParen))?.is_none() {
-          return Err(CExprError::UnexpectedToken);
+          return Err(CExprError::UnexpectedToken.into());
         }
         Ok(PrattLHS::Operand(e))
       }
@@ -465,17 +452,16 @@ where
       Token::Tilde => Ok(PrattLHS::Prefix(Precedenced::new(UnaryOp::BNot, PREC_PREFIX))),
       Token::PlusPlus => Ok(PrattLHS::Prefix(Precedenced::new(UnaryOp::PreInc, PREC_PREFIX))),
       Token::MinusMinus => Ok(PrattLHS::Prefix(Precedenced::new(UnaryOp::PreDec, PREC_PREFIX))),
-      _ => Err(CExprError::UnexpectedToken),
+      _ => Err(CExprError::UnexpectedToken.into()),
     },
   }
 }
 
 fn parse_rhs<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, CExprLexer<'inp>, Ctx>,
-) -> Result<PrattRHS<BinOp, BinOp, BinOp, PostfixOp, Power>, CExprError>
+  inp: &mut Input<'inp, Ctx>,
+) -> PResult<'inp, PrattRHS<BinOp, BinOp, BinOp, PostfixOp, Power>, Ctx>
 where
-  Ctx: ParseContext<'inp, CExprLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, CExprLexer<'inp>, Error = CExprError>,
+  Ctx: CExpr<'inp>,
 {
   macro_rules! infix_l {
     ($op:expr, $prec:expr) => { PrattRHS::Infix(Precedenced::new(PrattInfix::Left($op), $prec)) };
@@ -483,7 +469,7 @@ where
   match inp.next()? {
     // Nothing left: the expression stops here.
     None => Ok(PrattRHS::End),
-    Some(tok) => Ok(match tok.into_data() {
+    Some(tok) => Ok(match tok.data {
       Token::PipePipe => infix_l!(BinOp::Or, PREC_OR),
       Token::AmpAmp => infix_l!(BinOp::And, PREC_AND),
       Token::Pipe => infix_l!(BinOp::BOr, PREC_BOR),
@@ -518,7 +504,7 @@ where
 
 // Precedence, associativity, grouping, and prefix operators are all decided by these two
 // classifiers plus the engine. (The folds — hidden here — build the tree; they are revealed next.)
-let parse = |src| Parser::new().apply(parse_cexpr).parse_str(src).map(|e: Box<Expr>| e.to_string());
+let parse = |src| parse::<Cx<'_>, _>(parse_cexpr, src).map(|e: Box<Expr>| e.to_string());
 assert_eq!(parse("1 + 2 * 3").unwrap(), "(1 + (2 * 3))");    // `*` outranks `+`
 assert_eq!(parse("(1 + 2) * 3").unwrap(), "((1 + 2) * 3)");  // grouping overrides
 assert_eq!(parse("a + b + c").unwrap(), "((a + b) + c)");    // `+` is left-associative
@@ -529,12 +515,12 @@ assert_eq!(parse("~bits | flags").unwrap(), "((~bits) | flags)"); // prefix bind
 ## Implement the three folds
 
 Use named `fn`s, not closures: the fold traits carry a higher-ranked lifetime bound (here on the
-`InputRef`'s inner lifetime) that a monomorphic closure cannot satisfy but a generic `fn` item
+`Input`'s inner lifetime) that a monomorphic closure cannot satisfy but a generic `fn` item
 satisfies for free. `fold_prefix` wraps an operand in `Expr::Prefix`; `fold_infix` extracts the
 operator from [`PrattInfix`](crate::pratt::PrattInfix) (the engine has already applied
 associativity) and builds `Expr::Binary`. Both are pure tree builders — they never touch the input.
 
-`fold_postfix` is where the AST-level API earns its keep. It receives the `InputRef` **first** (the
+`fold_postfix` is where the AST-level API earns its keep. It receives the `Input` **first** (the
 calculator's token-level postfix fold gets no input at all), so a postfix trigger can go on to
 consume the tokens it needs. `parse_rhs` has already eaten the trigger (`[`, `(`, or `?`); the fold
 reads the rest:
@@ -549,8 +535,8 @@ delimiter.
 
 ```rust
 # use tokora::{
-#   ParseInput, Token as TokenT, error::UnexpectedTokenOf, logos::{self, Logos},
-#   pratt::{PrattLHS, PrattPower, PrattRHS, pratt},
+#   Token as TokenT, logos::{self, Logos},
+#   ParseInput, pratt::{PrattLHS, PrattPower, PrattRHS, pratt},
 # };
 # #[derive(Clone, Debug, Default, PartialEq)] struct LexError;
 # impl From<()> for LexError { fn from(_: ()) -> Self { Self } }
@@ -586,10 +572,11 @@ delimiter.
 # impl<O, Lang: ?Sized, Set: Clone + 'static> From<tokora::error::UnexpectedEot<O, Lang, Set>> for CExprError { fn from(_: tokora::error::UnexpectedEot<O, Lang, Set>) -> Self { Self::UnexpectedEot } }
 # impl<O, Lang: ?Sized, Set: Clone + 'static> From<tokora::error::UnexpectedEoLhs<O, Lang, Set>> for CExprError { fn from(_: tokora::error::UnexpectedEoLhs<O, Lang, Set>) -> Self { Self::UnexpectedEot } }
 # impl<O, Lang: ?Sized, Set: Clone + 'static> From<tokora::error::UnexpectedEoRhs<O, Lang, Set>> for CExprError { fn from(_: tokora::error::UnexpectedEoRhs<O, Lang, Set>) -> Self { Self::UnexpectedEot } }
-# impl<O, Lang: ?Sized> From<tokora::error::RecursionLimitReached<O, Lang>> for CExprError { fn from(_: tokora::error::RecursionLimitReached<O, Lang>) -> Self { Self::UnexpectedEot } }
 # impl<O, Lang: ?Sized> From<tokora::error::NonAssociativeChain<O, Lang>> for CExprError { fn from(_: tokora::error::NonAssociativeChain<O, Lang>) -> Self { Self::UnexpectedEot } }
-# impl<'inp, L: tokora::Lexer<'inp>, Lang: ?Sized> tokora::emitter::FromUnclosed<'inp, L, Lang> for CExprError { fn from_unclosed<D>(_: tokora::error::Unclosed<D, L::Span, Lang>) -> Self { Self::UnexpectedEot } }
-# impl<'inp> From<UnexpectedTokenOf<'inp, CExprLexer<'inp>>> for CExprError { fn from(_: UnexpectedTokenOf<'inp, CExprLexer<'inp>>) -> Self { Self::UnexpectedToken } }
+# impl<'a, T, K: Clone, S, G: ?Sized> From<tokora::error::UnexpectedToken<'a, T, K, S, G>> for CExprError { fn from(_: tokora::error::UnexpectedToken<'a, T, K, S, G>) -> Self { Self::UnexpectedToken } }
+# trait CExpr<'inp>: tokora::Context<'inp, Lexer = CExprLexer<'inp>, Error = CExprError> {}
+# impl<'inp, C> CExpr<'inp> for C where C: tokora::Context<'inp, Lexer = CExprLexer<'inp>, Error = CExprError> {}
+# type Cx<'inp> = tokora::FatalContext<'inp, CExprLexer<'inp>, CExprError>;
 # #[derive(Clone, Copy, Debug)] enum UnaryOp { Neg, Pos, Not, BNot, PreInc, PreDec }
 # #[derive(Clone, Copy, Debug)] enum BinOp { Add, Sub, Mul, Div, Mod, Or, And, BOr, BXor, BAnd, Eq, Neq, Lt, Gt, Lte, Gte, Shl, Shr }
 # #[derive(Clone, Copy, Debug)] enum PostfixOp { Inc, Dec, Index, Call, Ternary }
@@ -612,27 +599,27 @@ delimiter.
 # const PREC_MUL: Power = Power(12);
 # const PREC_PREFIX: Power = Power(13);
 # const PREC_POSTFIX: Power = Power(14);
-# fn parse_lhs<'inp, Ctx>(inp: &mut InputRef<'inp, '_, CExprLexer<'inp>, Ctx>) -> Result<PrattLHS<Box<Expr>, UnaryOp, Power>, CExprError> where Ctx: ParseContext<'inp, CExprLexer<'inp>>, Ctx::Emitter: Emitter<'inp, CExprLexer<'inp>, Error = CExprError> {
+# fn parse_lhs<'inp, Ctx>(inp: &mut Input<'inp, Ctx>) -> PResult<'inp, PrattLHS<Box<Expr>, UnaryOp, Power>, Ctx> where Ctx: CExpr<'inp>, {
 #   match inp.next()? {
-#     None => Err(CExprError::UnexpectedEot),
-#     Some(tok) => match tok.into_data() {
+#     None => Err(CExprError::UnexpectedEot.into()),
+#     Some(tok) => match tok.data {
 #       Token::Num(n) => Ok(PrattLHS::Operand(Box::new(Expr::Num(n)))),
 #       Token::Ident(s) => Ok(PrattLHS::Operand(Box::new(Expr::Var(s)))),
-#       Token::LParen => { let e = parse_cexpr(inp)?; if inp.try_expect(|t| matches!(t.data, Token::RParen))?.is_none() { return Err(CExprError::UnexpectedToken); } Ok(PrattLHS::Operand(e)) }
+#       Token::LParen => { let e = parse_cexpr(inp)?; if inp.try_expect(|t| matches!(t.data, Token::RParen))?.is_none() { return Err(CExprError::UnexpectedToken.into()); } Ok(PrattLHS::Operand(e)) }
 #       Token::Minus => Ok(PrattLHS::Prefix(Precedenced::new(UnaryOp::Neg, PREC_PREFIX))),
 #       Token::Plus => Ok(PrattLHS::Prefix(Precedenced::new(UnaryOp::Pos, PREC_PREFIX))),
 #       Token::Bang => Ok(PrattLHS::Prefix(Precedenced::new(UnaryOp::Not, PREC_PREFIX))),
 #       Token::Tilde => Ok(PrattLHS::Prefix(Precedenced::new(UnaryOp::BNot, PREC_PREFIX))),
 #       Token::PlusPlus => Ok(PrattLHS::Prefix(Precedenced::new(UnaryOp::PreInc, PREC_PREFIX))),
 #       Token::MinusMinus => Ok(PrattLHS::Prefix(Precedenced::new(UnaryOp::PreDec, PREC_PREFIX))),
-#       _ => Err(CExprError::UnexpectedToken),
+#       _ => Err(CExprError::UnexpectedToken.into()),
 #     },
 #   }
 # }
-# fn parse_rhs<'inp, Ctx>(inp: &mut InputRef<'inp, '_, CExprLexer<'inp>, Ctx>) -> Result<PrattRHS<BinOp, BinOp, BinOp, PostfixOp, Power>, CExprError> where Ctx: ParseContext<'inp, CExprLexer<'inp>>, Ctx::Emitter: Emitter<'inp, CExprLexer<'inp>, Error = CExprError> {
+# fn parse_rhs<'inp, Ctx>(inp: &mut Input<'inp, Ctx>) -> PResult<'inp, PrattRHS<BinOp, BinOp, BinOp, PostfixOp, Power>, Ctx> where Ctx: CExpr<'inp>, {
 #   match inp.next()? {
 #     None => Ok(PrattRHS::End),
-#     Some(tok) => Ok(match tok.into_data() {
+#     Some(tok) => Ok(match tok.data {
 #       Token::PipePipe => PrattRHS::Infix(Precedenced::new(PrattInfix::Left(BinOp::Or), PREC_OR)),
 #       Token::AmpAmp => PrattRHS::Infix(Precedenced::new(PrattInfix::Left(BinOp::And), PREC_AND)),
 #       Token::Pipe => PrattRHS::Infix(Precedenced::new(PrattInfix::Left(BinOp::BOr), PREC_BOR)),
@@ -660,30 +647,28 @@ delimiter.
 #     }),
 #   }
 # }
-# fn parse_cexpr<'inp, Ctx>(inp: &mut InputRef<'inp, '_, CExprLexer<'inp>, Ctx>) -> Result<Box<Expr>, CExprError> where Ctx: ParseContext<'inp, CExprLexer<'inp>>, Ctx::Emitter: Emitter<'inp, CExprLexer<'inp>, Error = CExprError> { pratt(parse_lhs, parse_rhs, fold_prefix, fold_infix, fold_postfix).parse_input(inp) }
-use tokora::{Emitter, InputRef, Parse, ParseContext, Parser, pratt::{PrattInfix, Precedenced}};
+# fn parse_cexpr<'inp, Ctx>(inp: &mut Input<'inp, Ctx>) -> PResult<'inp, Box<Expr>, Ctx> where Ctx: CExpr<'inp>, { pratt(parse_lhs, parse_rhs, fold_prefix, fold_infix, fold_postfix).parse_input(inp) }
+use tokora::{Input, PResult, parse::parse, pratt::{PrattInfix, Precedenced}};
 
 fn fold_prefix<'inp, Ctx>(
-  _inp: &mut InputRef<'inp, '_, CExprLexer<'inp>, Ctx>,
+  _inp: &mut Input<'inp, Ctx>,
   operand: Box<Expr>,
   op: Precedenced<UnaryOp, Power>,
-) -> Result<Box<Expr>, CExprError>
+) -> PResult<'inp, Box<Expr>, Ctx>
 where
-  Ctx: ParseContext<'inp, CExprLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, CExprLexer<'inp>, Error = CExprError>,
+  Ctx: CExpr<'inp>,
 {
   Ok(Box::new(Expr::Prefix { op: op.into_data(), operand }))
 }
 
 fn fold_infix<'inp, Ctx>(
-  _inp: &mut InputRef<'inp, '_, CExprLexer<'inp>, Ctx>,
+  _inp: &mut Input<'inp, Ctx>,
   left: Box<Expr>,
   right: Box<Expr>,
   op: Precedenced<PrattInfix<BinOp, BinOp, BinOp>, Power>,
-) -> Result<Box<Expr>, CExprError>
+) -> PResult<'inp, Box<Expr>, Ctx>
 where
-  Ctx: ParseContext<'inp, CExprLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, CExprLexer<'inp>, Error = CExprError>,
+  Ctx: CExpr<'inp>,
 {
   // Associativity has already done its job in the engine; the fold just wants the operator.
   let (PrattInfix::Left(op) | PrattInfix::Right(op) | PrattInfix::Neither(op)) = op.into_data();
@@ -691,13 +676,12 @@ where
 }
 
 fn fold_postfix<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, CExprLexer<'inp>, Ctx>,
+  inp: &mut Input<'inp, Ctx>,
   operand: Box<Expr>,
   op: Precedenced<PostfixOp, Power>,
-) -> Result<Box<Expr>, CExprError>
+) -> PResult<'inp, Box<Expr>, Ctx>
 where
-  Ctx: ParseContext<'inp, CExprLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, CExprLexer<'inp>, Error = CExprError>,
+  Ctx: CExpr<'inp>,
 {
   match op.into_data() {
     PostfixOp::Inc => Ok(Box::new(Expr::PostfixInc(operand))),
@@ -706,7 +690,7 @@ where
     PostfixOp::Index => {
       let index = parse_cexpr(inp)?;
       if inp.try_expect(|t| matches!(t.data, Token::RBracket))?.is_none() {
-        return Err(CExprError::UnexpectedToken);
+        return Err(CExprError::UnexpectedToken.into());
       }
       Ok(Box::new(Expr::Index { base: operand, index }))
     }
@@ -722,7 +706,7 @@ where
           break;
         }
         if inp.try_expect(|t| matches!(t.data, Token::Comma))?.is_none() {
-          return Err(CExprError::UnexpectedToken);
+          return Err(CExprError::UnexpectedToken.into());
         }
         args.push(*parse_cexpr(inp)?);
       }
@@ -732,7 +716,7 @@ where
     PostfixOp::Ternary => {
       let then = parse_cexpr(inp)?;
       if inp.try_expect(|t| matches!(t.data, Token::Colon))?.is_none() {
-        return Err(CExprError::UnexpectedToken);
+        return Err(CExprError::UnexpectedToken.into());
       }
       let otherwise = parse_cexpr(inp)?;
       Ok(Box::new(Expr::Ternary { cond: operand, then, otherwise }))
@@ -742,7 +726,7 @@ where
 
 // The postfix forms — increment/decrement, indexing, calls, and the ternary — each proven by the
 // fold consuming exactly the input it needs after the trigger token.
-let parse = |src| Parser::new().apply(parse_cexpr).parse_str(src).map(|e: Box<Expr>| e.to_string());
+let parse = |src| parse::<Cx<'_>, _>(parse_cexpr, src).map(|e: Box<Expr>| e.to_string());
 assert_eq!(parse("x++").unwrap(), "(x++)");                       // postfix ++ (same token as prefix)
 assert_eq!(parse("arr[i + 1]").unwrap(), "(arr[(i + 1)])");       // index consumes an expr and `]`
 assert_eq!(parse("f()").unwrap(), "f()");                         // empty argument list
@@ -753,12 +737,11 @@ assert_eq!(parse("a ? b : c").unwrap(), "(a ? b : c)");           // ternary con
 ## Close the recursion in `parse_cexpr`
 
 `parse_cexpr` calls [`pratt`](crate::pratt::pratt) with the two classifiers and three folds,
-then drives it with [`parse_input`](crate::ParseInput::parse_input). Note what is *absent* from its
-bounds: there is no [`PrattEmitter`](crate::emitter::PrattEmitter). The AST engine keeps
-error-reporting inside the folds and `parse_lhs`, so the ordinary [`Emitter`](crate::Emitter) bound
-is all it needs — a [`FatalContext`](crate::FatalContext) satisfies it with no extra work. The
-mutual recursion (grouping in `parse_lhs`, index/call/ternary in `fold_postfix`) rides ordinary
-call-stack frames through these named `fn`s; no recursive parser *type* is involved.
+then drives it with [`parse_input`](crate::ParseInput::parse_input). Its bound is the same
+one trait as every other production's: the context's lexer and its error. A
+[`FatalContext`](crate::FatalContext) fits with no extra work. The mutual recursion
+(grouping in `parse_lhs`, index/call/ternary in `fold_postfix`) rides ordinary call-stack frames
+through these named `fn`s; no recursive parser *type* is involved.
 
 The five assertions below extend to the maintained binary's full assertion table — precedence,
 grouping, associativity, unary operators, increment, ternary, indexing, calls, shifts, and bitwise
@@ -766,7 +749,7 @@ operators — now executable inline:
 
 ```rust
 # use tokora::{
-#   Token as TokenT, error::UnexpectedTokenOf, logos::{self, Logos},
+#   Token as TokenT, logos::{self, Logos},
 #   pratt::{PrattInfix, PrattLHS, PrattPower, PrattRHS, Precedenced},
 # };
 # #[derive(Clone, Debug, Default, PartialEq)] struct LexError;
@@ -803,10 +786,11 @@ operators — now executable inline:
 # impl<O, Lang: ?Sized, Set: Clone + 'static> From<tokora::error::UnexpectedEot<O, Lang, Set>> for CExprError { fn from(_: tokora::error::UnexpectedEot<O, Lang, Set>) -> Self { Self::UnexpectedEot } }
 # impl<O, Lang: ?Sized, Set: Clone + 'static> From<tokora::error::UnexpectedEoLhs<O, Lang, Set>> for CExprError { fn from(_: tokora::error::UnexpectedEoLhs<O, Lang, Set>) -> Self { Self::UnexpectedEot } }
 # impl<O, Lang: ?Sized, Set: Clone + 'static> From<tokora::error::UnexpectedEoRhs<O, Lang, Set>> for CExprError { fn from(_: tokora::error::UnexpectedEoRhs<O, Lang, Set>) -> Self { Self::UnexpectedEot } }
-# impl<O, Lang: ?Sized> From<tokora::error::RecursionLimitReached<O, Lang>> for CExprError { fn from(_: tokora::error::RecursionLimitReached<O, Lang>) -> Self { Self::UnexpectedEot } }
 # impl<O, Lang: ?Sized> From<tokora::error::NonAssociativeChain<O, Lang>> for CExprError { fn from(_: tokora::error::NonAssociativeChain<O, Lang>) -> Self { Self::UnexpectedEot } }
-# impl<'inp, L: tokora::Lexer<'inp>, Lang: ?Sized> tokora::emitter::FromUnclosed<'inp, L, Lang> for CExprError { fn from_unclosed<D>(_: tokora::error::Unclosed<D, L::Span, Lang>) -> Self { Self::UnexpectedEot } }
-# impl<'inp> From<UnexpectedTokenOf<'inp, CExprLexer<'inp>>> for CExprError { fn from(_: UnexpectedTokenOf<'inp, CExprLexer<'inp>>) -> Self { Self::UnexpectedToken } }
+# impl<'a, T, K: Clone, S, G: ?Sized> From<tokora::error::UnexpectedToken<'a, T, K, S, G>> for CExprError { fn from(_: tokora::error::UnexpectedToken<'a, T, K, S, G>) -> Self { Self::UnexpectedToken } }
+# trait CExpr<'inp>: tokora::Context<'inp, Lexer = CExprLexer<'inp>, Error = CExprError> {}
+# impl<'inp, C> CExpr<'inp> for C where C: tokora::Context<'inp, Lexer = CExprLexer<'inp>, Error = CExprError> {}
+# type Cx<'inp> = tokora::FatalContext<'inp, CExprLexer<'inp>, CExprError>;
 # #[derive(Clone, Copy, Debug)] enum UnaryOp { Neg, Pos, Not, BNot, PreInc, PreDec }
 # #[derive(Clone, Copy, Debug)] enum BinOp { Add, Sub, Mul, Div, Mod, Or, And, BOr, BXor, BAnd, Eq, Neq, Lt, Gt, Lte, Gte, Shl, Shr }
 # #[derive(Clone, Copy, Debug)] enum PostfixOp { Inc, Dec, Index, Call, Ternary }
@@ -829,27 +813,27 @@ operators — now executable inline:
 # const PREC_MUL: Power = Power(12);
 # const PREC_PREFIX: Power = Power(13);
 # const PREC_POSTFIX: Power = Power(14);
-# fn parse_lhs<'inp, Ctx>(inp: &mut InputRef<'inp, '_, CExprLexer<'inp>, Ctx>) -> Result<PrattLHS<Box<Expr>, UnaryOp, Power>, CExprError> where Ctx: ParseContext<'inp, CExprLexer<'inp>>, Ctx::Emitter: Emitter<'inp, CExprLexer<'inp>, Error = CExprError> {
+# fn parse_lhs<'inp, Ctx>(inp: &mut Input<'inp, Ctx>) -> PResult<'inp, PrattLHS<Box<Expr>, UnaryOp, Power>, Ctx> where Ctx: CExpr<'inp>, {
 #   match inp.next()? {
-#     None => Err(CExprError::UnexpectedEot),
-#     Some(tok) => match tok.into_data() {
+#     None => Err(CExprError::UnexpectedEot.into()),
+#     Some(tok) => match tok.data {
 #       Token::Num(n) => Ok(PrattLHS::Operand(Box::new(Expr::Num(n)))),
 #       Token::Ident(s) => Ok(PrattLHS::Operand(Box::new(Expr::Var(s)))),
-#       Token::LParen => { let e = parse_cexpr(inp)?; if inp.try_expect(|t| matches!(t.data, Token::RParen))?.is_none() { return Err(CExprError::UnexpectedToken); } Ok(PrattLHS::Operand(e)) }
+#       Token::LParen => { let e = parse_cexpr(inp)?; if inp.try_expect(|t| matches!(t.data, Token::RParen))?.is_none() { return Err(CExprError::UnexpectedToken.into()); } Ok(PrattLHS::Operand(e)) }
 #       Token::Minus => Ok(PrattLHS::Prefix(Precedenced::new(UnaryOp::Neg, PREC_PREFIX))),
 #       Token::Plus => Ok(PrattLHS::Prefix(Precedenced::new(UnaryOp::Pos, PREC_PREFIX))),
 #       Token::Bang => Ok(PrattLHS::Prefix(Precedenced::new(UnaryOp::Not, PREC_PREFIX))),
 #       Token::Tilde => Ok(PrattLHS::Prefix(Precedenced::new(UnaryOp::BNot, PREC_PREFIX))),
 #       Token::PlusPlus => Ok(PrattLHS::Prefix(Precedenced::new(UnaryOp::PreInc, PREC_PREFIX))),
 #       Token::MinusMinus => Ok(PrattLHS::Prefix(Precedenced::new(UnaryOp::PreDec, PREC_PREFIX))),
-#       _ => Err(CExprError::UnexpectedToken),
+#       _ => Err(CExprError::UnexpectedToken.into()),
 #     },
 #   }
 # }
-# fn parse_rhs<'inp, Ctx>(inp: &mut InputRef<'inp, '_, CExprLexer<'inp>, Ctx>) -> Result<PrattRHS<BinOp, BinOp, BinOp, PostfixOp, Power>, CExprError> where Ctx: ParseContext<'inp, CExprLexer<'inp>>, Ctx::Emitter: Emitter<'inp, CExprLexer<'inp>, Error = CExprError> {
+# fn parse_rhs<'inp, Ctx>(inp: &mut Input<'inp, Ctx>) -> PResult<'inp, PrattRHS<BinOp, BinOp, BinOp, PostfixOp, Power>, Ctx> where Ctx: CExpr<'inp>, {
 #   match inp.next()? {
 #     None => Ok(PrattRHS::End),
-#     Some(tok) => Ok(match tok.into_data() {
+#     Some(tok) => Ok(match tok.data {
 #       Token::PipePipe => PrattRHS::Infix(Precedenced::new(PrattInfix::Left(BinOp::Or), PREC_OR)),
 #       Token::AmpAmp => PrattRHS::Infix(Precedenced::new(PrattInfix::Left(BinOp::And), PREC_AND)),
 #       Token::Pipe => PrattRHS::Infix(Precedenced::new(PrattInfix::Left(BinOp::BOr), PREC_BOR)),
@@ -877,32 +861,31 @@ operators — now executable inline:
 #     }),
 #   }
 # }
-# fn fold_prefix<'inp, Ctx>(_inp: &mut InputRef<'inp, '_, CExprLexer<'inp>, Ctx>, operand: Box<Expr>, op: Precedenced<UnaryOp, Power>) -> Result<Box<Expr>, CExprError> where Ctx: ParseContext<'inp, CExprLexer<'inp>>, Ctx::Emitter: Emitter<'inp, CExprLexer<'inp>, Error = CExprError> { Ok(Box::new(Expr::Prefix { op: op.into_data(), operand })) }
-# fn fold_infix<'inp, Ctx>(_inp: &mut InputRef<'inp, '_, CExprLexer<'inp>, Ctx>, left: Box<Expr>, right: Box<Expr>, op: Precedenced<PrattInfix<BinOp, BinOp, BinOp>, Power>) -> Result<Box<Expr>, CExprError> where Ctx: ParseContext<'inp, CExprLexer<'inp>>, Ctx::Emitter: Emitter<'inp, CExprLexer<'inp>, Error = CExprError> { let (PrattInfix::Left(op) | PrattInfix::Right(op) | PrattInfix::Neither(op)) = op.into_data(); Ok(Box::new(Expr::Binary { op, left, right })) }
-# fn fold_postfix<'inp, Ctx>(inp: &mut InputRef<'inp, '_, CExprLexer<'inp>, Ctx>, operand: Box<Expr>, op: Precedenced<PostfixOp, Power>) -> Result<Box<Expr>, CExprError> where Ctx: ParseContext<'inp, CExprLexer<'inp>>, Ctx::Emitter: Emitter<'inp, CExprLexer<'inp>, Error = CExprError> {
+# fn fold_prefix<'inp, Ctx>(_inp: &mut Input<'inp, Ctx>, operand: Box<Expr>, op: Precedenced<UnaryOp, Power>) -> PResult<'inp, Box<Expr>, Ctx> where Ctx: CExpr<'inp>, { Ok(Box::new(Expr::Prefix { op: op.into_data(), operand })) }
+# fn fold_infix<'inp, Ctx>(_inp: &mut Input<'inp, Ctx>, left: Box<Expr>, right: Box<Expr>, op: Precedenced<PrattInfix<BinOp, BinOp, BinOp>, Power>) -> PResult<'inp, Box<Expr>, Ctx> where Ctx: CExpr<'inp>, { let (PrattInfix::Left(op) | PrattInfix::Right(op) | PrattInfix::Neither(op)) = op.into_data(); Ok(Box::new(Expr::Binary { op, left, right })) }
+# fn fold_postfix<'inp, Ctx>(inp: &mut Input<'inp, Ctx>, operand: Box<Expr>, op: Precedenced<PostfixOp, Power>) -> PResult<'inp, Box<Expr>, Ctx> where Ctx: CExpr<'inp>, {
 #   match op.into_data() {
 #     PostfixOp::Inc => Ok(Box::new(Expr::PostfixInc(operand))),
 #     PostfixOp::Dec => Ok(Box::new(Expr::PostfixDec(operand))),
-#     PostfixOp::Index => { let index = parse_cexpr(inp)?; if inp.try_expect(|t| matches!(t.data, Token::RBracket))?.is_none() { return Err(CExprError::UnexpectedToken); } Ok(Box::new(Expr::Index { base: operand, index })) }
-#     PostfixOp::Call => { let mut args: Vec<Expr> = Vec::new(); if inp.try_expect(|t| matches!(t.data, Token::RParen))?.is_some() { return Ok(Box::new(Expr::Call { func: operand, args })); } args.push(*parse_cexpr(inp)?); loop { if inp.try_expect(|t| matches!(t.data, Token::RParen))?.is_some() { break; } if inp.try_expect(|t| matches!(t.data, Token::Comma))?.is_none() { return Err(CExprError::UnexpectedToken); } args.push(*parse_cexpr(inp)?); } Ok(Box::new(Expr::Call { func: operand, args })) }
-#     PostfixOp::Ternary => { let then = parse_cexpr(inp)?; if inp.try_expect(|t| matches!(t.data, Token::Colon))?.is_none() { return Err(CExprError::UnexpectedToken); } let otherwise = parse_cexpr(inp)?; Ok(Box::new(Expr::Ternary { cond: operand, then, otherwise })) }
+#     PostfixOp::Index => { let index = parse_cexpr(inp)?; if inp.try_expect(|t| matches!(t.data, Token::RBracket))?.is_none() { return Err(CExprError::UnexpectedToken.into()); } Ok(Box::new(Expr::Index { base: operand, index })) }
+#     PostfixOp::Call => { let mut args: Vec<Expr> = Vec::new(); if inp.try_expect(|t| matches!(t.data, Token::RParen))?.is_some() { return Ok(Box::new(Expr::Call { func: operand, args })); } args.push(*parse_cexpr(inp)?); loop { if inp.try_expect(|t| matches!(t.data, Token::RParen))?.is_some() { break; } if inp.try_expect(|t| matches!(t.data, Token::Comma))?.is_none() { return Err(CExprError::UnexpectedToken.into()); } args.push(*parse_cexpr(inp)?); } Ok(Box::new(Expr::Call { func: operand, args })) }
+#     PostfixOp::Ternary => { let then = parse_cexpr(inp)?; if inp.try_expect(|t| matches!(t.data, Token::Colon))?.is_none() { return Err(CExprError::UnexpectedToken.into()); } let otherwise = parse_cexpr(inp)?; Ok(Box::new(Expr::Ternary { cond: operand, then, otherwise })) }
 #   }
 # }
-use tokora::{Emitter, InputRef, Parse, ParseContext, ParseInput, Parser, pratt::pratt};
+use tokora::{Input, PResult, ParseInput, parse::parse, pratt::pratt};
 
 fn parse_cexpr<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, CExprLexer<'inp>, Ctx>,
-) -> Result<Box<Expr>, CExprError>
+  inp: &mut Input<'inp, Ctx>,
+) -> PResult<'inp, Box<Expr>, Ctx>
 where
-  Ctx: ParseContext<'inp, CExprLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, CExprLexer<'inp>, Error = CExprError>,
+  Ctx: CExpr<'inp>,
 {
   pratt(parse_lhs, parse_rhs, fold_prefix, fold_infix, fold_postfix).parse_input(inp)
 }
 
 // The maintained binary's assertion table — the parser's behavior contract — now inline. Each row
 // parses a C expression and checks its fully-parenthesised `Display`.
-let parse = |src| Parser::new().apply(parse_cexpr).parse_str(src).map(|e: Box<Expr>| e.to_string());
+let parse = |src| parse::<Cx<'_>, _>(parse_cexpr, src).map(|e: Box<Expr>| e.to_string());
 assert_eq!(parse("1 + 2 * 3").unwrap(), "(1 + (2 * 3))");
 assert_eq!(parse("(1 + 2) * 3").unwrap(), "((1 + 2) * 3)");
 assert_eq!(parse("a + b + c").unwrap(), "((a + b) + c)");
