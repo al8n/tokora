@@ -506,3 +506,25 @@ impl<Kind: Clone, O, Lang: ?Sized> MissingToken<'_, Kind, O, Lang> {
     Ok(())
   }
 }
+
+impl<Kind, O, Lang: ?Sized> core::fmt::Debug for MissingToken<'_, Kind, O, Lang>
+where
+  Kind: core::fmt::Debug + Clone,
+  O: core::fmt::Debug,
+{
+  #[inline]
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    self.debug_fmt(f)
+  }
+}
+
+impl<Kind, O, Lang: ?Sized> core::fmt::Display for MissingToken<'_, Kind, O, Lang>
+where
+  Kind: core::fmt::Display + Clone,
+  O: core::fmt::Display,
+{
+  #[inline]
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    self.display_fmt(f)
+  }
+}

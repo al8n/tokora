@@ -89,12 +89,10 @@
 //! assert_eq!(error.span(), SimpleSpan::new(105, 106));
 //! ```
 
-use core::marker::PhantomData;
+use core::{marker::PhantomData, ops::AddAssign};
 
 use crate::{
-  Lexer,
   delimiter::DelimiterKind,
-  emitter::FromUnclosed,
   punct::{Angle, Brace, Bracket, Paren},
   span::{SimpleSpan, Span},
   utils::CowStr,
@@ -172,10 +170,7 @@ pub struct Unclosed<Delimiter, S = SimpleSpan, Lang: ?Sized = ()> {
   _lang: PhantomData<Lang>,
 }
 
-impl<Delimiter, O, Lang: ?Sized> core::fmt::Display for Unclosed<Delimiter, O, Lang>
-where
-  Delimiter: core::fmt::Display,
-{
+impl<Delimiter, O, Lang: ?Sized> core::fmt::Display for Unclosed<Delimiter, O, Lang> {
   #[inline]
   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
     write!(f, "unclosed delimiter '{}'", self.name)
@@ -184,7 +179,7 @@ where
 
 impl<Delimiter, O, Lang: ?Sized> core::error::Error for Unclosed<Delimiter, O, Lang>
 where
-  Delimiter: core::fmt::Display + core::fmt::Debug,
+  Delimiter: core::fmt::Debug,
   O: core::fmt::Debug,
   Lang: core::fmt::Debug,
 {
@@ -363,15 +358,9 @@ impl<Delimiter, S> Unclosed<Delimiter, S> {
   ///
   /// The span should point to the position of the opening delimiter.
   ///
-  /// Outside tokora, `kind` cannot be *written* as a built-in: the four built-in variants are
-  /// `#[non_exhaustive]`, so `DelimiterKind::Bracket` here is `E0603`. Reach a built-in pair
-  /// through its own constructor — [`paren`](Self::paren), [`bracket`](Self::bracket),
-  /// [`brace`](Self::brace) or [`angle`](Self::angle) — which pairs the kind with tokora's
-  /// name for it.
-  ///
-  /// Those constructors are public, so this argument is not a provenance fence: a built-in
-  /// kind obtained from one of them, or from [`kind`](Self::kind), can be passed straight back
-  /// in here. See [`DelimiterKind`] for the routes and why they are open.
+  /// The pairs of tokora have constructors of their own, which know the name too:
+  /// [`paren`](Self::paren), [`bracket`](Self::bracket), [`brace`](Self::brace) and
+  /// [`angle`](Self::angle).
   ///
   /// # Examples
   ///
@@ -394,15 +383,9 @@ impl<Delimiter, S, Lang: ?Sized> Unclosed<Delimiter, S, Lang> {
   ///
   /// The span should point to the position of the opening delimiter.
   ///
-  /// Outside tokora, `kind` cannot be *written* as a built-in: the four built-in variants are
-  /// `#[non_exhaustive]`, so `DelimiterKind::Bracket` here is `E0603`. Reach a built-in pair
-  /// through its own constructor — [`paren_of`](Self::paren_of),
-  /// [`bracket_of`](Self::bracket_of), [`brace_of`](Self::brace_of) or
-  /// [`angle_of`](Self::angle_of) — which pairs the kind with tokora's name for it.
-  ///
-  /// Those constructors are public, so this argument is not a provenance fence: a built-in
-  /// kind obtained from one of them, or from [`kind`](Self::kind), can be passed straight back
-  /// in here. See [`DelimiterKind`] for the routes and why they are open.
+  /// The pairs of tokora have constructors of their own, which know the name too:
+  /// [`paren_of`](Self::paren_of), [`bracket_of`](Self::bracket_of), [`brace_of`](Self::brace_of) and
+  /// [`angle_of`](Self::angle_of).
   ///
   /// # Examples
   ///
@@ -431,7 +414,7 @@ impl<Delimiter, S, Lang: ?Sized> Unclosed<Delimiter, S, Lang> {
   /// Unlike [`name_ref`](Self::name_ref), which is a display string carrying no uniqueness
   /// contract, a built-in kind cannot be *written* by another crate: the four built-in
   /// variants are `#[non_exhaustive]`, so neither a
-  /// [`Delimiter::KIND`](crate::delimiter::Delimiter::KIND) declaration nor the `kind`
+  /// [`Pair::KIND`](crate::punct::Pair::KIND) declaration nor the `kind`
   /// argument to [`new`](Self::new)/[`of`](Self::of) can spell one. An outside pair should
   /// declare [`Custom`](DelimiterKind::Custom) for an identity it owns; it cannot spell a
   /// built-in in `Custom`'s place. That fence stops at spelling, though: a built-in kind
@@ -446,7 +429,7 @@ impl<Delimiter, S, Lang: ?Sized> Unclosed<Delimiter, S, Lang> {
   /// kind, and not that the diagnostic came from tokora. See [`DelimiterKind`] for those three routes, for why
   /// they are left open, and for what the kind does *not* promise between two custom pairs.
   ///
-  /// This is what [`FromUnclosed`](crate::emitter::FromUnclosed) should discriminate on;
+  /// This is what a `From<Unclosed<..>>` of yours should tell pairs apart by;
   /// outside tokora a built-in arm is written `DelimiterKind::Paren { .. }`, the pattern form
   /// `#[non_exhaustive]` leaves open. `name_ref` remains available and remains correct for
   /// rendering.
@@ -540,6 +523,7 @@ impl<Delimiter, S, Lang: ?Sized> Unclosed<Delimiter, S, Lang> {
   pub fn bump(&mut self, offset: &S::Offset) -> &mut Self
   where
     S: Span,
+    S::Offset: for<'a> AddAssign<&'a S::Offset>,
   {
     self.span.bump(offset);
     self
@@ -562,12 +546,4 @@ impl<Delimiter, S, Lang: ?Sized> Unclosed<Delimiter, S, Lang> {
   pub fn into_components(self) -> (S, CowStr) {
     (self.span, self.name)
   }
-}
-
-impl<'inp, L, Lang: ?Sized> FromUnclosed<'inp, L, Lang> for ()
-where
-  L: Lexer<'inp>,
-{
-  #[inline]
-  fn from_unclosed<Delimiter>(_: Unclosed<Delimiter, L::Span, Lang>) -> Self {}
 }

@@ -498,6 +498,7 @@ impl<S> MultiCharEscape<S> {
   pub fn bump(&mut self, offset: &S::Offset) -> &mut Self
   where
     S: crate::span::Span,
+    S::Offset: for<'a> AddAssign<&'a S::Offset>,
   {
     self.span.bump(offset);
     self.content.bump(offset);

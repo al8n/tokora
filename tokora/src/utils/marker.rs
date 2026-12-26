@@ -82,14 +82,9 @@ impl PhantomLocated {
 
 /// The **trimmed-span** form of a span-shaped marker, used as a type marker.
 ///
-/// `With<M, P>` over [`PhantomSpan`], [`PhantomSliced`] or [`PhantomLocated`] is the parser
-/// [`spanned`](crate::ParseInput::spanned), [`sliced`](crate::ParseInput::sliced) or
-/// [`located`](crate::ParseInput::located) builds, and it measures what `P` consumed as a
-/// **lookahead span**. `With<Trimmed<M>, P>` over the same three markers is the parser
-/// [`spanned_trimmed`](crate::ParseInput::spanned_trimmed),
-/// [`sliced_trimmed`](crate::ParseInput::sliced_trimmed) or
-/// [`located_trimmed`](crate::ParseInput::located_trimmed) builds: the same output type, measured
-/// as a **trimmed span**. [The two span rules](crate::span#the-two-span-rules) defines both.
+/// [`spanned`](crate::ParseInput::spanned), [`sliced`](crate::ParseInput::sliced) and
+/// [`located`](crate::ParseInput::located) give what they measured with the output. The span runs from
+/// the first token that was taken to the end of the last.
 ///
 /// A generic wrapper rather than three new markers, because the measurement is the only thing it
 /// adds: the marker it wraps still names the output shape. It adds no data to that zero-sized
