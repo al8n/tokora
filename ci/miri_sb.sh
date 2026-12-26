@@ -140,6 +140,17 @@ cargo miri setup
 export MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-disable-isolation -Zmiri-symbolic-alignment-check"
 export RUSTFLAGS="--cfg test_$CONFIG_FLAGS"
 
+# The library's tests leak texts on purpose, since the programs of `input::oracle` read a `&'static` one,
+# and Miri fails a run at its end for each. So it does not look for leaks in the pass that has `--lib`.
+# `ci/miri_shard.py` runs every integration target in one that has not.
+miri_test() {
+  local flags=$MIRIFLAGS
+  case " $* " in
+    *" --lib "*) flags="$flags -Zmiri-ignore-leaks" ;;
+  esac
+  MIRIFLAGS="$flags" cargo miri test --target "$TARGET" "$@"
+}
+
 # `$LOGOS_FLAGS` / `$RAW_FLAGS` are unquoted ON PURPOSE: each is a flag LIST — an optional
 # `--lib` followed by `--test <name>` pairs — and word splitting is how it becomes many
 # arguments. `ci/miri_shard.py` asserts every name matches `[A-Za-z0-9_-]+` before printing
@@ -153,7 +164,7 @@ export RUSTFLAGS="--cfg test_$CONFIG_FLAGS"
 # `--lib` alone is the single lib target. It is gone here because a shard names its targets
 # explicitly; there is no longer a selector that could be redundant with another.
 # shellcheck disable=SC2086
-cargo miri test --target "$TARGET" $LOGOS_FLAGS --features logos
+miri_test $LOGOS_FLAGS --features logos
 
 # The doctests are one indivisible unit, pinned to one shard. `SKIP` is a literal sentinel
 # rather than an empty string: a shell cannot tell an empty variable from a helper that died,
@@ -177,4 +188,4 @@ esac
 # re-interpreted the whole integration suite. The sharded form preserves that exactly: each
 # target runs once more under `logos,unstable-raw`, one shard further on than in the first pass.
 # shellcheck disable=SC2086
-cargo miri test --target "$TARGET" $RAW_FLAGS --features logos,unstable-raw
+miri_test $RAW_FLAGS --features logos,unstable-raw
