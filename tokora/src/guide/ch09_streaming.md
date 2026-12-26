@@ -6,105 +6,62 @@ cannot stream. But the naive fix is a bug factory. Given the bytes `1 + 2`, is t
 the integer `2`? Or is it the first digit of `23`, whose second digit is still in flight? A
 parser that guesses will, sooner or later, guess wrong.
 
-tokora's answer is to make the *question* representable, in the type system.
+tokora's answer is that the *question* has an answer of its own: the parse **stops**, and says that
+the source may go on.
 
-## The `Completeness` typestate
+## One fact about the source
 
-An input carries a [`Completeness`](crate::input::Completeness) parameter:
+[`Limits::is_final`](crate::Limits) says whether the source is whole. It is `true` unless you
+say otherwise, and then nothing in this chapter happens: chapters 1-8 were all of that kind.
 
-- [`Complete`](crate::input::Complete) — the default, and what chapters 1-8 have been using without
-  ever saying so. The source is all of it. Every frontier rule below is written
-  `if Cmpl::PARTIAL && …`, so under `Complete` they are compiled *out of existence*: the
-  typestate is not a runtime mode, and the fast path pays exactly nothing for the existence of
-  the slow one.
-- [`Partial`](crate::input::Partial) — the source is a **prefix of a stream that may still grow**. It
-  carries one runtime bit, `is_final`, that the **driver** states when the last chunk lands —
-  [`parse_partial`](crate::parse_partial)'s `is_final` argument.
+With `is_final: false` the source is a **prefix of a stream that may still grow**, and three rules
+hold. In each the parse gets [`Halt::Incomplete`](crate::Halt) instead of an answer that
+later bytes could contradict:
 
-## The three frontier rules
+1. **A token that more bytes could change is held back.** One that ends at the end of what is there
+   might be the beginning of a longer one.
+2. **A text that the lexer refuses at the end** is held back the same way: garbage there might be
+   the beginning of something valid.
+3. **The end of what is there is not the end of the source.** It is a request for more bytes.
 
-While a partial input is **non-final**, three conservative rules fire at the scan chokepoint,
-each surfacing an [`Incomplete`](crate::error::Incomplete) rather than committing to an answer
-that later bytes could contradict:
+How far a token was decided is the lexer's to say. A scan answers
+[`Scan::Token`](crate::Scan) for a token that it decided within its own end, with at most one
+look behind it, and says with [`Scan::looked`](crate::Scan::looked) when it looked further — an
+integer beside a float, `1` of `1.`, is such a case. So a token may be held back although it ends
+before the end of the buffer. A lexer that cannot say how far it looked holds every token back
+until the source is whole.
 
-1. **The holdback.** A token the lexer decided by *reading as far as the end of the buffer* is
-   *withheld* — it might be the prefix of a longer one.
-2. **A lexer error at the frontier** is withheld the same way: garbage that abuts the end of
-   the buffer might be the beginning of something valid.
-3. **End of input, when the input is not final,** is not end of input. It is a request for more
-   bytes.
+This costs something: a token at the end of a buffer becomes visible only when more bytes arrive
+*or* the source is said to be whole. That is the only sound answer. The sole proof that `2` is not
+the start of `23` is another byte, or a promise that there will not be one.
 
-"Read as far as the end" is a fact the lexer reports, through
-[`Lexer::read_frontier`](crate::Lexer::read_frontier) — **not** the item's span reaching the end.
-The two coincide only for a lexer that never reads past what it emits
-([`SpanEnd`](crate::ReadFrontier::SpanEnd)). A lexer that probes ahead and backtracks — which the
-bundled logos backend's DFA does whenever one pattern is a proper prefix of another, an integer
-beside a float — decides an item at `0..1` by looking at byte 2, and rule 1 holds *that* item back
-even though its span sits behind the end. Keying on the span instead was the pre-0.10.0 proxy, and
-it committed exactly the items one more byte would change.
+## Who says that the source is whole
 
-Rule 1 is the one you feel, and it has a name: **frontier latency**. A token whose decision
-consulted the end of a non-final buffer becomes visible only when more input arrives *or*
-`is_final` is set. That is not a limitation to be engineered around — it is the only sound answer.
-The sole proof that `2` is not the start of `23` is another byte, or a promise that there will not
-be one. How many tokens it costs is the lexer's answer, not the buffer's: one for a `SpanEnd`
-lexer, more for a lookahead one, and *every* token until the seal for one that reports
-[`Unbounded`](crate::ReadFrontier::Unbounded).
+`is_final` is not a fact about the *grammar*. It is a fact about the **world**: nothing more is
+coming. Only the code that holds the socket can know it, so it is stated where the input is made,
+in its [`Limits`](crate::Limits), or later with [`seal`](crate::Input::seal).
 
-## `is_final` belongs to the driver, and it only goes one way
+It only goes one way. There is no call that makes a whole source partial again, and going back
+(chapter 6) does not: a rollback that un-ended a stream would ask for a refill that can never come.
+`seal` is a call on the input, so a parser can reach it too. Leave it to the driver: a parser that
+seals a stream throws away rule 1, and accepts a `2` that may be a `23`.
 
-Notice who makes that promise. `is_final` is not a fact about the *parse* — it is a fact about the
-**world**: *the caller has told us no more bytes are coming.* A parser combinator cannot possibly
-know it. Only the code holding the socket can.
+## A stop, not an error
 
-So there is no `set_final` on an [`InputRef`](crate::InputRef), and there never will be. You state
-finality where you build the input — `parse_partial`'s `is_final` argument — and the parser you hand
-the input to simply cannot reach it. That is enforced by the borrow checker, not by convention: the
-flag lives on the input, the handle borrows the input, and the borrow lasts as long as the handle
-does.
+`Halt::Incomplete` is a [stop](crate::Failure), like a spent budget. So it is not in your
+error type, and your error type needs nothing for partial input. No recovery takes it
+(chapter 8), no look or choice takes it for "not here", and a repetition does not take it for its
+end. A parser that was written for a whole source runs on a partial one unchanged.
 
-Two bugs fall out of that one line, and it is worth seeing both, because they are mirrors:
+## No source that grows: the caller owns the buffer
 
-- **A parser that could end a stream** would break the holdback. Speculate, call `set_final(true)`,
-  fail, roll back — and the rollback would not undo it, because rolling back the *world* is not a
-  thing rollback does. The next read would then hand you a token the frontier owed an `Incomplete`
-  for: the very `2`-that-might-be-`23` this chapter is about.
-- **A rollback that could un-end a stream** — the "obvious" fix of checkpointing the flag and
-  restoring it — is worse. Your last chunk lands, you mark the stream final, the parser rolls back
-  across that moment, and `is_final` quietly reverts to `false`. Now the parser asks for a refill
-  that can never come, and your program waits forever. That trades a wrong token for a hang.
+tokora has **no growable source**, and that is a deliberate line. An input borrows one immutable
+source for its whole life — which is what makes slices free and going back cheap: the source cannot
+move under it.
 
-The way out is to notice that the two bugs share a premise — that a parser can touch the bit at all.
-Take that away and both are gone: finality is set by the driver, before any parser exists, and it is
-**monotone** (a stream cannot un-end). Nothing to roll back, and nothing that would want to.
-
-## No growable source: the caller owns the buffer
-
-tokora has **no internal growable source**, and that is a deliberate architectural line, not an
-omission. An [`InputRef`](crate::InputRef) borrows one immutable slice for its whole life —
-which is precisely what makes zero-copy slices free, and makes a checkpoint a snapshot copy
-rather than a journalled edit. Backtracking is cheap *because* the source cannot move under it.
-
-So resumption lives with the caller. It owns the byte buffer; on an incomplete result it
-appends the next chunk to *its own* buffer and rebuilds the input over the larger slice.
-Re-lexing the prefix each round is cheap, and it keeps the frontier rules a pure function of
-the current slice — which is what "Sans-I/O" means: tokora never reads, never waits, never owns
-a socket. It parses what you hand it and tells you when it needs more.
-
-[`parse_partial`](crate::parse_partial) wires up one round of that loop: it builds a
-[`Partial`](crate::input::Partial) input over your slice, seals it if this is the last chunk, and drives
-any [`ParseInput`](crate::ParseInput)`<…, `[`Partial`](crate::input::Partial)`>` — a typed fn like the
-one below, a named combinator chain, or a parser written generic over its completeness
-parameter. Since 0.3.0 that bound *is* the partial driver's whole signature: the closure era's
-bare-`FnOnce` bypass is gone, and partial mode is simply the other instantiation of the same
-trait vocabulary the complete drivers use.
-
-Partial mode adds exactly **two** requirements to your error type, both one-liners: it must
-implement `From<Incomplete<L::Offset>>`, so the frontier has a way to speak — and
-[`MaybeIncomplete`](crate::error::MaybeIncomplete), so the frontier can be *recognized*: your
-refill loop keys off `is_incomplete()`, and inside the parse the resilient collection loops
-(`repeated`/`separated`) consult the same trait to re-raise a frontier `Incomplete` untouched
-instead of spending it as a diagnostic — the never-recoverable law, enforced at the atom layer.
+So going on lives with the caller. It owns the byte buffer; on a stop for more input it appends the
+next chunk to *its own* buffer and runs the parser again over the larger slice. tokora never reads,
+never waits, never owns a socket. It parses what you hand it and tells you when it needs more.
 
 ```rust
 # use tokora::{Token as TokenT, logos::{self, Logos}};
@@ -167,83 +124,58 @@ instead of spending it as a diagnostic — the never-recoverable law, enforced a
 #   fn is_trivia(&self) -> bool { false }
 # }
 # type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
-# use tokora::error::{UnexpectedEot, UnexpectedToken};
-use tokora::{
-  InputRef, cache::DefaultCache, emitter::Fatal, error::{Incomplete, MaybeIncomplete},
-  input::Partial, parse_partial,
-};
-
-// Chapter 3's `CalcError`, plus the one variant partial mode asks for.
-#[derive(Debug, Clone, PartialEq)]
-enum CalcError {
-  Lex,
-  Unexpected,
-  UnexpectedEnd,
-  /// The frontier speaking: "ask me again when you have more bytes."
-  Incomplete,
-}
+# use tokora::{
+#   error::{Unclosed, UnexpectedEot, UnexpectedToken},
+#   Context, Fatal, FatalContext, Input, PResult,
+# };
+# #[derive(Debug, Clone, PartialEq)]
+# enum CalcError { Lex, Unexpected, UnexpectedEnd }
 # impl From<LexError> for CalcError { fn from(_: LexError) -> Self { CalcError::Lex } }
-# impl<'a, T, K: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, K, S, Lang>> for CalcError {
-#   fn from(_: UnexpectedToken<'a, T, K, S, Lang>) -> Self { CalcError::Unexpected }
+# impl<'a, T, K: Clone, S, G: ?Sized> From<UnexpectedToken<'a, T, K, S, G>> for CalcError {
+#   fn from(_: UnexpectedToken<'a, T, K, S, G>) -> Self { CalcError::Unexpected }
 # }
-# impl From<UnexpectedEot> for CalcError {
-#   fn from(_: UnexpectedEot) -> Self { CalcError::UnexpectedEnd }
+# impl<O, G: ?Sized, K: Clone + 'static> From<UnexpectedEot<O, G, K>> for CalcError {
+#   fn from(_: UnexpectedEot<O, G, K>) -> Self { CalcError::UnexpectedEnd }
 # }
-// THE requirement. `L::Offset` is `usize` for a `str` source: the offset the input ran out at.
-impl From<Incomplete<usize>> for CalcError {
-  fn from(_: Incomplete<usize>) -> Self {
-    CalcError::Incomplete
-  }
-}
+# impl<D, S, G: ?Sized> From<Unclosed<D, S, G>> for CalcError {
+#   fn from(_: Unclosed<D, S, G>) -> Self { CalcError::UnexpectedEnd }
+# }
+# trait Calc<'inp>: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
+# impl<'inp, C> Calc<'inp> for C where C: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
+# type Cx<'inp> = FatalContext<'inp, CalcLexer<'inp>, CalcError>;
+use tokora::{Failure, Halt, Limits, parse::parse_with};
 
-// And how a caller *recognises* it — the same trait chapter 8's recovery consults before it
-// dares to skip anything.
-impl MaybeIncomplete for CalcError {
-  fn is_incomplete(&self) -> bool {
-    matches!(self, CalcError::Incomplete)
-  }
-}
-
-type CalcCtx<'a> = (Fatal<CalcError>, DefaultCache<'a, CalcLexer<'a>>);
-
-/// Sum every integer in the chunk. The `Partial` in the signature is the whole difference:
-/// the frontier rules exist for this parser and are compiled away for a `Complete` one.
-fn sum<'inp>(
-  inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, CalcCtx<'inp>, (), Partial>,
-) -> Result<i64, CalcError> {
-  // Rollback-on-drop (chapter 6). An incomplete attempt must leave *no trace*, because the
-  // caller is about to re-drive this same parser over a longer buffer.
-  let mut txn = inp.begin();
+/// Sum every integer in the chunk. Nothing here knows about partial input.
+fn sum<'inp, C: Calc<'inp>>(inp: &mut Input<'inp, C>) -> PResult<'inp, i64, C> {
   let mut total = 0i64;
-  while let Some(tok) = txn.next()? {
-    // ↑ the frontier rules live in `next()`; a withheld token surfaces here as `Incomplete`,
-    //   the `?` propagates it, and the guard's drop rewinds everything on the way out.
-    match tok.into_data() {
+  while let Some(tok) = inp.next()? {
+    // ↑ a token that is held back comes out here as `Halt::Incomplete`, and `?` hands it on.
+    match tok.data {
       Tok::Int(n) => total += n,
       Tok::Plus => {}
-      _ => return Err(CalcError::Unexpected),
+      _ => return Err(CalcError::Unexpected.into()),
     }
   }
-  txn.commit();
   Ok(total)
 }
 
-fn fresh_ctx<'a>() -> CalcCtx<'a> {
-  (Fatal::of(), DefaultCache::<'a, CalcLexer<'a>>::default())
+/// One attempt over what has arrived.
+fn attempt(src: &str, is_final: bool) -> Result<i64, Failure<CalcError>> {
+  let limits = Limits::DEFAULT.with_is_final(is_final);
+  parse_with::<Cx<'_>, _>(sum::<Cx<'_>>, src, (), Fatal, limits).0
 }
 
-// ── The flip. Same bytes, one bit of difference. ──
+// ── The same bytes, one fact of difference. ──
 
-// Not final: the `2` touches the end of the buffer, so it is withheld. It might yet be a
-// `23`, and nothing in these bytes can prove otherwise.
-assert_eq!(
-  parse_partial(fresh_ctx(), "1 + 2", (), false, sum),
-  Err(CalcError::Incomplete)
-);
+// Not whole: the `2` ends at the end of the buffer, so it is held back. It might yet be a
+// `23`, and nothing in these bytes can show otherwise.
+assert!(matches!(
+  attempt("1 + 2", false),
+  Err(Failure::Halt(Halt::Incomplete { .. }))
+));
 
-// Final: the promise that no more bytes are coming. The frontier rules go inert, the token
-// yields, and the parse finishes — this is now *exactly* a `Complete` parse.
-assert_eq!(parse_partial(fresh_ctx(), "1 + 2", (), true, sum), Ok(3));
+// Whole: the promise that no more bytes are coming. The token is given, and the parse ends.
+assert_eq!(attempt("1 + 2", true), Ok(3));
 
 // ── And the loop that falls out of it: the caller owns the buffer. ──
 
@@ -255,34 +187,30 @@ let mut answer = None;
 for (i, chunk) in chunks.iter().enumerate() {
   buffer.push_str(chunk); // the growable thing is *yours*, not tokora's
   let is_final = i + 1 == chunks.len();
-  match parse_partial(fresh_ctx(), buffer.as_str(), (), is_final, sum) {
+  match attempt(&buffer, is_final) {
     Ok(total) => {
       answer = Some(total);
       break;
     }
-    // Not a failure — a request. Append the next chunk and re-drive over the longer slice.
-    Err(e) if e.is_incomplete() => refills += 1,
-    Err(other) => panic!("a real parse error: {other:?}"),
+    // Not a failure — a request. Append the next chunk and run again over the longer slice.
+    Err(Failure::Halt(halt)) if halt.is_incomplete() => refills += 1,
+    Err(other) => panic!("a real failure: {other:?}"),
   }
 }
 
 assert_eq!(answer, Some(33));
-// Each non-final chunk ended mid-token, so each one cost exactly one refill: that is the
-// one-token frontier latency, and it is the whole price of correctness here.
 assert_eq!(refills, 2);
 ```
 
-## Write once, run in both modes
+## A session that keeps count
 
-Everything above used a parser whose signature *names* `Partial`. That is one honest way to
-write a streaming parser — but 0.3.0's point is that you do not have to choose. Write the
-parser **generic over its completeness** and it is one item with two instantiations: the
-complete combinator driver pins `Cmpl = `[`Complete`](crate::input::Complete), `parse_partial` pins
-`Cmpl = `[`Partial`](crate::input::Partial), and the frontier rules exist in exactly one of the two
-monomorphizations. The bound to reach for is
-[`SurfaceIncomplete`](crate::input::SurfaceIncomplete) — the [`Completeness`](crate::input::Completeness)
-refinement the scan chokepoint itself uses, satisfied by `Complete` unconditionally and by
-`Partial` wherever the error type meets the two requirements above.
+A loop like the one above reads the buffer from its beginning each time, so a stream that comes a
+byte at a time costs the square of its length. [`PartialSession`](crate::input::PartialSession)
+is that loop with a bound: you give it a [`Budget`](crate::input::Budget) over all attempts
+together, it refuses a buffer that became shorter, and after a stop that more input cannot lift
+(a spent budget, a refused level) every further attempt answers that stop at once. Its attempts run
+with an emitter of their own each, so it takes only an emitter that can be told the same thing
+twice.
 
 ```rust
 # use tokora::{Token as TokenT, logos::{self, Logos}};
@@ -345,145 +273,67 @@ refinement the scan chokepoint itself uses, satisfied by `Complete` unconditiona
 #   fn is_trivia(&self) -> bool { false }
 # }
 # type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
-# use tokora::error::{UnexpectedEot, UnexpectedToken};
 # use tokora::{
-#   InputRef, cache::DefaultCache, emitter::Fatal, error::{Incomplete, MaybeIncomplete},
-#   input::Partial, parse_partial,
+#   error::{Unclosed, UnexpectedEot, UnexpectedToken},
+#   Context, Fatal, FatalContext, Input, PResult,
 # };
-#
-# // Chapter 3's `CalcError`, plus the one variant partial mode asks for.
-#[derive(Debug, Clone, PartialEq)]
-# enum CalcError {
-#   Lex,
-#   Unexpected,
-#   UnexpectedEnd,
-#   /// The frontier speaking: "ask me again when you have more bytes."
-#   Incomplete,
-# }
+# #[derive(Debug, Clone, PartialEq)]
+# enum CalcError { Lex, Unexpected, UnexpectedEnd }
 # impl From<LexError> for CalcError { fn from(_: LexError) -> Self { CalcError::Lex } }
-# impl<'a, T, K: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, K, S, Lang>> for CalcError {
-#   fn from(_: UnexpectedToken<'a, T, K, S, Lang>) -> Self { CalcError::Unexpected }
+# impl<'a, T, K: Clone, S, G: ?Sized> From<UnexpectedToken<'a, T, K, S, G>> for CalcError {
+#   fn from(_: UnexpectedToken<'a, T, K, S, G>) -> Self { CalcError::Unexpected }
 # }
-# impl From<UnexpectedEot> for CalcError {
-#   fn from(_: UnexpectedEot) -> Self { CalcError::UnexpectedEnd }
+# impl<O, G: ?Sized, K: Clone + 'static> From<UnexpectedEot<O, G, K>> for CalcError {
+#   fn from(_: UnexpectedEot<O, G, K>) -> Self { CalcError::UnexpectedEnd }
 # }
-# // THE requirement. `L::Offset` is `usize` for a `str` source: the offset the input ran out at.
-# impl From<Incomplete<usize>> for CalcError {
-#   fn from(_: Incomplete<usize>) -> Self {
-#     CalcError::Incomplete
-#   }
+# impl<D, S, G: ?Sized> From<Unclosed<D, S, G>> for CalcError {
+#   fn from(_: Unclosed<D, S, G>) -> Self { CalcError::UnexpectedEnd }
 # }
-#
-# // And how a caller *recognises* it — the same trait chapter 8's recovery consults before it
-# // dares to skip anything.
-# impl MaybeIncomplete for CalcError {
-#   fn is_incomplete(&self) -> bool {
-#     matches!(self, CalcError::Incomplete)
-#   }
-# }
-#
-# type CalcCtx<'a> = (Fatal<CalcError>, DefaultCache<'a, CalcLexer<'a>>);
-#
-# /// Sum every integer in the chunk. The `Partial` in the signature is the whole difference:
-# /// the frontier rules exist for this parser and are compiled away for a `Complete` one.
-# fn sum<'inp>(
-#   inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, CalcCtx<'inp>, (), Partial>,
-# ) -> Result<i64, CalcError> {
-#   // Rollback-on-drop (chapter 6). An incomplete attempt must leave *no trace*, because the
-#   // caller is about to re-drive this same parser over a longer buffer.
-#   let mut txn = inp.begin();
-#   let mut total = 0i64;
-#   while let Some(tok) = txn.next()? {
-#     // ↑ the frontier rules live in `next()`; a withheld token surfaces here as `Incomplete`,
-#     //   the `?` propagates it, and the guard's drop rewinds everything on the way out.
-#     match tok.into_data() {
-#       Tok::Int(n) => total += n,
-#       Tok::Plus => {}
-#       _ => return Err(CalcError::Unexpected),
-#     }
-#   }
-#   txn.commit();
-#   Ok(total)
-# }
-#
-# fn fresh_ctx<'a>() -> CalcCtx<'a> {
-#   (Fatal::of(), DefaultCache::<'a, CalcLexer<'a>>::default())
-# }
-use tokora::{Parse, Parser, input::SurfaceIncomplete};
+# trait Calc<'inp>: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
+# impl<'inp, C> Calc<'inp> for C where C: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
+# type Cx<'inp> = FatalContext<'inp, CalcLexer<'inp>, CalcError>;
+use tokora::{
+  Failure, Halt,
+  input::{Budget, PartialSession},
+};
 
-/// ONE parser. The only new thing is the `Cmpl` parameter where chapter 9's `sum` wrote
-/// `Partial`: same transaction, same loop, same commit.
-fn sum_generic<'inp, Cmpl>(
-  inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, CalcCtx<'inp>, (), Cmpl>,
-) -> Result<i64, CalcError>
-where
-  Cmpl: SurfaceIncomplete<'inp, CalcLexer<'inp>, CalcCtx<'inp>, ()>,
-{
-  let mut txn = inp.begin();
+fn sum<'inp, C: Calc<'inp>>(inp: &mut Input<'inp, C>) -> PResult<'inp, i64, C> {
   let mut total = 0i64;
-  while let Some(tok) = txn.next()? {
-    match tok.into_data() {
+  while let Some(tok) = inp.next()? {
+    match tok.data {
       Tok::Int(n) => total += n,
       Tok::Plus => {}
-      _ => return Err(CalcError::Unexpected),
+      _ => return Err(CalcError::Unexpected.into()),
     }
   }
-  txn.commit();
   Ok(total)
 }
 
-// (a) The COMPLETE drive: the ordinary whole-input combinator API, `Cmpl = Complete`.
-let complete = Parser::with_context(fresh_ctx())
-  .apply(sum_generic)
-  .parse_str("1 + 2 + 30");
-assert_eq!(complete, Ok(33));
+let mut session = PartialSession::new((), Budget::Bytes(1024));
 
-// (b) The PARTIAL drive: the SAME item over chunks, `Cmpl = Partial`.
-let chunks = ["1 +", " 2", " + 30"];
-let mut buffer = String::new();
-let mut refills = 0;
-let mut answer = None;
-for (i, chunk) in chunks.iter().enumerate() {
-  buffer.push_str(chunk);
-  let is_final = i + 1 == chunks.len();
-  match parse_partial(fresh_ctx(), buffer.as_str(), (), is_final, sum_generic) {
-    Ok(total) => {
-      answer = Some(total);
-      break;
-    }
-    Err(e) if e.is_incomplete() => refills += 1,
-    Err(other) => panic!("a real parse error: {other:?}"),
-  }
-}
+let mut buffer = String::from("1 +");
+let first = session.parse::<Cx<'_>, _>(&buffer, false, Fatal, sum);
+assert!(matches!(
+  first,
+  Err(Failure::Halt(Halt::Incomplete { .. }))
+));
 
-// One parser, two modes, one answer — and the exact frontier latency of the typed version.
-assert_eq!(answer, Some(33));
-assert_eq!(refills, 2);
+buffer.push_str(" 2 + 30");
+assert_eq!(session.parse::<Cx<'_>, _>(&buffer, true, Fatal, sum), Ok(33));
 ```
 
-This scales past single functions: the builder methods thread the same parameter, so a whole
-chain — `expect(…).map(…).repeated().collect()` — assembled inside a `Cmpl`-generic function
-runs under both drivers too. The combinators that *cannot* run partial yet (the
-decision-window `*_while`/peek/dispatch families and the CST `node` family — see the
-[combinator reference](super::ref_combinators)) stay pinned at `Complete`, so reaching for one
-from partial code is a compile error at the drive site, never a silent wrong parse.
-
-## The bigger example
-
-The [`input`](crate::input) module documents [the Sans-I/O resumption
-loop](crate::input#the-sans-io-resumption-loop) end to end, with a hand-written lexer instead
-of a logos one — worth reading once, because it shows the frontier rules interacting with a
-`lex`/`bump` implementation you can see all of.
+A grammar whose text is a row of items need not start over at all:
+[`resume`](crate::Input::resume) gives the place and the lexer's state between two items, and
+[`resume_at`](crate::Input::resume_at) makes an input that goes on from there when more has
+arrived.
 
 ## Why chapter 8 came first
 
-Recall the never-recoverable law: an [`Incomplete`](crate::error::Incomplete) is re-raised
-untouched by every recovery combinator, checked *before* any skip. Now you can see what it
-buys. Recovery skips input on the theory that the input is **wrong**. At a stream frontier the
-input is not wrong — it is merely **unfinished**, and skipping it would silently discard bytes
-that had not arrived yet, turning a refill request into data loss. The two features compose
-only because that law holds: a streaming parser can use recovery, and recovery will never eat
-the frontier.
+Recovery skips input on the theory that the input is **wrong**. At the end of a stream that may
+still grow the input is not wrong — it is merely **unfinished**, and skipping it would silently
+throw away bytes that have not arrived yet, turning a request for more into data loss. A stop is
+not an error, so recovery never sees it. A streaming parser can use recovery, and recovery will
+never eat the end of what has arrived.
 
 Calc's implementation is complete: it lexes, parses, dispatches, computes expressions,
 speculates, reports, recovers, and streams. Chapter 10, Testing, finishes the fundamentals by

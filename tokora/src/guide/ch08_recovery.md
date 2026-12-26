@@ -14,18 +14,21 @@ for one typo is worse than useless.
 
 ## `sync_balanced`: the skip that can count
 
-[`sync_balanced`](crate::InputRef::sync_balanced) skips forward to a sync point **at nesting
-depth zero**. You give it two things:
+[`sync_balanced`](crate::Input::sync_balanced) passes over tokens up to a sync point **at
+nesting depth zero**. You give it two things:
 
 - a **classifier** — which token kinds open and close a pair. Any
-  `FnMut(&Kind) -> Balance<P>` is one, via the blanket [`DelimClass`](crate::input::DelimClass) impl;
+  `FnMut(&Kind) -> Balance<P>` is one, through the blanket
+  [`DelimClass`](crate::input::DelimClass) impl;
   [`Balance`](crate::input::Balance) is `Open(pair)`, `Close(pair)`, or `Neutral`.
-- a **sync predicate** — what you want to land on. It is consulted **only at depth zero**, so
-  garbage containing balanced pairs skips straight over any sync tokens buried inside them.
+- a **sync predicate** — what you want to land on. It is asked **only at depth zero**, so
+  garbage that contains balanced pairs passes straight over any sync tokens buried inside them.
 
-It returns `Option<`[`Hole`](crate::input::Hole)`>` — the region it skipped
-([`span()`](crate::input::Hole::span) and [`skipped()`](crate::input::Hole::skipped), the token count) — and
-stops *before* the sync token, leaving it for the parse that resumes.
+It answers `Ok(hole)` with the region it passed over — a [`Hole`](crate::input::Hole):
+[`span()`](crate::input::Hole::span) and [`skipped()`](crate::input::Hole::skipped), the token
+count — and stops *before* the sync token, leaving it for the parse that goes on. If the source
+ends first, it answers `Err` with a [`Missed`](crate::input::Missed), which says how far it
+searched, and it takes nothing.
 
 Two properties are worth naming because they are what make it safe. Depth counting is
 **token-level**: a composite token (a block string, a raw literal) is one token whose lexer
@@ -35,14 +38,13 @@ inside garbage the mismatched pairs are part of what is being thrown away.
 
 ## One hole, one diagnostic
 
-A skip does not report the tokens it dropped one by one — that would be the cascade again, in
-a different costume. A successful sync that skipped at least one token reports the whole
-region **exactly once** through [`emit_skipped_region`](crate::Emitter::emit_skipped_region)
-(a defaulted no-op, so a fail-fast emitter pays nothing;
-[`Verbose`](crate::emitter::Verbose) records it, and you read it back with
-[`skipped_regions()`](crate::emitter::Verbose::skipped_regions) or interleaved in
-[`diagnostics()`](crate::emitter::Verbose::diagnostics)). A sync that finds nothing emits
-nothing at all and rewinds without a trace: **no diagnostic for a failed hole**.
+A skip does not report the tokens it dropped one by one — that would be the cascade again, in a
+different costume. A sync that passed over at least one token tells the emitter about the whole
+region **once**, through [`skipped`](crate::Emitter::skipped) (which does nothing unless an
+emitter says otherwise; [`Verbose`](crate::Verbose) records it, and you read it back with
+[`skipped()`](crate::Verbose::skipped) or among
+[`diagnostics()`](crate::Verbose::diagnostics)). A sync that finds nothing tells nothing and
+leaves no trace: **no diagnostic for a failed hole**.
 
 ```rust
 # use tokora::{Token as TokenT, logos::{self, Logos}};
@@ -105,19 +107,29 @@ nothing at all and rewinds without a trace: **no diagnostic for a failed hole**.
 #   fn is_trivia(&self) -> bool { false }
 # }
 # type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
-# use tokora::error::{UnexpectedEot, UnexpectedToken};
 # #[derive(Debug, Clone, PartialEq)]
 # enum CalcError { Lex, Unexpected, UnexpectedEnd }
+# use tokora::{
+#   error::{Unclosed, UnexpectedEot, UnexpectedToken},
+#   Context, Fatal, FatalContext, Input, PResult,
+# };
 # impl From<LexError> for CalcError { fn from(_: LexError) -> Self { CalcError::Lex } }
-# impl<'a, T, K: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, K, S, Lang>> for CalcError {
-#   fn from(_: UnexpectedToken<'a, T, K, S, Lang>) -> Self { CalcError::Unexpected }
+# impl<'a, T, K: Clone, S, G: ?Sized> From<UnexpectedToken<'a, T, K, S, G>> for CalcError {
+#   fn from(_: UnexpectedToken<'a, T, K, S, G>) -> Self { CalcError::Unexpected }
 # }
-# impl From<UnexpectedEot> for CalcError {
-#   fn from(_: UnexpectedEot) -> Self { CalcError::UnexpectedEnd }
+# impl<O, G: ?Sized, K: Clone + 'static> From<UnexpectedEot<O, G, K>> for CalcError {
+#   fn from(_: UnexpectedEot<O, G, K>) -> Self { CalcError::UnexpectedEnd }
 # }
+# impl<D, S, G: ?Sized> From<Unclosed<D, S, G>> for CalcError {
+#   fn from(_: Unclosed<D, S, G>) -> Self { CalcError::UnexpectedEnd }
+# }
+# trait Calc<'inp>: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
+# impl<'inp, C> Calc<'inp> for C where C: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
+# type Cx<'inp> = FatalContext<'inp, CalcLexer<'inp>, CalcError>;
+use tokora::Failure;
 use tokora::{
-  Emitter, InputRef, Parse, ParseContext, Parser, cache::DefaultCache, emitter::Verbose,
-  input::{Balance, DelimClass}, span::Spanned,
+  input::{Balance, DelimClass},
+  Limits, ParserContext, Verbose, parse::parse_with,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -126,51 +138,33 @@ enum Stmt<'a> {
   Print(i64),
 }
 
-# fn expect_int<'inp, Ctx>(
-#   inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, Ctx>,
-# ) -> Result<i64, CalcError>
-# where
-#   Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-# {
+# fn expect_int<'inp, C: Calc<'inp>>(inp: &mut Input<'inp, C>) -> PResult<'inp, i64, C> {
 #   match inp.next()? {
-#     Some(tok) => match tok.into_data() {
+#     Some(tok) => match tok.data {
 #       Tok::Int(n) => Ok(n),
-#       _ => Err(CalcError::Unexpected),
+#       _ => Err(CalcError::Unexpected.into()),
 #     },
-#     None => Err(CalcError::UnexpectedEnd),
+#     None => Err(CalcError::UnexpectedEnd.into()),
 #   }
 # }
-# fn parse_let<'inp, Ctx>(
-#   inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, Ctx>,
-# ) -> Result<Stmt<'inp>, CalcError>
-# where
-#   Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-# {
-#   if inp.try_expect(|t| matches!(t.data(), Tok::Ident))?.is_none() {
-#     return Err(CalcError::Unexpected);
-#   }
-#   let name = inp.slice();
-#   if inp.try_expect(|t| matches!(t.data(), Tok::Assign))?.is_none() {
-#     return Err(CalcError::Unexpected);
+# fn parse_let<'inp, C: Calc<'inp>>(inp: &mut Input<'inp, C>) -> PResult<'inp, Stmt<'inp>, C> {
+#   let Some(name) = inp.try_expect(|t| matches!(t.data, Tok::Ident))? else {
+#     return Err(CalcError::Unexpected.into());
+#   };
+#   let name = inp.text(&name.span);
+#   if inp.try_expect(|t| matches!(t.data, Tok::Assign))?.is_none() {
+#     return Err(CalcError::Unexpected.into());
 #   }
 #   let value = expect_int(inp)?;
-#   if inp.try_expect(|t| matches!(t.data(), Tok::Semi))?.is_none() {
-#     return Err(CalcError::Unexpected);
+#   if inp.try_expect(|t| matches!(t.data, Tok::Semi))?.is_none() {
+#     return Err(CalcError::Unexpected.into());
 #   }
 #   Ok(Stmt::Let(name, value))
 # }
-# fn parse_print<'inp, Ctx>(
-#   inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, Ctx>,
-# ) -> Result<Stmt<'inp>, CalcError>
-# where
-#   Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-# {
+# fn parse_print<'inp, C: Calc<'inp>>(inp: &mut Input<'inp, C>) -> PResult<'inp, Stmt<'inp>, C> {
 #   let value = expect_int(inp)?;
-#   if inp.try_expect(|t| matches!(t.data(), Tok::Semi))?.is_none() {
-#     return Err(CalcError::Unexpected);
+#   if inp.try_expect(|t| matches!(t.data, Tok::Semi))?.is_none() {
+#     return Err(CalcError::Unexpected.into());
 #   }
 #   Ok(Stmt::Print(value))
 # }
@@ -195,57 +189,46 @@ fn flat(_kind: &TokKind) -> Balance<()> {
 
 /// Parse statements; on a bad one, report it and skip to the next depth-0 `;`. Returns the
 /// statements it salvaged and the size of each hole it punched.
-fn recover_program<'inp, Ctx, D>(
-  inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, Ctx>,
+fn recover_program<'inp, C: Calc<'inp>, D>(
+  inp: &mut Input<'inp, C>,
   classifier: D,
-) -> Result<(Vec<Stmt<'inp>>, Vec<usize>), CalcError>
+) -> PResult<'inp, (Vec<Stmt<'inp>>, Vec<usize>), C>
 where
-  Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
   D: DelimClass<TokKind> + Copy,
 {
   let mut stmts = Vec::new();
   let mut holes = Vec::new();
   while let Some(head) = inp.next()? {
-    let at = *inp.span();
-    let parsed = match head.into_data() {
+    let at = head.span;
+    let parsed = match head.data {
       Tok::Let => parse_let(inp),
       Tok::Print => parse_print(inp),
-      _ => Err(CalcError::Unexpected),
+      _ => Err(CalcError::Unexpected.into()),
     };
     match parsed {
       Ok(stmt) => stmts.push(stmt),
-      Err(_) => {
-        inp.emit_error(Spanned::new(at, CalcError::Unexpected))?;
+      // A stop is no mistake in the text: it is handed on.
+      Err(stop @ Failure::Halt(_)) => return Err(stop),
+      Err(Failure::Error(_)) => {
+        inp.emit(at, CalcError::Unexpected)?;
         // The skip. `pred` is only consulted at depth zero, so a `;` inside `( … )` is
         // skipped over rather than mistaken for the end of the statement.
-        if let Some(hole) = inp.sync_balanced(classifier, |t| matches!(t.data(), Tok::Semi))? {
+        if let Ok(hole) = inp.sync_balanced(classifier, |t| matches!(t.data, Tok::Semi))? {
           holes.push(hole.skipped());
         }
         // The sync stops *before* the `;`. Eat it, so the next statement starts clean.
-        let _ = inp.try_expect(|t| matches!(t.data(), Tok::Semi))?;
+        let _ = inp.try_expect(|t| matches!(t.data, Tok::Semi))?;
       }
     }
   }
   Ok((stmts, holes))
 }
 
-# fn program_nested<'inp, Ctx>(
-#   inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, Ctx>,
-# ) -> Result<(Vec<Stmt<'inp>>, Vec<usize>), CalcError>
-# where
-#   Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-# {
+# type Salvage<'inp> = (Vec<Stmt<'inp>>, Vec<usize>);
+# fn program_nested<'inp, C: Calc<'inp>>(inp: &mut Input<'inp, C>) -> PResult<'inp, Salvage<'inp>, C> {
 #   recover_program(inp, parens)
 # }
-# fn program_flat<'inp, Ctx>(
-#   inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, Ctx>,
-# ) -> Result<(Vec<Stmt<'inp>>, Vec<usize>), CalcError>
-# where
-#   Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-# {
+# fn program_flat<'inp, C: Calc<'inp>>(inp: &mut Input<'inp, C>) -> PResult<'inp, Salvage<'inp>, C> {
 #   recover_program(inp, flat)
 # }
 // (Hidden: `program_nested` and `program_flat`, one-line wrappers that pin the classifier.)
@@ -254,50 +237,48 @@ where
 const SRC: &str = "print 1 ; let = ( 2 ; 3 ) ; print 4 ;";
 
 // ── Nesting-aware: one mistake, one hole, one error. ──
-let mut emitter = Verbose::<CalcError>::new();
-let cache = DefaultCache::<'_, CalcLexer<'_>>::default();
-let (stmts, holes) = Parser::with_context((&mut emitter, cache))
-  .apply(program_nested)
-  .parse_str(SRC)
-  .unwrap();
+type Collecting<'inp> = ParserContext<'inp, CalcLexer<'inp>, CalcError, Verbose<CalcError>>;
+let (out, emitter) =
+  parse_with::<Collecting<'_>, _>(program_nested, SRC, (), Verbose::new(), Limits::DEFAULT);
+let (stmts, holes) = out.unwrap();
 
 assert_eq!(stmts, [Stmt::Print(1), Stmt::Print(4)]);
 // `= ( 2 ; 3 )` — seven tokens minus the `;` we stop before: the inner `;` was *inside*
 // the parentheses, at depth 1, so the predicate never even saw it.
 assert_eq!(holes, [6]);
-assert_eq!(emitter.errors().values().flatten().count(), 1);
+assert_eq!(emitter.errors().count(), 1);
 // The skip reported itself, once, without being asked.
-assert_eq!(emitter.skipped_regions().values().flatten().count(), 1);
+assert_eq!(emitter.skipped().count(), 1);
 
 // ── Bracket-blind: the same code with a classifier that counts nothing. ──
-let mut emitter = Verbose::<CalcError>::new();
-let cache = DefaultCache::<'_, CalcLexer<'_>>::default();
-let (stmts, holes) = Parser::with_context((&mut emitter, cache))
-  .apply(program_flat)
-  .parse_str(SRC)
-  .unwrap();
+let (out, emitter) =
+  parse_with::<Collecting<'_>, _>(program_flat, SRC, (), Verbose::new(), Limits::DEFAULT);
+let (stmts, holes) = out.unwrap();
 
 assert_eq!(stmts, [Stmt::Print(1), Stmt::Print(4)]);
 // The cascade, measured: the first skip stopped at the `;` *inside* the parentheses and
 // resumed at `3 ) ;`, which is not a statement either — so a second error and a second
 // hole were invented by the recovery itself.
 assert_eq!(holes, [3, 1]);
-assert_eq!(emitter.errors().values().flatten().count(), 2);
-assert_eq!(emitter.skipped_regions().values().flatten().count(), 2);
+assert_eq!(emitter.errors().count(), 2);
+assert_eq!(emitter.skipped().count(), 2);
 ```
 
 ## `skip_then_retry`: recovery as a combinator
 
-Writing the loop by hand is fine, but the common shape — *try the parser; if it fails, skip to
+Writing the loop by hand is fine, but the common shape — *try the parser; if it fails, pass on to
 a sync point and try again* — is [`skip_then_retry`](crate::ParseInput::skip_then_retry). It
-takes the same classifier and predicate, and it carries the thing a hand-rolled retry loop
-usually forgets: a **mandatory progress guard**. A retry cycle that consumes nothing bails out
-with the error that triggered it rather than spinning; a cycle that fails *after* real
-progress consumes the sync token before re-syncing, so every continuing cycle advances by at
-least one token and the loop provably terminates.
+takes the same classifier and predicate, and it carries two things that a loop written by hand
+usually forgets. **It goes forward**: when the parser fails at the sync token, that token is passed
+too, so the loop ends, with a statement or with the last error. **It stays linear**: a parser that
+fails far behind its beginning would read the rest of the text once from each place in it, so all
+tries together may read
+[so many items](crate::combinator::RETRY_READS_PER_TOKEN) for each token that was passed over,
+and [so many](crate::combinator::RETRY_READS_AT_FIRST) besides. Where they have, a place is
+passed over untried.
 
-Note the sync predicate here is *where a statement may begin*, not `;`. Sync to what you are
-about to retry.
+Note that the sync predicate here is *where a statement may begin*, not `;`. Sync to what you are
+about to try again.
 
 ```rust
 # use tokora::{Token as TokenT, logos::{self, Logos}};
@@ -360,92 +341,64 @@ about to retry.
 #   fn is_trivia(&self) -> bool { false }
 # }
 # type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
-# use tokora::error::{UnexpectedEot, UnexpectedToken};
 # #[derive(Debug, Clone, PartialEq)]
 # enum CalcError { Lex, Unexpected, UnexpectedEnd }
+# use tokora::{
+#   error::{Unclosed, UnexpectedEot, UnexpectedToken},
+#   Context, Fatal, FatalContext, Input, PResult,
+# };
 # impl From<LexError> for CalcError { fn from(_: LexError) -> Self { CalcError::Lex } }
-# impl<'a, T, K: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, K, S, Lang>> for CalcError {
-#   fn from(_: UnexpectedToken<'a, T, K, S, Lang>) -> Self { CalcError::Unexpected }
+# impl<'a, T, K: Clone, S, G: ?Sized> From<UnexpectedToken<'a, T, K, S, G>> for CalcError {
+#   fn from(_: UnexpectedToken<'a, T, K, S, G>) -> Self { CalcError::Unexpected }
 # }
-# impl From<UnexpectedEot> for CalcError {
-#   fn from(_: UnexpectedEot) -> Self { CalcError::UnexpectedEnd }
+# impl<O, G: ?Sized, K: Clone + 'static> From<UnexpectedEot<O, G, K>> for CalcError {
+#   fn from(_: UnexpectedEot<O, G, K>) -> Self { CalcError::UnexpectedEnd }
 # }
+# impl<D, S, G: ?Sized> From<Unclosed<D, S, G>> for CalcError {
+#   fn from(_: Unclosed<D, S, G>) -> Self { CalcError::UnexpectedEnd }
+# }
+# trait Calc<'inp>: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
+# impl<'inp, C> Calc<'inp> for C where C: Context<'inp, Lexer = CalcLexer<'inp>, Error = CalcError> {}
+# type Cx<'inp> = FatalContext<'inp, CalcLexer<'inp>, CalcError>;
 use tokora::{
-  Emitter, InputRef, Parse, ParseContext, ParseInput, Parser, cache::DefaultCache, emitter::Verbose,
-  error::{MaybeIncomplete, MaybeTerminal}, input::Balance,
+  input::Balance,
+  Limits, ParseInput, ParserContext, Verbose, parse::parse_with,
 };
-
-// THE NEVER-RECOVERABLE LAW AND ITS TERMINAL DUAL. `skip_then_retry` requires the emitter's error
-// type to answer two questions: *are you an `Incomplete`?* and *are you a terminal stop?* Either
-// one is re-raised untouched, before any skip and from any retry — recovery synthesises
-// progress over a *malformed* construct, while an incomplete one is merely *unfinished* (skipping
-// it throws away input that has not arrived) and a terminal stop is a limit no skip can clear.
-// `CalcError` is never either: it parses whole strings with no scanner limiter, it never descends
-// (no pratt engine, no `InputRef::descend`), and it is not driven through a `PartialSession`, so
-// no terminal stop can reach it. Note which ground does the work on the scanner side: *no limiter*,
-// not *an accepting emitter*. A limiter that could refuse would reach this type by two routes, not
-// one — the marked `UnexpectedEnd` when the emitter takes the diagnostic, and a bare lexer error
-// when it rejects it — and having no limiter at all closes both. The traits' default answers —
-// `false` — are the right ones. A grammar that *does* have a limiter, a descent budget, or a
-// session stores the value and answers for it; `MaybeTerminal` has the three sources this crate
-// builds, the arm each one needs, and the rule for a terminal condition it cannot name.
-impl MaybeIncomplete for CalcError {}
-impl MaybeTerminal for CalcError {}
 
 # #[derive(Debug, Clone, PartialEq)]
 # enum Stmt<'a> {
 #   Let(&'a str, i64),
 #   Print(i64),
 # }
-# fn expect_int<'inp, Ctx>(
-#   inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, Ctx>,
-# ) -> Result<i64, CalcError>
-# where
-#   Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-# {
+# fn expect_int<'inp, C: Calc<'inp>>(inp: &mut Input<'inp, C>) -> PResult<'inp, i64, C> {
 #   match inp.next()? {
-#     Some(tok) => match tok.into_data() {
+#     Some(tok) => match tok.data {
 #       Tok::Int(n) => Ok(n),
-#       _ => Err(CalcError::Unexpected),
+#       _ => Err(CalcError::Unexpected.into()),
 #     },
-#     None => Err(CalcError::UnexpectedEnd),
+#     None => Err(CalcError::UnexpectedEnd.into()),
 #   }
 # }
-# fn parse_stmt<'inp, Ctx>(
-#   inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, Ctx>,
-# ) -> Result<Stmt<'inp>, CalcError>
-# where
-#   Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-# {
-#   match inp.next()? {
-#     Some(tok) => match tok.into_data() {
-#       Tok::Let => {
-#         if inp.try_expect(|t| matches!(t.data(), Tok::Ident))?.is_none() {
-#           return Err(CalcError::Unexpected);
-#         }
-#         let name = inp.slice();
-#         if inp.try_expect(|t| matches!(t.data(), Tok::Assign))?.is_none() {
-#           return Err(CalcError::Unexpected);
-#         }
-#         let value = expect_int(inp)?;
-#         if inp.try_expect(|t| matches!(t.data(), Tok::Semi))?.is_none() {
-#           return Err(CalcError::Unexpected);
-#         }
-#         Ok(Stmt::Let(name, value))
-#       }
-#       Tok::Print => {
-#         let value = expect_int(inp)?;
-#         if inp.try_expect(|t| matches!(t.data(), Tok::Semi))?.is_none() {
-#           return Err(CalcError::Unexpected);
-#         }
-#         Ok(Stmt::Print(value))
-#       }
-#       _ => Err(CalcError::Unexpected),
-#     },
-#     None => Err(CalcError::UnexpectedEnd),
+# fn parse_let<'inp, C: Calc<'inp>>(inp: &mut Input<'inp, C>) -> PResult<'inp, Stmt<'inp>, C> {
+#   let Some(name) = inp.try_expect(|t| matches!(t.data, Tok::Ident))? else {
+#     return Err(CalcError::Unexpected.into());
+#   };
+#   let name = inp.text(&name.span);
+#   if inp.try_expect(|t| matches!(t.data, Tok::Assign))?.is_none() {
+#     return Err(CalcError::Unexpected.into());
 #   }
+#   let value = expect_int(inp)?;
+#   if inp.try_expect(|t| matches!(t.data, Tok::Semi))?.is_none() {
+#     return Err(CalcError::Unexpected.into());
+#   }
+#   Ok(Stmt::Let(name, value))
+# }
+# fn parse_print<'inp, C: Calc<'inp>>(inp: &mut Input<'inp, C>) -> PResult<'inp, Stmt<'inp>, C> {
+#   let value = expect_int(inp)?;
+#   if inp.try_expect(|t| matches!(t.data, Tok::Semi))?.is_none() {
+#     return Err(CalcError::Unexpected.into());
+#   }
+#   Ok(Stmt::Print(value))
 # }
 # fn parens(kind: &TokKind) -> Balance<()> {
 #   match kind {
@@ -454,63 +407,69 @@ impl MaybeTerminal for CalcError {}
 #     _ => Balance::Neutral,
 #   }
 # }
-// (Hidden: `parse_stmt` — chapter 4's dispatcher, failing with `Err` on anything that is
-//  not a statement — and the `parens` classifier from above.)
+# fn parse_stmt<'inp, C: Calc<'inp>>(inp: &mut Input<'inp, C>) -> PResult<'inp, Stmt<'inp>, C> {
+#   match inp.next()?.map(|t| t.data) {
+#     Some(Tok::Let) => parse_let(inp),
+#     Some(Tok::Print) => parse_print(inp),
+#     _ => Err(CalcError::Unexpected.into()),
+#   }
+# }
+// (Hidden: `Stmt`, `parse_stmt` — a statement or an error — and the `parens` classifier from
+//  above.)
 
 /// The whole recovery policy, as one wrapper.
-fn recovered_stmt<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, Ctx>,
-) -> Result<Stmt<'inp>, CalcError>
-where
-  Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, CalcLexer<'inp>, Error = CalcError>,
-{
+fn recovered_stmt<'inp, C: Calc<'inp>>(inp: &mut Input<'inp, C>) -> PResult<'inp, Stmt<'inp>, C> {
   parse_stmt
-    .skip_then_retry(parens, |t| matches!(t.data(), Tok::Let | Tok::Print))
+    .skip_then_retry(parens, |t| matches!(t.data, Tok::Let | Tok::Print))
     .parse_input(inp)
 }
 
 // A parenthesised lump of garbage — containing a `let` and a `;` that a blind skip would
 // have fallen for — followed by the real statement.
-let mut emitter = Verbose::<CalcError>::new();
-let cache = DefaultCache::<'_, CalcLexer<'_>>::default();
-let stmt = Parser::with_context((&mut emitter, cache))
-  .apply(recovered_stmt)
-  .parse_str("( let y = 9 ; ) let x = 1 ;")
-  .unwrap();
+type Collecting<'inp> = ParserContext<'inp, CalcLexer<'inp>, CalcError, Verbose<CalcError>>;
+let (stmt, emitter) = parse_with::<Collecting<'_>, _>(
+  recovered_stmt,
+  "( let y = 9 ; ) let x = 1 ;",
+  (),
+  Verbose::new(),
+  Limits::DEFAULT,
+);
+let stmt = stmt.unwrap();
 
 assert_eq!(stmt, Stmt::Let("x", 1));
 // One hole, seven tokens: the entire `( … )` lump. The `let` *inside* it sat at depth 1,
 // so it was never a candidate sync point.
-let holes: Vec<usize> = emitter.skipped_regions().values().flatten().copied().collect();
+let holes: Vec<usize> = emitter.skipped().map(|(_, tokens)| tokens).collect();
 assert_eq!(holes, [7]);
 ```
 
 ## Recovery *inside* an expression
 
-Everything above recovers **between** constructs: a statement fails, the driver skips to the
-next sync point, and the statement loop carries on. An expression cannot be recovered that way.
-There is no sync point inside `1 + `, and skipping to one would discard the operand the user is
+Everything above recovers **between** constructs: a statement fails, the driver passes on to the
+next sync point, and the statement loop goes on. An expression cannot be recovered that way. There
+is no sync point inside `1 + `, and passing on to one would throw away the operand the user is
 about to type.
 
-The Pratt driver's answer is the rust-analyzer one: report the missing operand, hand the driver
-an *error node* as the operand, and let the fold and the loop continue over it. It works because
-the LHS channel's [`Operand`](crate::pratt::PrattLHS::Operand) report — unlike
-[`Prefix`](crate::pratt::PrattLHS::Prefix) — is not held to "consume what you report", so an
+The Pratt driver's answer is the rust-analyzer one: report the missing operand, hand the driver an
+*error node* as the operand, and let the fold and the loop go on over it. It works because an
+[`Operand`](crate::pratt::PrattLHS::Operand) — unlike a
+[`Prefix`](crate::pratt::PrattLHS::Prefix) — does not have to take what it names, so an
 operand of **zero width** is legal. The full argument, the recovery-set rule that keeps such a
-parse terminating, and how the two kinds of recovery meet at an
-[`inplace_recover`](crate::ParseInput::inplace_recover) boundary are in
+parse ending, and how the two kinds of recovery meet at an
+[`inplace_recover`](crate::ParseInput::inplace_recover) are in
 [chapter 5](super::ch05_pratt); the worked grammar is
 [`examples/expr_recovery.rs`](https://github.com/al8n/tokora/blob/main/tokora/examples/expr_recovery.rs).
 
 ## The law, once more
 
-Recovery skips input. An [`Incomplete`](crate::error::Incomplete) error says *there is more
-input coming*. Skipping past it would throw away bytes that have not arrived yet — so both
-[`skip_then_retry`](crate::ParseInput::skip_then_retry) and
-[`Recover`](crate::combinator::Recover) check
-[`is_incomplete()`](crate::error::MaybeIncomplete::is_incomplete) **before** they skip, and
-re-raise such an error untouched. Recovery is for the malformed, never for the unfinished.
+Recovery takes errors. A stop — [`Failure::Halt`](crate::Failure) — is not an error: a
+budget, a refused level, a lexer's limit, and above all a source that may still go on. Passing over
+input to get beyond the end of what has arrived would throw away bytes that are still to come.
+[`recover`](crate::ParseInput::recover),
+[`inplace_recover`](crate::ParseInput::inplace_recover) and
+[`skip_then_retry`](crate::ParseInput::skip_then_retry) hand a stop on untouched, and so
+does a loop of your own that matches on the two, as `recover_program` above does. Recovery is for
+the malformed, never for the unfinished.
 
 That guarantee is what makes the next chapter safe to build.
 Next: [chapter 9](super::ch09_streaming).

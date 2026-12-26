@@ -35,7 +35,7 @@ CHAPTERS = (
     ("ch09_streaming.md", "9. Partial input"),
     ("ch10_testing.md", "10. Testing"),
     ("arch_parsing_engine.md", "The parsing engine: parse while lexing"),
-    ("arch_checkpoint_rewind.md", "Checkpoint, rewind, and the LIFO contract"),
+    ("arch_checkpoint_rewind.md", "Checkpoint, rewind, and what a place is"),
     ("arch_atomic_emitter.md", "The atomic emitter"),
     ("arch_event_stream_cst.md", "The event-stream CST engine"),
     ("arch_source_slice.md", "Source, Slice, and storage backends"),
@@ -75,7 +75,7 @@ SUMMARY = """# Summary
 # Part III — Design & Architecture
 
 - [The parsing engine: parse while lexing](arch_parsing_engine.md)
-- [Checkpoint, rewind & the LIFO contract](arch_checkpoint_rewind.md)
+- [Checkpoint, rewind, and what a place is](arch_checkpoint_rewind.md)
 - [The atomic emitter](arch_atomic_emitter.md)
 - [The event-stream CST engine](arch_event_stream_cst.md)
 - [Source, Slice & storage backends](arch_source_slice.md)
@@ -102,17 +102,18 @@ SUMMARY = """# Summary
 SECTIONS = {
     "arch_parsing_engine.md": (
         "Lex, then parse — and why tokora does neither in that order",
-        "Two objects: the input owner and the working handle",
-        "A parser is a function over the handle", "The engine, end to end",
+        "The lexer is a function", "The input is one value",
+        "A parser is a function over the input", "The engine, end to end",
     ),
     "arch_checkpoint_rewind.md": (
-        "What a checkpoint captures",
-        "The last-in, first-out contract, and how misuse is caught",
+        "What a checkpoint is",
+        "Going back",
+        "The guards are the surface",
         "The rewind, end to end",
     ),
     "arch_atomic_emitter.md": (
-        "checkpoint / rewind / release: the emitter's transactional surface",
-        "The built-ins as design points", "One assembly, two effect channels",
+        "One trait",
+        "The built-ins as design points", "One assembly, three policies",
     ),
     "arch_event_stream_cst.md": (
         "Events, not eager nodes", "The event vocabulary", "The rewindable sink",
@@ -168,10 +169,10 @@ SECTIONS = {
         "Separation — comma-separated and friends", "Delimited shapes", "Feature matrix",
     ),
     "ref_errors_emitters_context.md": (
-        "The error model", "Emitters", "ParseContext / ComposableParseContext",
+        "The error model", "Emitters", "The context",
     ),
     "ref_pratt.md": (
-        "Folds are fn items, not closures", "Token-level surface", "AST-level surface",
+        "Token-level surface", "AST-level surface",
     ),
     "ref_types_syntax.md": (
         "Span, offset & location primitives", "Literals",
@@ -383,13 +384,11 @@ def validate_features(errors: list[str]) -> None:
     * `ref_combinators.md`'s **## Feature matrix** is the summary the vocabulary chapter calls
       it, and making it exhaustive would put a second copy of the backend and tooling rows in
       the combinator reference. It is checked for *no unknown keys*, plus the gates gating what
-      that chapter documents: `combinators` and the families it covers. Those thirteen are read
-      out of the manifest rather than listed here, so adding a family reds this until the
-      chapter names its gate.
+      that chapter documents: `pratt`.
     """
     manifest = tomllib.loads(MANIFEST.read_text(encoding="utf-8"))["features"]
     expected = set(manifest)
-    families = {"combinators", *manifest["combinators"]}
+    families = {"pratt"}
 
     errors_sink.clear()
     exhaustive = (
