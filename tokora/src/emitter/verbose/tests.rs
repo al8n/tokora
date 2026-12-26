@@ -266,12 +266,15 @@ impl Model {
   }
 }
 
+/// Miri takes seconds for each.
+const ROUNDS: usize = if cfg!(miri) { 8 } else { 4_000 };
+
 /// Memory runs out at some moment, or never. Then the answer is a stop, and nothing else has changed.
 #[test]
 fn it_is_a_list_that_is_cut_and_sorted() {
   let mut rng = Rng::new(0x7E11);
   let mut refusals = 0;
-  for round in 0..4_000 {
+  for round in 0..ROUNDS {
     let pieces = Cell::new(match round % 2 {
       0 => usize::MAX,
       _ => rng.below(12) as usize,
@@ -336,7 +339,7 @@ fn it_is_a_list_that_is_cut_and_sorted() {
       assert_eq!(read(&told), model.read());
     }
   }
-  assert!(refusals > 1_000, "{refusals}");
+  assert!(refusals > ROUNDS / 4, "{refusals}");
 }
 
 /// A span or an error whose own code panics leaves all that was told before as it was.

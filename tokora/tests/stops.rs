@@ -591,7 +591,8 @@ macro_rules! holds {
               );
               stops[kind] += 1;
             };
-          for n in 0..most {
+          // Miri takes long for each, so it stops at the beginning and at two places more.
+          for n in (0..most).step_by(if cfg!(miri) { most.div_ceil(3) } else { 1 }) {
             let limits = free.with_items(n);
             let out = came!(make(), $grammar, way, TEXT, any, limits);
             check(
@@ -645,8 +646,11 @@ macro_rules! holds {
           );
         }
       }
-      all(|| Fatal, true);
+      // The parse goes on after more, so Miri does that one alone.
       all(|| Silent, false);
+      if !cfg!(miri) {
+        all(|| Fatal, true);
+      }
     }
   };
 }

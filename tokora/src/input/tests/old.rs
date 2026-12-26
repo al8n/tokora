@@ -33,7 +33,7 @@ fn settled_points_do_not_grow_what_is_kept() {
   };
   step(&mut inp);
   let after_one = asked.get();
-  (0..10_000).for_each(|_| step(&mut inp));
+  (0..if cfg!(miri) { 100 } else { 10_000 }).for_each(|_| step(&mut inp));
   assert_eq!((inp.points(), asked.get()), (0, after_one));
 }
 

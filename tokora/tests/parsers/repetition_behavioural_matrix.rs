@@ -363,6 +363,12 @@ const FIXTURES: &[Fixture] = &[
   },
 ];
 
+/// The fixtures that every law runs over. Miri takes long for each, so it reads four of them: none, three
+/// elements, a bad one and one that is no element.
+fn fixtures() -> impl Iterator<Item = &'static Fixture> {
+  FIXTURES.iter().step_by(if cfg!(miri) { 3 } else { 1 })
+}
+
 /// The second construct every reuse run ends with: two elements no fixture uses, so residue from
 /// the first attempt shows up in the values as well as in the length. Two is the count every
 /// cardinality in the table accepts, which is what lets the second attempt succeed however the
@@ -924,7 +930,7 @@ fn a_construct_returns_a_prefix_of_what_its_element_parser_produced() {
      produced, in that order, with no gaps and nothing carried in from anywhere else",
   );
   for v in VARIANTS {
-    for fx in FIXTURES {
+    for fx in fixtures() {
       let src = v.render(fx);
       let obs = (v.run)(&src);
       let Some(elements) = obs.elements.as_ref() else {
@@ -963,7 +969,7 @@ fn the_counts_a_construct_reports_are_the_counts_it_collected() {
      elements it returned are two derivations of one quantity and must agree",
   );
   for v in VARIANTS {
-    for fx in FIXTURES {
+    for fx in fixtures() {
       let src = v.render(fx);
       let obs = (v.run)(&src);
       let Some(elements) = obs.elements.as_ref() else {
@@ -1022,7 +1028,7 @@ fn the_input_rests_at_the_end_of_what_was_consumed() {
      source that begin at or after the point it stopped consuming",
   );
   for v in VARIANTS {
-    for fx in FIXTURES {
+    for fx in fixtures() {
       let src = v.render(fx);
       let obs = (v.run)(&src);
       let (_, end) = obs.consumed;
@@ -1073,7 +1079,7 @@ fn a_successful_construct_rests_just_past_the_last_element_it_kept() {
      of them, having consumed no further",
   );
   for v in VARIANTS {
-    for fx in FIXTURES.iter().filter(|f| f.is_clean()) {
+    for fx in fixtures().filter(|f| f.is_clean()) {
       let src = v.render(fx);
       let obs = (v.run)(&src);
       let Some(elements) = obs.elements.as_ref() else {
@@ -1117,7 +1123,7 @@ fn a_successful_construct_rests_just_past_the_last_element_it_kept() {
 fn a_construct_consumes_from_its_first_token() {
   let mut r = Report::new("LAYER B5 — a construct's consumed region begins at its first token");
   for v in VARIANTS {
-    for fx in FIXTURES {
+    for fx in fixtures() {
       let src = v.render(fx);
       let obs = (v.run)(&src);
       let first = lexed(&src)[0].1;
@@ -1150,7 +1156,7 @@ fn no_element_is_dropped_after_the_last_one_kept() {
      that loses a parse the element parser completed",
   );
   for v in VARIANTS {
-    for fx in FIXTURES.iter().filter(|f| f.is_clean()) {
+    for fx in fixtures().filter(|f| f.is_clean()) {
       let src = v.render(fx);
       let obs = (v.run)(&src);
       let Some(elements) = obs.elements.as_ref() else {
@@ -1189,7 +1195,7 @@ fn a_reused_collector_carries_nothing_from_the_attempt_before() {
      the NEW attempt's element parser produced (#259's cited evidence)",
   );
   for v in VARIANTS {
-    for fx in FIXTURES {
+    for fx in fixtures() {
       let src = v.render(fx);
       let tail = v.render(&TAIL);
       let (second, accepts) = (v.reused)(&src, &tail);
@@ -1222,7 +1228,7 @@ fn a_failed_borrowed_attempt_holds_only_what_it_parsed() {
      elements and nothing else",
   );
   for b in BORROWED {
-    for fx in FIXTURES {
+    for fx in fixtures() {
       let src = fx.render(b.joiner, b.delimited);
       let (container, _errored, accepts) = (b.run)(&src);
       r.check(is_prefix(&container, &accepts), || {
@@ -1248,7 +1254,7 @@ fn a_failed_borrowed_attempt_holds_only_what_it_parsed() {
 fn a_construct_ends_with_the_last_token_it_took() {
   let mut r = Report::new("LAYER B9 — the reported end is the end of the last token consumed");
   for v in VARIANTS {
-    for fx in FIXTURES.iter().filter(|f| f.is_clean()) {
+    for fx in fixtures().filter(|f| f.is_clean()) {
       let src = v.render(fx);
       let obs = (v.run)(&src);
       if obs.elements.is_none() {
@@ -1290,7 +1296,7 @@ fn relate(law: &'static str, pairs: &[(&str, &str)], only_clean: bool) {
   for (a, b) in pairs {
     let va = variant(a);
     let vb = variant(b);
-    for fx in FIXTURES {
+    for fx in fixtures() {
       if only_clean && !fx.is_clean() {
         continue;
       }
@@ -1405,7 +1411,7 @@ fn a_bound_that_is_satisfied_changes_nothing() {
     "LAYER A3 — a cardinality bound the input satisfies must leave the collection identical to \
      the unbounded form of the same driver",
   );
-  for fx in FIXTURES {
+  for fx in fixtures() {
     let kept = fx
       .cells
       .iter()
@@ -1448,7 +1454,7 @@ fn a_delimiter_does_not_change_what_is_collected_inside_it() {
     "LAYER A4 — a delimited construct collects exactly what its undelimited sibling collects over \
      the same elements",
   );
-  for fx in FIXTURES {
+  for fx in fixtures() {
     for (plain, delim) in [
       ("rep_unb", "drep_unb"),
       ("rep_min2", "drep_min2"),
@@ -1508,7 +1514,7 @@ fn the_owning_and_borrowed_contracts_collect_the_same_elements() {
       b.name,
       b.twin
     );
-    for fx in FIXTURES {
+    for fx in fixtures() {
       let src = fx.render(b.joiner, b.delimited);
       let (container, errored, _) = (b.run)(&src);
       let owned = (twin.run)(&src);
@@ -1614,7 +1620,7 @@ fn the_four_structural_shapes_collect_the_same_elements() {
     // `repeated` family's alone and are A2's subject, not this one.
     for card in ["unb", "min2", "max2", "bnd13", "exact2b"] {
       let base = variant(&format!("{}_{card}", family[0]));
-      for fx in FIXTURES {
+      for fx in fixtures() {
         let want = (base.run)(&base.render(fx)).elements;
         for shape in &family[1..] {
           let v = variant(&format!("{shape}_{card}"));

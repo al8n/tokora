@@ -4,6 +4,10 @@ use super::*;
 
 /// The seeds that a user runs are enough to do everything once.
 #[test]
+#[cfg_attr(
+  miri,
+  ignore = "the number of seeds is the point, and `input::oracle` runs a few of these programs"
+)]
 fn the_default_corpus_does_everything() {
   let coverage = run_seeds(0..DEFAULT_CORPUS);
   assert_eq!(coverage.missing(), []);
@@ -12,8 +16,10 @@ fn the_default_corpus_does_everything() {
 
 #[test]
 fn a_case_is_its_seed() {
-  let case = Case::from_seed(7);
-  assert_eq!(case.seed(), 7);
+  // Miri takes minutes for the seventh. This one is short, and does half of what there is.
+  let seed = if cfg!(miri) { 139 } else { 7 };
+  let case = Case::from_seed(seed);
+  assert_eq!(case.seed(), seed);
   assert_eq!(run_case(case), run_case(case));
 }
 
@@ -46,6 +52,7 @@ fn doors(source: &str) -> impl Iterator<Item = &str> {
 /// A method of the input that comes later is driven by the programs, or stands here with the reason
 /// why it is not.
 #[test]
+#[cfg_attr(miri, ignore = "it searches the source as a text")]
 fn every_door_of_the_input_is_driven() {
   let sources = [
     include_str!("../input/mod.rs"),

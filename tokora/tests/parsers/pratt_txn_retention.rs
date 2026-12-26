@@ -479,8 +479,12 @@ fn measure(d: usize) -> Measured {
 }
 
 /// The depths every probe sweeps. Two decades of `d`, so a retained-per-frame checkpoint cannot
-/// hide inside a generous constant.
-const DEPTHS: [usize; 6] = [2, 4, 8, 16, 32, 64];
+/// hide inside a generous constant. Miri takes minutes for the deepest two.
+const DEPTHS: &[usize] = if cfg!(miri) {
+  &[2, 4, 8, 16]
+} else {
+  &[2, 4, 8, 16, 32, 64]
+};
 
 /// The counters are process-global. Every cell in this file takes this, measuring or not.
 static MEASURE: Mutex<()> = Mutex::new(());
@@ -508,7 +512,7 @@ const RETAINED_EXACT: isize = 3;
 fn retained_state_clones_do_not_grow_with_operator_depth() {
   let _g = measuring();
   let mut rows = Vec::new();
-  for d in DEPTHS {
+  for &d in DEPTHS {
     let m = measure(d);
     rows.push((d, m.live_at_deepest));
   }
@@ -544,7 +548,7 @@ const PEAK_EXACT: isize = 5;
 fn peak_live_states_are_independent_of_operator_depth() {
   let _g = measuring();
   let mut rows = Vec::new();
-  for d in DEPTHS {
+  for &d in DEPTHS {
     let m = measure(d);
     rows.push((d, m.peak));
   }
@@ -583,7 +587,7 @@ fn clone_envelope(d: usize) -> usize {
 fn total_state_clones_stay_inside_a_linear_envelope() {
   let _g = measuring();
   let mut rows = Vec::new();
-  for d in DEPTHS {
+  for &d in DEPTHS {
     let m = measure(d);
     rows.push((d, m.clones));
   }

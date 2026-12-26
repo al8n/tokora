@@ -76,7 +76,7 @@ fn nothing_is_scanned_twice() {
       }
     }
   }
-  for seed in crate::fuzz::seeds(4_000) {
+  for seed in crate::fuzz::seeds(if cfg!(miri) { 8 } else { 4_000 }) {
     let mut rng = Rng::new(seed);
     let parts = ["ab ", "12 ", "7. ", "%", "~", ") ", " "];
     let src: String = (0..rng.below(30)).map(|_| rng.pick(&parts)).collect();
@@ -322,6 +322,10 @@ impl<'inp> Lexer<'inp> for Stands {
 /// A lexer that never advances ends the parse after the same number of tokens, however the parser
 /// reads, and at whatever memory.
 #[test]
+#[cfg_attr(
+  miri,
+  ignore = "65,536 tokens that take nothing: a count, and no smaller one is the limit"
+)]
 fn a_lexer_that_stands_still_is_stopped() {
   const MOST: usize = 65_536;
   type Cx<W> = ParserContext<'static, Stands, Oops, Fatal, (), DefaultAlloc, W>;
@@ -413,6 +417,10 @@ impl<'inp> Lexer<'inp> for Rows {
 /// A token with a width ends a row of empty ones, also if a checkpoint is open: when the token behind it
 /// is given back, the next row is counted from its own beginning.
 #[test]
+#[cfg_attr(
+  miri,
+  ignore = "65,536 tokens that take nothing: a count, and no smaller one is the limit"
+)]
 fn a_row_of_empty_tokens_ends_at_a_letter() {
   const ROW: usize = 40_000;
   type I = Input<'static, ParserContext<'static, Rows, Oops, Fatal>>;

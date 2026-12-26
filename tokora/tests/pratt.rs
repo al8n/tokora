@@ -490,10 +490,14 @@ fn check_reading_on(text: &str, floor: u8) {
 /// Every sign of the table that a fold does not read on from, and one that is in no table.
 const SIGNS: &[u8] = b"1-~+&*^=<>!?%@;";
 
-/// Every text of at most `longest` signs out of `signs`.
+/// Miri takes long for each text, so it reads one of so many.
+const EACH: usize = 37;
+
+/// Every text of at most `longest` signs out of `signs`, or under Miri one of each [`EACH`].
 fn each_text(signs: &[u8], longest: usize, mut f: impl FnMut(&str)) {
   let mut text = String::new();
   let mut at = vec![0];
+  let mut n = 0_usize;
   while let Some(last) = at.last_mut() {
     if *last == signs.len() {
       at.pop();
@@ -502,7 +506,10 @@ fn each_text(signs: &[u8], longest: usize, mut f: impl FnMut(&str)) {
     }
     text.push(char::from(signs[*last]));
     *last += 1;
-    f(&text);
+    if !cfg!(miri) || n.is_multiple_of(EACH) {
+      f(&text);
+    }
+    n += 1;
     if at.len() < longest {
       at.push(0);
     } else {
@@ -618,39 +625,40 @@ fn check_blanks(text: &str, floor: u8) {
 #[test]
 fn every_short_text_comes_to_what_the_rules_say() {
   let mut n = 0;
-  each_text(SIGNS, 4, |text| {
+  each_text(SIGNS, if cfg!(miri) { 3 } else { 4 }, |text| {
     check(text, 0);
     check(text, FLOORS[n % FLOORS.len()]);
     n += 1;
   });
-  assert!(n > 50_000);
+  assert!(n > if cfg!(miri) { 90 } else { 50_000 });
 }
 
 #[test]
 fn long_texts_come_to_what_the_rules_say() {
   let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
   let mut right = 0;
-  for n in 0..20_000 {
+  const TEXTS: usize = if cfg!(miri) { 20 } else { 20_000 };
+  for n in 0..TEXTS {
     let text = rng.text();
     let floor = FLOORS[n % FLOORS.len()];
     check(&text, floor);
     check_blanks(&text, floor);
     right += usize::from(Model::of(&text, 0, false).tree.is_ok());
   }
-  assert!(right > 5_000, "{right} of them are expressions");
+  assert!(right > TEXTS / 4, "{right} of them are expressions");
 }
 
 #[test]
 fn folds_that_read_on_are_told_the_same_by_both_engines() {
   let mut n = 0;
-  each_text(b"1+pit[]e", 6, |text| {
+  each_text(b"1+pit[]e", if cfg!(miri) { 4 } else { 6 }, |text| {
     // Behind these a fold has nothing to read.
     if text.contains(['p', 'i', 't', '[']) && text.starts_with(['1', 'p']) {
       check_reading_on(text, FLOORS[n % 3]);
       n += 1;
     }
   });
-  assert!(n > 50_000, "{n}");
+  assert!(n > if cfg!(miri) { 20 } else { 50_000 }, "{n}");
 }
 
 // ── Folds that meddle with the input ──────────────────────────────────────────────────────────

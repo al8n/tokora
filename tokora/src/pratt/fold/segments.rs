@@ -294,14 +294,15 @@ fn a_long_chain_lays_one_segment_at_a_time() {
 #[cfg(any(feature = "std", feature = "alloc"))]
 fn a_stack_that_grows_comes_to_what_one_with_room_does() {
   const SIGNS: &[u8] = b"1-~*^<!?;";
-  let mut at = [0usize; 5];
+  // Miri reads one text of so many.
+  const EACH: usize = if cfg!(miri) { 701 } else { 1 };
   let mut grown = 0;
   for len in 1..=5 {
-    at = [0; 5];
-    'texts: loop {
-      let mut bytes = [0; 5];
-      for (byte, at) in bytes.iter_mut().zip(&at) {
-        *byte = SIGNS[*at];
+    for number in (0..SIGNS.len().pow(len as u32)).step_by(EACH) {
+      let (mut bytes, mut rest) = ([0; 5], number);
+      for byte in &mut bytes[..len] {
+        *byte = SIGNS[rest % SIGNS.len()];
+        rest /= SIGNS.len();
       }
       let text = text(&bytes[..len]);
       let mut driver = flat(TABLE, one).folding(on_prefix, on_infix, on_postfix);
@@ -310,22 +311,9 @@ fn a_stack_that_grows_comes_to_what_one_with_room_does() {
       assert_eq!(grown!(text, U2), came, "{text:?} by two");
       assert_eq!(grown!(text, U4), came, "{text:?} by four");
       grown += 1;
-      let mut place = 0;
-      loop {
-        at[place] += 1;
-        if at[place] < SIGNS.len() {
-          break;
-        }
-        at[place] = 0;
-        place += 1;
-        if place == len {
-          break 'texts;
-        }
-      }
     }
   }
-  assert_eq!(at, [0; 5]);
-  assert_eq!(grown, 66_429);
+  assert_eq!(grown, if cfg!(miri) { 99 } else { 66_429 });
 }
 
 /// Without an allocator, a driver holds 32 pending operators if nobody says otherwise.

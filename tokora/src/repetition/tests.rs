@@ -444,13 +444,17 @@ fn read(rules: Rules, text: &[K]) -> Read {
   Read { told, out }
 }
 
-/// Each text of up to four tokens, and each with an element that is broken where it stands, or that
+/// How long the texts are, and which of them are read. Miri takes seconds for each text under all rules.
+const LONGEST: usize = if cfg!(miri) { 3 } else { 4 };
+const EACH: usize = if cfg!(miri) { 83 } else { 1 };
+
+/// Each text of up to [`LONGEST`] tokens, and each with an element that is broken where it stands, or that
 /// tells something, in the place of a broken one that is taken.
 fn texts() -> Vec<Vec<K>> {
   let kinds = [K::Word, K::Comma, K::Close, K::Other, K::Bad];
   let mut all = vec![vec![]];
   let mut from = 0;
-  for _ in 0..4 {
+  for _ in 0..LONGEST {
     let to = all.len();
     for i in from..to {
       for kind in kinds {
@@ -573,6 +577,7 @@ const PLAIN: Rules = Rules {
 fn prepared() -> Vec<(Vec<K>, String)> {
   texts()
     .into_iter()
+    .step_by(EACH)
     .map(|text| {
       let src = written(&text);
       (text, src)
@@ -1041,12 +1046,13 @@ fn lists_in_lists_tell_in_the_order_of_the_text() {
       .wrapping_add(1_442_695_040_888_963_407);
     ((state >> 33) % n) as usize
   };
-  for _ in 0..4_000 {
+  for _ in 0..if cfg!(miri) { 12 } else { 4_000 } {
     let kinds = ["w", "w", "l", "b", ",", ",", "(", "(", ")", ")"];
     let tokens: Vec<_> = (0..below(14)).map(|_| kinds[below(10)]).collect();
     check(&tokens.join(" "));
   }
-  check(&format!("{}{}", "w ( ".repeat(30), ") ".repeat(30)));
+  let deep = if cfg!(miri) { 8 } else { 30 };
+  check(&format!("{}{}", "w ( ".repeat(deep), ") ".repeat(deep)));
 }
 
 // ── what a type says ───────────────────────────────────────────────────────────────────────────

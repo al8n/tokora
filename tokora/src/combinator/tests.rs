@@ -381,7 +381,13 @@ fn what_retries_read_is_bounded_by_what_they_pass_over() {
     let found = { found }.parse_input(&mut input(text)).is_ok();
     (found, read.get())
   };
-  for places in [10_u64, 1_000, 2_000, 4_000] {
+  // Miri reads two short ones: 60 places are enough for some that are not tried.
+  let texts: &[u64] = if cfg!(miri) {
+    &[10, 60]
+  } else {
+    &[10, 1_000, 2_000, 4_000]
+  };
+  for &places in texts {
     let tokens = 2 * places + 1;
     // The last try may begin just in time, and reads up to the end.
     let most = RETRY_READS_PER_TOKEN * tokens + RETRY_READS_AT_FIRST + tokens;
@@ -396,6 +402,9 @@ fn what_retries_read_is_bounded_by_what_they_pass_over() {
         }
       }
     }
+  }
+  if cfg!(miri) {
+    return;
   }
   // One try reads far, and what it has read is passed over then: the next place is tried.
   let far = "a ".repeat(3 * RETRY_READS_AT_FIRST as usize);

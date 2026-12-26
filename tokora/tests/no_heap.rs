@@ -534,7 +534,8 @@ fn every_size_of_the_memory_gives_the_answer_or_a_stop() {
   assert!(needed > 1_000, "{needed}");
 
   let mut places = Vec::new();
-  for size in 0..needed {
+  // Miri takes seconds for each size. A step that is odd keeps each alignment.
+  for size in (0..needed).step_by(if cfg!(miri) { 131 } else { 1 }) {
     match run(size).0 {
       Ok(some) => assert_eq!(some, whole, "over {size} bytes"),
       Err(Halt::Memory { at, .. }) => places.push(at),

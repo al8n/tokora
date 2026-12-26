@@ -1,10 +1,18 @@
 //! The programs over each memory, in tests that run beside each other.
 
+use core::ops::Range;
+
 use super::*;
-use crate::{
-  fuzz::seeds,
-  memory::{Heap, Ring},
-};
+use crate::memory::{Heap, Ring};
+
+/// The seeds of a test: `count` of them. Miri takes seconds for each, and runs three that do all of
+/// [`Op`] but one between them.
+fn seeds(count: u64) -> Range<u64> {
+  if cfg!(miri) {
+    return 143..146;
+  }
+  crate::fuzz::seeds(count)
+}
 
 fn every<S, W>(bomb: bool)
 where
@@ -278,6 +286,10 @@ fn a_loop_goes_on_behind_an_empty_token() {
 /// A lexer that stands still is stopped, whatever a parser looks at in between: the end of the source, or
 /// a token that another state of the lexer gives at the same place.
 #[test]
+#[cfg_attr(
+  miri,
+  ignore = "65,536 tokens that take nothing: a count, and no smaller one is the limit"
+)]
 fn a_look_does_not_hide_that_the_lexer_stands_still() {
   use crate::parse::{ParseInput as _, TryParseInput as _};
   /// An empty token in this state, and then the text, byte by byte.

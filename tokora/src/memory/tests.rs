@@ -18,7 +18,7 @@ fn is_a_queue<W: Memory<u32> + NewIn<DefaultAlloc>>(cap: usize) {
   let mut memory = W::new_in(DefaultAlloc::default());
   let mut model = VecDeque::new();
   let mut rng = Rng(77);
-  for i in 0..20_000 {
+  for i in 0..if cfg!(miri) { 200 } else { 20_000 } {
     match rng.below(7) {
       0..=3 => {
         let taken = memory.push(|| i);

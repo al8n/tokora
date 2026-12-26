@@ -211,6 +211,10 @@ impl<'inp> Lexer<'inp> for Stands {
 }
 
 #[test]
+#[cfg_attr(
+  miri,
+  ignore = "65,536 tokens that take nothing: a count, and no smaller one is the limit"
+)]
 fn a_lexer_that_does_not_advance_is_stopped() {
   let mut tokens = Tokens::<Stands>::new("abc");
   assert_eq!(tokens.by_ref().count(), 65_536);
