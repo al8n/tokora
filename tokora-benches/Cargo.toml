@@ -49,7 +49,7 @@ tokora = { path = "../tokora", default-features = false, features = [
   "logos",
   "rowan",
   "unstable-raw",
-  "combinators",
+  "pratt",
 ] }
 
 hybrid-arraydeque = { version = "0.1", default-features = false, features = [

@@ -17,11 +17,10 @@
 
 use tokora::rowan::{Language, NodeOrToken, SyntaxNode};
 use tokora::{
-  Emitter, InputRef, ParseContext, ParseInput, Token as TokenT,
-  cache::DefaultCache,
-  cst::{CstProfile, KindValidator, parse_lossless},
-  emitter::{CstEmitter, Fatal},
-  error::UnexpectedTokenOf,
+  Context, CstEmitter, Fatal, Input, Limits, PResult, ParseInput, Token as TokenT,
+  cst::{CstProfile, KindValidator, LosslessContext, parse_lossless},
+  error::UnexpectedToken,
+  lexer::LogosLexer,
   logos::{self, Logos},
   pratt::{PrattFoldOp, PrattInfix, PrattLHS, PrattPower, PrattRHS, Precedenced, pratt},
 };
@@ -175,7 +174,32 @@ impl TokenT<'_> for Token {
   }
 }
 
-type CExprLexer<'a> = tokora::lexer::LogosLexer<'a, Token>;
+type CExprLexer<'a> = LogosLexer<'a, Token>;
+
+/// What the productions ask of their context: its lexer, its error, and an emitter that writes a
+/// tree.
+trait CExprCx<'inp, E>:
+  Context<
+    'inp,
+    Lexer = CExprLexer<'inp>,
+    Error = E,
+    Lang = (),
+    Emitter: CstEmitter<'inp, CExprLexer<'inp>, E>,
+  >
+{
+}
+impl<'inp, E, C> CExprCx<'inp, E> for C where
+  C: Context<
+      'inp,
+      Lexer = CExprLexer<'inp>,
+      Error = E,
+      Lang = (),
+      Emitter: CstEmitter<'inp, CExprLexer<'inp>, E>,
+    >
+{
+}
+
+type Cx<'inp> = LosslessContext<'inp, CExprLexer<'inp>, CExprError, Fatal>;
 
 // ── Error ───────────────────────────────────────────────────────────────────────
 
@@ -192,8 +216,8 @@ impl From<LexError> for CExprError {
   }
 }
 
-impl<'inp> From<UnexpectedTokenOf<'inp, CExprLexer<'inp>>> for CExprError {
-  fn from(_: UnexpectedTokenOf<'inp, CExprLexer<'inp>>) -> Self {
+impl<'a, T, K: Clone, S, G: ?Sized> From<UnexpectedToken<'a, T, K, S, G>> for CExprError {
+  fn from(_: UnexpectedToken<'a, T, K, S, G>) -> Self {
     CExprError::UnexpectedToken
   }
 }
@@ -214,12 +238,6 @@ impl<O, Lang: ?Sized, Set: Clone + 'static> From<tokora::error::UnexpectedEoRhs<
   for CExprError
 {
   fn from(_: tokora::error::UnexpectedEoRhs<O, Lang, Set>) -> Self {
-    CExprError::UnexpectedEot
-  }
-}
-
-impl<O, Lang: ?Sized> From<tokora::error::RecursionLimitReached<O, Lang>> for CExprError {
-  fn from(_: tokora::error::RecursionLimitReached<O, Lang>) -> Self {
     CExprError::UnexpectedEot
   }
 }
@@ -292,7 +310,7 @@ impl SyntaxKind {
   }
 }
 
-fn map_token(tok: &Token) -> u16 {
+fn map_token(tok: <Token as TokenT<'_>>::Kind, _: &str) -> u16 {
   (match tok {
     Token::Whitespace => K::Whitespace,
     Token::Comment => K::Comment,
@@ -427,20 +445,15 @@ enum PostfixOp {
 // token is committed into the wrapping node, so the tree already records which operator it
 // was. Only the postfix tag is carried, because the fold behavior and node kind differ by it.
 
-type CExprIn<'inp, 'x, Ctx> = InputRef<'inp, 'x, CExprLexer<'inp>, Ctx>;
+type CExprIn<'inp, Ctx> = Input<'inp, Ctx>;
 
-fn parse_lhs<'inp, Ctx>(
-  inp: &mut CExprIn<'inp, '_, Ctx>,
-) -> Result<PrattLHS<(), (), Power>, CExprError>
-where
-  Ctx: ParseContext<'inp, CExprLexer<'inp>>,
-  Ctx::Emitter:
-    CstEmitter<'inp, CExprLexer<'inp>> + Emitter<'inp, CExprLexer<'inp>, Error = CExprError>,
-{
+fn parse_lhs<'inp, Ctx: CExprCx<'inp, CExprError>>(
+  inp: &mut CExprIn<'inp, Ctx>,
+) -> PResult<'inp, PrattLHS<(), (), Power>, Ctx> {
   inp.skip_while(|t| t.is_trivia())?;
   match inp.next()? {
-    None => Err(CExprError::UnexpectedEot),
-    Some(tok) => match tok.into_data() {
+    None => Err(CExprError::UnexpectedEot.into()),
+    Some(tok) => match tok.data {
       Token::Num | Token::Ident => Ok(PrattLHS::Operand(())),
       // Grouping: `(` expr `)` — parens land as bare tokens around the inner expression.
       Token::LParen => {
@@ -455,18 +468,14 @@ where
       | Token::Tilde
       | Token::PlusPlus
       | Token::MinusMinus => Ok(PrattLHS::Prefix(Precedenced::new((), PREC_PREFIX))),
-      _ => Err(CExprError::UnexpectedToken),
+      _ => Err(CExprError::UnexpectedToken.into()),
     },
   }
 }
 
-fn parse_rhs<'inp, Ctx>(
-  inp: &mut CExprIn<'inp, '_, Ctx>,
-) -> Result<PrattRHS<(), (), (), PostfixOp, Power>, CExprError>
-where
-  Ctx: ParseContext<'inp, CExprLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, CExprLexer<'inp>, Error = CExprError>,
-{
+fn parse_rhs<'inp, Ctx: CExprCx<'inp, CExprError>>(
+  inp: &mut CExprIn<'inp, Ctx>,
+) -> PResult<'inp, PrattRHS<(), (), (), PostfixOp, Power>, Ctx> {
   macro_rules! infix_l {
     ($prec:expr) => {
       PrattRHS::Infix(Precedenced::new(PrattInfix::Left(()), $prec))
@@ -475,7 +484,7 @@ where
   inp.skip_while(|t| t.is_trivia())?;
   match inp.next()? {
     None => Ok(PrattRHS::End),
-    Some(tok) => Ok(match tok.into_data() {
+    Some(tok) => Ok(match tok.data {
       // Infix (all left-associative).
       Token::PipePipe => infix_l!(PREC_OR),
       Token::AmpAmp => infix_l!(PREC_AND),
@@ -499,43 +508,30 @@ where
   }
 }
 
-fn fold_prefix<'inp, Ctx>(
-  _inp: &mut CExprIn<'inp, '_, Ctx>,
+fn fold_prefix<'inp, Ctx: CExprCx<'inp, CExprError>>(
+  _inp: &mut CExprIn<'inp, Ctx>,
   _operand: (),
   _op: Precedenced<(), Power>,
-) -> Result<(), CExprError>
-where
-  Ctx: ParseContext<'inp, CExprLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, CExprLexer<'inp>, Error = CExprError>,
-{
+) -> PResult<'inp, (), Ctx> {
   Ok(())
 }
 
-fn fold_infix<'inp, Ctx>(
-  _inp: &mut CExprIn<'inp, '_, Ctx>,
+fn fold_infix<'inp, Ctx: CExprCx<'inp, CExprError>>(
+  _inp: &mut CExprIn<'inp, Ctx>,
   _left: (),
   _right: (),
   _op: Precedenced<PrattInfix<(), (), ()>, Power>,
-) -> Result<(), CExprError>
-where
-  Ctx: ParseContext<'inp, CExprLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, CExprLexer<'inp>, Error = CExprError>,
-{
+) -> PResult<'inp, (), Ctx> {
   Ok(())
 }
 
 /// The postfix fold. For `[i]`, `(args)`, and `? t : f` it consumes the tokens that follow
 /// the trigger the driver already read — and the driver wraps the whole region afterward.
-fn fold_postfix<'inp, Ctx>(
-  inp: &mut CExprIn<'inp, '_, Ctx>,
+fn fold_postfix<'inp, Ctx: CExprCx<'inp, CExprError>>(
+  inp: &mut CExprIn<'inp, Ctx>,
   _operand: (),
   op: Precedenced<PostfixOp, Power>,
-) -> Result<(), CExprError>
-where
-  Ctx: ParseContext<'inp, CExprLexer<'inp>>,
-  Ctx::Emitter:
-    CstEmitter<'inp, CExprLexer<'inp>> + Emitter<'inp, CExprLexer<'inp>, Error = CExprError>,
-{
+) -> PResult<'inp, (), Ctx> {
   match op.into_data() {
     PostfixOp::Inc | PostfixOp::Dec => Ok(()),
 
@@ -549,7 +545,7 @@ where
     PostfixOp::Call => {
       inp.skip_while(|t| t.is_trivia())?;
       if inp
-        .try_expect(|t| matches!(t.data().kind(), Token::RParen))?
+        .try_expect(|t| matches!(t.data.kind(), Token::RParen))?
         .is_some()
       {
         return Ok(()); // empty call: f()
@@ -558,16 +554,16 @@ where
       loop {
         inp.skip_while(|t| t.is_trivia())?;
         if inp
-          .try_expect(|t| matches!(t.data().kind(), Token::RParen))?
+          .try_expect(|t| matches!(t.data.kind(), Token::RParen))?
           .is_some()
         {
           return Ok(());
         }
         if inp
-          .try_expect(|t| matches!(t.data().kind(), Token::Comma))?
+          .try_expect(|t| matches!(t.data.kind(), Token::Comma))?
           .is_none()
         {
-          return Err(CExprError::UnexpectedToken);
+          return Err(CExprError::UnexpectedToken.into());
         }
         parse_expr(inp)?; // subsequent argument
       }
@@ -597,37 +593,30 @@ fn cexpr_kinds(op: PrattFoldOp<'_, (), (), (), (), PostfixOp>) -> Option<u16> {
 }
 
 /// Skips leading trivia, then consumes exactly `want`.
-fn expect<'inp, Ctx>(inp: &mut CExprIn<'inp, '_, Ctx>, want: Token) -> Result<(), CExprError>
-where
-  Ctx: ParseContext<'inp, CExprLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, CExprLexer<'inp>, Error = CExprError>,
-{
+fn expect<'inp, Ctx: CExprCx<'inp, CExprError>>(
+  inp: &mut CExprIn<'inp, Ctx>,
+  want: Token,
+) -> PResult<'inp, (), Ctx> {
   inp.skip_while(|t| t.is_trivia())?;
-  match inp.try_expect(|t| t.data().kind() == want)? {
+  match inp.try_expect(|t| t.data.kind() == want)? {
     Some(_) => Ok(()),
-    None => Err(CExprError::UnexpectedToken),
+    None => Err(CExprError::UnexpectedToken.into()),
   }
 }
 
 /// One full expression through the typed Pratt driver, with the CST seam configured.
-fn parse_expr<'inp, Ctx>(inp: &mut CExprIn<'inp, '_, Ctx>) -> Result<(), CExprError>
-where
-  Ctx: ParseContext<'inp, CExprLexer<'inp>>,
-  Ctx::Emitter:
-    CstEmitter<'inp, CExprLexer<'inp>> + Emitter<'inp, CExprLexer<'inp>, Error = CExprError>,
-{
+fn parse_expr<'inp, Ctx: CExprCx<'inp, CExprError>>(
+  inp: &mut CExprIn<'inp, Ctx>,
+) -> PResult<'inp, (), Ctx> {
   pratt(parse_lhs, parse_rhs, fold_prefix, fold_infix, fold_postfix)
     .with_cst_kinds(cexpr_kinds)
     .parse_input(inp)
 }
 
 /// Top-level: leading trivia, one expression, trailing trivia — every byte committed.
-fn program<'inp, Ctx>(inp: &mut CExprIn<'inp, '_, Ctx>) -> Result<(), CExprError>
-where
-  Ctx: ParseContext<'inp, CExprLexer<'inp>>,
-  Ctx::Emitter:
-    CstEmitter<'inp, CExprLexer<'inp>> + Emitter<'inp, CExprLexer<'inp>, Error = CExprError>,
-{
+fn program<'inp, Ctx: CExprCx<'inp, CExprError>>(
+  inp: &mut CExprIn<'inp, Ctx>,
+) -> PResult<'inp, (), Ctx> {
   inp.skip_while(|t| t.is_trivia())?;
   parse_expr(inp)?;
   inp.skip_while(|t| t.is_trivia())?;
@@ -652,14 +641,8 @@ fn parse_to_tree(src: &str) -> SyntaxNode<CExprLang> {
   // argument is the lexer's `State`: `LogosLexer` inherits logos' `Extras`, which this grammar
   // leaves at `()`. Spell the unit literal rather than `Default::default()` — the latter is a
   // `clippy::unit_arg` and reads as though a state were being configured.
-  let (cst, parsed) = parse_lossless(
-    src,
-    (),
-    Fatal::<CExprError>::new(),
-    profile,
-    DefaultCache::<CExprLexer<'_>>::default(),
-    program,
-  );
+  let (cst, parsed) =
+    parse_lossless::<Cx<'_>, _, _>(src, (), Fatal, profile, Limits::DEFAULT, program);
   parsed.expect("parse succeeds");
   let (green, _emitter) = cst.finish(K::Root.raw());
   SyntaxNode::<CExprLang>::new_root(green.expect("well-formed tree"))

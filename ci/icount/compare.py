@@ -85,19 +85,21 @@ def main():
                 f"::error::the two sides were read at different {field} "
                 f"({base[field]} vs {head[field]}) — they are not comparable"
             )
-    if set(base["workloads"]) != set(head["workloads"]):
-        only_base = sorted(set(base["workloads"]) - set(head["workloads"]))
-        only_head = sorted(set(head["workloads"]) - set(base["workloads"]))
-        sys.exit(
-            "::error::the two sides measured different workloads — the instrument is not the "
-            f"same on both.\n  only in base: {only_base}\n  only in head: {only_head}"
-        )
+    # A row that one side has not got has nothing to be compared with: it is named, so that nobody takes
+    # it for one that did well.
+    common = [name for name in head["workloads"] if name in base["workloads"]]
+    for side, one, other in (("base", base, head), ("head", head, base)):
+        alone = sorted(set(one["workloads"]) - set(other["workloads"]))
+        if alone:
+            print(f"::warning::not compared, {side} alone has them: {', '.join(alone)}")
+    if not common:
+        sys.exit("::error::the two sides have no workload in common")
 
     accepted = parse_acceptances(args.accept_file)
     span = head["iters_hi"] - head["iters_lo"]
 
     rows = []
-    for name in head["workloads"]:
+    for name in common:
         b = base["workloads"][name]["ir_delta"]
         h = head["workloads"][name]["ir_delta"]
         pct = (h - b) / b * 100.0

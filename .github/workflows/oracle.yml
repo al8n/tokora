@@ -1,0 +1,51 @@
+# The oracle of the input layer, over programs that nobody has run yet.
+#
+# `CI` runs the same first programs on every push. Here a million more run once a week, and the next
+# run goes on where the last one ended. A program that fails prints its seed, and is run again alone
+# with `TOKORA_SEED=<seed> cargo test -p tokora --features fuzz,unstable-raw,pratt,rowan --lib oracle`.
+name: Oracle
+
+on:
+  workflow_dispatch:
+    inputs:
+      programs:
+        description: How many programs for each memory
+        default: "1000000"
+  schedule:
+    - cron: "0 3 * * 1"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -Dwarnings
+  PROGRAMS: ${{ inputs.programs || '1000000' }}
+
+jobs:
+  oracle:
+    name: oracle
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: rustup update stable --no-self-update && rustup default stable
+      - name: Build
+        run: >-
+          cargo test --release -p tokora --lib --no-run
+          --features std,logos,rowan,pratt,unstable-raw,fuzz
+      # The tests that take `TOKORA_ORACLE` are the ones whose programs follow from a seed.
+      - name: Run
+        env:
+          RUN: ${{ github.run_number }}
+        run: |
+          export TOKORA_ORACLE="$PROGRAMS" TOKORA_FROM="$((RUN * PROGRAMS))"
+          echo "seeds $TOKORA_FROM to $((TOKORA_FROM + PROGRAMS))"
+          cargo test --release -p tokora --lib \
+            --features std,logos,rowan,pratt,unstable-raw,fuzz \
+            -- oracle a_tree_is_what_the_programs_say

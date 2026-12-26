@@ -11,9 +11,8 @@
 //!
 //! That gap has cost this crate twice, both times the same way:
 //!
-//! - `UnexpectedEnd` gained a private `terminal: bool`. The derive picked it up, four
-//!   downstream parity tests and five golden fixtures went red, and the change was disclosed
-//!   nowhere.
+//! - `UnexpectedEnd` gained a private field. The derive picked it up, four downstream parity tests
+//!   and five golden fixtures went red, and the change was disclosed nowhere.
 //! - `MissingToken` and `UnexpectedToken` composed `Expected`'s `Display` — which opens with
 //!   the word "expected" — under a literal `", expected {}"`, rendering `expected expected`.
 //!   `MissingToken`'s doubling was pinned, so it was *known*. `UnexpectedToken`'s was pinned
@@ -39,27 +38,12 @@
 use std::format;
 
 use tokora::SimpleSpan;
-use tokora::error::{
-  FullContainer, RecursionLimitReached, TooFew, TooMany, Unclosed, UnexpectedEot,
-};
-use tokora::error::{MissingToken, SeparatedError, SeparatorPosition, UnexpectedToken};
 #[cfg(feature = "pratt")]
-use tokora::error::{NonAssociativeChain, PrattStackFull};
+use tokora::error::NonAssociativeChain;
+use tokora::error::{FullContainer, TooFew, TooMany, Unclosed, UnexpectedEot};
+use tokora::error::{MissingToken, SeparatedError, SeparatorPosition, UnexpectedToken};
 use tokora::punct::Paren;
-use tokora::state::{RecursionLimiter, RecursionTracker};
 use tokora::utils::CowStr;
-
-/// The tracker's own report, built the one way a caller can build one: exceed a limiter.
-///
-/// `RecursionLimitReached` stores it whole and renders two of its numbers, so freezing the outer
-/// type's `Display` means going through this.
-fn exceeded(limitation: usize, depth: usize) -> tokora::state::RecursionLimitExceeded {
-  let mut limiter = RecursionLimiter::with_limitation(limitation);
-  for _ in 0..depth {
-    limiter.increase();
-  }
-  RecursionTracker::check(&limiter).expect_err("the depth was walked past the limitation")
-}
 
 /// A `Display` shim for the carriers that render through an inherent `display_fmt` rather than
 /// a `Display` impl. Freezing them needs the same wrapper a consumer would write.
@@ -213,36 +197,17 @@ fn display_renders_are_frozen() {
     "non-associative operator cannot be chained at its own power; input handed back at 5, at or \
      before the operator"
   );
-
-  // The trip's number is the other kind: committed consumption at the frame that could not be
-  // entered, which is where the limit was reached and is not a claim about any construct.
-  let trip: RecursionLimitReached = RecursionLimitReached::of(15, exceeded(8, 9));
-  assert_eq!(
-    format!("{trip}"),
-    "recursion limit reached at 15: depth 9, maximum 8"
-  );
-
-  // The full expression stack: committed consumption after the operator that could not be
-  // stacked, and the bound that refused it.
-  #[cfg(feature = "pratt")]
-  let full: PrattStackFull = PrattStackFull::of(12, 32);
-  #[cfg(feature = "pratt")]
-  assert_eq!(
-    format!("{full}"),
-    "expression operator stack is full at 12: capacity 32"
-  );
 }
 
 // ── Debug ───────────────────────────────────────────────────────────────────
 
 #[test]
 fn debug_renders_are_frozen() {
-  // Derived. A field addition moves this by itself — the `UnexpectedEnd`/`terminal` class.
+  // Derived. A field that is added or taken away moves this by itself.
   let eot: UnexpectedEot<usize> = UnexpectedEot::eot(7);
-  let rendered = format!("{eot:?}");
-  assert!(
-    rendered.contains("terminal: false"),
-    "the derived Debug must carry the terminal flag it gained; got {rendered:?}"
+  assert_eq!(
+    format!("{eot:?}"),
+    "UnexpectedEnd { offset: 7, name: Some(\"token stream\"), hint: TokenHint, expected: None, _lang: PhantomData<()> }"
   );
 
   // Hand-written. A field addition leaves these STALE unless someone edits them, which is the
@@ -286,21 +251,6 @@ fn debug_renders_are_frozen() {
     format!("{chain:?}"),
     "NonAssociativeChain { at: 5, _lang: PhantomData<()> }"
   );
-
-  let trip: RecursionLimitReached = RecursionLimitReached::of(15, exceeded(8, 9));
-  assert_eq!(
-    format!("{trip:?}"),
-    "RecursionLimitReached { at: 15, exceeded: RecursionLimitExceeded(RecursionLimiter { max: 8, \
-     current: 9 }), _lang: PhantomData<()> }"
-  );
-
-  #[cfg(feature = "pratt")]
-  let full: PrattStackFull = PrattStackFull::of(12, 32);
-  #[cfg(feature = "pratt")]
-  assert_eq!(
-    format!("{full:?}"),
-    "PrattStackFull { at: 12, capacity: 32, _lang: PhantomData<()> }"
-  );
 }
 
 // ── The suite's own teeth ───────────────────────────────────────────────────
@@ -321,15 +271,6 @@ fn the_freeze_can_fail() {
     format!("{}", ShowMissing(without)),
     format!("{}", ShowMissing(with)),
     "the name channel must reach Display, or the pins above cannot see it move"
-  );
-
-  // The terminal flag: the exact field whose silent addition cost a bisect.
-  let ordinary: UnexpectedEot<usize> = UnexpectedEot::eot(7);
-  let terminal: UnexpectedEot<usize> = UnexpectedEot::eot(7).into_terminal();
-  assert_ne!(
-    format!("{ordinary:?}"),
-    format!("{terminal:?}"),
-    "the terminal flag must reach Debug, or this suite could not have caught the R1 break"
   );
 
   // The `Expected` composition: with and without an expected set.
@@ -362,16 +303,5 @@ fn the_freeze_can_fail() {
     format!("{}", NonAssociativeChain::<usize>::of(6)),
     "the handback offset must reach Display — it is the only thing this render carries, and \
      naming it wrongly is exactly the defect the pin above exists for"
-  );
-  assert_ne!(
-    format!("{}", RecursionLimitReached::<usize>::of(15, exceeded(8, 9))),
-    format!("{}", RecursionLimitReached::<usize>::of(15, exceeded(4, 5))),
-    "the tracker's report must reach Display, and not only the offset in front of it"
-  );
-  #[cfg(feature = "pratt")]
-  assert_ne!(
-    format!("{}", PrattStackFull::<usize>::of(12, 32)),
-    format!("{}", PrattStackFull::<usize>::of(12, 8)),
-    "the bound that refused must reach Display, and not only the offset in front of it"
   );
 }

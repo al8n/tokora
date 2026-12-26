@@ -15,7 +15,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   PACKAGE: tokora
-  RUST_TOOLCHAIN: 1.95.0
+  RUST_TOOLCHAIN: 1.100.1
   CRATES_API: https://crates.io/api/v1
 
 jobs:
@@ -42,7 +42,7 @@ jobs:
           persist-credentials: false
           ref: ${{ github.sha }}
 
-      - name: Install Rust 1.95.0
+      - name: Install Rust 1.100.1
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
 
       - name: Verify identity, gates, package, registry, and release state
@@ -326,7 +326,7 @@ jobs:
           persist-credentials: false
           ref: ${{ github.sha }}
 
-      - name: Install Rust 1.95.0
+      - name: Install Rust 1.100.1
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
 
       - name: Revalidate after environment approval
