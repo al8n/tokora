@@ -1,5 +1,5 @@
 use super::*;
-use crate::lexer::DummyToken;
+use crate::token::dummy::DummyToken;
 
 // DummyToken implements PunctuatorToken with all defaults (returning None)
 

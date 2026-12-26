@@ -63,7 +63,7 @@
 //! let missing_ident = Ident::<String, SimpleSpan, YulLang>::missing(span);
 //! ```
 
-use core::marker::PhantomData;
+use core::{marker::PhantomData, ops::AddAssign};
 
 use super::Status;
 use crate::{
@@ -344,6 +344,7 @@ impl<S: ?Sized, Span, Lang: ?Sized> Ident<S, Span, Lang> {
   pub fn bump(&mut self, by: &Span::Offset) -> &mut Self
   where
     Span: crate::span::Span,
+    Span::Offset: for<'a> AddAssign<&'a Span::Offset>,
   {
     self.span.bump(by);
     self

@@ -13,7 +13,7 @@ pub(crate) mod tracker;
 
 /// A recorded read-frontier value together with **which scan recorded it**.
 ///
-/// The value channel behind [`Lexer::read_frontier`](crate::Lexer::read_frontier) for the
+/// The value channel behind [`Scan::looked`](crate::Scan::looked) for the
 /// bundled logos adapter lives in the lexer state, because the state *is* the `logos` `Extras`
 /// and that is the one thing a callback can write to. What a callback cannot do is decide
 /// whether the item the adapter is about to return is the item it was called for.
@@ -123,23 +123,23 @@ pub trait State: core::fmt::Debug + Clone {
   /// Checks the state for errors.
   ///
   /// Not to be confused with [`Check::check`](crate::parse::Check::check) (the parser-side value
-  /// predicate) or [`Lexer::check`](crate::Lexer::check) (the lexer-level probe that
+  /// predicate) or `Lexer::scan` (which finds the next item, and stops where this says so; it
   /// typically wraps this one into the token's error type).
   fn check(&self) -> Result<(), Self::Error>;
 
   /// Takes the [`Probe`] the most recent scan recorded here, leaving nothing behind.
   ///
-  /// This is the **value channel** behind [`Lexer::read_frontier`](crate::Lexer::read_frontier)
+  /// This is the **value channel** behind [`Scan::looked`](crate::Scan::looked)
   /// for an adapter that cannot see its engine's probe frontier. The bundled logos adapter is the
   /// case it exists for: such a lexer's `State` *is* the logos `Extras`, which is the one thing a
   /// `logos` callback can write to, and a callback that peeks with `lexer.remainder()` knows
-  /// exactly how far it looked. Recording it is what lets `LogosLexer::read_frontier` answer with
+  /// exactly how far it looked. Recording it is what lets `LogosLexer::scan` answer with
   /// an offset instead of falling back to the vocabulary's coarse
   /// [`Token::SCAN_LOOKAHEAD`](crate::Token::SCAN_LOOKAHEAD).
   ///
   /// Offsets are `usize` because that is the offset type of every source the logos adapter can
   /// carry. A hand-written lexer implements
-  /// [`Lexer::read_frontier`](crate::Lexer::read_frontier) directly and never needs this.
+  /// [`Scan::looked`](crate::Scan::looked) directly and never needs this.
   ///
   /// # Reading IS clearing, and that is the point
   ///
@@ -176,7 +176,7 @@ pub trait State: core::fmt::Debug + Clone {
   ///
   /// The pre-scan take is a second, independent guard: provenance rejects a stale value by
   /// mismatch, and taking removes it, so a rebuilt lexer positioned by
-  /// [`bump`](crate::Lexer::bump) cannot start an item at exactly the offset a restored state's
+  /// [`Lexer::scan`](crate::Lexer::scan) cannot start an item at exactly the offset a restored state's
   /// value was keyed to.
   ///
   /// # What a recorded value must cover
@@ -207,7 +207,7 @@ pub trait State: core::fmt::Debug + Clone {
   /// empty `#[inline(always)]` body.
   ///
   /// Like everything else a scan makes visible, it must be a pure function of source, offset and
-  /// state (see the [determinism clause](crate::Lexer#the-lexer-contract)). Living in the state is
+  /// state (see the [determinism clause](crate::Lexer#contract)). Living in the state is
   /// exactly what makes it rewind with a checkpoint restore and reproduce on replay.
   #[inline(always)]
   fn take_probe(&mut self) -> Option<Probe> {

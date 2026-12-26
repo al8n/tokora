@@ -108,7 +108,7 @@
 //! by hand — and it is mutable through `data_mut`, so it reports what the node says rather
 //! than whether the parser found one.
 
-use core::marker::PhantomData;
+use core::{marker::PhantomData, ops::AddAssign};
 
 use super::Status;
 use crate::{error::ErrorNode, span::AsSpan, utils::IntoComponents};
@@ -300,6 +300,7 @@ macro_rules! define_literal {
       pub fn bump(&mut self, by: &Span::Offset) -> &mut Self
       where
         Span: $crate::__private::span::Span,
+        Span::Offset: for<'a> AddAssign<&'a Span::Offset>,
       {
         self.span.bump(by);
         self

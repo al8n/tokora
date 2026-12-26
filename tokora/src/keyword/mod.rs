@@ -1,3 +1,9 @@
+//! Words of a language, as types: [`keyword!`](crate::keyword!) makes them, and [`Reserved`] is what they are.
+
+mod word;
+
+pub use word::Reserved;
+
 /// Defines a keyword.
 ///
 /// # Examples
@@ -17,7 +23,7 @@ macro_rules! keyword {
       $name:ident, $syntax_tree_display: literal, $kw:literal
     )
   ),+$(,)?) => {
-    paste::paste! {
+    $crate::__private::paste::paste! {
       $(
         #[doc = "The `" $kw "` keyword"]
         $(#[$meta])*
@@ -159,72 +165,14 @@ macro_rules! keyword {
           }
         }
 
-        impl $name {
-          #[doc = "A parser that parses a token and returns a `" $name "` instance if it matches the `" $kw "` keyword."]
-          ///
-          /// If the function returns `Ok(ParseAttempt::Decline)`, it means the next token is not the
-          /// `" $kw "` keyword, and promises no valid token is consumed.
-          pub fn try_parse<'inp, L, Ctx, Lang: ?::core::marker::Sized, Cmpl>(
-            inp: &mut $crate::InputRef<'inp, '_, L, Ctx, Lang, Cmpl>,
-          ) -> ::core::result::Result<
-            $crate::ParseAttempt<$name<L::Span, (), Lang>>,
-            <Ctx::Emitter as $crate::Emitter<'inp, L, Lang>>::Error,
-          >
-          where
-            L: $crate::Lexer<'inp>,
-            L::Token: $crate::__private::token::KeywordToken<'inp>,
-            Ctx: $crate::ParseContext<'inp, L, Lang>,
-            Cmpl: $crate::input::SurfaceIncomplete<'inp, L, Ctx, Lang>,
-            <Ctx::Emitter as $crate::Emitter<'inp, L, Lang>>::Error:
-              ::core::convert::From<$crate::error::UnexpectedEot<L::Offset, Lang>>,
-          {
-            inp
-              .try_expect_or_stop(|t| ::core::cmp::PartialEq::eq(
-                &$crate::__private::token::KeywordToken::keyword(t.into_data()),
-                &::core::option::Option::Some($kw),
-              ))
-              .map(|res| res.map(|tok| $name::new(tok.into_span()).change_language()).into())
-          }
+        impl<S, C, Lang: ?::core::marker::Sized> $crate::keyword::Reserved for $name<S, C, Lang> {
+          type At<Where, Of: ?::core::marker::Sized> = $name<Where, (), Of>;
 
-          #[doc = "A parser that parses the `" $kw "` keyword, erroring when the next token is not that keyword."]
-          ///
-          /// Unlike [`try_parse`](Self::try_parse), an unexpected token is converted into an
-          /// `UnexpectedToken` error carrying the found token, and end of input into an
-          /// `UnexpectedEot` error.
-          ///
-          /// The error carries the found token; it does not carry an expected-token entry — the expected keyword is statically known at the call site.
-          pub fn parse<'inp, L, Ctx, Lang: ?::core::marker::Sized, Cmpl>(
-            inp: &mut $crate::InputRef<'inp, '_, L, Ctx, Lang, Cmpl>,
-          ) -> ::core::result::Result<$name<L::Span, (), Lang>, <Ctx::Emitter as $crate::Emitter<'inp, L, Lang>>::Error>
-          where
-            L: $crate::Lexer<'inp>,
-            L::Token: $crate::__private::token::KeywordToken<'inp>,
-            Ctx: $crate::ParseContext<'inp, L, Lang>,
-            Cmpl: $crate::input::SurfaceIncomplete<'inp, L, Ctx, Lang>,
-            <Ctx::Emitter as $crate::Emitter<'inp, L, Lang>>::Error:
-              ::core::convert::From<$crate::error::UnexpectedEot<L::Offset, Lang>>
-              + ::core::convert::From<$crate::error::UnexpectedToken<'inp, L::Token, <L::Token as $crate::Token<'inp>>::Kind, L::Span, Lang>>,
-          {
-            match inp.next_or_stop()? {
-              ::core::option::Option::Some(spanned) => {
-                if ::core::cmp::PartialEq::eq(
-                  &$crate::__private::token::KeywordToken::keyword(spanned.data()),
-                  &::core::option::Option::Some($kw),
-                ) {
-                  ::core::result::Result::Ok($name::new(spanned.into_span()).change_language())
-                } else {
-                  let (span, tok) = spanned.into_components();
-                  ::core::result::Result::Err(
-                    $crate::error::UnexpectedToken::of(span).with_found(tok).into(),
-                  )
-                }
-              }
-              ::core::option::Option::None => ::core::result::Result::Err(
-                $crate::error::UnexpectedEot::eot_of(
-                  $crate::__private::span::Span::end(inp.span()),
-                ).into(),
-              ),
-            }
+          const WORD: &'static ::core::primitive::str = $kw;
+
+          #[inline]
+          fn at<Where, Of: ?::core::marker::Sized>(span: Where) -> $name<Where, (), Of> {
+            $name::new(span).change_language()
           }
         }
 
@@ -287,5 +235,5 @@ macro_rules! keyword {
   };
 }
 
-#[cfg(all(test, feature = "std", feature = "logos_0_16"))]
+#[cfg(test)]
 mod tests;

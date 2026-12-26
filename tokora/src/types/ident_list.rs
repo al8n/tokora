@@ -1,4 +1,4 @@
-use core::marker::PhantomData;
+use core::{marker::PhantomData, ops::AddAssign};
 
 // No `RecoveryState` import: `Ident`'s three predicates are inherent, so they win the pick here
 // without one. That is the same resolution a downstream crate gets, and the reason `Ident` keeps
@@ -201,6 +201,7 @@ impl<S, Span, Container, Lang: ?Sized> IdentList<S, Span, Container, Lang> {
   where
     Span: crate::span::Span,
     Container: AsMut<[Ident<S, Span, Lang>]>,
+    Span::Offset: for<'a> AddAssign<&'a Span::Offset>,
   {
     self.span.bump(by);
     self.identifiers.as_mut().iter_mut().for_each(|seg| {
