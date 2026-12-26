@@ -1,0 +1,9 @@
+error[E0599]: no method named `at_least` found for struct `Repetition<Just<Kind, ParserContext<'_, Words, (), Fatal, (), std::alloc::Global, Heap<Slot<'_, Words>, 4096>>>, tokora::repetition::Adjacent, AtLeast>` in the current scope
+  --> tests/ui/repetition_twice.rs:66:64
+   |
+66 |   let _ = just::<_, Cx<'_>>(Kind::Word).repeated().at_least(1).at_least(2);
+   |                                                                ^^^^^^^^ method not found in `Repetition<Just<Kind, ParserContext<'_, Words, (), Fatal, (), std::alloc::Global, Heap<Slot<'_, Words>, 4096>>>, tokora::repetition::Adjacent, AtLeast>`
+   |
+   = note: the method was found for
+           - `Repetition<P, S, AtMost, L, T, U, D>`
+           - `Repetition<P, S, tokora::repetition::Unbounded, L, T, U, D>`

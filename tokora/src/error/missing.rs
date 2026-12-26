@@ -1,4 +1,4 @@
-use core::{fmt, marker::PhantomData};
+use core::{fmt, marker::PhantomData, ops::AddAssign};
 
 use crate::{
   span::{SimpleSpan, Span},
@@ -7,7 +7,7 @@ use crate::{
 
 /// Describes a missing syntax element between two anchors.
 ///
-/// `Missing<T, Lang>` remembers the span immediately **before** the missing syntax and,
+/// `Missing<T, S, Lang>` remembers the span immediately **before** the missing syntax and,
 /// optionally, the span immediately **after** it. This allows diagnostics to highlight the
 /// precise gap where the parser expected a `T` node. The generic `T` refers to a
 /// [`Syntax`] implementation so the error can report the exact syntax kind via
@@ -42,7 +42,7 @@ use crate::{
 /// // Suppose `ParameterListSyntax` implements `Syntax<KIND = SyntaxKind::ParameterList>`
 /// let before = SimpleSpan::new(10, 11); // '('
 /// let after = SimpleSpan::new(12, 13);  // ')'
-/// let error = Missing::<ParameterListSyntax, MyLang>::between(before, after);
+/// let error = Missing::<ParameterListSyntax, SimpleSpan, MyLang>::between(before, after);
 ///
 /// assert_eq!(error.kind(), SyntaxKind::ParameterList);
 /// assert_eq!(error.span(), SimpleSpan::new(11, 12)); // gap between '(' and ')'
@@ -51,7 +51,8 @@ use crate::{
 pub struct Missing<T, S = SimpleSpan, Lang = ()> {
   before: S,
   after: Option<S>,
-  span: Option<S>,
+  /// What lies between them, or the place behind the first.
+  span: S,
   _syntax: PhantomData<T>,
   _lang: PhantomData<Lang>,
 }
@@ -62,56 +63,70 @@ impl<T, S, Lang> Missing<T, S, Lang> {
   /// Use this when the parser reached the end of a construct without finding the required
   /// syntax (e.g., missing trailing expression before `}` or end-of-input).
   #[inline]
-  pub fn new(before: S) -> Self {
+  pub fn new(before: S) -> Self
+  where
+    S: Span,
+  {
+    Self::of(before, None)
+  }
+
+  fn of(before: S, after: Option<S>) -> Self
+  where
+    S: Span,
+  {
     Self {
+      span: Self::gap(&before, after.as_ref()),
       before,
-      after: None,
-      span: None,
+      after,
       _syntax: PhantomData,
       _lang: PhantomData,
     }
+  }
+
+  /// From the end of `before` to the start of `after`. Where that is no way forward, or there is no
+  /// `after`, it has no width.
+  fn gap(before: &S, after: Option<&S>) -> S
+  where
+    S: Span,
+  {
+    let start = before.end_ref();
+    let (start, end) = match after {
+      Some(after) if after.start_ref() < start => (after.start_ref(), after.start_ref()),
+      Some(after) => (start, after.start_ref()),
+      None => (start, start),
+    };
+    S::new(start.clone(), end.clone())
   }
 
   /// Creates a missing error bounded by both a `before` and `after` span.
   ///
   /// The resulting [`span`](Self::span) covers the gap between `before.end()` and
-  /// `after.start()`. When the anchors overlap (e.g., consecutive tokens), the gap collapses
-  /// to a zero-width span at `after.start()`.
-  ///
-  /// # Panics
-  /// - If before and after are overlapping in a way that makes it impossible to determine a gap.
+  /// `after.start()`. When the anchors overlap, the gap collapses to a zero-width span at
+  /// `after.start()`.
   #[inline]
   pub fn between(before: S, after: S) -> Self
   where
-    S: Span + Clone,
+    S: Span,
   {
-    let start = before.end_ref();
-    let end = after.start_ref();
-
-    let span = if end >= start {
-      S::new(start.clone(), end.clone())
-    } else {
-      S::new(end.clone(), end.clone())
-    };
-    Self {
-      before,
-      after: Some(after),
-      span: Some(span),
-      _syntax: PhantomData,
-      _lang: PhantomData,
-    }
+    Self::of(before, Some(after))
   }
 
   /// Updates the trailing anchor, returning `self` for chaining.
   #[inline]
-  pub fn with_after(mut self, after: S) -> Self {
-    self.after = Some(after);
-    self
+  pub fn with_after(self, after: S) -> Self
+  where
+    S: Span,
+  {
+    Self::of(self.before, Some(after))
   }
 
   /// Sets/overwrites the trailing anchor in-place.
   #[inline]
-  pub fn set_after(&mut self, after: S) {
+  pub fn set_after(&mut self, after: S)
+  where
+    S: Span,
+  {
+    self.span = Self::gap(&self.before, Some(&after));
     self.after = Some(after);
   }
 
@@ -139,19 +154,13 @@ impl<T, S, Lang> Missing<T, S, Lang> {
   where
     S: Copy,
   {
-    match self.span.as_ref() {
-      Some(span) => *span,
-      None => self.before,
-    }
+    self.span
   }
 
   /// Returns the span representing the gap where the syntax should have existed.
   #[inline]
   pub const fn span_ref(&self) -> &S {
-    match self.span.as_ref() {
-      Some(span) => span,
-      None => &self.before,
-    }
+    &self.span
   }
 
   /// Bumps the spans of the missing node by the specified offset.
@@ -159,13 +168,13 @@ impl<T, S, Lang> Missing<T, S, Lang> {
   pub fn bump(&mut self, offset: &S::Offset) -> &mut Self
   where
     S: Span,
+    S::Offset: for<'a> AddAssign<&'a S::Offset>,
   {
     self.before.bump(offset);
     if let Some(after) = &mut self.after {
       after.bump(offset);
-      self.span = Some(Self::full_span(&self.before, after));
     }
-
+    self.span = Self::gap(&self.before, self.after.as_ref());
     self
   }
 
@@ -177,33 +186,6 @@ impl<T, S, Lang> Missing<T, S, Lang> {
     Lang: Language,
   {
     T::KIND
-  }
-
-  fn full_span(before: &S, after: &S) -> S
-  where
-    S: Span,
-  {
-    let before_start = before.start_ref();
-    let before_end = before.end_ref();
-    let end_start = after.start_ref();
-    let end_end = after.end_ref();
-
-    assert!(
-      end_start >= before_end,
-      "cannot determine full span: before.end() > after.start()"
-    );
-
-    assert!(
-      end_end >= before_start,
-      "cannot determine full span: before.start() > after.end()"
-    );
-
-    assert!(
-      before_end >= before_start,
-      "cannot determine full span: before.end() < before.start()"
-    );
-
-    S::new(before_start.clone(), end_end.clone())
   }
 }
 

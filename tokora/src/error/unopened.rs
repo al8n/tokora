@@ -98,7 +98,7 @@ use crate::{
   span::{SimpleSpan, Span},
   utils::CowStr,
 };
-use core::marker::PhantomData;
+use core::{marker::PhantomData, ops::AddAssign};
 
 /// An unopened bracket error (closing `]` without opening `[`)
 pub type UnopenedBracket<S = SimpleSpan, Lang = ()> = Unopened<Bracket<(), (), Lang>, S, Lang>;
@@ -496,6 +496,7 @@ impl<Delimiter, S, Lang: ?Sized> Unopened<Delimiter, S, Lang> {
   pub fn bump(&mut self, offset: &S::Offset) -> &mut Self
   where
     S: Span,
+    S::Offset: for<'a> AddAssign<&'a S::Offset>,
   {
     self.span.bump(offset);
     self

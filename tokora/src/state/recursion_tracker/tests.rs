@@ -93,8 +93,8 @@ fn the_segmented_pratt_depth_is_1024_in_release() {
 /// is the runtime twin of the const assertion that prices the default against a 2 MiB thread.
 ///
 /// The reason it holds is not that 1024 is too big for the *Pratt* path. It is that this constant
-/// seeds every `InputContext`, and that cell is read by hand-written descent through
-/// `InputRef::descend` / `descending` from a consumer's own productions — frames the segmented
+/// seeds every `Limits`, and that cell is read by hand-written descent through
+/// `Input::descend` from a consumer's own productions — frames the segmented
 /// prologue never touches, since its only two callers are tokora's own Pratt engines.
 ///
 /// # The literal is bare again, and one guard is why

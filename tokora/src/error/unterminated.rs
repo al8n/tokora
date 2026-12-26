@@ -101,6 +101,8 @@
 //! assert_eq!(error.span(), SimpleSpan::new(105, 107));
 //! ```
 
+use core::ops::AddAssign;
+
 use crate::span::{SimpleSpan, Span};
 
 /// A zero-copy error type representing an unterminated sequence or operator.
@@ -274,6 +276,7 @@ impl<Knowledge, S> Unterminated<Knowledge, S> {
   pub fn bump(&mut self, offset: &S::Offset) -> &mut Self
   where
     S: Span,
+    S::Offset: for<'a> AddAssign<&'a S::Offset>,
   {
     self.span.bump(offset);
     self

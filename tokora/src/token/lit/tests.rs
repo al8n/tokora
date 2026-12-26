@@ -1,7 +1,7 @@
 use super::*;
 
 // Use the DummyToken from the lexer module which implements LitToken with all defaults
-use crate::lexer::DummyToken;
+use crate::token::dummy::DummyToken;
 
 #[test]
 fn default_is_literal_false() {

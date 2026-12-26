@@ -104,6 +104,7 @@ use hybrid_arraydeque::{ArrayDeque, typenum::Unsigned};
 use core::{
   fmt::{Debug, Display},
   hash::Hash,
+  ops::AddAssign,
 };
 
 /// Represents an incomplete syntax with missing components.
@@ -1177,6 +1178,7 @@ where
   pub fn bump(&mut self, offset: &Sp::Offset) -> &mut Self
   where
     Sp: Span,
+    Sp::Offset: for<'a> AddAssign<&'a Sp::Offset>,
   {
     self.span.bump(offset);
     self

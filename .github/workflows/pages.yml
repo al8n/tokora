@@ -122,8 +122,8 @@ jobs:
         run: |
           RUSTDOCFLAGS="-D warnings" cargo +"$RUST_TOOLCHAIN" test -p tokora --all-features --doc
           RUSTDOCFLAGS="-D warnings" cargo +"$RUST_TOOLCHAIN" test -p tokora --no-default-features --features std --doc
-          RUSTDOCFLAGS="-D warnings" cargo +"$RUST_TOOLCHAIN" test -p tokora --no-default-features --features std,logos --doc
-          RUSTDOCFLAGS="-D warnings" cargo +"$RUST_TOOLCHAIN" test -p tokora --no-default-features --features logos,rowan --doc
+          RUSTDOCFLAGS="-D warnings" cargo +"$RUST_TOOLCHAIN" test -p tokora --no-default-features --features std,logos,pratt --doc
+          RUSTDOCFLAGS="-D warnings" cargo +"$RUST_TOOLCHAIN" test -p tokora --no-default-features --features logos,rowan,pratt --doc
 
       # `combinators` and `rowan` are load bearing here, not decoration: every `[[example]]`
       # declares `required-features` that include `combinators`, and the `_cst` twins plus
@@ -133,12 +133,12 @@ jobs:
       # existed. `--examples` also *runs* each example's `test_example` cell, which is the
       # only place in CI that executes an example's assertions.
       - name: Compile canonical examples
-        run: cargo +"$RUST_TOOLCHAIN" test -p tokora --no-default-features --features std,logos,rowan,combinators --examples
+        run: cargo +"$RUST_TOOLCHAIN" test -p tokora --no-default-features --features std,logos,rowan,pratt --examples
 
       - name: Generate rustdoc
         run: |
           RUSTDOCFLAGS="-D warnings" cargo +"$RUST_TOOLCHAIN" doc -p tokora --all-features --no-deps
-          RUSTDOCFLAGS="-D warnings" cargo +"$RUST_TOOLCHAIN" doc -p tokora --no-default-features --features std,logos --no-deps
+          RUSTDOCFLAGS="-D warnings" cargo +"$RUST_TOOLCHAIN" doc -p tokora --no-default-features --features std,logos,pratt --no-deps
 
       - name: Build guide
         working-directory: tokora

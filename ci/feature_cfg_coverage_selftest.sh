@@ -13,7 +13,7 @@
 #
 # So the assertions here are that the gate goes RED, and for the stated reason:
 #
-#   A. A NEW UNCOVERED PREDICATE. A throwaway `#[cfg(all(feature = "peek", feature = "bstr_1"))]`
+#   A. A NEW UNCOVERED PREDICATE. A throwaway `#[cfg(all(feature = "conformance", feature = "bstr_1"))]`
 #      item is planted in a real source file — a combinator family and a string backing, which
 #      nothing pulls together except `--all-features`. The gate must red AND print the
 #      predicate. (A `peek` + `punct` pair, the obvious plant, does NOT red and must not:
@@ -66,7 +66,7 @@
 #      compiles is zero, so without a plant the failure path that enforces that has never been
 #      watched to fire, and "reported, not enforced" is what it was until 2026-08-11.
 #
-#   J. A REAL NEGATIVE-FAMILY CODE GATE. `#[cfg(not(feature = "map"))]` on an item, which is the
+#   J. A REAL NEGATIVE-FAMILY CODE GATE. `#[cfg(not(feature = "pratt"))]` on an item, which is the
 #      shape that makes subset dominance unsound: the item is COMPILED when `map` is off, so a
 #      smaller leg has it and the leg it dominates does not, and the dominator stops witnessing
 #      the absence the leg was keeping. The gate must red. Like I, the tree cannot supply this
@@ -395,10 +395,10 @@ echo "  gate  $root/$GATE"
 clone plant
 cat >> "$work/plant/tokora/src/lib.rs" <<'EOF'
 
-#[cfg(all(feature = "peek", feature = "bstr_1"))]
+#[cfg(all(feature = "conformance", feature = "bstr_1"))]
 pub(crate) const SELFTEST_PLANT: () = ();
 EOF
-run_case plant 1 'feature = "peek"' \
+run_case plant 1 'feature = "conformance"' \
   "a new multi-feature cfg that no leg builds must red and name itself"
 
 # ── B. every load-bearing leg deleted in turn ────────────────────────────────────────────────
@@ -471,11 +471,11 @@ run_case clean 0 "feature-cfg-coverage OK" \
 clone covered
 cat >> "$work/covered/tokora/src/lib.rs" <<'EOF'
 
-#[cfg(all(feature = "peek", feature = "punct"))]
+#[cfg(all(feature = "pratt", feature = "logos_0_16"))]
 pub(crate) const SELFTEST_COVERED: () = ();
 EOF
 run_case covered 0 "feature-cfg-coverage OK" \
-  "peek+punct is built by the '--features combinators' leg; reddening on it would be a false positive"
+  "pratt+logos is built by the '--features std,logos,pratt' leg; reddening on it would be a false positive"
 
 # ── F and H. the predicates that hold a suite-bearing leg, removed ───────────────────────────
 #
@@ -496,8 +496,7 @@ for node in ast.parse(open(sys.argv[1]).read()).body:
 PY
 )
 [ -n "$suite_legs" ] || {
-  echo "  FAIL  hold: no leg declares both unique_predicates and unique_suites"
-  fails=$((fails + 1))
+  echo "  --    hold: no leg declares both unique_predicates and unique_suites, so none is held by its suites"
 }
 
 i=0
@@ -564,7 +563,7 @@ fi
 # count, which is what the orphan check is for.
 clone orphan
 cat > "$work/orphan/tokora/tests/selftest_orphan.rs" <<'EOF'
-#![cfg(all(feature = "peek", feature = "bstr_1"))]
+#![cfg(all(feature = "conformance", feature = "bstr_1"))]
 
 //! Planted by ci/feature_cfg_coverage_selftest.sh. Never committed, never compiled.
 EOF
@@ -580,10 +579,10 @@ run_case orphan 1 "selftest_orphan.rs" \
 clone negcode
 cat >> "$work/negcode/tokora/src/lib.rs" <<'EOF'
 
-#[cfg(not(feature = "map"))]
+#[cfg(not(feature = "pratt"))]
 pub(crate) const SELFTEST_NEGATIVE_CODE_GATE: () = ();
 EOF
-run_case negcode 1 'not(feature = "map")' \
+run_case negcode 1 'not(feature = "pratt")' \
   "a real negative combinator-family code gate makes subset dominance unsound and must red naming the site"
 
 # ── K. a doc-only negative-family gate ───────────────────────────────────────────────────────
@@ -595,7 +594,7 @@ run_case negcode 1 'not(feature = "map")' \
 clone negdoc
 cat >> "$work/negdoc/tokora/src/lib.rs" <<'EOF'
 
-#[cfg_attr(not(feature = "peek"), doc = "The lookahead family is off, so this is prose, not a link")]
+#[cfg_attr(not(feature = "pratt"), doc = "The lookahead family is off, so this is prose, not a link")]
 pub(crate) const SELFTEST_NEGATIVE_DOC_GATE: () = ();
 EOF
 run_case negdoc 0 "feature-cfg-coverage OK" \

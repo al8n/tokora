@@ -5,6 +5,8 @@ pub use punct::*;
 #[cfg_attr(docsrs, doc(cfg(feature = "pratt")))]
 pub use pratt::PrattToken;
 
+#[cfg(test)]
+pub(crate) mod dummy;
 mod lit;
 mod punct;
 
@@ -214,7 +216,7 @@ pub trait Token<'a>: Clone + core::fmt::Debug + 'a {
   /// exact frontier of its own — in practice the bundled logos adapter.
   ///
   /// `logos` exposes `span`, `slice` and `remainder`, but not its DFA's probe frontier, so
-  /// `LogosLexer` cannot answer [`Lexer::read_frontier`](crate::Lexer::read_frontier) from
+  /// `LogosLexer` cannot answer [`Scan::looked`](crate::Scan::looked) from
   /// anything it can see. It delegates to the vocabulary here — the same const-delegation shape
   /// [`SURFACES_TRIVIA`](Self::SURFACES_TRIVIA) uses, and for the same reason: the adapter is one
   /// blanket impl over every token type, so the `Token` impl is the only per-dialect site.
@@ -248,7 +250,7 @@ pub trait Token<'a>: Clone + core::fmt::Debug + 'a {
   /// the seal. Both are silent, and neither is what the author chose.
   ///
   /// So the obligation is the same one
-  /// [`Lexer::read_frontier`](crate::Lexer::read_frontier) carries: it is a **required** method
+  /// [`Scan::looked`](crate::Scan::looked) carries: it is a **required** method
   /// rather than a defaulted one, precisely so an implementor cannot be walked past it, and this
   /// is that decision one layer down — the const the adapter delegates to when the method has
   /// nothing of its own to report. A defaulted const and a required method cannot both be the
@@ -298,12 +300,12 @@ pub trait Token<'a>: Clone + core::fmt::Debug + 'a {
   /// fail-closed guard, so it is worth being exact about what it buys and what stops it.
   ///
   /// The cost, on the two-rule vocabulary above declared `WithinSpan` and driven
-  /// [`Partial`](crate::input::Partial) non-final over the buffer `"1."`: `logos` probes into the
+  /// [`Limits::is_final`](crate::Limits::is_final) non-final over the buffer `"1."`: `logos` probes into the
   /// float arm, finds no byte at offset 2, backtracks to the accepting prefix and emits
   /// `Int@0..1`. The adapter answers `SpanEnd`, the driver's effective frontier is
   /// `max(1, 1) = 1`, and `1 < 2` **commits** it. Append `"5"`: the complete parse of `"1.5"` is
   /// `Float@0..3`. The chunked parse and the single-shot parse now disagree — silently, with no
-  /// panic, no diagnostic and no [`Incomplete`](crate::error::Incomplete), which is the
+  /// panic, no diagnostic and no [`Halt::Incomplete`](crate::Halt::Incomplete), which is the
   /// unspecified-but-bounded posture the rest of this trait's contracts carry.
   ///
   /// **The adapter cannot check the claim, and the missing frontier is only half the reason.**
@@ -315,7 +317,7 @@ pub trait Token<'a>: Clone + core::fmt::Debug + 'a {
   /// substitute an instrumented one. But a complete read log would not settle it either. The
   /// question is not *which offsets were read*; it is *would a byte appended at the buffer end
   /// change this item* — and the falsifying input is *longer than the buffer*, which at the moment
-  /// [`read_frontier`](crate::Lexer::read_frontier) is asked is where the stream ends. The one
+  /// [`Scan::looked`](crate::Scan::looked) is asked is where the stream ends. The one
   /// self-check available from the bytes in hand — re-lex `source[..span.end]` and see whether the
   /// rest mattered — returns the same `Int@0..1` and **certifies the lie**. No run-time guard can
   /// exist here, because the evidence does not.
@@ -345,12 +347,12 @@ pub trait Token<'a>: Clone + core::fmt::Debug + 'a {
   /// [`Unbounded`](crate::ScanLookahead::Unbounded) is the answer that is always sound and is
   /// never precise. It remains the right value for a vocabulary whose DFA you have not audited —
   /// write it, and read
-  /// [`Lexer::read_frontier`](crate::Lexer::read_frontier) for what it costs.
+  /// [`Scan::looked`](crate::Scan::looked) for what it costs.
   ///
   /// A vocabulary whose lexer is **hand-written** answers
-  /// [`Lexer::read_frontier`](crate::Lexer::read_frontier) directly and this const is never read
-  /// for it. It is still required, for the same reason `read_frontier` is required of a lexer that
-  /// will only ever be driven [`Complete`](crate::input::Complete): the trait cannot see which
+  /// [`Scan::looked`](crate::Scan::looked) directly and this const is never read
+  /// for it. It is still required, for the same reason `Scan::looked` is required of a lexer that
+  /// will only ever be driven [`Limits::is_final`](crate::Limits::is_final): the trait cannot see which
   /// case it is in, and a vocabulary that later meets an adapter should already have an answer on
   /// file rather than acquire one by omission. Write
   /// [`Unbounded`](crate::ScanLookahead::Unbounded); it is inert.

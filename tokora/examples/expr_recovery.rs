@@ -7,122 +7,88 @@
 //! keystroke, not a tree for the inputs that happen to be valid.
 //!
 //! The precise claim is **no input makes [`parse`] fail**, which is not quite the same as
-//! "everything recovers": one class of error *ends* a parse rather than holing it, and saying
-//! where that line falls is half of what this file is for. See
-//! *What does not recover* below.
+//! "everything recovers": a stop *ends* a parse instead of making a hole in it, and saying where
+//! that line falls is half of what this file is for. See *What does not recover* below.
 //!
 //! Run: `cargo run --example expr_recovery --features "std,logos,rowan"`
 //!
 //! # The reference posture
 //!
-//! rust-analyzer, not rustc. rustc propagates a `PResult` upward and gives up on the
-//! enclosing production; r-a completes the node anyway and keeps looping, which is the
-//! behaviour that serves an editor. Its two rules, both reproduced here:
+//! rust-analyzer, not rustc. rustc propagates a `PResult` upward and gives up on the enclosing
+//! production; r-a completes the node anyway and keeps looping, which is the behaviour that
+//! serves an editor. Its two rules, both reproduced here:
 //!
-//! * **Missing left-hand side** → `err_recover("expected expression", EXPR_RECOVERY_SET)`.
-//!   If the offending token belongs to the *recovery set* — something an enclosing construct
-//!   can still use — report it and consume **nothing**, leaving a zero-width error node. If
-//!   it belongs to nobody, report it and swallow exactly one token into a one-token error
-//!   node, so the parse is guaranteed to move.
-//! * **Missing right-hand side** → the recursive operand parse errors *internally*, the
-//!   binary node is completed anyway, **and the loop continues**. `+ 1 +` therefore folds
-//!   two `+` operators and reports two problems, rather than reporting one and stopping.
+//! * **Missing left-hand side** → `err_recover("expected expression", EXPR_RECOVERY_SET)`. If the
+//!   offending token belongs to the *recovery set* — something an enclosing construct can still
+//!   use — report it and take **nothing**, leaving a zero-width error node. If it belongs to
+//!   nobody, report it and swallow exactly one token into a one-token error node, so the parse is
+//!   sure to move.
+//! * **Missing right-hand side** → the recursive operand parse errors *internally*, the binary
+//!   node is completed anyway, **and the loop goes on**. `+ 1 +` therefore folds two `+`
+//!   operators and reports two problems, rather than reporting one and stopping.
 //!
 //! # What makes it work here: a zero-width `Operand` is legal
 //!
-//! The whole posture rests on one property of [`ParsePrattLHS`](tokora::pratt::ParsePrattLHS):
-//! **[`Operand`](tokora::pratt::PrattLHS::Operand) is not held to "consume what you report".**
-//! Only [`Prefix`](tokora::pratt::PrattLHS::Prefix) is stall-checked, because only a prefix
-//! report makes the driver re-enter the expression at the same position. An operand costs the
-//! driver no recursion and no fold, so a report that consumed nothing costs it nothing — which
-//! is exactly the licence an error node needs.
+//! An [`Operand`](tokora::pratt::PrattLHS::Operand) does not have to take what it names.
+//! Only a [`Prefix`](tokora::pratt::PrattLHS::Prefix) does, because only a prefix makes the
+//! driver enter the expression again at the same place. An operand costs the driver no recursion
+//! and no fold, so one that took nothing costs it nothing — which is exactly the licence an error
+//! node needs.
 //!
 //! The other three properties this file leans on:
 //!
-//! * an ordinary `Err` out of a channel or a fold **keeps** the expression's emissions, so a
-//!   parse can carry several diagnostics;
-//! * the RHS channel's [`End`](tokora::pratt::PrattRHS::End) rolls the deciding read back, so
-//!   the recovery set can be tested by *peeking* and the token is left for whoever wants it;
-//! * the driver's own terminal errors (`UnexpectedEoLhs` / `UnexpectedEoRhs`) fire only on a
-//!   grammar bug — a report that consumed nothing where the driver required progress — never
-//!   on malformed *input*. Recovery never has to distinguish them from user error.
+//! * an ordinary `Err` out of a parser of a side or out of a fold **keeps** what the expression
+//!   told the emitter, so a parse can carry several diagnostics;
+//! * [`End`](tokora::pratt::PrattRHS::End) gives back what the deciding read took, so the
+//!   recovery set can be tested by *looking*, and the token is left for whoever wants it;
+//! * the driver's own errors (`UnexpectedEoLhs` / `UnexpectedEoRhs`) come only from a grammar
+//!   bug or a missing operand that this grammar reports itself, so recovery never has to tell
+//!   them apart from the user's mistake.
 //!
 //! # Where the error node comes from
 //!
-//! Not from the driver. The LHS channel writes it itself, through the raw CST transport:
-//! [`cst_mark`](tokora::InputRef::cst_mark) before anything is consumed,
-//! [`cst_start_at`](tokora::InputRef::cst_start_at) +
-//! [`cst_finish`](tokora::InputRef::cst_finish) after. The retro-wrap shape is used for both
-//! widths on purpose: a `?` between the mark and the wrap leaves *no* node rather than an
-//! unclosed one, which is the same posture the driver's own fold wrap has.
+//! Not from the driver. The parser of the left side writes it itself, through
+//! [`Input::cst_mark`](tokora::Input) before anything is taken, and `cst_start_at` and
+//! `cst_finish` after. The retro-wrap shape is used for both widths on purpose: a `?` between the
+//! mark and the wrap leaves *no* node rather than an unclosed one.
 //!
 //! # What does **not** recover, and why that is correct
 //!
-//! Read this part. An example that showed only the recoveries would teach that everything
-//! recovers, and that is not true — the useful shape of the truth is:
+//! An example that showed only the recoveries would teach that everything recovers, and that is
+//! not true:
 //!
-//! * a **grammar** error becomes a hole and the parse continues;
-//! * a **resource** error ends the parse, and no recovery point can spend it.
+//! * a **grammar** error becomes a hole and the parse goes on;
+//! * a **stop** ends the parse, and no recovery point can spend it.
 //!
-//! There is exactly one of the second kind here: the **recursion budget**. Every nested group
-//! and every prefix `-` enters the driver's descent, tokora's parser-facing default is
-//! `RecursionLimiter::PARSE_DEFAULT_DEPTH` (16 — and `parse_with_depth` is this file's
-//! demonstration of choosing otherwise), and a trip raises `RecursionLimitReached`. That
-//! error is *terminal*, and every
-//! recovery combinator — [`inplace_recover`](tokora::ParseInput::inplace_recover) included —
-//! re-raises a terminal error rather than spending it. Deliberately. A budget whose whole
-//! purpose is to stop a parse before it exhausts the native stack would be worthless if a
-//! recovery point could swallow it and carry on descending.
+//! There is one stop that this file can meet: the **depth budget**. Every nested group and every
+//! prefix `-` goes one level down, the default is [`Limits::DEFAULT`](tokora::Limits)
+//! (`parse_with_depth` is this file's demonstration of choosing otherwise), and one level too many
+//! is [`Halt::Depth`](tokora::Halt). A stop is not an error, so no
+//! [`inplace_recover`](tokora::ParseInput::inplace_recover) takes it. Deliberately: a budget
+//! whose purpose is to end a parse before the native stack is exhausted would be worthless if a
+//! recovery point could swallow it and go on descending. A stop stays: every read from then on
+//! gives it again.
 //!
-//! **Terminal for the attempt, not a switch thrown on the parse.** The trip is counted on a
-//! monotone cell of the input session — so a grammar error type that discards the payload
-//! cannot lose the stop — but every recovery point reads that cell *relative to the attempt it
-//! is judging*, by snapshotting it beforehand and asking whether it moved. So a budget charges
-//! the failure it actually stopped, and nothing else. Grammar code is free to catch a trip
-//! itself and parse on; the recoveries after it behave exactly as they would in a parse that
-//! never tripped (`tests/pratt_limit_unit_sink.rs`,
-//! `a_caught_trip_does_not_disable_a_later_recovery`). An absolute reading would instead let one
-//! deep expression early in a file suppress every diagnostic after it, which is the opposite of
-//! what an editor wants. This grammar never catches the trip, so here the stop simply travels
-//! out — but the mechanism is the per-attempt comparison, not a latch.
+//! So `recover_expr` never runs for it, no error node is made, and there is nothing to go on
+//! from. What [`parse`] owes the caller is therefore *not* "recover", it is **"do not panic"**:
+//! record the stop, hand back an `Expr::Error` root, and set [`Parsed::terminated`].
 //!
-//! So `recover_expr` never runs for it, no error node is synthesized, and there is nothing to
-//! resume from. What [`parse`] owes the caller is therefore *not* "recover", it is **"do not
-//! panic"**: record the trip, hand back an `Expr::Error` root, and set
-//! [`Parsed::terminated`]. `parse` used to `expect()` here, which meant 64 nested parentheses —
-//! lexically valid, grammatically valid, and shorter than this sentence — took the process down
-//! in a file whose stated posture is that no input fails.
+//! The lossless tree still holds the whole source after a stop, but only because it comes out of
+//! a different door: see the note in [`parse`] on `finish` versus `finish_partial`.
 //!
-//! The lossless tree still round-trips through a terminal trip, but only because the tree comes
-//! out of a different door: see the note in [`parse`] on `finish` versus `finish_partial`.
-//!
-//! The trip gets its own diagnostic, [`Diag::DepthExceeded`], kept apart from
-//! [`Diag::DriverContract`]. One is a resource bound working as designed and reachable from
-//! ordinary input; the other is a bug that should never fire. A single variant covering both
-//! would blunt the corpus tripwire that asserts the bug arm is unreachable.
-//!
-//! **On not choosing the number.** [`parse`] takes tokora's default rather than a figure of this
-//! example's own, and the pins key off that same constant so they go red if it moves. That is a
-//! choice now and not a limitation: a lossless parse *can* name its own budget, through
-//! [`parse_lossless_with_context`](tokora::cst::parse_lossless_with_context), and [`parse_with_depth`]
-//! is this file's one-line demonstration of it. `parse` stays defaulted because a recovery example
-//! showing an unconfigured parse is the honest thing for a reader to copy — a deeper budget is a
-//! claim about the stack the parse runs on, and only the caller can make it.
+//! The stop gets its own diagnostic, [`Diag::DepthExceeded`], apart from
+//! [`Diag::DriverContract`]: one is a bound working as designed and reachable from ordinary input,
+//! the other is a bug that should never fire.
 
 use tokora::rowan::{Language, NodeOrToken, SyntaxNode};
 use tokora::{
-  Emitter, InputRef, ParseContext, ParseInput, SimpleSpan, Token as TokenT,
-  cache::DefaultCache,
-  cst::{CstProfile, KindValidator, parse_lossless_with_context},
-  emitter::{CstEmitter, DiagnosticKind, Verbose},
-  error::{
-    MaybeIncomplete, MaybeTerminal, NonAssociativeChain, RecursionLimitReached, UnexpectedEoLhs,
-    UnexpectedEoRhs, UnexpectedEot, UnexpectedTokenOf,
-  },
-  input::{Cursor, InputContext},
+  Context, CstEmitter, Failure, Halt, Input, Limits, PResult, ParseInput, SimpleSpan,
+  Token as TokenT,
+  cst::{CstProfile, KindValidator, LosslessContext, parse_lossless},
+  emitter::{DiagnosticKind, Verbose},
+  error::{NonAssociativeChain, UnexpectedEoLhs, UnexpectedEoRhs, UnexpectedEot, UnexpectedToken},
   logos::{self, Logos},
   pratt::{PrattFoldOp, PrattInfix, PrattLHS, PrattPower, PrattRHS, Precedenced, pratt},
-  span::Spanned,
   state::RecursionLimiter,
 };
 
@@ -202,8 +168,8 @@ pub(crate) type ExprLexer<'a> = tokora::lexer::LogosLexer<'a, Token>;
 // ── Diagnostics ─────────────────────────────────────────────────────────────────
 //
 // The emitter is `Verbose`, so these are *collected* rather than returned: every one of them
-// is emitted through `InputRef::emit_error`, which returns `Ok(())` under this emitter and lets
-// the grammar keep going. The `Err` channel is reserved for the one condition the production
+// is told through `Input::emit`, which answers `Ok` under this emitter and lets the grammar go
+// on. The `Err` channel is reserved for the one condition the production
 // that finds it cannot repair — an unclosed group — and even that one is *reported* on this
 // channel first, then propagated to the enclosing recovery point.
 
@@ -225,9 +191,9 @@ pub(crate) enum Diag {
   ExpectedRParen,
   /// The expression finished but the input did not.
   TrailingInput,
-  /// The recursion budget tripped: the expression nests deeper than the parse allows.
+  /// The depth budget is spent: the expression nests deeper than the parse allows.
   ///
-  /// **Terminal, and the only terminal error a user can cause.** It is kept apart from
+  /// **A stop, and the only one a user can cause here.** It is kept apart from
   /// [`DriverContract`](Self::DriverContract) precisely because the two are opposites — this one
   /// is a resource bound working as designed and reachable from ordinary input, that one is a
   /// bug. Folding them together would blunt the corpus tripwire that asserts the bug arm is
@@ -255,29 +221,32 @@ impl core::fmt::Display for Diag {
   }
 }
 
-// The recovery gate's two classification traits. Both defaults are `false`, and that is the
-// right answer for every variant here: none of them is a partial-input sentinel, and none is a
-// terminal scanner stop. Opting in is not optional — `inplace_recover` will not compile without
-// them, which is the gate refusing to guess whether an error is spendable.
-impl MaybeIncomplete for Diag {}
-impl MaybeTerminal for Diag {}
-
 impl From<LexError> for Diag {
   fn from(_: LexError) -> Self {
     Diag::Lex
   }
 }
 
-impl<'inp> From<UnexpectedTokenOf<'inp, ExprLexer<'inp>>> for Diag {
-  fn from(_: UnexpectedTokenOf<'inp, ExprLexer<'inp>>) -> Self {
+/// A stop becomes the diagnostic that the refused level was.
+impl From<Halt> for Diag {
+  fn from(halt: Halt) -> Self {
+    match halt {
+      Halt::Depth { .. } => Diag::DepthExceeded,
+      _ => Diag::DriverContract,
+    }
+  }
+}
+
+impl<'inp> From<UnexpectedToken<'inp, Token, Token, SimpleSpan>> for Diag {
+  fn from(_: UnexpectedToken<'inp, Token, Token, SimpleSpan>) -> Self {
     Diag::ExpectedExpression
   }
 }
 
 impl<O, Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEot<O, Lang, Set>> for Diag {
   fn from(_: UnexpectedEot<O, Lang, Set>) -> Self {
-    // Raised by the terminal-aware reads (`peek_kind`) on a *scanner* stop, never on genuine
-    // end of input — that is `Ok(None)`, which this grammar treats as a recovery-set member.
+    // A token was wanted and the source ended. This grammar asks for none: it looks, and takes
+    // the end for a member of the recovery set.
     Diag::DriverContract
   }
 }
@@ -291,14 +260,6 @@ impl<O, Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEoLhs<O, Lang, Set>> 
 impl<O, Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEoRhs<O, Lang, Set>> for Diag {
   fn from(_: UnexpectedEoRhs<O, Lang, Set>) -> Self {
     Diag::DriverContract
-  }
-}
-
-impl<O, Lang: ?Sized> From<RecursionLimitReached<O, Lang>> for Diag {
-  fn from(_: RecursionLimitReached<O, Lang>) -> Self {
-    // NOT `DriverContract`. A depth trip is the one terminal error ordinary input can cause,
-    // and the corpus cell's tripwire depends on the bug arm staying unreachable.
-    Diag::DepthExceeded
   }
 }
 
@@ -395,7 +356,7 @@ impl SyntaxKind {
   }
 }
 
-fn map_token(tok: &Token) -> u16 {
+fn map_token(tok: Token, _: &str) -> u16 {
   (match tok {
     Token::Whitespace => K::Whitespace,
     Token::Num => K::Num,
@@ -468,9 +429,7 @@ const PREC_NEG: Power = Power(3); // unary -
 /// reason this grammar always terminates.
 const fn in_recovery_set(kind: Option<Token>) -> bool {
   match kind {
-    // Genuine end of input. (A *terminal* scanner stop never arrives here as `None` — the
-    // terminal-aware read raises instead — so this arm cannot mistake a truncated view for
-    // the end of the source.)
+    // The end of the source. A stop never arrives here as `None`: a look gives it as an `Err`.
     None => true,
     Some(Token::RParen | Token::Plus | Token::Minus | Token::Star | Token::Slash) => true,
     Some(Token::Num | Token::LParen | Token::At | Token::Whitespace) => false,
@@ -479,30 +438,38 @@ const fn in_recovery_set(kind: Option<Token>) -> bool {
 
 // ── Pratt channels ──────────────────────────────────────────────────────────────
 
-type ExprIn<'inp, 'x, Ctx> = InputRef<'inp, 'x, ExprLexer<'inp>, Ctx>;
+type ExprIn<'inp, Ctx> = Input<'inp, Ctx>;
 
 /// Every bound the recovering grammar needs, in one alias: the CST seam plus a `Verbose`-shaped
 /// error channel.
 trait RecoveringCtx<'inp>:
-  ParseContext<'inp, ExprLexer<'inp>, Emitter = <Self as RecoveringCtx<'inp>>::Emit>
+  Context<
+    'inp,
+    Lexer = ExprLexer<'inp>,
+    Error = Diag,
+    Lang = (),
+    Emitter: CstEmitter<'inp, ExprLexer<'inp>, Diag>,
+  >
 {
-  type Emit: CstEmitter<'inp, ExprLexer<'inp>> + Emitter<'inp, ExprLexer<'inp>, Error = Diag>;
 }
 
-impl<'inp, C> RecoveringCtx<'inp> for C
-where
-  C: ParseContext<'inp, ExprLexer<'inp>>,
-  C::Emitter: CstEmitter<'inp, ExprLexer<'inp>> + Emitter<'inp, ExprLexer<'inp>, Error = Diag>,
+impl<'inp, C> RecoveringCtx<'inp> for C where
+  C: Context<
+      'inp,
+      Lexer = ExprLexer<'inp>,
+      Error = Diag,
+      Lang = (),
+      Emitter: CstEmitter<'inp, ExprLexer<'inp>, Diag>,
+    >
 {
-  type Emit = C::Emitter;
 }
 
 /// A zero-width span at the committed frontier — where the *next* token would start.
-fn here<'inp, Ctx>(inp: &ExprIn<'inp, '_, Ctx>) -> SimpleSpan
+fn here<'inp, Ctx>(inp: &ExprIn<'inp, Ctx>) -> SimpleSpan
 where
-  Ctx: ParseContext<'inp, ExprLexer<'inp>>,
+  Ctx: RecoveringCtx<'inp>,
 {
-  let at = *inp.span().end_ref();
+  let at = inp.offset();
   SimpleSpan::new(at, at)
 }
 
@@ -513,13 +480,15 @@ where
 /// is aborted. Note it returns [`PrattLHS::Operand`], never
 /// [`Prefix`](tokora::pratt::PrattLHS::Prefix) — the zero-width report is legal precisely
 /// because it is an operand.
-fn parse_lhs<'inp, Ctx>(inp: &mut ExprIn<'inp, '_, Ctx>) -> Result<PrattLHS<Expr, (), Power>, Diag>
+fn parse_lhs<'inp, Ctx>(
+  inp: &mut ExprIn<'inp, Ctx>,
+) -> PResult<'inp, PrattLHS<Expr, (), Power>, Ctx>
 where
   Ctx: RecoveringCtx<'inp>,
 {
   inp.skip_while(|t| t.is_trivia())?;
 
-  match inp.peek_kind()? {
+  match inp.peek()? {
     // A literal — and the one arm where a token the *lexer* accepted can still be
     // unrepresentable. `[0-9]+` bounds the shape of the run, not its magnitude, so the value
     // conversion is fallible on input nothing upstream can reject. The posture leaves exactly
@@ -541,7 +510,7 @@ where
         // covers the literal the user actually typed rather than sitting at a point. The
         // diagnostic is spanned the same way, so a caret under it underlines the digits.
         Err(_) => {
-          inp.emit_error(Spanned::new(span, Diag::NumberOutOfRange))?;
+          inp.emit(span, Diag::NumberOutOfRange)?;
           inp.cst_start_at(mark, K::ErrorExpr.raw());
           inp.cst_finish(K::ErrorExpr.raw());
           Ok(PrattLHS::Operand(Expr::Error))
@@ -572,8 +541,8 @@ where
         // where this left it and every diagnostic the expression has already made survives,
         // this one included. The nearest enclosing recovery point (`recover_expr`, installed
         // in `program`) then resumes from exactly here.
-        inp.emit_error(Spanned::new(here(inp), Diag::ExpectedRParen))?;
-        return Err(Diag::ExpectedRParen);
+        inp.emit(here(inp), Diag::ExpectedRParen)?;
+        return Err(Diag::ExpectedRParen.into());
       }
       inp.cst_start_at(mark, K::ParenExpr.raw());
       inp.cst_finish(K::ParenExpr.raw());
@@ -582,7 +551,7 @@ where
 
     // ── The recovery ────────────────────────────────────────────────────────────
     other => {
-      inp.emit_error(Spanned::new(here(inp), Diag::ExpectedExpression))?;
+      inp.emit(here(inp), Diag::ExpectedExpression)?;
       let mark = inp.cst_mark();
       if !in_recovery_set(other) {
         // `err_and_bump`: the token belongs to nobody, so it becomes the error node's body
@@ -601,8 +570,8 @@ where
 /// Nothing here knows about recovery. It does not have to: a missing operand is the *other*
 /// channel's problem, and by the time this runs the fold has already produced a complete node.
 fn parse_rhs<'inp, Ctx>(
-  inp: &mut ExprIn<'inp, '_, Ctx>,
-) -> Result<PrattRHS<BinOp, BinOp, BinOp, (), Power>, Diag>
+  inp: &mut ExprIn<'inp, Ctx>,
+) -> PResult<'inp, PrattRHS<BinOp, BinOp, BinOp, (), Power>, Ctx>
 where
   Ctx: RecoveringCtx<'inp>,
 {
@@ -623,10 +592,10 @@ where
 }
 
 fn fold_prefix<'inp, Ctx>(
-  _inp: &mut ExprIn<'inp, '_, Ctx>,
+  _inp: &mut ExprIn<'inp, Ctx>,
   operand: Expr,
   _op: Precedenced<(), Power>,
-) -> Result<Expr, Diag>
+) -> PResult<'inp, Expr, Ctx>
 where
   Ctx: RecoveringCtx<'inp>,
 {
@@ -634,11 +603,11 @@ where
 }
 
 fn fold_infix<'inp, Ctx>(
-  _inp: &mut ExprIn<'inp, '_, Ctx>,
+  _inp: &mut ExprIn<'inp, Ctx>,
   left: Expr,
   right: Expr,
   op: Precedenced<PrattInfix<BinOp, BinOp, BinOp>, Power>,
-) -> Result<Expr, Diag>
+) -> PResult<'inp, Expr, Ctx>
 where
   Ctx: RecoveringCtx<'inp>,
 {
@@ -650,10 +619,10 @@ where
 }
 
 fn fold_postfix<'inp, Ctx>(
-  _inp: &mut ExprIn<'inp, '_, Ctx>,
+  _inp: &mut ExprIn<'inp, Ctx>,
   operand: Expr,
   _op: Precedenced<(), Power>,
-) -> Result<Expr, Diag>
+) -> PResult<'inp, Expr, Ctx>
 where
   Ctx: RecoveringCtx<'inp>,
 {
@@ -674,7 +643,7 @@ fn expr_kinds(op: PrattFoldOp<'_, (), BinOp, BinOp, BinOp, ()>) -> Option<u16> {
 /// This is what a *nested* expression (the body of a group) runs, and it is deliberately
 /// unwrapped: a recovery point inside the group would swallow the unclosed-group error the
 /// group's own caller has to see.
-fn parse_expr<'inp, Ctx>(inp: &mut ExprIn<'inp, '_, Ctx>) -> Result<Expr, Diag>
+fn parse_expr<'inp, Ctx>(inp: &mut ExprIn<'inp, Ctx>) -> PResult<'inp, Expr, Ctx>
 where
   Ctx: RecoveringCtx<'inp>,
 {
@@ -688,16 +657,16 @@ where
 ///
 /// [`inplace_recover`](tokora::ParseInput::inplace_recover), not
 /// [`recover`](tokora::ParseInput::recover) — the input must stay where the driver handed it
-/// back, since that position is what the error is *about*. `recover` would restore to the
-/// attempt origin and re-parse the same bytes; this resumes.
+/// back, since that position is what the error is *about*. `recover` would go back to where the
+/// parser began and parse the same bytes again; this goes on.
 ///
-/// It emits nothing. The diagnostic was already made at the point that knew what was wrong,
-/// and it survived the `Err` because a `Fault::Keep` commits.
+/// It tells nothing. The diagnostic was already made at the point that knew what was wrong, and
+/// it survived the `Err`, which goes back over nothing.
 fn recover_expr<'inp, Ctx>(
-  inp: &mut ExprIn<'inp, '_, Ctx>,
-  _from: Cursor<'inp, '_, ExprLexer<'inp>>,
+  inp: &mut ExprIn<'inp, Ctx>,
+  _from: usize,
   _err: Diag,
-) -> Result<Expr, Diag>
+) -> PResult<'inp, Expr, Ctx>
 where
   Ctx: RecoveringCtx<'inp>,
 {
@@ -707,14 +676,14 @@ where
 
 /// Consumes everything remaining and brackets it in one `ErrorExpr` node, so the tree still
 /// covers every byte. Zero-width when there is nothing left.
-fn swallow_rest<'inp, Ctx>(inp: &mut ExprIn<'inp, '_, Ctx>) -> Result<SimpleSpan, Diag>
+fn swallow_rest<'inp, Ctx>(inp: &mut ExprIn<'inp, Ctx>) -> PResult<'inp, SimpleSpan, Ctx>
 where
   Ctx: RecoveringCtx<'inp>,
 {
-  let start = *inp.span().end_ref();
+  let start = inp.offset();
   let mark = inp.cst_mark();
   while inp.next()?.is_some() {}
-  let end = *inp.span().end_ref();
+  let end = inp.offset();
   inp.cst_start_at(mark, K::ErrorExpr.raw());
   inp.cst_finish(K::ErrorExpr.raw());
   Ok(SimpleSpan::new(start, end))
@@ -722,7 +691,7 @@ where
 
 /// Top level: one expression behind a recovery point, then everything left over swallowed into
 /// a final error node so the tree still covers every byte.
-fn program<'inp, Ctx>(inp: &mut ExprIn<'inp, '_, Ctx>) -> Result<Expr, Diag>
+fn program<'inp, Ctx>(inp: &mut ExprIn<'inp, Ctx>) -> PResult<'inp, Expr, Ctx>
 where
   Ctx: RecoveringCtx<'inp>,
 {
@@ -733,9 +702,9 @@ where
     .parse_input(inp)?;
   inp.skip_while(|t| t.is_trivia())?;
 
-  if inp.peek_kind()?.is_some() {
+  if inp.peek()?.is_some() {
     let span = swallow_rest(inp)?;
-    inp.emit_error(Spanned::new(span, Diag::TrailingInput))?;
+    inp.emit(span, Diag::TrailingInput)?;
   }
   Ok(expr)
 }
@@ -746,18 +715,17 @@ where
 pub(crate) struct Parsed {
   /// The AST — always present, holes and all.
   pub(crate) ast: Expr,
-  /// Every diagnostic, in emission order. A terminal stop, if there was one, is the last entry.
+  /// Every diagnostic, in emission order. A stop, if there was one, is the last entry.
   pub(crate) diagnostics: Vec<(SimpleSpan, Diag)>,
-  /// The lossless tree — `tree.text() == src`, always, terminal stops included.
+  /// The lossless tree — `tree.text() == src`, always, also after a stop.
   pub(crate) tree: SyntaxNode<ExprLang>,
   /// `Some` when the parse **ended** instead of recovering.
   ///
   /// The distinction this whole file is about, in one field. A *grammar* error becomes a hole
-  /// and the parse continues; a *resource* error — here, only the recursion budget — is
-  /// terminal, so the recovery point judging the attempt that tripped re-raises it instead of
-  /// spending it, and this grammar catches it nowhere, so there is nothing left to parse. The
-  /// caller that wants "is this AST a description of the input, or of how far we got" reads
-  /// this rather than scanning the diagnostics.
+  /// and the parse goes on; a *stop* — here, only the depth budget — is no error, so no
+  /// recovery takes it, and there is nothing left to parse. The caller that wants "is this AST
+  /// a description of the input, or of how far we got" reads this rather than scanning the
+  /// diagnostics.
   pub(crate) terminated: Option<Diag>,
 }
 
@@ -770,40 +738,16 @@ pub(crate) struct Parsed {
 /// The recursion budget is tokora's default. [`parse_with_depth`] is the same parse with a budget
 /// this example chose.
 pub(crate) fn parse(src: &str) -> Parsed {
-  parse_in(src, InputContext::new(Verbose::<Diag>::new(), cache()))
+  parse_in(src, Limits::DEFAULT)
 }
 
-/// [`parse`] with a **recursion budget of this example's own choosing**.
-///
-/// The module header used to say a lossless parse "inherits the default and cannot currently
-/// override it". That is what [`parse_lossless_with_context`] fixed, and this function is the
-/// whole of what using it costs: build an
-/// [`InputContext`](tokora::input::InputContext) — the same emitter and cache [`parse`] passes
-/// positionally — and hand it a [`RecursionLimiter`].
-///
-/// **A deeper budget is not free**, which is why the default is low and this is opt-in: one level
-/// of nesting is a live native stack frame, so a limit above what the running thread can hold
-/// trades a catchable [`Diag::DepthExceeded`] for a process abort. Pick it against the stack the
-/// parse will actually run on; see `RecursionLimiter::PARSE_DEFAULT_DEPTH` for the measurements.
 pub(crate) fn parse_with_depth(src: &str, depth: usize) -> Parsed {
-  parse_in(
-    src,
-    InputContext::new(Verbose::<Diag>::new(), cache())
-      .with_recursion_limiter(RecursionLimiter::with_limitation(depth)),
-  )
+  parse_in(src, Limits::DEFAULT.with_levels(depth))
 }
 
-/// The lookahead cache both doors pass, named once so the two cannot differ in anything but the
-/// budget.
-fn cache<'inp>() -> DefaultCache<'inp, ExprLexer<'inp>> {
-  DefaultCache::<ExprLexer<'_>>::default()
-}
+type Recording<'inp> = LosslessContext<'inp, ExprLexer<'inp>, Diag, Verbose<Diag>>;
 
-/// The one body behind [`parse`] and [`parse_with_depth`].
-fn parse_in<'inp>(
-  src: &'inp str,
-  context: InputContext<Verbose<Diag>, DefaultCache<'inp, ExprLexer<'inp>>>,
-) -> Parsed {
+fn parse_in(src: &str, limits: Limits) -> Parsed {
   let profile = CstProfile::new(
     map_token,
     KindValidator::new(|kind| kind <= K::Root.raw()),
@@ -811,29 +755,16 @@ fn parse_in<'inp>(
     K::Gap.raw(),
   );
 
-  let (cst, parsed) = parse_lossless_with_context(
+  let (cst, parsed) = parse_lossless::<Recording<'_>, _, _>(
     src,
-    // The initial `L::State`. This lexer declares no logos `extras`, so its state is `()`;
-    // spelled literally rather than as `Default::default()`, which clippy reads as passing a
-    // unit value to a function.
     (),
-    context,
+    Verbose::<Diag>::new(),
     profile,
+    limits,
     program,
   );
+  let parsed = parsed.map_err(Failure::into_error);
 
-  // WHICH DOOR THE TREE COMES OUT OF depends on whether the parse ran to the end.
-  //
-  // A recovering parse covers every byte itself — that is what the error nodes and
-  // `swallow_rest` are for — so `finish` and its strict gap-coverage guarantee is the right
-  // door, and an uncovered gap coming out of *that* door would be a bug in this grammar.
-  //
-  // A terminal trip is the other case. The parse stops where it stood, the bytes after it are
-  // never lexed, and nothing covers them; `finish` refuses with `UncoveredGap` and is correct
-  // to. `finish_partial` is the door tokora documents for precisely this — an aborted or
-  // truncated parse — and it tiles the un-parsed tail as one `Gap` run. That is what keeps
-  // `tree.text() == src` true even for an input that ended the parse, and it is the only
-  // reason the round trip survives here at all.
   let (green, emitter) = if parsed.is_ok() {
     cst.finish(K::Root.raw())
   } else {
@@ -849,13 +780,9 @@ fn parse_in<'inp>(
     .collect();
 
   // THE LIMIT OF THE POSTURE. Everything above recovers because the *grammar* knew what to do
-  // with what it found. A **resource** trip is not like that: `RecursionLimitReached` is
-  // terminal, and every recovery combinator — `inplace_recover` included — re-raises a terminal
-  // error rather than spending it, deliberately, because the whole point of the budget is that
-  // the parse must stop. What is scoped to the *attempt* is which failure gets charged: each
-  // recovery point compares the session's monotone trip counter against a baseline it took
-  // before its own attempt. Nothing here catches the trip, so it travels all the way out — so
-  // there is no error node to synthesize and no position to resume from; the parse *ended*.
+  // with what it found. A **stop** is not like that: `Halt::Depth` is no error, so no recovery
+  // takes it — the whole point of the budget is that the parse must end. Nothing here catches it,
+  // so it travels all the way out: there is no error node to make and no place to go on from.
   //
   // What must not happen is a panic. `parse` used to unwrap this, which made a deeply nested
   // but otherwise valid input — 64 nested groups is enough — take the process down, in a file
@@ -986,10 +913,9 @@ fn main() {
 
   // ── The boundary: the one thing that does not recover ──
   //
-  // The parser-facing recursion budget. A trip is terminal — `inplace_recover` re-raises the
-  // attempt it stopped rather than spending it, and there is no position at which to synthesize
-  // an error node. So this is the one input class the file cannot turn into a hole *in the tree*.
-  // What it can do, and does, is not panic.
+  // The depth budget. One level too many is a stop, which no recovery takes, and there is no
+  // place to make an error node. So this is the one input class that the file cannot turn into a
+  // hole *in the tree*. What it can do, and does, is not panic.
   //
   // The two depths are read off the constant rather than written out: the budget is a library
   // figure derived from a stack measurement, and a literal here would state a number this file

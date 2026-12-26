@@ -1,9 +1,8 @@
-//! Backtracking and guard micro-benchmarks for the `InputRef` machinery.
+//! Backtracking and guard micro-benchmarks for the `Input` machinery.
 //!
 //! The scanner hot paths live in `input_scan.rs`. This target instead quantifies the *absolute
-//! per-operation* cost of the backtracking machinery every correctness guarantee hangs off — the
-//! live-checkpoint lineage stack, the pin set, and the snapshot/restore copies — so a lineage
-//! change has a gate covering these ops and their cost can be read against plain token consumption.
+//! per-operation* cost of the backtracking machinery: what the input keeps for a way back, and what
+//! it copies to take it. Its cost can be read against plain token consumption.
 //!
 //! Every bench drains a modest (~12 KiB) source token by token so per-op cost
 //! dominates but real lexing still happens. Each op is expressed as one real
@@ -12,12 +11,12 @@
 //!
 //! Benches (each does one unit of the named machinery per real token consumed):
 //!   * `save_commit_per_token` — `save` + `next` + `commit`. The retry-loop
-//!     success shape: lineage push then O(1) forget.
+//!     success shape: a place is marked, then forgotten.
 //!   * `save_restore_per_token` — `save` + speculative `next` + `restore` +
 //!     real `next`. The rollback shape: push, pop-through, pure-copy restore,
 //!     and one re-lex.
 //!   * `txn_begin_commit_per_token` — `begin` guard flavour of the first
-//!     (pin push/unpin + guard settle on top of save/commit).
+//!     (a guard's settle on top of save/commit).
 //!   * `txn_begin_drop_rollback_per_token` — undecided-drop flavour of the
 //!     rollback shape (the guard's `Drop` rewinds).
 //!   * `stacked_savepoint_cycle` — one `begin_stacked` per 16 tokens; inside,
@@ -48,9 +47,8 @@ use std::hint::black_box;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 
 use tokora::{
-  Emitter, InputRef, Parse, ParseContext, Parser, ParserContext, Token,
-  emitter::Verbose,
-  error::UnexpectedToken,
+  FatalContext, Input, PResult, Parser, Token, Verbose,
+  error::{Unclosed, UnexpectedEnd, UnexpectedToken},
   lexer::LogosLexer,
   logos::{self, Logos},
 };
@@ -126,10 +124,9 @@ impl Token<'_> for BenchTok {
 
 type BenchLexer<'a> = LogosLexer<'a, BenchTok>;
 
-// A trivial emitter error. The per-token benches never emit (well-formed
-// source); the `From`s only satisfy the `FromEmitterError` bound `Parser`
-// requires. `failed_sync_through_over_8` *does* emit (into a `Verbose`), which
-// converts each unexpected token through the second `From`.
+// A trivial emitter error. The per-token benches never emit (well-formed source);
+// `failed_sync_through_over_8` does emit (into a `Verbose`), which converts each unexpected token
+// through the second `From`.
 #[derive(Debug, Default, Clone)]
 struct BenchError;
 
@@ -145,25 +142,21 @@ impl<'a, T, K: Clone, S, Lang: ?Sized> From<UnexpectedToken<'a, T, K, S, Lang>> 
   }
 }
 
-// The token-level bundle's remaining members: one `Set`-generic end-of-input impl covers both
-// the default and the `Kind`-table spellings, and one generic `FromUnclosed` covers every
-// delimiter pair. Never constructed here — the sources are well-formed.
-impl<H, O, Lang: ?Sized, Set: Clone + 'static> From<tokora::error::UnexpectedEnd<H, O, Lang, Set>>
-  for BenchError
-{
-  fn from(_: tokora::error::UnexpectedEnd<H, O, Lang, Set>) -> Self {
+impl<H, O, Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEnd<H, O, Lang, Set>> for BenchError {
+  fn from(_: UnexpectedEnd<H, O, Lang, Set>) -> Self {
     BenchError
   }
 }
 
-impl<'inp, L, Lang: ?Sized> tokora::emitter::FromUnclosed<'inp, L, Lang> for BenchError
-where
-  L: tokora::Lexer<'inp>,
-{
-  fn from_unclosed<D>(_: tokora::error::Unclosed<D, L::Span, Lang>) -> Self {
+impl<D, S, Lang: ?Sized> From<Unclosed<D, S, Lang>> for BenchError {
+  fn from(_: Unclosed<D, S, Lang>) -> Self {
     BenchError
   }
 }
+
+type Cx<'a> = FatalContext<'a, BenchLexer<'a>, BenchError>;
+type Told<'a> = tokora::ParserContext<'a, BenchLexer<'a>, BenchError, Verbose<BenchError>>;
+type Out<'a> = PResult<'a, usize, Cx<'a>>;
 
 // ── Tuning constants ──────────────────────────────────────────────────────────
 
@@ -182,13 +175,7 @@ const SYNC_COUNT: usize = 256;
 // ── Backtracking drivers (generic over the parse context, as callers write) ───
 
 /// `save` + `next` + `commit` per token — the retry-loop success shape.
-fn save_commit_per_token<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, BenchLexer<'inp>, Ctx>,
-) -> Result<usize, BenchError>
-where
-  Ctx: ParseContext<'inp, BenchLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, BenchLexer<'inp>, Error = BenchError>,
-{
+fn save_commit_per_token<'a>(inp: &mut Input<'a, Cx<'a>>) -> Out<'a> {
   let mut n = 0usize;
   loop {
     let ckp = inp.save();
@@ -209,13 +196,7 @@ where
 
 /// `save` + speculative `next` + `restore` + real `next` per token — the
 /// rollback shape (push, pop-through, pure-copy restore, one re-lex).
-fn save_restore_per_token<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, BenchLexer<'inp>, Ctx>,
-) -> Result<usize, BenchError>
-where
-  Ctx: ParseContext<'inp, BenchLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, BenchLexer<'inp>, Error = BenchError>,
-{
+fn save_restore_per_token<'a>(inp: &mut Input<'a, Cx<'a>>) -> Out<'a> {
   let mut n = 0usize;
   loop {
     let ckp = inp.save();
@@ -244,15 +225,9 @@ where
   Ok(n)
 }
 
-/// `begin` guard flavour of `save_commit_per_token` (pin push/unpin + guard
+/// `begin` guard flavour of `save_commit_per_token` (a guard's
 /// settle on top).
-fn txn_begin_commit_per_token<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, BenchLexer<'inp>, Ctx>,
-) -> Result<usize, BenchError>
-where
-  Ctx: ParseContext<'inp, BenchLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, BenchLexer<'inp>, Error = BenchError>,
-{
+fn txn_begin_commit_per_token<'a>(inp: &mut Input<'a, Cx<'a>>) -> Out<'a> {
   let mut n = 0usize;
   loop {
     let mut txn = inp.begin();
@@ -274,13 +249,7 @@ where
 /// Undecided-drop flavour of the rollback shape: a `begin` guard consumes one
 /// token then drops undecided (rolling back), and the token is consumed for
 /// real afterward.
-fn txn_begin_drop_rollback_per_token<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, BenchLexer<'inp>, Ctx>,
-) -> Result<usize, BenchError>
-where
-  Ctx: ParseContext<'inp, BenchLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, BenchLexer<'inp>, Error = BenchError>,
-{
+fn txn_begin_drop_rollback_per_token<'a>(inp: &mut Input<'a, Cx<'a>>) -> Out<'a> {
   let mut n = 0usize;
   loop {
     // Speculatively consume one token through an undecided guard; its `Drop`
@@ -306,13 +275,7 @@ where
 /// One `begin_stacked` per 16 tokens; inside, per token: `savepoint`, a few
 /// speculative consumes, `rollback_to` (paying its re-save), a real consume,
 /// then `release`. Exercises the savepoint machinery including the re-save.
-fn stacked_savepoint_cycle<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, BenchLexer<'inp>, Ctx>,
-) -> Result<usize, BenchError>
-where
-  Ctx: ParseContext<'inp, BenchLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, BenchLexer<'inp>, Error = BenchError>,
-{
+fn stacked_savepoint_cycle<'a>(inp: &mut Input<'a, Cx<'a>>) -> Out<'a> {
   let mut n = 0usize;
   loop {
     let mut txn = inp.begin_stacked();
@@ -356,13 +319,7 @@ where
 
 /// `attempt` whose closure consumes one token then declines (returns `None`),
 /// forcing the rollback arm; then the token is consumed for real.
-fn attempt_decline_per_token<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, BenchLexer<'inp>, Ctx>,
-) -> Result<usize, BenchError>
-where
-  Ctx: ParseContext<'inp, BenchLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, BenchLexer<'inp>, Error = BenchError>,
-{
+fn attempt_decline_per_token<'a>(inp: &mut Input<'a, Cx<'a>>) -> Out<'a> {
   let mut n = 0usize;
   loop {
     // The attempt consumes one token inside the closure, then declines — the
@@ -392,17 +349,11 @@ where
 /// input, and rewinds the whole thing (position, lexer state, dedup watermark,
 /// and the emitted diagnostics) leaving no trace — so the next call re-scans
 /// the same window. Returns the number of failed syncs performed.
-fn failed_sync_through_over_8<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, BenchLexer<'inp>, Ctx>,
-) -> Result<usize, BenchError>
-where
-  Ctx: ParseContext<'inp, BenchLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, BenchLexer<'inp>, Error = BenchError>,
-{
+fn failed_sync_through_over_8<'a>(inp: &mut Input<'a, Told<'a>>) -> PResult<'a, usize, Told<'a>> {
   let mut n = 0usize;
   for _ in 0..SYNC_COUNT {
     let matched = inp.sync_through(|_| false, || None)?;
-    debug_assert!(matched.is_none());
+    debug_assert!(matched.is_err());
     black_box(&matched);
     n += 1;
   }
@@ -410,13 +361,7 @@ where
 }
 
 /// The in-target reference: drain the same source with bare `next`.
-fn plain_next_drain_reference<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, BenchLexer<'inp>, Ctx>,
-) -> Result<usize, BenchError>
-where
-  Ctx: ParseContext<'inp, BenchLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, BenchLexer<'inp>, Error = BenchError>,
-{
+fn plain_next_drain_reference<'a>(inp: &mut Input<'a, Cx<'a>>) -> Out<'a> {
   let mut n = 0usize;
   while let Some(tok) = inp.next()? {
     black_box(&tok);
@@ -457,8 +402,7 @@ fn bench(c: &mut Criterion) {
   // Deterministic op counts, for the report's per-op arithmetic. The per-token
   // benches each make exactly `total_tokens` real consumes; `failed_sync` does
   // `SYNC_COUNT` syncs over an 8-token window.
-  let total_tokens = Parser::new()
-    .apply(plain_next_drain_reference)
+  let total_tokens = Parser::new(plain_next_drain_reference)
     .parse_str(src.as_str())
     .unwrap();
   eprintln!(
@@ -480,8 +424,7 @@ fn bench(c: &mut Criterion) {
 
   group.bench_function("plain_next_drain_reference", |b| {
     b.iter(|| {
-      let n = Parser::new()
-        .apply(plain_next_drain_reference)
+      let n = Parser::new(plain_next_drain_reference)
         .parse_str(black_box(src.as_str()))
         .unwrap();
       black_box(n)
@@ -490,8 +433,7 @@ fn bench(c: &mut Criterion) {
 
   group.bench_function("save_commit_per_token", |b| {
     b.iter(|| {
-      let n = Parser::new()
-        .apply(save_commit_per_token)
+      let n = Parser::new(save_commit_per_token)
         .parse_str(black_box(src.as_str()))
         .unwrap();
       black_box(n)
@@ -500,8 +442,7 @@ fn bench(c: &mut Criterion) {
 
   group.bench_function("save_restore_per_token", |b| {
     b.iter(|| {
-      let n = Parser::new()
-        .apply(save_restore_per_token)
+      let n = Parser::new(save_restore_per_token)
         .parse_str(black_box(src.as_str()))
         .unwrap();
       black_box(n)
@@ -510,8 +451,7 @@ fn bench(c: &mut Criterion) {
 
   group.bench_function("txn_begin_commit_per_token", |b| {
     b.iter(|| {
-      let n = Parser::new()
-        .apply(txn_begin_commit_per_token)
+      let n = Parser::new(txn_begin_commit_per_token)
         .parse_str(black_box(src.as_str()))
         .unwrap();
       black_box(n)
@@ -520,8 +460,7 @@ fn bench(c: &mut Criterion) {
 
   group.bench_function("txn_begin_drop_rollback_per_token", |b| {
     b.iter(|| {
-      let n = Parser::new()
-        .apply(txn_begin_drop_rollback_per_token)
+      let n = Parser::new(txn_begin_drop_rollback_per_token)
         .parse_str(black_box(src.as_str()))
         .unwrap();
       black_box(n)
@@ -530,8 +469,7 @@ fn bench(c: &mut Criterion) {
 
   group.bench_function("stacked_savepoint_cycle", |b| {
     b.iter(|| {
-      let n = Parser::new()
-        .apply(stacked_savepoint_cycle)
+      let n = Parser::new(stacked_savepoint_cycle)
         .parse_str(black_box(src.as_str()))
         .unwrap();
       black_box(n)
@@ -540,8 +478,7 @@ fn bench(c: &mut Criterion) {
 
   group.bench_function("attempt_decline_per_token", |b| {
     b.iter(|| {
-      let n = Parser::new()
-        .apply(attempt_decline_per_token)
+      let n = Parser::new(attempt_decline_per_token)
         .parse_str(black_box(src.as_str()))
         .unwrap();
       black_box(n)
@@ -554,12 +491,8 @@ fn bench(c: &mut Criterion) {
   group.throughput(Throughput::Elements(SYNC_COUNT as u64));
   group.bench_function("failed_sync_through_over_8", |b| {
     b.iter(|| {
-      // Explicit context type: `ParserContext`'s cache defaults to `DefaultCache`,
-      // but `::new` leaves it a free inference variable, so pin it here.
-      let ctx: ParserContext<'_, BenchLexer<'_>, Verbose<BenchError>> =
-        ParserContext::new(Verbose::new());
-      let n = Parser::with_context(ctx)
-        .apply(failed_sync_through_over_8)
+      let n = Parser::new(failed_sync_through_over_8)
+        .with_emitter(Verbose::new())
         .parse_str(black_box(window))
         .unwrap();
       black_box(n)

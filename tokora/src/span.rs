@@ -90,7 +90,12 @@ pub trait Span {
   /// `&mut Self::Offset`, and an inversion written through them is unobservable to any assert
   /// on any mutator. Closing that means removing the accessors, which is a different change in
   /// a different release.
-  fn bump(&mut self, n: &Self::Offset);
+  ///
+  /// Only this method computes with offsets, so only it asks for the arithmetic. A span over places
+  /// that are no numbers, such as a token's index with its line, is a span without it.
+  fn bump(&mut self, n: &Self::Offset)
+  where
+    Self::Offset: for<'a> AddAssign<&'a Self::Offset>;
 }
 
 impl Span for core::ops::Range<usize> {
@@ -158,7 +163,7 @@ const OVERFLOW_MSG: &str = "span bump overflows usize";
 
 impl<O> Span for SimpleSpan<O>
 where
-  O: Ord + Clone + Hash + for<'a> AddAssign<&'a O>,
+  O: Ord + Clone + Hash,
 {
   type Offset = O;
 
@@ -224,7 +229,10 @@ where
   /// lands at or below `end`. Closing that needs an arithmetic bound on
   /// [`Span::Offset`], which core cannot express.
   #[inline(always)]
-  fn bump(&mut self, n: &Self::Offset) {
+  fn bump(&mut self, n: &Self::Offset)
+  where
+    O: for<'a> AddAssign<&'a O>,
+  {
     self.bump(n);
     assert!(
       self.end >= self.start,

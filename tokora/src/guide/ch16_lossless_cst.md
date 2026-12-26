@@ -12,32 +12,24 @@ with decides whether it also builds a tree.
 
 Two crates share the work:
 
-- **tokora** parses and records. Committed tokens flow to the emitter on their own
-  ([`commit_token`](crate::Emitter::commit_token) fires once per settled token, everywhere —
-  you never call it), and node structure is declared with the
-  [`node`](crate::combinator::node()) combinators. This half is rowan-free and compiles in every
-  build.
+- **tokora** parses and records. Each token that the input takes is told to the emitter
+  ([`Emitter::token`](crate::Emitter::token), once for each token, everywhere — you never
+  call it), and node structure is declared with the
+  [`node`](crate::combinator::node()) combinators. This half is rowan-free and compiles in
+  every build.
 - **[rowan](https://docs.rs/rowan)** stores the finished tree. Under the `rowan_0_17` feature,
-  [`parse_lossless`](crate::cst::parse_lossless) drives the parse with a
-  [`Sink`](crate::cst::Sink) emitter minted from the same source, buffering it as a flat
-  event stream, and [`finish`](crate::cst::Cst::finish) materializes the returned
-  [`Cst`](crate::cst::Cst) once into a rowan green tree. The source is named **once**, to the
-  driver: the buffer the tree's text comes from is the buffer the parse read, by
-  construction rather than by convention.
+  [`parse_lossless`](crate::cst::parse_lossless) runs the parse with a
+  [`Sink`](crate::cst::Sink) emitter made from the same source, which keeps a flat stream of
+  events, and [`finish`](crate::cst::Cst::finish) makes the returned
+  [`Cst`](crate::cst::Cst) into a rowan green tree, once. The source is named **once**, to
+  the driver: the buffer that the tree's text comes from is the buffer that the parse read.
 
-The event stream between the two is an implementation detail: you never construct, inspect,
-or replay events. (The [`cst`](crate::cst#the-event-vocabulary) module documents the vocabulary and
-its laws normatively, for the curious.) What matters is *where* the events live — in the
-emitter's rewindable channel. The same checkpoint/rewind mark that unwinds diagnostics
-unwinds tree events, so [`attempt`](crate::InputRef::attempt), the
-[`Transaction`](crate::input::Transaction) guards, and pratt rollback rewind the tree for free.
-
-If you read this chapter before 0.2: it taught a manual builder walkthrough — a recording
-shim around every consume, a builder parameter threaded through every parser function — and
-ended by warning that input rollback "cannot roll back external Rowan builder state". That
-caveat is now the headline feature (tree recording participates in the one rollback
-contract), and the manual threading is simply gone: no parser signature changes when a tree
-is wanted.
+The event stream between the two is an implementation detail: you never construct, inspect, or
+replay events. ([The engine's own page](super::arch_event_stream_cst#the-event-vocabulary)
+has the events and their laws, for the curious.) What matters is *where* the events live — in the emitter, which goes back
+when the parse goes back. The mark that takes diagnostics back takes tree events back, so
+[`attempt`](crate::Input::attempt), the [`Transaction`](crate::Transaction) guards and
+an expression's own going back rewind the tree for free.
 
 ## Enable Rowan
 
@@ -47,14 +39,14 @@ Rowan is an optional dependency that tokora re-exports as `tokora::rowan` (pinne
 
 ```toml
 [dependencies]
-tokora = { version = "0.13", features = ["logos", "rowan_0_17"] }
+tokora = { version = "0.14", features = ["logos", "rowan_0_17"] }
 ```
 
 The `rowan_0_17` feature implies `std` (rowan itself requires it); it does not imply `logos`. The
 unversioned `rowan` is an alias for it, so a manifest that says `features = ["rowan"]` keeps
 working.
 Only the *materializing* half — [`Sink`](crate::cst::Sink) and the typed tree views —
-lives behind the feature. The recording half ([`CstEmitter`](crate::emitter::CstEmitter),
+lives behind the feature. The recording half ([`CstEmitter`](crate::CstEmitter),
 the [`node`](crate::combinator::node()) combinators, the marks) is unconditional, which is what
 lets a grammar crate stay rowan-free while its tooling consumers opt in.
 
@@ -141,7 +133,7 @@ impl SyntaxKind {
 /// The sink-side mapper: one compiler-exhaustive match from lexer token to unified kind.
 /// Add a token variant and this match — the whole cost of keeping the spaces aligned —
 /// fails to compile until you place its image.
-fn map_token(tok: &Tok) -> u16 {
+fn map_token(tok: Tok, _: &str) -> u16 {
   (match tok {
     Tok::Whitespace => K::Whitespace, Tok::Comment => K::Comment, Tok::Comma => K::Comma,
     Tok::Ident => K::Ident, Tok::Int => K::Int, Tok::LBrace => K::LBrace,
@@ -184,15 +176,15 @@ impl Language for QueryLang {
   }
 }
 
-assert_eq!(map_token(&Tok::Colon), SyntaxKind::Colon.raw());
+assert_eq!(map_token(Tok::Colon, ":"), SyntaxKind::Colon.raw());
 assert_eq!(
   QueryLang::kind_from_raw(tokora::rowan::SyntaxKind(SyntaxKind::Field.raw())),
   SyntaxKind::Field,
 );
 ```
 
-That is the entire dialect setup. The sink-facing part is smaller still: the mapper plus two
-kind choices at construction — `error_kind` (what wraps a recovery hole's skipped tokens)
+That is the entire dialect setup. The sink-facing part is smaller still: the mapper — from a
+token's kind and text to the unified kind — plus two kind choices — `error_kind` (what wraps a recovery hole's skipped tokens)
 and `gap_kind` (what tiles source bytes no committed token covered). Everything else is
 rowan's ordinary price, paid once per dialect.
 
@@ -207,10 +199,9 @@ Here is the heart of the chapter. [`node(kind, parser)`](crate::combinator::node
 parser so that, on success, **everything the sub-parse committed** — tokens, trivia, nested
 nodes — becomes the children of one syntax node of that kind. Structure is declared exactly
 where the grammar already is; nothing else about the parser changes. Compare these functions
-with chapter 2's: the signatures are identical except for one bound —
-[`CstEmitter`](crate::emitter::CstEmitter) where chapter 2 wrote
-[`Emitter`](crate::Emitter) — and the bound appears only on functions that *declare tree
-structure*. Helpers that merely consume keep the plain emitter bound.
+with chapter 2's: they differ in one bound. A function that *declares tree structure* asks its
+context for an emitter that is a [`CstEmitter`](crate::CstEmitter); a helper that only takes
+tokens does not. Say each of the two once, as a trait:
 
 ```rust
 # use tokora::{Token as TokenT, logos::{self, Logos}};
@@ -255,6 +246,17 @@ structure*. Helpers that merely consume keep the plain emitter bound.
 # impl<'a, T, Kd: Clone, S, Lang: ?Sized> From<tokora::error::UnexpectedToken<'a, T, Kd, S, Lang>> for QueryError {
 #   fn from(_: tokora::error::UnexpectedToken<'a, T, Kd, S, Lang>) -> Self { QueryError::Unexpected }
 # }
+# trait Query<'inp>: Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError> {}
+# impl<'inp, C> Query<'inp> for C where C: Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError> {}
+# trait QueryTree<'inp>:
+#   Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError, Emitter: CstEmitter<'inp, QueryLexer<'inp>, QueryError>>
+# {
+# }
+# impl<'inp, C> QueryTree<'inp> for C where
+#   C: Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError, Emitter: CstEmitter<'inp, QueryLexer<'inp>, QueryError>>
+# {
+# }
+# type Cx<'inp> = LosslessContext<'inp, QueryLexer<'inp>, QueryError, Fatal>;
 # #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 # #[repr(u16)]
 # enum SyntaxKind {
@@ -266,7 +268,7 @@ structure*. Helpers that merely consume keep the plain emitter bound.
 # impl SyntaxKind {
 #   const fn raw(self) -> u16 { self as u16 }
 # }
-# fn map_token(tok: &Tok) -> u16 {
+# fn map_token(tok: Tok, _: &str) -> u16 {
 #   (match tok {
 #     Tok::Whitespace => K::Whitespace, Tok::Comment => K::Comment, Tok::Comma => K::Comma,
 #     Tok::Ident => K::Ident, Tok::Int => K::Int, Tok::LBrace => K::LBrace,
@@ -297,13 +299,13 @@ structure*. Helpers that merely consume keep the plain emitter bound.
 #   fn kind_to_raw(kind: SyntaxKind) -> tokora::rowan::SyntaxKind { tokora::rowan::SyntaxKind(kind as u16) }
 # }
 use tokora::{
-  Emitter, InputRef, Parse, ParseAttempt, ParseContext, ParseInput, Parser, TryParseInput,
-  cache::DefaultCache, combinator::{node, node_at},
-  cst::{CstProfile, KindValidator, parse_lossless}, emitter::{CstEmitter, Fatal},
+  Context, CstEmitter, Failure, Fatal, Input, Limits, PResult, ParseAttempt, ParseInput, TryParseInput,
+  combinator::{node, node_at},
+  cst::{CstProfile, KindValidator, LosslessContext, parse_lossless},
 };
 
 /// Chapter shorthand for the input reference.
-type QueryIn<'inp, 'x, Ctx> = InputRef<'inp, 'x, QueryLexer<'inp>, Ctx>;
+type QueryIn<'inp, Ctx> = Input<'inp, Ctx>;
 
 /// The typed result. The AST does not go away when a tree is wanted — the tree is a side
 /// effect of consuming, and the parser still returns whatever it returned before.
@@ -318,49 +320,45 @@ struct Field {
 /// Commits any leading trivia, then reports the next token's kind without consuming it
 /// (`None` at end of input). Committing trivia during a peek is safe over a lossless
 /// stream: trivia belongs to the parse — and to the tree — no matter which branch wins.
-fn sig_peek<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<Option<Tok>, QueryError>
+fn sig_peek<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, Option<Tok>, Ctx>
 where
-  Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+  Ctx: Query<'inp>,
 {
   inp.skip_while(|t| t.is_trivia())?;
   let mut ahead = None;
   inp.try_expect(|t| {
-    ahead = Some(t.data().kind());
+    ahead = Some(t.data.kind());
     false
   })?;
   Ok(ahead)
 }
 
-# fn expect_tok<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>, want: Tok) -> Result<(), QueryError>
+# fn expect_tok<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>, want: Tok) -> PResult<'inp, (), Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: Query<'inp>,
 # {
 #   inp.skip_while(|t| t.is_trivia())?;
-#   match inp.try_expect(|t| t.data().kind() == want)? {
+#   match inp.try_expect(|t| t.data.kind() == want)? {
 #     Some(_) => Ok(()),
-#     None => Err(QueryError::Unexpected),
+#     None => Err(QueryError::Unexpected.into()),
 #   }
 # }
-# fn ident<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<String, QueryError>
+# fn ident<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, String, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: Query<'inp>,
 # {
 #   inp.skip_while(|t| t.is_trivia())?;
-#   match inp.try_expect(|t| matches!(t.data().kind(), Tok::Ident))? {
-#     Some(_) => Ok(inp.slice().to_string()),
-#     None => Err(QueryError::Unexpected),
+#   match inp.try_expect(|t| matches!(t.data.kind(), Tok::Ident))? {
+#     Some(t) => Ok(inp.text(&t.span).to_string()),
+#     None => Err(QueryError::Unexpected.into()),
 #   }
 # }
-# fn try_colon<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<ParseAttempt<()>, QueryError>
+# fn try_colon<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, ParseAttempt<()>, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: Query<'inp>,
 # {
 #   inp.skip_while(|t| t.is_trivia())?;
-#   Ok(match inp.try_expect(|t| matches!(t.data().kind(), Tok::Colon))? {
+#   Ok(match inp.try_expect(|t| matches!(t.data.kind(), Tok::Colon))? {
 #     Some(_) => ParseAttempt::Accept(()),
 #     None => ParseAttempt::Decline,
 #   })
@@ -371,14 +369,12 @@ where
 /// `selection_set := "{" field* "}"` — one `node()` bracket over the whole shape: the
 /// braces, the trivia, and every child selection land inside the `SelectionSet` node.
 fn selection_set<'inp, Ctx>(
-  inp: &mut QueryIn<'inp, '_, Ctx>,
-) -> Result<Vec<Field>, QueryError>
+  inp: &mut QueryIn<'inp, Ctx>,
+) -> PResult<'inp, Vec<Field>, Ctx>
 where
-  Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-  Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-    + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+  Ctx: QueryTree<'inp>,
 {
-  node(K::SelectionSet.raw(), |inp: &mut QueryIn<'inp, '_, Ctx>| {
+  node(K::SelectionSet.raw(), |inp: &mut QueryIn<'inp, Ctx>| {
     expect_tok(inp, Tok::LBrace)?;
     let mut fields = Vec::new();
     loop {
@@ -388,20 +384,18 @@ where
           expect_tok(inp, Tok::RBrace)?;
           return Ok(fields);
         }
-        _ => return Err(QueryError::Unexpected),
+        _ => return Err(QueryError::Unexpected.into()),
       }
     }
   })
   .parse_input(inp)
 }
 
-# fn field<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<Field, QueryError>
+# fn field<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, Field, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-#     + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: QueryTree<'inp>,
 # {
-#   node(K::Field.raw(), |inp: &mut QueryIn<'inp, '_, Ctx>| {
+#   node(K::Field.raw(), |inp: &mut QueryIn<'inp, Ctx>| {
 #     let mark = inp.cst_mark();
 #     let first = ident(inp)?;
 #     let (alias, name) = match node_at(mark, K::Alias.raw(), try_colon).try_parse_input(inp)? {
@@ -423,14 +417,12 @@ where
 /// bracketed parser consume the `(` — so the parenthesis lands *inside* the `Arguments`
 /// node. And when there are no arguments, no node is ever opened: an absent optional
 /// shape must not leave an empty node behind.
-fn opt_arguments<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<usize, QueryError>
+fn opt_arguments<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, usize, Ctx>
 where
-  Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-  Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-    + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+  Ctx: QueryTree<'inp>,
 {
   match sig_peek(inp)? {
-    Some(Tok::LParen) => node(K::Arguments.raw(), |inp: &mut QueryIn<'inp, '_, Ctx>| {
+    Some(Tok::LParen) => node(K::Arguments.raw(), |inp: &mut QueryIn<'inp, Ctx>| {
       expect_tok(inp, Tok::LParen)?;
       let mut count = 0;
       loop {
@@ -443,7 +435,7 @@ where
             expect_tok(inp, Tok::RParen)?;
             return Ok(count);
           }
-          _ => return Err(QueryError::Unexpected),
+          _ => return Err(QueryError::Unexpected.into()),
         }
       }
     })
@@ -454,13 +446,11 @@ where
 
 /// `argument := ident ":" int` — `Argument[Ident, Colon, Int]`, plus whatever trivia was
 /// consumed along the way.
-fn argument<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<(), QueryError>
+fn argument<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, (), Ctx>
 where
-  Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-  Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-    + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+  Ctx: QueryTree<'inp>,
 {
-  node(K::Argument.raw(), |inp: &mut QueryIn<'inp, '_, Ctx>| {
+  node(K::Argument.raw(), |inp: &mut QueryIn<'inp, Ctx>| {
     ident(inp)?;
     expect_tok(inp, Tok::Colon)?;
     expect_tok(inp, Tok::Int)
@@ -476,12 +466,12 @@ let src = "{ user(id: 4) { name } }";
 // dialect corner — the mapper and the two bookkeeping kinds — and hands back the spent
 // handle, because materialization happens after the parse. The `()` is the lexer's `State`:
 // `LogosLexer` inherits logos' `Extras`, which this dialect leaves empty.
-let (cst, parsed) = parse_lossless(
+let (cst, parsed) = parse_lossless::<Cx<'_>, _, _>(
   src,
   (),
-  Fatal::<QueryError>::new(),
+  Fatal,
   query_profile(),
-  DefaultCache::<QueryLexer<'_>>::default(),
+  Limits::DEFAULT,
   selection_set,
 );
 let fields = parsed.unwrap();
@@ -551,7 +541,7 @@ grammar to lookahead twice would contort it; wrapping too eagerly would put a wr
 the tree.
 
 [`node_at`](crate::combinator::node_at()) is the retro-wrap: take a
-[mark](crate::emitter::CstEmitter::cst_mark) *before* the first identifier, parse it, and
+[mark](crate::CstEmitter::cst_mark) *before* the first identifier, parse it, and
 spend the mark only when the colon shows up — the new node wraps everything recorded since
 the mark, including tokens committed before the wrap was conceivable.
 
@@ -598,6 +588,17 @@ the mark, including tokens committed before the wrap was conceivable.
 # impl<'a, T, Kd: Clone, S, Lang: ?Sized> From<tokora::error::UnexpectedToken<'a, T, Kd, S, Lang>> for QueryError {
 #   fn from(_: tokora::error::UnexpectedToken<'a, T, Kd, S, Lang>) -> Self { QueryError::Unexpected }
 # }
+# trait Query<'inp>: Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError> {}
+# impl<'inp, C> Query<'inp> for C where C: Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError> {}
+# trait QueryTree<'inp>:
+#   Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError, Emitter: CstEmitter<'inp, QueryLexer<'inp>, QueryError>>
+# {
+# }
+# impl<'inp, C> QueryTree<'inp> for C where
+#   C: Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError, Emitter: CstEmitter<'inp, QueryLexer<'inp>, QueryError>>
+# {
+# }
+# type Cx<'inp> = LosslessContext<'inp, QueryLexer<'inp>, QueryError, Fatal>;
 # #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 # #[repr(u16)]
 # enum SyntaxKind {
@@ -609,7 +610,7 @@ the mark, including tokens committed before the wrap was conceivable.
 # impl SyntaxKind {
 #   const fn raw(self) -> u16 { self as u16 }
 # }
-# fn map_token(tok: &Tok) -> u16 {
+# fn map_token(tok: Tok, _: &str) -> u16 {
 #   (match tok {
 #     Tok::Whitespace => K::Whitespace, Tok::Comment => K::Comment, Tok::Comma => K::Comma,
 #     Tok::Ident => K::Ident, Tok::Int => K::Int, Tok::LBrace => K::LBrace,
@@ -640,11 +641,11 @@ the mark, including tokens committed before the wrap was conceivable.
 #   fn kind_to_raw(kind: SyntaxKind) -> tokora::rowan::SyntaxKind { tokora::rowan::SyntaxKind(kind as u16) }
 # }
 # use tokora::{
-#   Emitter, InputRef, Parse, ParseAttempt, ParseContext, ParseInput, Parser, TryParseInput,
-#   cache::DefaultCache, combinator::{node, node_at},
-#   cst::{CstProfile, KindValidator, parse_lossless}, emitter::{CstEmitter, Fatal},
+#   Context, CstEmitter, Failure, Fatal, Input, Limits, PResult, ParseAttempt, ParseInput, TryParseInput,
+#   combinator::{node, node_at},
+#   cst::{CstProfile, KindValidator, LosslessContext, parse_lossless},
 # };
-# type QueryIn<'inp, 'x, Ctx> = InputRef<'inp, 'x, QueryLexer<'inp>, Ctx>;
+# type QueryIn<'inp, Ctx> = Input<'inp, Ctx>;
 # #[allow(dead_code)]
 # #[derive(Debug, Clone, PartialEq)]
 # struct Field {
@@ -653,61 +654,55 @@ the mark, including tokens committed before the wrap was conceivable.
 #   args: usize,
 #   children: Vec<Field>,
 # }
-# fn sig_peek<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<Option<Tok>, QueryError>
+# fn sig_peek<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, Option<Tok>, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: Query<'inp>,
 # {
 #   inp.skip_while(|t| t.is_trivia())?;
 #   let mut ahead = None;
 #   inp.try_expect(|t| {
-#     ahead = Some(t.data().kind());
+#     ahead = Some(t.data.kind());
 #     false
 #   })?;
 #   Ok(ahead)
 # }
-# fn expect_tok<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>, want: Tok) -> Result<(), QueryError>
+# fn expect_tok<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>, want: Tok) -> PResult<'inp, (), Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: Query<'inp>,
 # {
 #   inp.skip_while(|t| t.is_trivia())?;
-#   match inp.try_expect(|t| t.data().kind() == want)? {
+#   match inp.try_expect(|t| t.data.kind() == want)? {
 #     Some(_) => Ok(()),
-#     None => Err(QueryError::Unexpected),
+#     None => Err(QueryError::Unexpected.into()),
 #   }
 # }
-# fn ident<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<String, QueryError>
+# fn ident<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, String, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: Query<'inp>,
 # {
 #   inp.skip_while(|t| t.is_trivia())?;
-#   match inp.try_expect(|t| matches!(t.data().kind(), Tok::Ident))? {
-#     Some(_) => Ok(inp.slice().to_string()),
-#     None => Err(QueryError::Unexpected),
+#   match inp.try_expect(|t| matches!(t.data.kind(), Tok::Ident))? {
+#     Some(t) => Ok(inp.text(&t.span).to_string()),
+#     None => Err(QueryError::Unexpected.into()),
 #   }
 # }
-# fn try_colon<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<ParseAttempt<()>, QueryError>
+# fn try_colon<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, ParseAttempt<()>, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: Query<'inp>,
 # {
 #   inp.skip_while(|t| t.is_trivia())?;
-#   Ok(match inp.try_expect(|t| matches!(t.data().kind(), Tok::Colon))? {
+#   Ok(match inp.try_expect(|t| matches!(t.data.kind(), Tok::Colon))? {
 #     Some(_) => ParseAttempt::Accept(()),
 #     None => ParseAttempt::Decline,
 #   })
 # }
 # fn selection_set<'inp, Ctx>(
-#   inp: &mut QueryIn<'inp, '_, Ctx>,
-# ) -> Result<Vec<Field>, QueryError>
+#   inp: &mut QueryIn<'inp, Ctx>,
+# ) -> PResult<'inp, Vec<Field>, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-#     + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: QueryTree<'inp>,
 # {
-#   node(K::SelectionSet.raw(), |inp: &mut QueryIn<'inp, '_, Ctx>| {
+#   node(K::SelectionSet.raw(), |inp: &mut QueryIn<'inp, Ctx>| {
 #     expect_tok(inp, Tok::LBrace)?;
 #     let mut fields = Vec::new();
 #     loop {
@@ -717,20 +712,18 @@ the mark, including tokens committed before the wrap was conceivable.
 #           expect_tok(inp, Tok::RBrace)?;
 #           return Ok(fields);
 #         }
-#         _ => return Err(QueryError::Unexpected),
+#         _ => return Err(QueryError::Unexpected.into()),
 #       }
 #     }
 #   })
 #   .parse_input(inp)
 # }
-# fn opt_arguments<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<usize, QueryError>
+# fn opt_arguments<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, usize, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-#     + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: QueryTree<'inp>,
 # {
 #   match sig_peek(inp)? {
-#     Some(Tok::LParen) => node(K::Arguments.raw(), |inp: &mut QueryIn<'inp, '_, Ctx>| {
+#     Some(Tok::LParen) => node(K::Arguments.raw(), |inp: &mut QueryIn<'inp, Ctx>| {
 #       expect_tok(inp, Tok::LParen)?;
 #       let mut count = 0;
 #       loop {
@@ -743,7 +736,7 @@ the mark, including tokens committed before the wrap was conceivable.
 #             expect_tok(inp, Tok::RParen)?;
 #             return Ok(count);
 #           }
-#           _ => return Err(QueryError::Unexpected),
+#           _ => return Err(QueryError::Unexpected.into()),
 #         }
 #       }
 #     })
@@ -751,13 +744,11 @@ the mark, including tokens committed before the wrap was conceivable.
 #     _ => Ok(0),
 #   }
 # }
-# fn argument<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<(), QueryError>
+# fn argument<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, (), Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-#     + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: QueryTree<'inp>,
 # {
-#   node(K::Argument.raw(), |inp: &mut QueryIn<'inp, '_, Ctx>| {
+#   node(K::Argument.raw(), |inp: &mut QueryIn<'inp, Ctx>| {
 #     ident(inp)?;
 #     expect_tok(inp, Tok::Colon)?;
 #     expect_tok(inp, Tok::Int)
@@ -765,13 +756,11 @@ the mark, including tokens committed before the wrap was conceivable.
 #   .parse_input(inp)
 # }
 /// `field := (ident ":")? ident arguments? selection_set?`
-fn field<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<Field, QueryError>
+fn field<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, Field, Ctx>
 where
-  Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-  Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-    + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+  Ctx: QueryTree<'inp>,
 {
-  node(K::Field.raw(), |inp: &mut QueryIn<'inp, '_, Ctx>| {
+  node(K::Field.raw(), |inp: &mut QueryIn<'inp, Ctx>| {
     // An inert mark: costs one buffer slot, promises nothing.
     let mark = inp.cst_mark();
     let first = ident(inp)?;
@@ -795,12 +784,12 @@ where
 }
 
 let src = "{ author: user(id: 4) { name } }";
-let (cst, parsed) = parse_lossless(
+let (cst, parsed) = parse_lossless::<Cx<'_>, _, _>(
   src,
   (),
-  Fatal::<QueryError>::new(),
+  Fatal,
   query_profile(),
-  DefaultCache::<QueryLexer<'_>>::default(),
+  Limits::DEFAULT,
   selection_set,
 );
 let fields = parsed.unwrap();
@@ -831,20 +820,17 @@ wrap-before-complete compile errors rather than conventions.
 ## Tokens reach the tree on their own
 
 Notice what the grammar above never does: it never records a token. There is no
-`builder.token(...)`, no recording wrapper around `next`, no per-atom plumbing. Every
-**committed** token — consumed by `try_expect`, drained from the lookahead cache, or
-settled by a scan like [`skip_while`](crate::InputRef::skip_while) — flows to the emitter
-at the moment it settles, through one crate-internal chokepoint. Peeks, declines, and
-rolled-back speculation record nothing, because nothing was committed.
+`builder.token(...)`, no recording wrapper around `next`, no per-atom plumbing. Every token that
+the input **takes** — by `try_expect`, by [`skip_while`](crate::Input::skip_while), by
+accepting what was looked at — is told to the emitter then. Looks, declines, and speculation that
+is taken back record nothing, because nothing was taken.
 
-That is why trivia handling costs zero code: the trivia skips sprinkled through the helpers
+That is why trivia handling costs no code: the trivia skips in the helpers
 (`skip_while(|t| t.is_trivia())`, or the [`padded`](crate::ParseInput::padded) combinator,
-which does the same) *commit* the trivia tokens they cross, so the whitespace lands in the
-tree even though no grammar rule mentions it. A trivia token materializes into whichever
-node was open where it committed (the [`TriviaPolicy::AsEmitted`](crate::cst::TriviaPolicy)
-placement — deterministic, and exactly where the consuming code stood). Capturing trivia
-wrappers that collect `Vec`s of trivia per node remain useful for consumers that want
-formatting data *without* a tree in the dependency closure; under a sink they are redundant.
+which does the same) *take* the trivia tokens that they pass, so the whitespace lands in the tree
+although no grammar rule mentions it. A trivia token goes into whichever node was open where it
+was taken (the [`TriviaPolicy::AsEmitted`](crate::cst::TriviaPolicy) placement: exactly
+where the code that took it stood).
 
 ```rust
 # use tokora::{Token as TokenT, logos::{self, Logos}};
@@ -889,6 +875,17 @@ formatting data *without* a tree in the dependency closure; under a sink they ar
 # impl<'a, T, Kd: Clone, S, Lang: ?Sized> From<tokora::error::UnexpectedToken<'a, T, Kd, S, Lang>> for QueryError {
 #   fn from(_: tokora::error::UnexpectedToken<'a, T, Kd, S, Lang>) -> Self { QueryError::Unexpected }
 # }
+# trait Query<'inp>: Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError> {}
+# impl<'inp, C> Query<'inp> for C where C: Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError> {}
+# trait QueryTree<'inp>:
+#   Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError, Emitter: CstEmitter<'inp, QueryLexer<'inp>, QueryError>>
+# {
+# }
+# impl<'inp, C> QueryTree<'inp> for C where
+#   C: Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError, Emitter: CstEmitter<'inp, QueryLexer<'inp>, QueryError>>
+# {
+# }
+# type Cx<'inp> = LosslessContext<'inp, QueryLexer<'inp>, QueryError, Fatal>;
 # #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 # #[repr(u16)]
 # enum SyntaxKind {
@@ -900,7 +897,7 @@ formatting data *without* a tree in the dependency closure; under a sink they ar
 # impl SyntaxKind {
 #   const fn raw(self) -> u16 { self as u16 }
 # }
-# fn map_token(tok: &Tok) -> u16 {
+# fn map_token(tok: Tok, _: &str) -> u16 {
 #   (match tok {
 #     Tok::Whitespace => K::Whitespace, Tok::Comment => K::Comment, Tok::Comma => K::Comma,
 #     Tok::Ident => K::Ident, Tok::Int => K::Int, Tok::LBrace => K::LBrace,
@@ -931,11 +928,11 @@ formatting data *without* a tree in the dependency closure; under a sink they ar
 #   fn kind_to_raw(kind: SyntaxKind) -> tokora::rowan::SyntaxKind { tokora::rowan::SyntaxKind(kind as u16) }
 # }
 # use tokora::{
-#   Emitter, InputRef, Parse, ParseAttempt, ParseContext, ParseInput, Parser, TryParseInput,
-#   cache::DefaultCache, combinator::{node, node_at},
-#   cst::{CstProfile, KindValidator, parse_lossless}, emitter::{CstEmitter, Fatal},
+#   Context, CstEmitter, Failure, Fatal, Input, Limits, PResult, ParseAttempt, ParseInput, TryParseInput,
+#   combinator::{node, node_at},
+#   cst::{CstProfile, KindValidator, LosslessContext, parse_lossless},
 # };
-# type QueryIn<'inp, 'x, Ctx> = InputRef<'inp, 'x, QueryLexer<'inp>, Ctx>;
+# type QueryIn<'inp, Ctx> = Input<'inp, Ctx>;
 # #[allow(dead_code)]
 # #[derive(Debug, Clone, PartialEq)]
 # struct Field {
@@ -944,61 +941,55 @@ formatting data *without* a tree in the dependency closure; under a sink they ar
 #   args: usize,
 #   children: Vec<Field>,
 # }
-# fn sig_peek<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<Option<Tok>, QueryError>
+# fn sig_peek<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, Option<Tok>, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: Query<'inp>,
 # {
 #   inp.skip_while(|t| t.is_trivia())?;
 #   let mut ahead = None;
 #   inp.try_expect(|t| {
-#     ahead = Some(t.data().kind());
+#     ahead = Some(t.data.kind());
 #     false
 #   })?;
 #   Ok(ahead)
 # }
-# fn expect_tok<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>, want: Tok) -> Result<(), QueryError>
+# fn expect_tok<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>, want: Tok) -> PResult<'inp, (), Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: Query<'inp>,
 # {
 #   inp.skip_while(|t| t.is_trivia())?;
-#   match inp.try_expect(|t| t.data().kind() == want)? {
+#   match inp.try_expect(|t| t.data.kind() == want)? {
 #     Some(_) => Ok(()),
-#     None => Err(QueryError::Unexpected),
+#     None => Err(QueryError::Unexpected.into()),
 #   }
 # }
-# fn ident<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<String, QueryError>
+# fn ident<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, String, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: Query<'inp>,
 # {
 #   inp.skip_while(|t| t.is_trivia())?;
-#   match inp.try_expect(|t| matches!(t.data().kind(), Tok::Ident))? {
-#     Some(_) => Ok(inp.slice().to_string()),
-#     None => Err(QueryError::Unexpected),
+#   match inp.try_expect(|t| matches!(t.data.kind(), Tok::Ident))? {
+#     Some(t) => Ok(inp.text(&t.span).to_string()),
+#     None => Err(QueryError::Unexpected.into()),
 #   }
 # }
-# fn try_colon<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<ParseAttempt<()>, QueryError>
+# fn try_colon<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, ParseAttempt<()>, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: Query<'inp>,
 # {
 #   inp.skip_while(|t| t.is_trivia())?;
-#   Ok(match inp.try_expect(|t| matches!(t.data().kind(), Tok::Colon))? {
+#   Ok(match inp.try_expect(|t| matches!(t.data.kind(), Tok::Colon))? {
 #     Some(_) => ParseAttempt::Accept(()),
 #     None => ParseAttempt::Decline,
 #   })
 # }
 # fn selection_set<'inp, Ctx>(
-#   inp: &mut QueryIn<'inp, '_, Ctx>,
-# ) -> Result<Vec<Field>, QueryError>
+#   inp: &mut QueryIn<'inp, Ctx>,
+# ) -> PResult<'inp, Vec<Field>, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-#     + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: QueryTree<'inp>,
 # {
-#   node(K::SelectionSet.raw(), |inp: &mut QueryIn<'inp, '_, Ctx>| {
+#   node(K::SelectionSet.raw(), |inp: &mut QueryIn<'inp, Ctx>| {
 #     expect_tok(inp, Tok::LBrace)?;
 #     let mut fields = Vec::new();
 #     loop {
@@ -1008,19 +999,17 @@ formatting data *without* a tree in the dependency closure; under a sink they ar
 #           expect_tok(inp, Tok::RBrace)?;
 #           return Ok(fields);
 #         }
-#         _ => return Err(QueryError::Unexpected),
+#         _ => return Err(QueryError::Unexpected.into()),
 #       }
 #     }
 #   })
 #   .parse_input(inp)
 # }
-# fn field<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<Field, QueryError>
+# fn field<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, Field, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-#     + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: QueryTree<'inp>,
 # {
-#   node(K::Field.raw(), |inp: &mut QueryIn<'inp, '_, Ctx>| {
+#   node(K::Field.raw(), |inp: &mut QueryIn<'inp, Ctx>| {
 #     let mark = inp.cst_mark();
 #     let first = ident(inp)?;
 #     let (alias, name) = match node_at(mark, K::Alias.raw(), try_colon).try_parse_input(inp)? {
@@ -1036,14 +1025,12 @@ formatting data *without* a tree in the dependency closure; under a sink they ar
 #   })
 #   .parse_input(inp)
 # }
-# fn opt_arguments<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<usize, QueryError>
+# fn opt_arguments<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, usize, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-#     + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: QueryTree<'inp>,
 # {
 #   match sig_peek(inp)? {
-#     Some(Tok::LParen) => node(K::Arguments.raw(), |inp: &mut QueryIn<'inp, '_, Ctx>| {
+#     Some(Tok::LParen) => node(K::Arguments.raw(), |inp: &mut QueryIn<'inp, Ctx>| {
 #       expect_tok(inp, Tok::LParen)?;
 #       let mut count = 0;
 #       loop {
@@ -1056,7 +1043,7 @@ formatting data *without* a tree in the dependency closure; under a sink they ar
 #             expect_tok(inp, Tok::RParen)?;
 #             return Ok(count);
 #           }
-#           _ => return Err(QueryError::Unexpected),
+#           _ => return Err(QueryError::Unexpected.into()),
 #         }
 #       }
 #     })
@@ -1064,13 +1051,11 @@ formatting data *without* a tree in the dependency closure; under a sink they ar
 #     _ => Ok(0),
 #   }
 # }
-# fn argument<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<(), QueryError>
+# fn argument<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, (), Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-#     + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: QueryTree<'inp>,
 # {
-#   node(K::Argument.raw(), |inp: &mut QueryIn<'inp, '_, Ctx>| {
+#   node(K::Argument.raw(), |inp: &mut QueryIn<'inp, Ctx>| {
 #     ident(inp)?;
 #     expect_tok(inp, Tok::Colon)?;
 #     expect_tok(inp, Tok::Int)
@@ -1079,12 +1064,12 @@ formatting data *without* a tree in the dependency closure; under a sink they ar
 # }
 // Comments, newlines, commas: no grammar rule mentions them, all of them survive.
 let src = "{ # every byte survives\n  a, b }";
-let (cst, parsed) = parse_lossless(
+let (cst, parsed) = parse_lossless::<Cx<'_>, _, _>(
   src,
   (),
-  Fatal::<QueryError>::new(),
+  Fatal,
   query_profile(),
-  DefaultCache::<QueryLexer<'_>>::default(),
+  Limits::DEFAULT,
   selection_set,
 );
 parsed.unwrap();
@@ -1108,15 +1093,15 @@ assert!(tokens.iter().all(|(kind, _)| *kind != SyntaxKind::Gap));
 // indistinguishable from a dropped token); the tooling door `finish_partial` tiles it, so
 // an aborted parse still round-trips its text.
 let src = "{ a % b }";
-let (cst, res) = parse_lossless(
+let (cst, res) = parse_lossless::<Cx<'_>, _, _>(
   src,
   (),
-  Fatal::<QueryError>::new(),
+  Fatal,
   query_profile(),
-  DefaultCache::<QueryLexer<'_>>::default(),
+  Limits::DEFAULT,
   selection_set,
 );
-assert_eq!(res, Err(QueryError::Lex));
+assert_eq!(res, Err(Failure::Error(QueryError::Lex)));
 
 let (green, _emitter) = cst.finish_partial(K::Root.raw());
 let tree = tokora::rowan::SyntaxNode::<QueryLang>::new_root(green.unwrap());
@@ -1133,9 +1118,9 @@ assert!(
 ## One assembly, two configurations
 
 The grammar functions above bound their emitter as
-[`CstEmitter`](crate::emitter::CstEmitter) — and every diagnostics-only emitter the crate
-ships ([`Fatal`](crate::emitter::Fatal), [`Verbose`](crate::emitter::Verbose),
-[`Silent`](crate::emitter::Silent), and [`Ignored`](crate::emitter::Ignored)) already
+[`CstEmitter`](crate::CstEmitter) — and every diagnostics-only emitter the crate
+ships ([`Fatal`](crate::Fatal), [`Verbose`](crate::Verbose),
+[`Silent`](crate::Silent), and [`Ignored`](crate::utils::Ignored)) already
 implements it, through defaulted no-op event methods. So the same functions run in a plain
 fail-fast context with no sink anywhere in sight — no `rowan` feature, no tree, and no
 cost: the no-op event calls take references, inline to empty bodies, and compile to
@@ -1184,8 +1169,18 @@ nothing.
 # impl<'a, T, Kd: Clone, S, Lang: ?Sized> From<tokora::error::UnexpectedToken<'a, T, Kd, S, Lang>> for QueryError {
 #   fn from(_: tokora::error::UnexpectedToken<'a, T, Kd, S, Lang>) -> Self { QueryError::Unexpected }
 # }
+# trait Query<'inp>: Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError> {}
+# impl<'inp, C> Query<'inp> for C where C: Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError> {}
+# trait QueryTree<'inp>:
+#   Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError, Emitter: CstEmitter<'inp, QueryLexer<'inp>, QueryError>>
+# {
+# }
+# impl<'inp, C> QueryTree<'inp> for C where
+#   C: Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError, Emitter: CstEmitter<'inp, QueryLexer<'inp>, QueryError>>
+# {
+# }
+# type Cx<'inp> = LosslessContext<'inp, QueryLexer<'inp>, QueryError, Fatal>;
 # impl<O, Lang: ?Sized, Set: Clone + 'static> From<tokora::error::UnexpectedEot<O, Lang, Set>> for QueryError { fn from(_: tokora::error::UnexpectedEot<O, Lang, Set>) -> Self { QueryError::Unexpected } }
-# impl<'inp, L: tokora::Lexer<'inp>, Lang: ?Sized> tokora::emitter::FromUnclosed<'inp, L, Lang> for QueryError { fn from_unclosed<D>(_: tokora::error::Unclosed<D, L::Span, Lang>) -> Self { QueryError::Unexpected } }
 # #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 # #[repr(u16)]
 # enum SyntaxKind {
@@ -1198,10 +1193,11 @@ nothing.
 #   const fn raw(self) -> u16 { self as u16 }
 # }
 # use tokora::{
-#   Emitter, InputRef, ParseAttempt, ParseContext, ParseInput, TryParseInput,
-#   combinator::{node, node_at}, emitter::CstEmitter,
+#   Context, CstEmitter, Failure, Fatal, Input, Limits, PResult, ParseAttempt, ParseInput, TryParseInput,
+#   combinator::{node, node_at},
+#   cst::{CstProfile, KindValidator, LosslessContext, parse_lossless},
 # };
-# type QueryIn<'inp, 'x, Ctx> = InputRef<'inp, 'x, QueryLexer<'inp>, Ctx>;
+# type QueryIn<'inp, Ctx> = Input<'inp, Ctx>;
 # #[derive(Debug, Clone, PartialEq)]
 # struct Field {
 #   alias: Option<String>,
@@ -1209,61 +1205,55 @@ nothing.
 #   args: usize,
 #   children: Vec<Field>,
 # }
-# fn sig_peek<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<Option<Tok>, QueryError>
+# fn sig_peek<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, Option<Tok>, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: Query<'inp>,
 # {
 #   inp.skip_while(|t| t.is_trivia())?;
 #   let mut ahead = None;
 #   inp.try_expect(|t| {
-#     ahead = Some(t.data().kind());
+#     ahead = Some(t.data.kind());
 #     false
 #   })?;
 #   Ok(ahead)
 # }
-# fn expect_tok<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>, want: Tok) -> Result<(), QueryError>
+# fn expect_tok<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>, want: Tok) -> PResult<'inp, (), Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: Query<'inp>,
 # {
 #   inp.skip_while(|t| t.is_trivia())?;
-#   match inp.try_expect(|t| t.data().kind() == want)? {
+#   match inp.try_expect(|t| t.data.kind() == want)? {
 #     Some(_) => Ok(()),
-#     None => Err(QueryError::Unexpected),
+#     None => Err(QueryError::Unexpected.into()),
 #   }
 # }
-# fn ident<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<String, QueryError>
+# fn ident<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, String, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: Query<'inp>,
 # {
 #   inp.skip_while(|t| t.is_trivia())?;
-#   match inp.try_expect(|t| matches!(t.data().kind(), Tok::Ident))? {
-#     Some(_) => Ok(inp.slice().to_string()),
-#     None => Err(QueryError::Unexpected),
+#   match inp.try_expect(|t| matches!(t.data.kind(), Tok::Ident))? {
+#     Some(t) => Ok(inp.text(&t.span).to_string()),
+#     None => Err(QueryError::Unexpected.into()),
 #   }
 # }
-# fn try_colon<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<ParseAttempt<()>, QueryError>
+# fn try_colon<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, ParseAttempt<()>, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: Query<'inp>,
 # {
 #   inp.skip_while(|t| t.is_trivia())?;
-#   Ok(match inp.try_expect(|t| matches!(t.data().kind(), Tok::Colon))? {
+#   Ok(match inp.try_expect(|t| matches!(t.data.kind(), Tok::Colon))? {
 #     Some(_) => ParseAttempt::Accept(()),
 #     None => ParseAttempt::Decline,
 #   })
 # }
 # fn selection_set<'inp, Ctx>(
-#   inp: &mut QueryIn<'inp, '_, Ctx>,
-# ) -> Result<Vec<Field>, QueryError>
+#   inp: &mut QueryIn<'inp, Ctx>,
+# ) -> PResult<'inp, Vec<Field>, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-#     + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: QueryTree<'inp>,
 # {
-#   node(K::SelectionSet.raw(), |inp: &mut QueryIn<'inp, '_, Ctx>| {
+#   node(K::SelectionSet.raw(), |inp: &mut QueryIn<'inp, Ctx>| {
 #     expect_tok(inp, Tok::LBrace)?;
 #     let mut fields = Vec::new();
 #     loop {
@@ -1273,19 +1263,17 @@ nothing.
 #           expect_tok(inp, Tok::RBrace)?;
 #           return Ok(fields);
 #         }
-#         _ => return Err(QueryError::Unexpected),
+#         _ => return Err(QueryError::Unexpected.into()),
 #       }
 #     }
 #   })
 #   .parse_input(inp)
 # }
-# fn field<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<Field, QueryError>
+# fn field<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, Field, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-#     + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: QueryTree<'inp>,
 # {
-#   node(K::Field.raw(), |inp: &mut QueryIn<'inp, '_, Ctx>| {
+#   node(K::Field.raw(), |inp: &mut QueryIn<'inp, Ctx>| {
 #     let mark = inp.cst_mark();
 #     let first = ident(inp)?;
 #     let (alias, name) = match node_at(mark, K::Alias.raw(), try_colon).try_parse_input(inp)? {
@@ -1301,14 +1289,12 @@ nothing.
 #   })
 #   .parse_input(inp)
 # }
-# fn opt_arguments<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<usize, QueryError>
+# fn opt_arguments<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, usize, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-#     + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: QueryTree<'inp>,
 # {
 #   match sig_peek(inp)? {
-#     Some(Tok::LParen) => node(K::Arguments.raw(), |inp: &mut QueryIn<'inp, '_, Ctx>| {
+#     Some(Tok::LParen) => node(K::Arguments.raw(), |inp: &mut QueryIn<'inp, Ctx>| {
 #       expect_tok(inp, Tok::LParen)?;
 #       let mut count = 0;
 #       loop {
@@ -1321,7 +1307,7 @@ nothing.
 #             expect_tok(inp, Tok::RParen)?;
 #             return Ok(count);
 #           }
-#           _ => return Err(QueryError::Unexpected),
+#           _ => return Err(QueryError::Unexpected.into()),
 #         }
 #       }
 #     })
@@ -1329,26 +1315,23 @@ nothing.
 #     _ => Ok(0),
 #   }
 # }
-# fn argument<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<(), QueryError>
+# fn argument<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, (), Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-#     + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: QueryTree<'inp>,
 # {
-#   node(K::Argument.raw(), |inp: &mut QueryIn<'inp, '_, Ctx>| {
+#   node(K::Argument.raw(), |inp: &mut QueryIn<'inp, Ctx>| {
 #     ident(inp)?;
 #     expect_tok(inp, Tok::Colon)?;
 #     expect_tok(inp, Tok::Int)
 #   })
 #   .parse_input(inp)
 # }
-use tokora::{Parse, Parser};
+use tokora::{FatalContext, parse::parse};
 
 // The exact same `selection_set` — chapter 2's default fail-fast context, no sink,
 // no tree. This code needs no `rowan` feature to compile.
-let fields = Parser::new()
-  .apply(selection_set)
-  .parse_str("{ user(id: 4) { name } }")
+type Plain<'inp> = FatalContext<'inp, QueryLexer<'inp>, QueryError>;
+let fields = parse::<Plain<'_>, _>(selection_set, "{ user(id: 4) { name } }")
   .unwrap();
 assert_eq!(fields[0].name, "user");
 assert_eq!(fields[0].children[0].name, "name");
@@ -1358,19 +1341,19 @@ Why a *subtrait* bound instead of more defaulted methods on `Emitter`? Because t
 are load-bearing where diagnostics are advisory. A custom **wrapper** emitter that forwards
 the diagnostic methods but forgot the event methods would produce a parse whose errors flow
 perfectly and whose tree is silently empty. With the events on
-[`CstEmitter`](crate::emitter::CstEmitter), a `node`-bearing parser refuses a non-forwarding
+[`CstEmitter`](crate::CstEmitter), a `node`-bearing parser refuses a non-forwarding
 wrapper at **compile time** — the structural gate. (Wrapper authors: implement and forward
 `CstEmitter` deliberately; the shipped diagnostics emitters already do.)
 
 ## Backtracking rewinds the tree
 
-The sink's [`checkpoint`](crate::Emitter::checkpoint) mark covers the event buffer and the
-wrapped emitter's diagnostics as one timeline. Every rollback shape from
-[chapter 6](super::ch06_backtracking) — [`attempt`](crate::InputRef::attempt) /
-[`try_attempt`](crate::InputRef::try_attempt), the [`Transaction`](crate::input::Transaction)
-guards, session points — therefore rewinds the tree exactly as it rewinds position and
-diagnostics. Speculation can consume tokens, wrap nodes, even recover from errors; if the
-branch is abandoned, its events are truncated as if they never happened.
+The sink's [`mark`](crate::Emitter::mark) covers its events and the wrapped emitter's
+diagnostics as one. Every way of going back in [chapter 6](super::ch06_backtracking) —
+[`attempt`](crate::Input::attempt) / [`try_attempt`](crate::Input::try_attempt), the
+[`Transaction`](crate::Transaction) guards, session points — therefore takes the tree back
+as it takes the place and the diagnostics back. Speculation can take tokens, wrap nodes, even
+recover from errors; if the branch is abandoned, its events are cut away as if they never
+happened.
 
 ```rust
 # use tokora::{Token as TokenT, logos::{self, Logos}};
@@ -1415,6 +1398,17 @@ branch is abandoned, its events are truncated as if they never happened.
 # impl<'a, T, Kd: Clone, S, Lang: ?Sized> From<tokora::error::UnexpectedToken<'a, T, Kd, S, Lang>> for QueryError {
 #   fn from(_: tokora::error::UnexpectedToken<'a, T, Kd, S, Lang>) -> Self { QueryError::Unexpected }
 # }
+# trait Query<'inp>: Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError> {}
+# impl<'inp, C> Query<'inp> for C where C: Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError> {}
+# trait QueryTree<'inp>:
+#   Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError, Emitter: CstEmitter<'inp, QueryLexer<'inp>, QueryError>>
+# {
+# }
+# impl<'inp, C> QueryTree<'inp> for C where
+#   C: Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError, Emitter: CstEmitter<'inp, QueryLexer<'inp>, QueryError>>
+# {
+# }
+# type Cx<'inp> = LosslessContext<'inp, QueryLexer<'inp>, QueryError, Fatal>;
 # #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 # #[repr(u16)]
 # enum SyntaxKind {
@@ -1426,7 +1420,7 @@ branch is abandoned, its events are truncated as if they never happened.
 # impl SyntaxKind {
 #   const fn raw(self) -> u16 { self as u16 }
 # }
-# fn map_token(tok: &Tok) -> u16 {
+# fn map_token(tok: Tok, _: &str) -> u16 {
 #   (match tok {
 #     Tok::Whitespace => K::Whitespace, Tok::Comment => K::Comment, Tok::Comma => K::Comma,
 #     Tok::Ident => K::Ident, Tok::Int => K::Int, Tok::LBrace => K::LBrace,
@@ -1443,11 +1437,11 @@ branch is abandoned, its events are truncated as if they never happened.
 #   )
 # }
 # use tokora::{
-#   Emitter, InputRef, Parse, ParseAttempt, ParseContext, ParseInput, Parser, TryParseInput,
-#   cache::DefaultCache, combinator::{node, node_at},
-#   cst::{CstProfile, KindValidator, parse_lossless}, emitter::{CstEmitter, Fatal},
+#   Context, CstEmitter, Failure, Fatal, Input, Limits, PResult, ParseAttempt, ParseInput, TryParseInput,
+#   combinator::{node, node_at},
+#   cst::{CstProfile, KindValidator, LosslessContext, parse_lossless},
 # };
-# type QueryIn<'inp, 'x, Ctx> = InputRef<'inp, 'x, QueryLexer<'inp>, Ctx>;
+# type QueryIn<'inp, Ctx> = Input<'inp, Ctx>;
 # #[allow(dead_code)]
 # #[derive(Debug, Clone, PartialEq)]
 # struct Field {
@@ -1456,61 +1450,55 @@ branch is abandoned, its events are truncated as if they never happened.
 #   args: usize,
 #   children: Vec<Field>,
 # }
-# fn sig_peek<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<Option<Tok>, QueryError>
+# fn sig_peek<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, Option<Tok>, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: Query<'inp>,
 # {
 #   inp.skip_while(|t| t.is_trivia())?;
 #   let mut ahead = None;
 #   inp.try_expect(|t| {
-#     ahead = Some(t.data().kind());
+#     ahead = Some(t.data.kind());
 #     false
 #   })?;
 #   Ok(ahead)
 # }
-# fn expect_tok<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>, want: Tok) -> Result<(), QueryError>
+# fn expect_tok<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>, want: Tok) -> PResult<'inp, (), Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: Query<'inp>,
 # {
 #   inp.skip_while(|t| t.is_trivia())?;
-#   match inp.try_expect(|t| t.data().kind() == want)? {
+#   match inp.try_expect(|t| t.data.kind() == want)? {
 #     Some(_) => Ok(()),
-#     None => Err(QueryError::Unexpected),
+#     None => Err(QueryError::Unexpected.into()),
 #   }
 # }
-# fn ident<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<String, QueryError>
+# fn ident<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, String, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: Query<'inp>,
 # {
 #   inp.skip_while(|t| t.is_trivia())?;
-#   match inp.try_expect(|t| matches!(t.data().kind(), Tok::Ident))? {
-#     Some(_) => Ok(inp.slice().to_string()),
-#     None => Err(QueryError::Unexpected),
+#   match inp.try_expect(|t| matches!(t.data.kind(), Tok::Ident))? {
+#     Some(t) => Ok(inp.text(&t.span).to_string()),
+#     None => Err(QueryError::Unexpected.into()),
 #   }
 # }
-# fn try_colon<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<ParseAttempt<()>, QueryError>
+# fn try_colon<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, ParseAttempt<()>, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: Query<'inp>,
 # {
 #   inp.skip_while(|t| t.is_trivia())?;
-#   Ok(match inp.try_expect(|t| matches!(t.data().kind(), Tok::Colon))? {
+#   Ok(match inp.try_expect(|t| matches!(t.data.kind(), Tok::Colon))? {
 #     Some(_) => ParseAttempt::Accept(()),
 #     None => ParseAttempt::Decline,
 #   })
 # }
 # fn selection_set<'inp, Ctx>(
-#   inp: &mut QueryIn<'inp, '_, Ctx>,
-# ) -> Result<Vec<Field>, QueryError>
+#   inp: &mut QueryIn<'inp, Ctx>,
+# ) -> PResult<'inp, Vec<Field>, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-#     + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: QueryTree<'inp>,
 # {
-#   node(K::SelectionSet.raw(), |inp: &mut QueryIn<'inp, '_, Ctx>| {
+#   node(K::SelectionSet.raw(), |inp: &mut QueryIn<'inp, Ctx>| {
 #     expect_tok(inp, Tok::LBrace)?;
 #     let mut fields = Vec::new();
 #     loop {
@@ -1520,19 +1508,17 @@ branch is abandoned, its events are truncated as if they never happened.
 #           expect_tok(inp, Tok::RBrace)?;
 #           return Ok(fields);
 #         }
-#         _ => return Err(QueryError::Unexpected),
+#         _ => return Err(QueryError::Unexpected.into()),
 #       }
 #     }
 #   })
 #   .parse_input(inp)
 # }
-# fn field<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<Field, QueryError>
+# fn field<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, Field, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-#     + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: QueryTree<'inp>,
 # {
-#   node(K::Field.raw(), |inp: &mut QueryIn<'inp, '_, Ctx>| {
+#   node(K::Field.raw(), |inp: &mut QueryIn<'inp, Ctx>| {
 #     let mark = inp.cst_mark();
 #     let first = ident(inp)?;
 #     let (alias, name) = match node_at(mark, K::Alias.raw(), try_colon).try_parse_input(inp)? {
@@ -1548,14 +1534,12 @@ branch is abandoned, its events are truncated as if they never happened.
 #   })
 #   .parse_input(inp)
 # }
-# fn opt_arguments<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<usize, QueryError>
+# fn opt_arguments<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, usize, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-#     + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: QueryTree<'inp>,
 # {
 #   match sig_peek(inp)? {
-#     Some(Tok::LParen) => node(K::Arguments.raw(), |inp: &mut QueryIn<'inp, '_, Ctx>| {
+#     Some(Tok::LParen) => node(K::Arguments.raw(), |inp: &mut QueryIn<'inp, Ctx>| {
 #       expect_tok(inp, Tok::LParen)?;
 #       let mut count = 0;
 #       loop {
@@ -1568,7 +1552,7 @@ branch is abandoned, its events are truncated as if they never happened.
 #             expect_tok(inp, Tok::RParen)?;
 #             return Ok(count);
 #           }
-#           _ => return Err(QueryError::Unexpected),
+#           _ => return Err(QueryError::Unexpected.into()),
 #         }
 #       }
 #     })
@@ -1576,13 +1560,11 @@ branch is abandoned, its events are truncated as if they never happened.
 #     _ => Ok(0),
 #   }
 # }
-# fn argument<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<(), QueryError>
+# fn argument<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, (), Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-#     + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: QueryTree<'inp>,
 # {
-#   node(K::Argument.raw(), |inp: &mut QueryIn<'inp, '_, Ctx>| {
+#   node(K::Argument.raw(), |inp: &mut QueryIn<'inp, Ctx>| {
 #     ident(inp)?;
 #     expect_tok(inp, Tok::Colon)?;
 #     expect_tok(inp, Tok::Int)
@@ -1593,12 +1575,10 @@ branch is abandoned, its events are truncated as if they never happened.
 /// recorded — then decline, truncating every event the branch buffered. Then parse it
 /// again, for keeps.
 fn decline_then_parse<'inp, Ctx>(
-  inp: &mut QueryIn<'inp, '_, Ctx>,
-) -> Result<Vec<Field>, QueryError>
+  inp: &mut QueryIn<'inp, Ctx>,
+) -> PResult<'inp, Vec<Field>, Ctx>
 where
-  Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-  Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-    + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+  Ctx: QueryTree<'inp>,
 {
   let declined: Option<()> = inp.attempt(|inp| {
     selection_set(inp).ok()?;
@@ -1611,23 +1591,23 @@ where
 // Parse the same source twice: once straight, once through the declined speculation.
 let src = "{ user(id: 4) { name } }";
 
-let (straight, parsed) = parse_lossless(
+let (straight, parsed) = parse_lossless::<Cx<'_>, _, _>(
   src,
   (),
-  Fatal::<QueryError>::new(),
+  Fatal,
   query_profile(),
-  DefaultCache::<QueryLexer<'_>>::default(),
+  Limits::DEFAULT,
   selection_set,
 );
 parsed.unwrap();
 let (green_straight, _) = straight.finish(K::Root.raw());
 
-let (backtracked, parsed) = parse_lossless(
+let (backtracked, parsed) = parse_lossless::<Cx<'_>, _, _>(
   src,
   (),
-  Fatal::<QueryError>::new(),
+  Fatal,
   query_profile(),
-  DefaultCache::<QueryLexer<'_>>::default(),
+  Limits::DEFAULT,
   decline_then_parse,
 );
 parsed.unwrap();
@@ -1642,15 +1622,14 @@ straight drive — is a tested law of the sink, not an accident of this example.
 
 ## Recovery: holes become error nodes
 
-[Chapter 8](super::ch08_recovery)'s recovery machinery needs nothing new to be
-tree-correct. When [`sync_balanced`](crate::InputRef::sync_balanced) skips a garbage region,
-the skipped tokens settle — so they flow to the sink like any committed token — and the
-one-per-hole [`emit_skipped_region`](crate::Emitter::emit_skipped_region) wraps them in a
-node of the `error_kind` you configured at construction. The tree keeps the **real tokens**,
-not an opaque blob: syntax highlighting inside the broken region keeps working, IDE
-completion sees the partial identifier, and a formatter reproduces the garbage verbatim.
-(A sync that skips zero tokens makes no node, matching its no-diagnostic rule. A *failed*
-scan — no sync point found — rewinds its speculative events entirely.)
+[Chapter 8](super::ch08_recovery)'s recovery needs nothing new to be right in a tree. When
+[`sync_balanced`](crate::Input::sync_balanced) passes over a region of garbage, the tokens
+are taken — so they reach the sink like any other — and the one
+[`skipped`](crate::Emitter::skipped) for the region puts them in a node of the `error_kind`
+that you chose. The tree keeps the **real tokens**, not an opaque blob: syntax highlighting inside
+the broken region keeps working, completion sees the partial identifier, and a formatter writes
+the garbage out as it was. (A sync that passes over nothing makes no node, and tells nothing. A
+search that *fails* goes back over what it did.)
 
 ```rust
 # use tokora::{Token as TokenT, logos::{self, Logos}};
@@ -1695,6 +1674,17 @@ scan — no sync point found — rewinds its speculative events entirely.)
 # impl<'a, T, Kd: Clone, S, Lang: ?Sized> From<tokora::error::UnexpectedToken<'a, T, Kd, S, Lang>> for QueryError {
 #   fn from(_: tokora::error::UnexpectedToken<'a, T, Kd, S, Lang>) -> Self { QueryError::Unexpected }
 # }
+# trait Query<'inp>: Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError> {}
+# impl<'inp, C> Query<'inp> for C where C: Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError> {}
+# trait QueryTree<'inp>:
+#   Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError, Emitter: CstEmitter<'inp, QueryLexer<'inp>, QueryError>>
+# {
+# }
+# impl<'inp, C> QueryTree<'inp> for C where
+#   C: Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError, Emitter: CstEmitter<'inp, QueryLexer<'inp>, QueryError>>
+# {
+# }
+# type Cx<'inp> = LosslessContext<'inp, QueryLexer<'inp>, QueryError, Fatal>;
 # #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 # #[repr(u16)]
 # enum SyntaxKind {
@@ -1706,7 +1696,7 @@ scan — no sync point found — rewinds its speculative events entirely.)
 # impl SyntaxKind {
 #   const fn raw(self) -> u16 { self as u16 }
 # }
-# fn map_token(tok: &Tok) -> u16 {
+# fn map_token(tok: Tok, _: &str) -> u16 {
 #   (match tok {
 #     Tok::Whitespace => K::Whitespace, Tok::Comment => K::Comment, Tok::Comma => K::Comma,
 #     Tok::Ident => K::Ident, Tok::Int => K::Int, Tok::LBrace => K::LBrace,
@@ -1737,11 +1727,11 @@ scan — no sync point found — rewinds its speculative events entirely.)
 #   fn kind_to_raw(kind: SyntaxKind) -> tokora::rowan::SyntaxKind { tokora::rowan::SyntaxKind(kind as u16) }
 # }
 # use tokora::{
-#   Emitter, InputRef, Parse, ParseAttempt, ParseContext, ParseInput, Parser, TryParseInput,
-#   cache::DefaultCache, combinator::{node, node_at},
-#   cst::{CstProfile, KindValidator, parse_lossless}, emitter::CstEmitter,
+#   Context, CstEmitter, Failure, Fatal, Input, Limits, PResult, ParseAttempt, ParseInput, TryParseInput,
+#   combinator::{node, node_at},
+#   cst::{CstProfile, KindValidator, LosslessContext, parse_lossless},
 # };
-# type QueryIn<'inp, 'x, Ctx> = InputRef<'inp, 'x, QueryLexer<'inp>, Ctx>;
+# type QueryIn<'inp, Ctx> = Input<'inp, Ctx>;
 # #[allow(dead_code)]
 # #[derive(Debug, Clone, PartialEq)]
 # struct Field {
@@ -1750,61 +1740,55 @@ scan — no sync point found — rewinds its speculative events entirely.)
 #   args: usize,
 #   children: Vec<Field>,
 # }
-# fn sig_peek<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<Option<Tok>, QueryError>
+# fn sig_peek<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, Option<Tok>, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: Query<'inp>,
 # {
 #   inp.skip_while(|t| t.is_trivia())?;
 #   let mut ahead = None;
 #   inp.try_expect(|t| {
-#     ahead = Some(t.data().kind());
+#     ahead = Some(t.data.kind());
 #     false
 #   })?;
 #   Ok(ahead)
 # }
-# fn expect_tok<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>, want: Tok) -> Result<(), QueryError>
+# fn expect_tok<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>, want: Tok) -> PResult<'inp, (), Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: Query<'inp>,
 # {
 #   inp.skip_while(|t| t.is_trivia())?;
-#   match inp.try_expect(|t| t.data().kind() == want)? {
+#   match inp.try_expect(|t| t.data.kind() == want)? {
 #     Some(_) => Ok(()),
-#     None => Err(QueryError::Unexpected),
+#     None => Err(QueryError::Unexpected.into()),
 #   }
 # }
-# fn ident<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<String, QueryError>
+# fn ident<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, String, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: Query<'inp>,
 # {
 #   inp.skip_while(|t| t.is_trivia())?;
-#   match inp.try_expect(|t| matches!(t.data().kind(), Tok::Ident))? {
-#     Some(_) => Ok(inp.slice().to_string()),
-#     None => Err(QueryError::Unexpected),
+#   match inp.try_expect(|t| matches!(t.data.kind(), Tok::Ident))? {
+#     Some(t) => Ok(inp.text(&t.span).to_string()),
+#     None => Err(QueryError::Unexpected.into()),
 #   }
 # }
-# fn try_colon<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<ParseAttempt<()>, QueryError>
+# fn try_colon<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, ParseAttempt<()>, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: Query<'inp>,
 # {
 #   inp.skip_while(|t| t.is_trivia())?;
-#   Ok(match inp.try_expect(|t| matches!(t.data().kind(), Tok::Colon))? {
+#   Ok(match inp.try_expect(|t| matches!(t.data.kind(), Tok::Colon))? {
 #     Some(_) => ParseAttempt::Accept(()),
 #     None => ParseAttempt::Decline,
 #   })
 # }
 # fn selection_set<'inp, Ctx>(
-#   inp: &mut QueryIn<'inp, '_, Ctx>,
-# ) -> Result<Vec<Field>, QueryError>
+#   inp: &mut QueryIn<'inp, Ctx>,
+# ) -> PResult<'inp, Vec<Field>, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-#     + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: QueryTree<'inp>,
 # {
-#   node(K::SelectionSet.raw(), |inp: &mut QueryIn<'inp, '_, Ctx>| {
+#   node(K::SelectionSet.raw(), |inp: &mut QueryIn<'inp, Ctx>| {
 #     expect_tok(inp, Tok::LBrace)?;
 #     let mut fields = Vec::new();
 #     loop {
@@ -1814,19 +1798,17 @@ scan — no sync point found — rewinds its speculative events entirely.)
 #           expect_tok(inp, Tok::RBrace)?;
 #           return Ok(fields);
 #         }
-#         _ => return Err(QueryError::Unexpected),
+#         _ => return Err(QueryError::Unexpected.into()),
 #       }
 #     }
 #   })
 #   .parse_input(inp)
 # }
-# fn field<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<Field, QueryError>
+# fn field<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, Field, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-#     + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: QueryTree<'inp>,
 # {
-#   node(K::Field.raw(), |inp: &mut QueryIn<'inp, '_, Ctx>| {
+#   node(K::Field.raw(), |inp: &mut QueryIn<'inp, Ctx>| {
 #     let mark = inp.cst_mark();
 #     let first = ident(inp)?;
 #     let (alias, name) = match node_at(mark, K::Alias.raw(), try_colon).try_parse_input(inp)? {
@@ -1842,14 +1824,12 @@ scan — no sync point found — rewinds its speculative events entirely.)
 #   })
 #   .parse_input(inp)
 # }
-# fn opt_arguments<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<usize, QueryError>
+# fn opt_arguments<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, usize, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-#     + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: QueryTree<'inp>,
 # {
 #   match sig_peek(inp)? {
-#     Some(Tok::LParen) => node(K::Arguments.raw(), |inp: &mut QueryIn<'inp, '_, Ctx>| {
+#     Some(Tok::LParen) => node(K::Arguments.raw(), |inp: &mut QueryIn<'inp, Ctx>| {
 #       expect_tok(inp, Tok::LParen)?;
 #       let mut count = 0;
 #       loop {
@@ -1862,7 +1842,7 @@ scan — no sync point found — rewinds its speculative events entirely.)
 #             expect_tok(inp, Tok::RParen)?;
 #             return Ok(count);
 #           }
-#           _ => return Err(QueryError::Unexpected),
+#           _ => return Err(QueryError::Unexpected.into()),
 #         }
 #       }
 #     })
@@ -1870,20 +1850,18 @@ scan — no sync point found — rewinds its speculative events entirely.)
 #     _ => Ok(0),
 #   }
 # }
-# fn argument<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<(), QueryError>
+# fn argument<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, (), Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-#     + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: QueryTree<'inp>,
 # {
-#   node(K::Argument.raw(), |inp: &mut QueryIn<'inp, '_, Ctx>| {
+#   node(K::Argument.raw(), |inp: &mut QueryIn<'inp, Ctx>| {
 #     ident(inp)?;
 #     expect_tok(inp, Tok::Colon)?;
 #     expect_tok(inp, Tok::Int)
 #   })
 #   .parse_input(inp)
 # }
-use tokora::{emitter::Verbose, input::Balance, span::Spanned};
+use tokora::{SimpleSpan, input::Balance, Verbose};
 
 /// The bracket classifier (chapter 8): the skip counts nesting so a sync point inside
 /// brackets is never mistaken for a boundary.
@@ -1898,14 +1876,12 @@ fn brackets(kind: &Tok) -> Balance<()> {
 /// The recovering selection loop: a bad selection is reported, then skipped (at bracket
 /// depth zero) to the next plausible field start or the closing brace.
 fn selection_set_recovering<'inp, Ctx>(
-  inp: &mut QueryIn<'inp, '_, Ctx>,
-) -> Result<usize, QueryError>
+  inp: &mut QueryIn<'inp, Ctx>,
+) -> PResult<'inp, usize, Ctx>
 where
-  Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-  Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-    + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+  Ctx: QueryTree<'inp>,
 {
-  node(K::SelectionSet.raw(), |inp: &mut QueryIn<'inp, '_, Ctx>| {
+  node(K::SelectionSet.raw(), |inp: &mut QueryIn<'inp, Ctx>| {
     expect_tok(inp, Tok::LBrace)?;
     let mut salvaged = 0;
     loop {
@@ -1918,15 +1894,15 @@ where
           expect_tok(inp, Tok::RBrace)?;
           return Ok(salvaged);
         }
-        None => return Err(QueryError::Unexpected),
+        None => return Err(QueryError::Unexpected.into()),
         Some(_) => {
           // Report, then skip. The hole reports itself through the emitter — and the
           // sink wraps the hole's REAL tokens in the configured error node. No
           // tree-building code appears anywhere in this recovery path.
-          let at = *inp.span();
-          inp.emit_error(Spanned::new(at, QueryError::Unexpected))?;
-          inp.sync_balanced(brackets, |t| {
-            matches!(t.data().kind(), Tok::Ident | Tok::RBrace)
+          let at = inp.here()?;
+          inp.emit(SimpleSpan::new(at, at), QueryError::Unexpected)?;
+          let _ = inp.sync_balanced(brackets, |t| {
+            matches!(t.data.kind(), Tok::Ident | Tok::RBrace)
           })?;
         }
       }
@@ -1936,13 +1912,15 @@ where
 }
 
 // The garbage between the two fields is not valid Query syntax.
+type Collecting<'inp> = LosslessContext<'inp, QueryLexer<'inp>, QueryError, Verbose<QueryError>>;
+
 let src = "{ user(id: 4) 4 5 name }";
-let (cst, parsed) = parse_lossless(
+let (cst, parsed) = parse_lossless::<Collecting<'_>, _, _>(
   src,
   (),
   Verbose::<QueryError>::new(),
   query_profile(),
-  DefaultCache::<QueryLexer<'_>>::default(),
+  Limits::DEFAULT,
   selection_set_recovering,
 );
 let salvaged = parsed.unwrap();
@@ -1969,8 +1947,8 @@ assert_eq!(
 );
 
 // The diagnostics side of the same timeline saw the same single hole.
-assert_eq!(emitter.skipped_regions().values().flatten().count(), 1);
-assert_eq!(emitter.errors().values().flatten().count(), 1);
+assert_eq!(emitter.skipped().count(), 1);
+assert_eq!(emitter.errors().count(), 1);
 ```
 
 ## Materialization is a typed wall
@@ -1981,7 +1959,7 @@ collected diagnostics survive materialization. It **never panics**: a stream tha
 become a correct tree comes back as a typed [`FinishError`](crate::cst::FinishError)
 naming the offending event, and no wrong tree is ever built. Under the blessed combinators
 you will not meet these errors — the brackets are total — but the raw
-[`CstEmitter`](crate::emitter::CstEmitter) transport is sharp on purpose, and `finish` is
+[`CstEmitter`](crate::CstEmitter) transport is sharp on purpose, and `finish` is
 the wall that keeps a hand-rolled mistake loud:
 
 ```rust
@@ -2027,6 +2005,17 @@ the wall that keeps a hand-rolled mistake loud:
 # impl<'a, T, Kd: Clone, S, Lang: ?Sized> From<tokora::error::UnexpectedToken<'a, T, Kd, S, Lang>> for QueryError {
 #   fn from(_: tokora::error::UnexpectedToken<'a, T, Kd, S, Lang>) -> Self { QueryError::Unexpected }
 # }
+# trait Query<'inp>: Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError> {}
+# impl<'inp, C> Query<'inp> for C where C: Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError> {}
+# trait QueryTree<'inp>:
+#   Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError, Emitter: CstEmitter<'inp, QueryLexer<'inp>, QueryError>>
+# {
+# }
+# impl<'inp, C> QueryTree<'inp> for C where
+#   C: Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError, Emitter: CstEmitter<'inp, QueryLexer<'inp>, QueryError>>
+# {
+# }
+# type Cx<'inp> = LosslessContext<'inp, QueryLexer<'inp>, QueryError, Fatal>;
 # #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 # #[repr(u16)]
 # enum SyntaxKind {
@@ -2038,7 +2027,7 @@ the wall that keeps a hand-rolled mistake loud:
 # impl SyntaxKind {
 #   const fn raw(self) -> u16 { self as u16 }
 # }
-# fn map_token(tok: &Tok) -> u16 {
+# fn map_token(tok: Tok, _: &str) -> u16 {
 #   (match tok {
 #     Tok::Whitespace => K::Whitespace, Tok::Comment => K::Comment, Tok::Comma => K::Comma,
 #     Tok::Ident => K::Ident, Tok::Int => K::Int, Tok::LBrace => K::LBrace,
@@ -2069,45 +2058,41 @@ the wall that keeps a hand-rolled mistake loud:
 #   fn kind_to_raw(kind: SyntaxKind) -> tokora::rowan::SyntaxKind { tokora::rowan::SyntaxKind(kind as u16) }
 # }
 # use tokora::{
-#   Emitter, InputRef, Parse, ParseContext, Parser,
-#   cache::DefaultCache,
-#   cst::{CstProfile, KindValidator, parse_lossless},
-#   emitter::{CstEmitter, Fatal},
+#   Context, CstEmitter, Failure, Fatal, Input, Limits, PResult, ParseAttempt, ParseInput, TryParseInput,
+#   combinator::{node, node_at},
+#   cst::{CstProfile, KindValidator, LosslessContext, parse_lossless},
 # };
-# type QueryIn<'inp, 'x, Ctx> = InputRef<'inp, 'x, QueryLexer<'inp>, Ctx>;
-# fn expect_tok<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>, want: Tok) -> Result<(), QueryError>
+# type QueryIn<'inp, Ctx> = Input<'inp, Ctx>;
+# fn expect_tok<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>, want: Tok) -> PResult<'inp, (), Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: Query<'inp>,
 # {
 #   inp.skip_while(|t| t.is_trivia())?;
-#   match inp.try_expect(|t| t.data().kind() == want)? {
+#   match inp.try_expect(|t| t.data.kind() == want)? {
 #     Some(_) => Ok(()),
-#     None => Err(QueryError::Unexpected),
+#     None => Err(QueryError::Unexpected.into()),
 #   }
 # }
 use tokora::cst::FinishError;
 
 /// The raw transport, deliberately skipping the `node()` bracket. Don't write this —
 /// this is what the bracket exists to make unnecessary.
-fn unfinished<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<(), QueryError>
+fn unfinished<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, (), Ctx>
 where
-  Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-  Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-    + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+  Ctx: QueryTree<'inp>,
 {
   inp.cst_start(K::SelectionSet.raw());
   expect_tok(inp, Tok::LBrace)?;
-  Err(QueryError::Unexpected) // abort with the node still open
+  Err(QueryError::Unexpected.into()) // abort with the node still open
 }
 
 let src = "{ user }";
-let (cst, _res) = parse_lossless(
+let (cst, _res) = parse_lossless::<Cx<'_>, _, _>(
   src,
   (),
-  Fatal::<QueryError>::new(),
+  Fatal,
   query_profile(),
-  DefaultCache::<QueryLexer<'_>>::default(),
+  Limits::DEFAULT,
   unfinished,
 );
 
@@ -2117,12 +2102,12 @@ assert!(matches!(green, Err(FinishError::UnclosedNodes { open: 1 })));
 
 // `finish_partial` is the explicit tooling opt-in: close whatever the abort left open
 // and hand back an inspectable partial tree — the round-trip law holds on it too.
-let (cst, _res) = parse_lossless(
+let (cst, _res) = parse_lossless::<Cx<'_>, _, _>(
   src,
   (),
-  Fatal::<QueryError>::new(),
+  Fatal,
   query_profile(),
-  DefaultCache::<QueryLexer<'_>>::default(),
+  Limits::DEFAULT,
   unfinished,
 );
 let (green, _emitter) = cst.finish_partial(K::Root.raw());
@@ -2131,22 +2116,17 @@ assert_eq!(tree.text().to_string(), src);
 assert_eq!(tree.first_child().unwrap().kind(), SyntaxKind::SelectionSet);
 ```
 
-Note the two incompletenesses `finish_partial` forgives. A **fatal abort through the blessed
-combinators** leaves no dangling start — the brackets never desync — so it never earns
-`UnclosedNodes`; but the tail it never reached is un-diagnosed, and strict `finish` refuses
-that as an [`UncoveredGap`](crate::cst::FinishError::UncoveredGap) (a dropped committed
-token and an abandoned tail are indistinguishable to it). `finish_partial` closes any open
-node *and* tiles the un-diagnosed tail — the aborted-parse example in the trivia section used
-exactly that door. And an [`Incomplete`](crate::input::Completeness) verdict from a
-[partial-input parse](super::ch09_streaming) should not be materialized strictly either —
-though not because the handle is waiting to be finished later. **It is not a continuation.**
-It holds that one attempt's events, nothing on it accepts more input, and no later refill
-turns its `finish` into a success. To carry on, drop it and drive
-[`parse_lossless_partial`](crate::cst::parse_lossless_partial) again over the larger slice,
-paying Θ(Σ attempt lengths); reach for
-[`finish_partial`](crate::cst::Cst::finish_partial) only when a deliberately truncated tree
-is what you want. The *Abort semantics* note on [`Cst::finish`](crate::cst::Cst::finish)
-states the lifecycle in full.
+Note the two incompletenesses `finish_partial` forgives. A parse that ended with an error through
+the combinators leaves no node open — so it never earns `UnclosedNodes`; but the text behind the
+last token is covered by nothing and explained by nothing, and strict `finish` refuses that as an
+[`UncoveredGap`](crate::cst::FinishError::UncoveredGap) (a lost token and an abandoned tail
+look the same to it). `finish_partial` closes any open node *and* covers that tail. A parse that
+stopped because [the source may go on](super::ch09_streaming) (`Halt::Incomplete`) has a tree of
+this kind too, and it is **not a continuation**: it holds that one attempt's events, and nothing
+makes its `finish` a success later. To go on, drop it and run
+[`parse_lossless`](crate::cst::parse_lossless) again over the larger slice, with
+[`Limits::is_final`](crate::Limits) saying whether it is whole; reach for `finish_partial`
+only when a deliberately cut tree is what you want.
 
 ### Tree depth has its own ceiling
 
@@ -2155,7 +2135,7 @@ The wall has a depth to it as well as a shape. A node opened past
 [`FinishError::TooDeep`](crate::cst::FinishError::TooDeep) rather than building a tree nobody can
 drop — dropping a deep `rowan` green tree is itself a recursive walk, and that walk is compiled
 under *`rowan`'s* profile, which `cfg!(debug_assertions)` in this crate cannot observe. So the
-ceiling is one number for both profiles, derived from the tighter row:
+default is one number for both profiles, derived from the tighter row:
 
 ```rust
 use tokora::cst::MAX_TREE_DEPTH;
@@ -2163,7 +2143,7 @@ use tokora::cst::MAX_TREE_DEPTH;
 assert_eq!(MAX_TREE_DEPTH, 1024);
 ```
 
-**It is not the recursion budget, and the two can meet.** The budget bounds *tokora's* descent
+**It is not the depth budget, and the two can meet.** The budget bounds how deep the *parse* goes
 (chapter: [Recursion limits](super::ref_pratt#recursion-limits)); this bounds the tree the sink
 hands to `rowan`. Every budget tokora ships or publishes fits under the ceiling with room —
 `PARSE_DEFAULT_DEPTH` is 32 and `OPTIMIZED_PARSE_DEPTH` is 256 — with exactly one exception:
@@ -2175,6 +2155,12 @@ That is not a collision to engineer away: the two numbers bound different resour
 segments there, a 2 MiB thread's drop recursion here — and arrive at the same magnitude by
 coincidence. Where they meet, the answer is a typed refusal instead of an abort, which is the
 trade the ceiling exists to make.
+
+**A long chain meets it without any depth of its own.** `1 + 1 + 1 …` with a
+[node for each fold](crate::pratt::Pratt::with_cst_kinds) is as deep as it has operators. A
+caller who drops the tree on threads with a larger stack says how deep it may be, with
+[`Cst::with_max_tree_depth`](crate::cst::Cst::with_max_tree_depth); a dialect that wants one
+flat node for a chain takes the [flat form](crate::pratt::Flat::with_cst_kind).
 
 ## Reading the tree back: the cast layer
 
@@ -2257,6 +2243,17 @@ Reading this chapter's tree wants the second position:
 # impl<'a, T, Kd: Clone, S, Lang: ?Sized> From<tokora::error::UnexpectedToken<'a, T, Kd, S, Lang>> for QueryError {
 #   fn from(_: tokora::error::UnexpectedToken<'a, T, Kd, S, Lang>) -> Self { QueryError::Unexpected }
 # }
+# trait Query<'inp>: Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError> {}
+# impl<'inp, C> Query<'inp> for C where C: Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError> {}
+# trait QueryTree<'inp>:
+#   Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError, Emitter: CstEmitter<'inp, QueryLexer<'inp>, QueryError>>
+# {
+# }
+# impl<'inp, C> QueryTree<'inp> for C where
+#   C: Context<'inp, Lexer = QueryLexer<'inp>, Error = QueryError, Emitter: CstEmitter<'inp, QueryLexer<'inp>, QueryError>>
+# {
+# }
+# type Cx<'inp> = LosslessContext<'inp, QueryLexer<'inp>, QueryError, Fatal>;
 # #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 # #[repr(u16)]
 # enum SyntaxKind {
@@ -2268,7 +2265,7 @@ Reading this chapter's tree wants the second position:
 # impl SyntaxKind {
 #   const fn raw(self) -> u16 { self as u16 }
 # }
-# fn map_token(tok: &Tok) -> u16 {
+# fn map_token(tok: Tok, _: &str) -> u16 {
 #   (match tok {
 #     Tok::Whitespace => K::Whitespace, Tok::Comment => K::Comment, Tok::Comma => K::Comma,
 #     Tok::Ident => K::Ident, Tok::Int => K::Int, Tok::LBrace => K::LBrace,
@@ -2299,13 +2296,13 @@ Reading this chapter's tree wants the second position:
 #   fn kind_to_raw(kind: SyntaxKind) -> tokora::rowan::SyntaxKind { tokora::rowan::SyntaxKind(kind as u16) }
 # }
 # use tokora::{
-#   Emitter, InputRef, Parse, ParseAttempt, ParseContext, ParseInput, Parser, TryParseInput,
-#   cache::DefaultCache, combinator::{node, node_at},
-#   cst::{CstProfile, KindValidator, parse_lossless}, emitter::{CstEmitter, Fatal},
+#   Context, CstEmitter, Failure, Fatal, Input, Limits, PResult, ParseAttempt, ParseInput, TryParseInput,
+#   combinator::{node, node_at},
+#   cst::{CstProfile, KindValidator, LosslessContext, parse_lossless},
 # };
 #
 # /// Chapter shorthand for the input reference.
-# type QueryIn<'inp, 'x, Ctx> = InputRef<'inp, 'x, QueryLexer<'inp>, Ctx>;
+# type QueryIn<'inp, Ctx> = Input<'inp, Ctx>;
 #
 # /// The typed result. The AST does not go away when a tree is wanted — the tree is a side
 # /// effect of consuming, and the parser still returns whatever it returned before.
@@ -2321,49 +2318,45 @@ Reading this chapter's tree wants the second position:
 # /// Commits any leading trivia, then reports the next token's kind without consuming it
 # /// (`None` at end of input). Committing trivia during a peek is safe over a lossless
 # /// stream: trivia belongs to the parse — and to the tree — no matter which branch wins.
-# fn sig_peek<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<Option<Tok>, QueryError>
+# fn sig_peek<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, Option<Tok>, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: Query<'inp>,
 # {
 #   inp.skip_while(|t| t.is_trivia())?;
 #   let mut ahead = None;
 #   inp.try_expect(|t| {
-#     ahead = Some(t.data().kind());
+#     ahead = Some(t.data.kind());
 #     false
 #   })?;
 #   Ok(ahead)
 # }
 #
-# fn expect_tok<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>, want: Tok) -> Result<(), QueryError>
+# fn expect_tok<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>, want: Tok) -> PResult<'inp, (), Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: Query<'inp>,
 # {
 #   inp.skip_while(|t| t.is_trivia())?;
-#   match inp.try_expect(|t| t.data().kind() == want)? {
+#   match inp.try_expect(|t| t.data.kind() == want)? {
 #     Some(_) => Ok(()),
-#     None => Err(QueryError::Unexpected),
+#     None => Err(QueryError::Unexpected.into()),
 #   }
 # }
-# fn ident<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<String, QueryError>
+# fn ident<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, String, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: Query<'inp>,
 # {
 #   inp.skip_while(|t| t.is_trivia())?;
-#   match inp.try_expect(|t| matches!(t.data().kind(), Tok::Ident))? {
-#     Some(_) => Ok(inp.slice().to_string()),
-#     None => Err(QueryError::Unexpected),
+#   match inp.try_expect(|t| matches!(t.data.kind(), Tok::Ident))? {
+#     Some(t) => Ok(inp.text(&t.span).to_string()),
+#     None => Err(QueryError::Unexpected.into()),
 #   }
 # }
-# fn try_colon<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<ParseAttempt<()>, QueryError>
+# fn try_colon<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, ParseAttempt<()>, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: Query<'inp>,
 # {
 #   inp.skip_while(|t| t.is_trivia())?;
-#   Ok(match inp.try_expect(|t| matches!(t.data().kind(), Tok::Colon))? {
+#   Ok(match inp.try_expect(|t| matches!(t.data.kind(), Tok::Colon))? {
 #     Some(_) => ParseAttempt::Accept(()),
 #     None => ParseAttempt::Decline,
 #   })
@@ -2372,14 +2365,12 @@ Reading this chapter's tree wants the second position:
 # /// `selection_set := "{" field* "}"` — one `node()` bracket over the whole shape: the
 # /// braces, the trivia, and every child selection land inside the `SelectionSet` node.
 # fn selection_set<'inp, Ctx>(
-#   inp: &mut QueryIn<'inp, '_, Ctx>,
-# ) -> Result<Vec<Field>, QueryError>
+#   inp: &mut QueryIn<'inp, Ctx>,
+# ) -> PResult<'inp, Vec<Field>, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-#     + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: QueryTree<'inp>,
 # {
-#   node(K::SelectionSet.raw(), |inp: &mut QueryIn<'inp, '_, Ctx>| {
+#   node(K::SelectionSet.raw(), |inp: &mut QueryIn<'inp, Ctx>| {
 #     expect_tok(inp, Tok::LBrace)?;
 #     let mut fields = Vec::new();
 #     loop {
@@ -2389,20 +2380,18 @@ Reading this chapter's tree wants the second position:
 #           expect_tok(inp, Tok::RBrace)?;
 #           return Ok(fields);
 #         }
-#         _ => return Err(QueryError::Unexpected),
+#         _ => return Err(QueryError::Unexpected.into()),
 #       }
 #     }
 #   })
 #   .parse_input(inp)
 # }
 #
-# fn field<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<Field, QueryError>
+# fn field<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, Field, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-#     + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: QueryTree<'inp>,
 # {
-#   node(K::Field.raw(), |inp: &mut QueryIn<'inp, '_, Ctx>| {
+#   node(K::Field.raw(), |inp: &mut QueryIn<'inp, Ctx>| {
 #     let mark = inp.cst_mark();
 #     let first = ident(inp)?;
 #     let (alias, name) = match node_at(mark, K::Alias.raw(), try_colon).try_parse_input(inp)? {
@@ -2423,14 +2412,12 @@ Reading this chapter's tree wants the second position:
 # /// bracketed parser consume the `(` — so the parenthesis lands *inside* the `Arguments`
 # /// node. And when there are no arguments, no node is ever opened: an absent optional
 # /// shape must not leave an empty node behind.
-# fn opt_arguments<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<usize, QueryError>
+# fn opt_arguments<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, usize, Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-#     + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: QueryTree<'inp>,
 # {
 #   match sig_peek(inp)? {
-#     Some(Tok::LParen) => node(K::Arguments.raw(), |inp: &mut QueryIn<'inp, '_, Ctx>| {
+#     Some(Tok::LParen) => node(K::Arguments.raw(), |inp: &mut QueryIn<'inp, Ctx>| {
 #       expect_tok(inp, Tok::LParen)?;
 #       let mut count = 0;
 #       loop {
@@ -2443,7 +2430,7 @@ Reading this chapter's tree wants the second position:
 #             expect_tok(inp, Tok::RParen)?;
 #             return Ok(count);
 #           }
-#           _ => return Err(QueryError::Unexpected),
+#           _ => return Err(QueryError::Unexpected.into()),
 #         }
 #       }
 #     })
@@ -2454,13 +2441,11 @@ Reading this chapter's tree wants the second position:
 #
 # /// `argument := ident ":" int` — `Argument[Ident, Colon, Int]`, plus whatever trivia was
 # /// consumed along the way.
-# fn argument<'inp, Ctx>(inp: &mut QueryIn<'inp, '_, Ctx>) -> Result<(), QueryError>
+# fn argument<'inp, Ctx>(inp: &mut QueryIn<'inp, Ctx>) -> PResult<'inp, (), Ctx>
 # where
-#   Ctx: ParseContext<'inp, QueryLexer<'inp>>,
-#   Ctx::Emitter: CstEmitter<'inp, QueryLexer<'inp>>
-#     + Emitter<'inp, QueryLexer<'inp>, Error = QueryError>,
+#   Ctx: QueryTree<'inp>,
 # {
-#   node(K::Argument.raw(), |inp: &mut QueryIn<'inp, '_, Ctx>| {
+#   node(K::Argument.raw(), |inp: &mut QueryIn<'inp, Ctx>| {
 #     ident(inp)?;
 #     expect_tok(inp, Tok::Colon)?;
 #     expect_tok(inp, Tok::Int)
@@ -2510,12 +2495,12 @@ impl FieldNode {
 }
 
 let src = "{ user(id: 4) { name } }";
-let (cst, parsed) = parse_lossless(
+let (cst, parsed) = parse_lossless::<Cx<'_>, _, _>(
   src,
   (),
-  Fatal::<QueryError>::new(),
+  Fatal,
   query_profile(),
-  DefaultCache::<QueryLexer<'_>>::default(),
+  Limits::DEFAULT,
   selection_set,
 );
 parsed.unwrap();
@@ -2547,14 +2532,13 @@ nineteen extra kinds in the image space.
 
 ## Pratt expressions
 
-The typed pratt driver of [chapter 5](super::ch05_pratt) carries an additive CST hook:
-[`with_cst_kinds`](crate::pratt::Pratt::with_cst_kinds) takes a classifier from fold
-operators to node kinds, and the driver wraps each folded region itself — the driver holds
-the mark, spends it once per fold, and your fold hooks keep their exact signatures. `1 + 2 *
-3` materializes as `Bin[1, +, Bin[2, *, 3]]` with the folds computing the same values they
-always did; an unconfigured driver records no nodes at all. The token-level pratt API
-([`InputRef::pratt`](crate::InputRef::pratt)) folds into synthetic tokens, has no kind seam,
-and is documented CST-unsupported.
+The typed Pratt driver of [chapter 5](super::ch05_pratt) has a hook for trees:
+[`with_cst_kinds`](crate::pratt::Pratt::with_cst_kinds) takes a function from a fold's
+operator to a node kind, and the driver wraps each folded region itself — it holds the mark and
+spends it once for each fold, and your folds keep their signatures. `1 + 2 * 3` becomes
+`Bin[1, +, Bin[2, *, 3]]` with the folds computing the same values; a driver without the hook
+records no nodes at all. The token-level driver ([`Input::pratt`](crate::Input::pratt))
+folds into tokens of its own and has no such hook.
 
 ## Where to go next
 
@@ -2564,9 +2548,9 @@ and is documented CST-unsupported.
   [`CastNode`](crate::cst::CastNode) plus the [`Syntax`](crate::syntax::Syntax) component
   model, entered through [`try_cast_node`](crate::cst::Node::try_cast_node). None of them
   changes the losslessness story.
-- **The event vocabulary**, its depth model, and the era-branded mark validation are
-  specified in [`cst`](crate::cst#the-event-vocabulary) — the normative reference behind
-  everything this chapter demonstrated.
+- **The event vocabulary**, how deep a tree is, and what a mark is checked against:
+  [the engine's own page](super::arch_event_stream_cst#the-event-vocabulary) goes through what
+  is behind everything that this chapter demonstrated.
 - [`SyntaxTreeBuilder`](crate::cst::SyntaxTreeBuilder) remains as the low-level, append-only
   escape hatch over rowan's builder for code that constructs trees outside a parse. Inside a
   parse, prefer the sink: the builder knows nothing about rollback.
