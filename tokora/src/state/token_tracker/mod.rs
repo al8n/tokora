@@ -84,7 +84,7 @@ impl TokenLimitExceeded {
 ///
 /// - a **rollback** reinstalls the state a checkpoint saved, so the baseline becomes that saved
 ///   count and everything spent after it is given back;
-/// - [`InputRef::set_state`](crate::InputRef::set_state) — the documented limit-recovery path —
+/// - [`Input::set_state`](crate::Input::set_state) — the documented limit-recovery path —
 ///   installs whatever state the caller hands it, so the baseline becomes that state's count,
 ///   which may be zero, or may be another lexer's production;
 /// - a **refill** in a partial parse re-drives from a state the caller seeded, so the baseline is
@@ -95,7 +95,7 @@ impl TokenLimitExceeded {
 /// crate's whole terminal-trip pipeline is built on a lexer-side counter behaving this way. It is
 /// the wrong semantics for a bound on *work performed*, because work an attempt performed and then
 /// rolled back was still performed. For that, use
-/// [`TokenBudget`](crate::input::TokenBudget), which lives on the input rather than in the state,
+/// [`Limits::items`](crate::Limits::items), which lives on the input rather than in the state,
 /// counts errors as well as tokens, and no rollback reaches.
 ///
 /// # Default Limit
@@ -399,11 +399,6 @@ const _: () = {
     ($lib:ident) => {
       use $lib::{Lexer, Logos};
 
-      use crate::{
-        Token,
-        lexer::$lib::{FromLogos, LogosLexer},
-      };
-
       impl<'a, T> TokenTracker for Lexer<'a, T>
       where
         T: Logos<'a>,
@@ -419,24 +414,6 @@ const _: () = {
         #[inline(always)]
         fn check(&self) -> Result<(), Self::Error> {
           self.extras.check()
-        }
-      }
-
-      impl<'a, T> TokenTracker for LogosLexer<'a, T>
-      where
-        T: FromLogos<'a> + Token<'a>,
-        <T::Logos as Logos<'a>>::Extras: TokenTracker,
-      {
-        type Error = <<T::Logos as Logos<'a>>::Extras as TokenTracker>::Error;
-
-        #[inline(always)]
-        fn increase(&mut self) {
-          self.inner_mut().extras.increase();
-        }
-
-        #[inline(always)]
-        fn check(&self) -> Result<(), Self::Error> {
-          self.inner().extras.check()
         }
       }
     };

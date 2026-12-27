@@ -1,0 +1,25 @@
+error[E0277]: the trait bound `Wrong: From<tokora::error::Unclosed<()>>` is not satisfied
+  --> tests/ui/problem_without_from.rs:80:12
+   |
+80 | impl<'inp> Dialect<'inp> for Cx<'inp> {}
+   |            ^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `From<tokora::error::Unclosed<()>>` is not implemented for `Wrong`
+  --> tests/ui/problem_without_from.rs:64:1
+   |
+64 | struct Wrong;
+   | ^^^^^^^^^^^^
+help: `Wrong` implements trait `From<T>`
+  --> tests/ui/problem_without_from.rs:68:1
+   |
+68 | impl From<()> for Wrong {
+   | ^^^^^^^^^^^^^^^^^^^^^^^ `From<()>`
+...
+74 | impl<'inp> From<UnexpectedTokenOf<'inp, Cx<'inp>>> for Wrong {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `From<tokora::error::UnexpectedToken<'_, Word, Kind>>`
+note: required by a bound in `Dialect`
+  --> tests/ui/problem_without_from.rs:60:62
+   |
+59 | trait Dialect<'inp>:
+60 |   Context<'inp, Error: From<UnexpectedTokenOf<'inp, Self>> + From<UnclosedOf<'inp, Self>>>
+   |                                                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Dialect`

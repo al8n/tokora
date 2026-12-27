@@ -251,6 +251,12 @@ if [ "$self" = 0 ] && [ -z "$plant" ] \
   mode="self-comparison: this branch's \`tokora/\` IS the merge-base's"
 fi
 
+# The benches are written for the input layer of 0.14, and do not build over the one before it.
+if ! git cat-file -e "$base:tokora/src/failure" 2>/dev/null; then
+  echo "::notice::nothing to compare: the merge base has the input layer from before 0.14"
+  exit 0
+fi
+
 echo "wallclock: head $head_sha"
 echo "wallclock: base $base ($mode)"
 echo "wallclock: $WALL_ROUNDS rounds a side, ${WALL_WARMUP_MS}ms warm-up + ${WALL_MEASURE_MS}ms"

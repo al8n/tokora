@@ -1,5 +1,5 @@
 use super::*;
-use crate::lexer::DummyToken;
+use crate::token::dummy::DummyToken;
 
 #[test]
 fn token_ref_delegation_kind() {

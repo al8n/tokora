@@ -1,7 +1,7 @@
-//! A Lisp-style S-expression parser and evaluator using [`InputRef`](tokora::InputRef).
+//! A Lisp-style S-expression parser and evaluator over an [`Input`](tokora::Input).
 //!
-//! Demonstrates pure recursive-descent parsing with [`InputRef::next`] and
-//! [`InputRef::try_expect`] — no Pratt parsing is involved. The evaluator
+//! Demonstrates pure recursive-descent parsing with `Input::next` and
+//! `Input::try_expect` — no Pratt parsing is involved. The evaluator
 //! reduces the AST to an [`Atom`] value.
 //!
 //! Supported forms:
@@ -17,9 +17,11 @@
 //! | Function application       | `(func args...)`    |
 
 use tokora::{
-  Emitter, InputRef, Parse, ParseContext, Parser, Token as TokenT,
-  error::UnexpectedTokenOf,
+  Context, FatalContext, Input, PResult, Token as TokenT,
+  error::UnexpectedToken,
+  lexer::LogosLexer,
   logos::{self, Logos},
+  parse::parse,
 };
 
 // ── Lexer ─────────────────────────────────────────────────────────────────────
@@ -150,7 +152,16 @@ impl TokenT<'_> for Token {
   }
 }
 
-type SExprLexer<'a> = tokora::lexer::LogosLexer<'a, Token>;
+type SExprLexer<'a> = LogosLexer<'a, Token>;
+
+/// What the productions ask of their context: its lexer and its error.
+trait SExprCx<'inp, E>: Context<'inp, Lexer = SExprLexer<'inp>, Error = E, Lang = ()> {}
+impl<'inp, E, C> SExprCx<'inp, E> for C where
+  C: Context<'inp, Lexer = SExprLexer<'inp>, Error = E, Lang = ()>
+{
+}
+
+type Cx<'inp> = FatalContext<'inp, SExprLexer<'inp>, SExprError>;
 
 // ── Errors ────────────────────────────────────────────────────────────────────
 
@@ -167,8 +178,8 @@ impl From<LexError> for SExprError {
   }
 }
 
-impl<'inp> From<UnexpectedTokenOf<'inp, SExprLexer<'inp>>> for SExprError {
-  fn from(_: UnexpectedTokenOf<'inp, SExprLexer<'inp>>) -> Self {
+impl<'a, T, K: Clone, S, G: ?Sized> From<UnexpectedToken<'a, T, K, S, G>> for SExprError {
+  fn from(_: UnexpectedToken<'a, T, K, S, G>) -> Self {
     SExprError::UnexpectedToken
   }
 }
@@ -180,15 +191,6 @@ impl<O, Lang: ?Sized, Set: Clone + 'static> From<tokora::error::UnexpectedEot<O,
   for SExprError
 {
   fn from(_: tokora::error::UnexpectedEot<O, Lang, Set>) -> Self {
-    SExprError::UnexpectedEot
-  }
-}
-
-impl<'inp, L, Lang: ?Sized> tokora::emitter::FromUnclosed<'inp, L, Lang> for SExprError
-where
-  L: tokora::Lexer<'inp>,
-{
-  fn from_unclosed<D>(_: tokora::error::Unclosed<D, L::Span, Lang>) -> Self {
     SExprError::UnexpectedEot
   }
 }
@@ -246,16 +248,12 @@ enum Expr {
 // ── Parser ────────────────────────────────────────────────────────────────────
 
 /// Parses a single S-expression.
-fn parse_expr<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, SExprLexer<'inp>, Ctx>,
-) -> Result<Expr, SExprError>
-where
-  Ctx: ParseContext<'inp, SExprLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, SExprLexer<'inp>, Error = SExprError>,
-{
+fn parse_expr<'inp, Ctx: SExprCx<'inp, SExprError>>(
+  inp: &mut Input<'inp, Ctx>,
+) -> PResult<'inp, Expr, Ctx> {
   match inp.next()? {
-    None => Err(SExprError::UnexpectedEot),
-    Some(tok) => match tok.into_data() {
+    None => Err(SExprError::UnexpectedEot.into()),
+    Some(tok) => match tok.data {
       // ── Atoms ──
       Token::Int(n) => Ok(Expr::Constant(Atom::Num(n))),
       Token::True => Ok(Expr::Constant(Atom::Bool(true))),
@@ -276,13 +274,14 @@ where
           .try_expect(|t| matches!(t.data, Token::LParen))?
           .is_none()
         {
-          return Err(SExprError::UnexpectedToken);
+          return Err(SExprError::UnexpectedToken.into());
         }
-        Ok(Expr::Quote(parse_list(inp)?))
+        Ok(Expr::Quote(inp.descend(parse_list)?))
       }
 
       // ── ( if cond then [else] )  or  ( func args... ) ──
-      Token::LParen => {
+      // What is in it may be nested again, so it counts a level.
+      Token::LParen => inp.descend(|inp| {
         if inp.try_expect(|t| matches!(t.data, Token::If))?.is_some() {
           // Conditional: (if cond then [else])
           let cond = Box::new(parse_expr(inp)?);
@@ -299,7 +298,7 @@ where
               .try_expect(|t| matches!(t.data, Token::RParen))?
               .is_none()
             {
-              return Err(SExprError::UnexpectedToken);
+              return Err(SExprError::UnexpectedToken.into());
             }
             Some(e)
           };
@@ -314,21 +313,17 @@ where
           let args = parse_list(inp)?;
           Ok(Expr::Application(func, args))
         }
-      }
+      }),
 
-      _ => Err(SExprError::UnexpectedToken),
+      _ => Err(SExprError::UnexpectedToken.into()),
     },
   }
 }
 
 /// Collects zero or more expressions until `)` (which is consumed).
-fn parse_list<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, SExprLexer<'inp>, Ctx>,
-) -> Result<Vec<Expr>, SExprError>
-where
-  Ctx: ParseContext<'inp, SExprLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, SExprLexer<'inp>, Error = SExprError>,
-{
+fn parse_list<'inp, Ctx: SExprCx<'inp, SExprError>>(
+  inp: &mut Input<'inp, Ctx>,
+) -> PResult<'inp, Vec<Expr>, Ctx> {
   let mut elems = Vec::new();
   loop {
     if inp
@@ -477,7 +472,7 @@ fn main() {
   ];
 
   for (src, expected) in cases {
-    let expr: Expr = Parser::new().apply(parse_expr).parse_str(src).unwrap();
+    let expr: Expr = parse::<Cx<'_>, _>(parse_expr, src).unwrap();
     let result = eval(expr).unwrap();
     println!("{src:42}  =  {result}  (expected {expected})");
     assert_eq!(result.to_string(), *expected, "mismatch for `{src}`");

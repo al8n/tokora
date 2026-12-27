@@ -97,7 +97,7 @@ fail() {
 }
 
 # The test that announces which arm the frame-reuse control took, and the line it announces on.
-ARM_TEST=refusals::the_frame_reuse_detector_agrees_with_this_build
+ARM_TEST=stack_per_level::refusals::the_frame_reuse_detector_agrees_with_this_build
 
 # ## The fake stack is a RUNTIME choice, so both of its settings are run
 #
@@ -121,7 +121,7 @@ asan_arm() {
   echo "--- detect_stack_use_after_return=${value} ---"
   ASAN_OPTIONS="${BASE_ASAN_OPTIONS} detect_stack_use_after_return=${value}" \
     RUSTFLAGS="-Z sanitizer=address" \
-    cargo test --workspace --target "$TARGET" --all-features --test stack_per_level \
+    cargo test --workspace --target "$TARGET" --all-features --test parsers \
     -- --exact "$ARM_TEST" --nocapture >"$log" 2>&1 \
     || { cat "$log"; fail "detect_stack_use_after_return=${value}: the arm control did not pass"; }
   cat "$log"

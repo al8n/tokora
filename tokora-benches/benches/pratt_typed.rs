@@ -1,46 +1,11 @@
 //! The **typed** Pratt driver — `ParseInput::parse_input` for [`Pratt`], built by
-//! [`pratt(lhs, rhs, fold_prefix, fold_infix, fold_postfix)`][pratt].
+//! `pratt(lhs, rhs, fold_prefix, fold_infix, fold_postfix)`.
 //!
 //! # Why this file exists
 //!
-//! tokora ships **two** Pratt drivers:
-//!
-//! * the **token-level** one — [`InputRef::pratt`] → `pratt_in`, in
-//!   `src/input/input_ref/pratt.rs`. It opens no transaction at all: acceptance *is* the
-//!   commit, the folds never see an `InputRef`, and there is nothing to roll back.
-//! * the **typed** one — the [`Pratt`] combinator, in `src/pratt/expr.rs`. Its folds
-//!   take an `InputRef`, its LHS/RHS channels are arbitrary parsers, and it therefore has to
-//!   probe for the next operator inside a transaction it can restore.
-//!
-//! `parser_combinators.rs`'s `pratt_expr` calls `inp.pratt(...)` — the **token-level** one.
-//! No other criterion bench in this repository constructs the typed [`Pratt`] combinator
-//! (`tokora-icount`'s `pratt_typed_*` rows count its instructions, over the table's channels), so
-//! without this file a change that rewrote the typed driver end to end could not move a single
-//! wall-clock number: a harness running only `pratt_expr` compiles byte-identical across a
-//! wholesale replacement of the typed driver's transaction structure.
-//!
-//! Everything in group `pratt/typed` drives the typed combinator and nothing else. A second group,
-//! `pratt/flat`, drives the flat driver over the same lexer and the same fixtures: see *The flat
-//! group* below.
-//!
-//! # What the typed driver's transaction structure costs
-//!
-//! Both shapes of the driver open a `Commit`-policy guard per operator **probe** — the RHS
-//! channel is grammar code holding a full `InputRef`, so "is the next token our operator?" is
-//! a question that has to be asked speculatively and un-asked when the answer is no. What
-//! differs is *how long the probe stays live*:
-//!
-//! * hold it across the recursive operand parse and the fold, and a **right-associative**
-//!   chain retains one full checkpoint — cursor, span, an `L::State` clone, an emitter mark,
-//!   three offsets — per live frame: `O(operator depth)`.
-//! * commit it the instant the operator is accepted, and retention is `O(1)` — but the
-//!   postures the wide guard used to cover then need one expression-scoped guard above the
-//!   whole driver, which is an extra `save`/settle **per expression**.
-//!
-//! The cells below are laid out to price exactly that trade: one cell where the added
-//! per-expression `save`/settle is fully exposed and nothing amortises it, and a depth sweep in
-//! which every depth carries its own control and the recursion shape — the thing retention
-//! depends on — is what varies between the two halves of a pair.
+//! `parser_combinators.rs`'s `pratt_expr` calls `inp.pratt(...)`, the driver whose tokens say what
+//! they are. This file drives the **typed** combinator, whose channels and folds are grammar code
+//! with the input in hand, and in a second group the flat driver over the same lexer and fixtures.
 //!
 //! # The cells (group `pratt/typed`), and what the reported result is
 //!
@@ -58,7 +23,7 @@
 //!   several operators per expression would hide such a delta. It has no pair and is read as an
 //!   absolute figure for that one question, never against a chain cell — and the figure **bounds
 //!   the guard from above rather than isolating it**, because [`typed_pratt_drain`] runs a
-//!   `peek_one` and a `try_expect` per expression *outside* the combinator and this cell has the
+//!   `peek` and a `try_expect` per expression *outside* the combinator and this cell has the
 //!   group's highest expression density, so the harness-side per-expression cost is least
 //!   amortised here too.
 //! * `right_chain/{1,2,8,32,64}` — right-associative `^` chains of exactly that many operators
@@ -120,26 +85,13 @@
 //! of operands, so a change that skipped or cheapened the RHS `End` probe would still consume
 //! every terminator and match it.
 //!
-//! Be exact about what that makes the paired ratio. It is a **matched right-associative
-//! stress-and-control signal**, and it is **not** a measurement of `O(d)` live probe checkpoints
-//! against `O(1)`: the driver as it stands commits each probe *before* it recurses, so the right
-//! half keeps `O(1)` of them live too and there is no `O(d)` retention here to measure. What the
-//! pair is built to be is **regression-sensitive** to that retention: undoing the narrowing would
-//! put `d` live checkpoints on the right against one on the left. That is reasoned from the
-//! fixture design, and no run of the wide shape exists to confirm it; see *The retention sweep,
-//! and the null it found*.
-//!
-//! Two residuals survive the pairing, so a ratio a percent or two off 1.0 is not read as
-//! retention. The **probe kinds** differ: the right chain's `2d + 1` probes are `d` accepts and
-//! `d + 1` `End` declines all re-lexing the same `;`, the left chain's are `d` accepts, `d - 1`
-//! floor declines each re-lexing a distinct `+`, and two `End` declines — the same number of
-//! rollbacks over the same 64-byte state, at different positions. And the **recursion shape**
-//! differs, which is the point of the pair rather than a defect in it.
+//! So the paired ratio is a matched stress-and-control signal for what an operator that descends
+//! costs over one that loops. It does not say how many places the driver keeps at each depth.
 //!
 //! # The drain is measured with the driver, and what that does to the ratio
 //!
 //! The measured parser is [`typed_pratt_drain`], whose loop lexes on **both** sides of the
-//! combinator — a `peek_one` exhaustion test before each `parse_input`, a `try_expect(Semi)` for
+//! combinator — a `peek` exhaustion test before each `parse_input`, a `try_expect(Semi)` for
 //! the terminator after it — so the first operand's scan and the `;` are charged to the harness
 //! rather than to `Pratt::parse_input`. Every absolute throughput figure here is therefore
 //! drain-inclusive; isolating the driver would take a harness that does neither, which this file
@@ -286,166 +238,6 @@
 //! sub-percent change tractable. Same fixtures, same driver, same binary as the criterion
 //! path: there is no second copy of anything to drift.
 //!
-//! # Recorded measurements
-//!
-//! **Everything numeric below is a record of a run that happened, not a claim this file
-//! checks.** Nothing here is re-derived by the committed code, by CI, or by any assertion; a
-//! change to the driver, the fixture or the machine invalidates it silently. Read a figure here
-//! as "this was measured, then, there" and re-run before relying on one. Every *structural*
-//! claim about the fixtures has been moved out of this section and into
-//! [`Cell::check_invariants`] and [`check_pair`], which do fail when they stop holding.
-//!
-//! Recorded when this file was introduced (#155), on an Apple-silicon laptop with unrelated work
-//! running throughout. The toolchain was not recorded. Reproduce the sweep with:
-//!
-//! ```text
-//! cargo bench -p tokora-benches --bench pratt_typed -- --warm-up-time 1 --measurement-time 3
-//! ```
-//!
-//! ## The retention sweep, and the null it found
-//!
-//! Eleven reps at those knobs. **Two reps discarded** as visibly contended, under the rule "any
-//! cell more than 10% above its own median across reps": one had four cells 20–70% high while
-//! the machine's one-minute load average ran 4.2 → 9.4, the other two cells 25–29% high at
-//! 4.7 → 6.0. Nine reps kept. Neither discarded rep supplied the minimum for any cell, so the
-//! discards moved no figure below. Per-cell spread across the kept reps, slowest over fastest,
-//! was +0.95% to +4.46% (`bare_operand` the worst).
-//!
-//! The **primary** figure is the per-rep paired ratio: the two halves run back to back within one
-//! rep, so right-time-over-left-time computed *within that rep* holds everything but the driver
-//! shape fixed. The two minimum columns are independent over the nine kept reps and are there for
-//! scale only — the fastest right rep and the fastest left rep need not be the same rep, so their
-//! difference is **not** a paired statistic.
-//!
-//! | depth | paired ratio (median, 9 reps) | as a delta | ratio range (9 kept reps)        | `right_chain` min | `left_chain` min |
-//! |-------|--------------------------------|------------|------------------------------------|--------------------|--------------------|
-//! | 1     | **0.9999**                     | −0.01%     | 0.9835 … 1.0042 (straddles 1.0)   | 1031.1 µs          | 1033.0 µs          |
-//! | 2     | **0.9876**                     | −1.24%     | 0.9839 … 0.9949                   | 1010.8 µs          | 1023.1 µs          |
-//! | 8     | **0.9743**                     | −2.57%     | 0.9624 … 0.9965                   |  981.6 µs          | 1006.0 µs          |
-//! | 32    | **0.9687**                     | −3.13%     | 0.9608 … 0.9810                   |  961.7 µs          |  992.7 µs          |
-//! | 64    | **0.9916**                     | −0.84%     | 0.9811 … 1.0053 (straddles 1.0)   |  981.4 µs          |  990.8 µs          |
-//!
-//! `bare_operand`, which has no pair: 1081.8 µs. As drain-inclusive throughput that is ~116 MiB/s
-//! on operator-free input and ~121–130 MiB/s on chains — for this grammar, on that machine, and
-//! **not** comparable to the `perfloop`-derived figures elsewhere in this project (different
-//! harness, different accounting, different machine conditions). Criterion agreed with the
-//! fixed-iteration harness to within 1–2% on this workload.
-//!
-//! **On the paired per-rep ratio, the retention penalty was not measurable at depths 2, 8 and
-//! 32.** Every one of the nine kept reps put the right-associative side at or below its control
-//! at those three depths — the deep-recursion side marginally **faster**, by roughly 1% to 3%,
-//! and slower in not one kept rep. **Depths 1 and 64 do not support that statement.** Their
-//! median ratio is also at or near 1.0, but the range straddles it, so at least one kept rep at
-//! each of those two depths *did* run the right-associative side slower than its matched control.
-//! An `O(d)` cost would appear as a ratio climbing above 1.0 with depth; nothing here does that,
-//! and the median is not monotone in depth either (furthest below 1.0 around depth 32, back
-//! toward it at 64), so it does not read as a retention curve either.
-//!
-//! That is a real result — a bound on the trade this file was written to price, read off the
-//! statistic that is actually paired. It is **not** a proof that retention is free: a heavier
-//! `L::State`, a deeper chain, or a machine with a smaller cache could all move it, and the small
-//! residual in the right side's favour at the middle depths is itself unexplained (the probe-kind
-//! asymmetry above is one candidate, in either direction, and no run isolated it).
-//!
-//! The null is unsurprising rather than mysterious, because the driver in
-//! `src/pratt/expr.rs` is already the **narrowed** shape: its `Infix` arm calls
-//! `txn.commit()` *before* the recursive operand parse, so the quantity the pair is built to
-//! expose is absent from the code the pair was run against. What the pair would catch is the
-//! narrowing being undone — move that `commit()` back below the recursion and `right_chain/d`
-//! retains `d` live checkpoints against the left chain's one, which should push the ratio above
-//! 1.0 by a growing margin and leave every other quantity in the pair untouched. That sensitivity
-//! is reasoned from the fixture design and **has not been measured**; no run of the wide shape
-//! exists to compare against. It is the obvious next measurement and the honest limit of what the
-//! null establishes.
-//!
-//! ## Counted once, with instrumentation that is not committed
-//!
-//! Temporary counters in [`parse_lhs`] and [`parse_rhs`] reported exactly `d + 1` `parse` frames
-//! and `2d + 1` operator probes per expression on **both** halves of the pair, at all five
-//! depths. That is how the pair was matched when this file was written. A future change to the
-//! driver's recursion shape that altered either count would not be caught by anything here.
-//!
-//! ## The checksum has been shown to fire
-//!
-//! Two mutations of `src/pratt/expr.rs`, both reverted:
-//!
-//! * replacing the infix fold with `lhs = rhs` — every fold skipped, every token still consumed
-//!   — failed every cell that has an operator (exit 101) and correctly left `bare_operand`,
-//!   which has none, passing;
-//! * giving `PrattInfix::Right` the `Exclusive` floor — a right-associative chain parsed
-//!   left-associatively: same tokens, same fold count, *shallower* recursion, so a **faster**
-//!   wrong answer — failed `right_chain/{2,8,32,64}` under the fixed harness and under
-//!   criterion, and correctly left `left_chain/*`, `right_chain/1` and `bare_operand` untouched.
-//!
-//! `right_chain/1` surviving the second mutation is the depth-1 associativity blind spot above,
-//! observed rather than predicted; [`check_pair`] now pins it so it cannot widen unnoticed.
-//!
-//! ## Emitted code, read off a disassembly once
-//!
-//! Read from the `bench` profile on `aarch64-apple-darwin`, on both feature sets this bench
-//! builds under. Nothing in the committed code re-verifies any of it.
-//!
-//! * [`parse_once`]'s accumulator check is **two instructions** — a `cmp`/`b.ne` at the tail,
-//!   after the parse and outside every loop in it, branching to the `#[cold] #[inline(never)]`
-//!   [`mismatch`]. A wall-clock A/B on the fixed-iteration harness could not resolve it: the
-//!   checked build measured 1.5% *faster* than an unchecked one, against a 1.7% spread between
-//!   two separate builds of the same checked code. Upper bound from measurement, 1.7%.
-//! * [`note_operand`] inlines into `<ExprTok as Logos>::lex::state2` and nowhere else, and emits
-//!   five stores and three loads to memory on the operand path — `indents[indent_top % 16]` via
-//!   an `strh` through an address formed with `and #0xf`, `modes[mode_top % 29]`
-//!   read-modify-written by an `ldrb`/`strb` pair through the magic-multiply `msub`, and three
-//!   `strb`s for the two cursors and `last_kind`. Neither array is scalarized into registers and
-//!   neither index is a constant the optimizer can bound.
-//! * [`State::check`]'s two indexed loads are emitted unconditionally per scan **because of the
-//!   `black_box`**, not because the veto is unreachable. A revision without the barrier had LLVM
-//!   reorder the `indents` compare to the front and sink the `modes` load into the block that
-//!   compare guards, so the `modes` array was read exactly *zero* times per parse at all four
-//!   inlined `check` sites while the comment claimed two loads per token. See
-//!   [`check`](State::check) for the whole argument.
-//!
-//! ## The flat group, as measured (PR 2)
-//!
-//! The figures are from `perf` run 45940988465 on PR #383's merge ref, which is this branch's head
-//! (`cb23c861`) merged with main (`6c050193`), whose commits since the merge-base leave `tokora/src`
-//! untouched, so its library is the branch's. The `wall clock (advisory)` job ran on a GitHub-hosted
-//! `ubuntu-latest` runner (image `ubuntu-26.04`, version 20261116.202.1), x86_64; the readings do
-//! not record the CPU. They are that job's readings (`wallclock-readings`, the `ns_per_iter` of each
-//! id) on the head side, five rounds. Each is a ratio of two cells of one shape, taken round by
-//! round and read as the file's header reads a pair: the median over the rounds that were not
-//! contended, with its range in parentheses. A round is contended when any head-side id of the
-//! `pratt_typed` target is more than 10% above that id's own five-round median. Round 4 was
-//! contended under that rule, by the `collect/`, `collect_bare/` and `collect_kind/` cells of
-//! `bare_operand` (11.9%, 11.4% and 10.8% above their medians), so rounds 1, 2, 3 and 5 are kept.
-//! The job cannot say more than its population: a range that straddles 1.0 is a pair this run does
-//! not separate, and the figures are advisory.
-//!
-//! | shape | `fold/` over `pratt/typed/` | `fold_kept/` over `fold/` | `collect/` over `collect_bare/` | `collect_kind/` over `collect/` |
-//! |---|---|---|---|---|
-//! | `bare_operand` | 0.59 (0.59-0.60) | | 1.06 (1.06-1.06) | 1.01 (1.00-1.01) |
-//! | `left_chain/1` | 0.54 (0.53-0.54) | | 0.99 (0.98-1.00) | 0.99 (0.99-0.99) |
-//! | `right_chain/1` | 0.54 (0.53-0.54) | | 1.00 (0.98-1.00) | 0.98 (0.98-0.99) |
-//! | `left_chain/2` | 0.54 (0.54-0.54) | | 1.03 (1.01-1.05) | |
-//! | `right_chain/2` | 0.51 (0.50-0.51) | | 1.00 (0.99-1.01) | |
-//! | `left_chain/8` | 0.57 (0.56-0.58) | | 1.11 (1.11-1.12) | |
-//! | `right_chain/8` | 0.52 (0.52-0.52) | 0.99 (0.99-1.00) | 1.02 (1.01-1.03) | |
-//! | `left_chain/32` | 0.57 (0.56-0.57) | | 1.15 (1.14-1.16) | |
-//! | `right_chain/32` | 0.50 (0.50-0.51) | 0.99 (0.98-0.99) | 1.05 (1.03-1.06) | |
-//! | `left_chain/64` | 0.57 (0.56-0.58) | | 1.16 (1.15-1.18) | |
-//! | `right_chain/64` | 0.49 (0.48-0.49) | 0.99 (0.99-0.99) | 1.05 (1.03-1.06) | |
-//!
-//! `tokora-icount`'s `pratt_rows.rs` holds instruction counts for two of these comparisons, over
-//! sources of four chains of 63 operators each, and its header has them: `fold/` over
-//! `pratt/typed/` as `pratt_flat_fold_*` over `pratt_typed_*`, and `collect/` over `collect_bare/`
-//! as `pratt_flat_collect_*` over `pratt_flat_bare_*`. They are related, not the same, readings.
-//! Its typed baseline is the table-driven `pratt()` over `PrattTable::lhs` and `rhs`, where
-//! `pratt/typed/` here is timed over the handwritten channels `parse_lhs` and `parse_rhs`. The
-//! `fold_kept/` over `fold/` and `collect_kind/` over `collect/` columns are timed only: that
-//! file has no workload for either.
-//!
-//! [`Pratt`]: tokora::pratt::Pratt
-//! [pratt]: tokora::pratt::pratt
-//! [`flat`]: tokora::pratt::flat
-//! [`InputRef::pratt`]: tokora::InputRef::pratt
 
 /// The wall-clock regression gate's measurement window, shared by all five bench binaries.
 /// A no-op unless `ci/wallclock/run.sh` set its environment; see the module for what it
@@ -458,19 +250,16 @@ use std::hint::black_box;
 use criterion::{Criterion, Throughput, criterion_group};
 
 use tokora::{
-  Emitter, FatalContext, InputRef, Parse, ParseAttempt, ParseContext, ParseInput, Parser,
-  ParserContext, SimpleSpan, Token,
-  emitter::{CstEmitter, Fatal},
-  error::{
-    NonAssociativeChain, PrattStackFull, RecursionLimitReached, UnexpectedEnd, UnexpectedToken,
-  },
+  FatalContext, Input, Limits, PResult, ParseAttempt, ParseInput, Parser, SimpleSpan, Token,
+  error::{NonAssociativeChain, UnexpectedEnd, UnexpectedToken},
   lexer::LogosLexer,
   logos::{self, Logos},
   pratt::{
-    PrattFrame, PrattHandler, PrattInfix, PrattLHS, PrattRHS, PrattTable, Precedenced, flat, pratt,
+    Frame, PrattHandler, PrattInfix, PrattLHS, PrattRHS, PrattTable, Precedenced, SpelledInfix,
+    flat, pratt,
   },
   span::Spanned,
-  state::{RecursionLimiter, State},
+  state::State,
   token::PrattToken,
 };
 
@@ -728,15 +517,8 @@ type ExprLexer<'a> = LogosLexer<'a, ExprTok>;
 // ── The error absorber ────────────────────────────────────────────────────────
 //
 // Every fixture is well-formed, so none of these is constructed at runtime; they exist to
-// satisfy the bounds the typed driver and `Parser::new` require. The typed `Pratt`'s
-// `ParseInput` impl in particular demands `From<UnexpectedEoLhs<_, _>> +
-// From<UnexpectedEoRhs<_, _>> + From<RecursionLimitReached<_, _>> +
-// From<NonAssociativeChain<_, _>>` (`src/pratt/expr.rs`). The first two are aliases of
-// `UnexpectedEnd` and are covered by the one generic impl below; the other two get their own
-// impls just below that, converting to the same unit `BenchError`. `RecursionLimitReached` in
-// particular is not merely unreached here the way `NonAssociativeChain` is — see
-// `BENCH_RECURSION_LIMIT`'s comment for why the bound exists but every fixture is kept clear of
-// tripping it.
+// satisfy the bounds that the typed driver has: `From` for a missing operand on either side, which is
+// one type, and for a chain that does not associate.
 
 #[derive(Debug, Default, Clone, PartialEq)]
 struct BenchError;
@@ -761,31 +543,8 @@ impl<H, O, Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEnd<H, O, Lang, Se
   }
 }
 
-impl From<RecursionLimitReached> for BenchError {
-  fn from(_: RecursionLimitReached) -> Self {
-    BenchError
-  }
-}
-
 impl From<NonAssociativeChain> for BenchError {
   fn from(_: NonAssociativeChain) -> Self {
-    BenchError
-  }
-}
-
-/// The flat driver's own refusal, which `pratt/flat`'s drains require the error to absorb. No
-/// fixture reaches it: no drain sets a cap, and the storage of each is sized for the deepest chain.
-impl From<PrattStackFull> for BenchError {
-  fn from(_: PrattStackFull) -> Self {
-    BenchError
-  }
-}
-
-impl<'inp, L, Lang: ?Sized> tokora::emitter::FromUnclosed<'inp, L, Lang> for BenchError
-where
-  L: tokora::Lexer<'inp>,
-{
-  fn from_unclosed<D>(_: tokora::error::Unclosed<D, L::Span, Lang>) -> Self {
     BenchError
   }
 }
@@ -796,6 +555,10 @@ where
 // newtype sits between the fixture and the engine.
 
 /// The left-associative rung.
+type Cx<'a> = FatalContext<'a, ExprLexer<'a>, BenchError>;
+type In<'a> = Input<'a, Cx<'a>>;
+type Out<'a, T> = PResult<'a, T, Cx<'a>>;
+
 const PREC_SUM: i64 = 1;
 /// The right-associative rung, above it, so a mixed source would nest `^` inside `+`. The
 /// fixtures are single-operator, so the two never meet; the gap is here so the ladder is a
@@ -806,33 +569,19 @@ const PREC_EXP: i64 = 2;
 /// report makes the driver recurse at the *same* input position, which is a second and
 /// independent source of depth, and mixing it into a fixture whose axis is operator depth would
 /// confound the two.
-fn parse_lhs<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, ExprLexer<'inp>, Ctx>,
-) -> Result<PrattLHS<i64, (), i64>, BenchError>
-where
-  Ctx: ParseContext<'inp, ExprLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, ExprLexer<'inp>, Error = BenchError>,
-{
+fn parse_lhs<'a>(inp: &mut In<'a>) -> Out<'a, PrattLHS<i64, (), i64>> {
   match inp.next()? {
     Some(tok) => match tok.into_data() {
       ExprTok::Int(n) => Ok(PrattLHS::Operand(n)),
-      _ => Err(BenchError),
+      _ => Err(BenchError.into()),
     },
-    None => Err(BenchError),
+    None => Err(BenchError.into()),
   }
 }
 
-/// The RHS channel, and the reason the typed driver needs a transaction at all: this is
-/// ordinary grammar code holding a full `InputRef`, and it decides by **consuming**. On `End`
-/// — a `;`, or exhaustion — the token it took has to go back, which is the probe guard's whole
-/// job.
-fn parse_rhs<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, ExprLexer<'inp>, Ctx>,
-) -> Result<PrattRHS<(), (), (), (), i64>, BenchError>
-where
-  Ctx: ParseContext<'inp, ExprLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, ExprLexer<'inp>, Error = BenchError>,
-{
+/// The RHS channel: ordinary grammar code with the whole input in hand, which decides by
+/// **consuming**. On `End` — a `;`, or the end of the source — the driver puts back what it took.
+fn parse_rhs<'a>(inp: &mut In<'a>) -> Out<'a, PrattRHS<(), (), (), (), i64>> {
   Ok(match inp.next()? {
     Some(tok) => match tok.data() {
       ExprTok::Plus => PrattRHS::Infix(Precedenced::new(PrattInfix::Left(()), PREC_SUM)),
@@ -846,15 +595,7 @@ where
 
 /// Never reached — this grammar has no prefix operator — but the driver is generic over a fold
 /// for one, so a fold has to exist.
-fn fold_prefix<'inp, Ctx>(
-  _inp: &mut InputRef<'inp, '_, ExprLexer<'inp>, Ctx>,
-  operand: i64,
-  _op: Precedenced<(), i64>,
-) -> Result<i64, BenchError>
-where
-  Ctx: ParseContext<'inp, ExprLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, ExprLexer<'inp>, Error = BenchError>,
-{
+fn fold_prefix<'a>(_inp: &mut In<'a>, operand: i64, _op: Precedenced<(), i64>) -> Out<'a, i64> {
   Ok(operand.wrapping_neg())
 }
 
@@ -862,42 +603,28 @@ where
 /// arithmetic runs for `PrattInfix::Left` and `PrattInfix::Right`, so `left_chain` and
 /// `right_chain` at equal depth perform an identical number of identical folds. Any difference
 /// between them is the driver's, not the fold's.
-fn fold_infix<'inp, Ctx>(
-  _inp: &mut InputRef<'inp, '_, ExprLexer<'inp>, Ctx>,
+fn fold_infix<'a>(
+  _inp: &mut In<'a>,
   left: i64,
   right: i64,
   _op: Precedenced<PrattInfix<(), (), ()>, i64>,
-) -> Result<i64, BenchError>
-where
-  Ctx: ParseContext<'inp, ExprLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, ExprLexer<'inp>, Error = BenchError>,
-{
+) -> Out<'a, i64> {
   Ok(left.wrapping_mul(31).wrapping_add(right))
 }
 
 /// Never reached — this grammar has no postfix operator.
-fn fold_postfix<'inp, Ctx>(
-  _inp: &mut InputRef<'inp, '_, ExprLexer<'inp>, Ctx>,
-  operand: i64,
-  _op: Precedenced<(), i64>,
-) -> Result<i64, BenchError>
-where
-  Ctx: ParseContext<'inp, ExprLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, ExprLexer<'inp>, Error = BenchError>,
-{
+fn fold_postfix<'a>(_inp: &mut In<'a>, operand: i64, _op: Precedenced<(), i64>) -> Out<'a, i64> {
   Ok(operand)
 }
 
 /// **The measured parser.** A drain loop around one `Pratt` combinator, built once and reused,
 /// driven once per `;`-terminated expression to the end of input.
 ///
-/// `pratt(...)` — and therefore `Pratt::parse_input` — is the whole point of this file: it is
-/// the entry point `parser_combinators.rs` never reaches, and `#[cold] #[inline(never)]`
-/// symbols in `src/pratt/expr.rs` reachable from nowhere else are how a compiled binary
-/// can be shown to contain it.
+/// `pratt(...)` is the whole point of this file: it is the entry point that
+/// `parser_combinators.rs` never reaches.
 ///
 /// It is not, however, the only thing under the clock. This loop lexes on **both** sides of the
-/// combinator — [`peek_one`](InputRef::peek_one) for the exhaustion test before each
+/// combinator — `peek` for the exhaustion test before each
 /// `parse_input`, `try_expect(Semi)` for the terminator after it — so the first operand's scan
 /// and the `;` are charged here rather than to `Pratt::parse_input`. The header's *The drain is
 /// measured with the driver* works through what that does to an absolute figure and to the
@@ -906,7 +633,7 @@ where
 ///
 /// # Why a missing terminator is an error and not an exit
 ///
-/// The loop has exactly one exit: [`peek_one`](InputRef::peek_one) reporting exhaustion
+/// The loop has exactly one exit: `peek` reporting exhaustion
 /// *before* an expression is started. Everything else — a `parse_input` that stopped short of
 /// its `;`, a rollback that regressed and consumed the `;`, a fixture whose construction
 /// drifted — is a failure.
@@ -918,24 +645,13 @@ where
 /// Throughput inflated over unparsed input is the one way this file can be wrong that its own
 /// numbers cannot reveal: the figure simply gets better. So the terminator is required, and
 /// requiring it is what makes "the loop ended" and "the fixture was consumed" the same statement.
-///
-/// [`InputRef::peek_one`]: tokora::InputRef::peek_one
-fn typed_pratt_drain<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, ExprLexer<'inp>, Ctx>,
-) -> Result<i64, BenchError>
-where
-  Ctx: ParseContext<'inp, ExprLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, ExprLexer<'inp>, Error = BenchError>,
-{
+fn typed_pratt_drain<'a>(inp: &mut In<'a>) -> Out<'a, i64> {
   let mut parser = pratt(parse_lhs, parse_rhs, fold_prefix, fold_infix, fold_postfix);
   let mut acc = 0i64;
   loop {
     // Scope the peek borrow: exhaustion ends the drain before the driver is asked for an
     // expression that is not there.
-    let done = {
-      let peeked = inp.peek_one()?;
-      peeked.is_none()
-    };
+    let done = inp.peek()?.is_none();
     if done {
       break;
     }
@@ -947,7 +663,7 @@ where
       .try_expect(|t| matches!(t.data(), ExprTok::Semi))?
       .is_none()
     {
-      return Err(BenchError);
+      return Err(BenchError.into());
     }
   }
   Ok(acc)
@@ -998,25 +714,15 @@ type FlatTok = Spanned<ExprTok, SimpleSpan>;
 
 /// One pending operator of the flat driver's machine over this file's values: what a storage lent
 /// to `FlatFold::with_stack` holds.
-type FoldFrame = PrattFrame<i64, FlatTok, FlatTok, FlatTok, FlatTok, i64>;
+type FoldFrame<'a> = Frame<'a, Cx<'a>, i64, i64>;
 
 /// The frames the storage `fold_kept/` keeps holds before it would ever grow: one for each
 /// operator of the deepest chain, and one to spare.
 const KEPT_FRAMES: usize = DEPTHS[DEPTHS.len() - 1] + 1;
 
-/// The error `Ctx`'s emitter returns.
-type ErrorIn<'inp, Ctx> =
-  <<Ctx as ParseContext<'inp, ExprLexer<'inp>>>::Emitter as Emitter<'inp, ExprLexer<'inp>>>::Error;
-
 /// The flat driver's operand parser: an integer, which it accepts, and anything else, which it
 /// declines and leaves on the input.
-fn try_operand<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, ExprLexer<'inp>, Ctx>,
-) -> Result<ParseAttempt<i64>, BenchError>
-where
-  Ctx: ParseContext<'inp, ExprLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, ExprLexer<'inp>, Error = BenchError>,
-{
+fn try_operand<'a>(inp: &mut In<'a>) -> Out<'a, ParseAttempt<i64>> {
   Ok(
     match inp.try_expect(|t| matches!(t.data(), ExprTok::Int(_)))? {
       Some(tok) => match tok.into_data() {
@@ -1029,44 +735,32 @@ where
 }
 
 /// Never reached — this grammar has no prefix operator — but `folding` takes a fold for one.
-fn fold_flat_prefix<'inp, Ctx>(
-  _inp: &mut InputRef<'inp, '_, ExprLexer<'inp>, Ctx>,
+fn fold_flat_prefix<'a>(
+  _inp: &mut In<'a>,
   operand: i64,
   _operator: Precedenced<FlatTok, i64>,
-) -> Result<i64, BenchError>
-where
-  Ctx: ParseContext<'inp, ExprLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, ExprLexer<'inp>, Error = BenchError>,
-{
+) -> Out<'a, i64> {
   Ok(operand.wrapping_neg())
 }
 
 /// The one fold the fixtures reach, with [`fold_infix`]'s arithmetic: associativity-blind on
 /// purpose, so a `fold/` cell and the `pratt/typed` cell of the same shape perform the same folds
 /// and owe the same accumulator.
-fn fold_flat_infix<'inp, Ctx>(
-  _inp: &mut InputRef<'inp, '_, ExprLexer<'inp>, Ctx>,
+fn fold_flat_infix<'a>(
+  _inp: &mut In<'a>,
   left: i64,
   right: i64,
   _operator: Precedenced<PrattInfix<FlatTok, FlatTok, FlatTok>, i64>,
-) -> Result<i64, BenchError>
-where
-  Ctx: ParseContext<'inp, ExprLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, ExprLexer<'inp>, Error = BenchError>,
-{
+) -> Out<'a, i64> {
   Ok(left.wrapping_mul(31).wrapping_add(right))
 }
 
 /// Never reached — this grammar has no postfix operator.
-fn fold_flat_postfix<'inp, Ctx>(
-  _inp: &mut InputRef<'inp, '_, ExprLexer<'inp>, Ctx>,
+fn fold_flat_postfix<'a>(
+  _inp: &mut In<'a>,
   operand: i64,
   _operator: Precedenced<FlatTok, i64>,
-) -> Result<i64, BenchError>
-where
-  Ctx: ParseContext<'inp, ExprLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, ExprLexer<'inp>, Error = BenchError>,
-{
+) -> Out<'a, i64> {
   Ok(operand)
 }
 
@@ -1076,25 +770,18 @@ where
 #[derive(Debug, Default)]
 struct Sum(i64);
 
-impl<'inp, Ctx> PrattHandler<'inp, i64, ExprLexer<'inp>, i64, Ctx> for Sum
-where
-  Ctx: ParseContext<'inp, ExprLexer<'inp>>,
-{
+impl<'a> PrattHandler<'a, i64, i64, Cx<'a>> for Sum {
   #[inline(always)]
   fn on_prefix(
     &mut self,
-    _input: &mut InputRef<'inp, '_, ExprLexer<'inp>, Ctx>,
+    _input: &mut In<'a>,
     _operator: Precedenced<FlatTok, i64>,
-  ) -> Result<(), ErrorIn<'inp, Ctx>> {
+  ) -> Out<'a, ()> {
     Ok(())
   }
 
   #[inline(always)]
-  fn on_operand(
-    &mut self,
-    _input: &mut InputRef<'inp, '_, ExprLexer<'inp>, Ctx>,
-    operand: i64,
-  ) -> Result<(), ErrorIn<'inp, Ctx>> {
+  fn on_operand(&mut self, _input: &mut In<'a>, operand: i64) -> Out<'a, ()> {
     self.0 = self.0.wrapping_add(operand);
     Ok(())
   }
@@ -1102,9 +789,9 @@ where
   #[inline(always)]
   fn on_infix(
     &mut self,
-    _input: &mut InputRef<'inp, '_, ExprLexer<'inp>, Ctx>,
-    _operator: Precedenced<PrattInfix<FlatTok, FlatTok, FlatTok>, i64>,
-  ) -> Result<(), ErrorIn<'inp, Ctx>> {
+    _input: &mut In<'a>,
+    _operator: Precedenced<SpelledInfix<'a, Cx<'a>>, i64>,
+  ) -> Out<'a, ()> {
     self.0 = self.0.wrapping_add(1);
     Ok(())
   }
@@ -1112,9 +799,9 @@ where
   #[inline(always)]
   fn on_postfix(
     &mut self,
-    _input: &mut InputRef<'inp, '_, ExprLexer<'inp>, Ctx>,
+    _input: &mut In<'a>,
     _operator: Precedenced<FlatTok, i64>,
-  ) -> Result<(), ErrorIn<'inp, Ctx>> {
+  ) -> Out<'a, ()> {
     Ok(())
   }
 }
@@ -1128,10 +815,7 @@ macro_rules! drain_loop {
     loop {
       // Scope the peek borrow: exhaustion ends the drain before the driver is asked for an
       // expression that is not there.
-      let done = {
-        let peeked = $inp.peek_one()?;
-        peeked.is_none()
-      };
+      let done = $inp.peek()?.is_none();
       if done {
         break;
       }
@@ -1140,7 +824,7 @@ macro_rules! drain_loop {
         .try_expect(|t| matches!(t.data(), ExprTok::Semi))?
         .is_none()
       {
-        return Err(BenchError);
+        return Err(BenchError.into());
       }
     }
   };
@@ -1149,13 +833,7 @@ macro_rules! drain_loop {
 /// `fold/`: the flat driver's `folding` adapter, over its default storage — four frames in the
 /// driver, then the heap. It is built once, as [`typed_pratt_drain`] builds its combinator, so a
 /// chain that spills allocates once for the drain and not once for each expression.
-fn flat_fold_drain<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, ExprLexer<'inp>, Ctx>,
-) -> Result<i64, BenchError>
-where
-  Ctx: ParseContext<'inp, ExprLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, ExprLexer<'inp>, Error = BenchError>,
-{
+fn flat_fold_drain<'a>(inp: &mut In<'a>) -> Out<'a, i64> {
   let mut driver =
     flat(TABLE, try_operand).folding(fold_flat_prefix, fold_flat_infix, fold_flat_postfix);
   let mut acc = 0i64;
@@ -1169,16 +847,10 @@ where
 /// chain from the start, lent with `with_stack`. It has no inline frames and no first spill, so
 /// what `fold/` reads above it on a chain that holds more than four operators pending is what the
 /// default storage's spill costs.
-fn flat_fold_kept_drain<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, ExprLexer<'inp>, Ctx>,
-) -> Result<i64, BenchError>
-where
-  Ctx: ParseContext<'inp, ExprLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, ExprLexer<'inp>, Error = BenchError>,
-{
+fn flat_fold_kept_drain<'a>(inp: &mut In<'a>) -> Out<'a, i64> {
   let mut driver = flat(TABLE, try_operand)
-    .folding(fold_flat_prefix, fold_flat_infix, fold_flat_postfix)
-    .with_stack(Vec::<FoldFrame>::with_capacity(KEPT_FRAMES));
+    .with_stack(Vec::<FoldFrame<'a>>::with_capacity(KEPT_FRAMES))
+    .folding(fold_flat_prefix, fold_flat_infix, fold_flat_postfix);
   let mut acc = 0i64;
   drain_loop!(inp, {
     acc = acc.wrapping_add(driver.parse_input(inp)?);
@@ -1188,13 +860,7 @@ where
 
 /// `collect/`: the flat driver's `parse_into` adapter in its default, `Checked` mode, which runs the
 /// machine of unit values, telling a [`Sum`] each item.
-fn flat_collect_drain<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, ExprLexer<'inp>, Ctx>,
-) -> Result<i64, BenchError>
-where
-  Ctx: ParseContext<'inp, ExprLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, ExprLexer<'inp>, Error = BenchError>,
-{
+fn flat_collect_drain<'a>(inp: &mut In<'a>) -> Out<'a, i64> {
   let mut driver = flat(TABLE, try_operand);
   let mut sum = Sum(0);
   drain_loop!(inp, {
@@ -1211,14 +877,7 @@ const CST_KIND: u16 = 1;
 /// the two tree events do nothing, so what it adds to `collect/` is what the seam costs without a
 /// sink: crossing the leading trivia before the node opens, which is a peek that stages the
 /// expression's first token, and the two events' calls.
-fn flat_collect_kind_drain<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, ExprLexer<'inp>, Ctx>,
-) -> Result<i64, BenchError>
-where
-  Ctx: ParseContext<'inp, ExprLexer<'inp>>,
-  Ctx::Emitter:
-    Emitter<'inp, ExprLexer<'inp>, Error = BenchError> + CstEmitter<'inp, ExprLexer<'inp>>,
-{
+fn flat_collect_kind_drain<'a>(inp: &mut In<'a>) -> Out<'a, i64> {
   let mut driver = flat(TABLE, try_operand).with_cst_kind(CST_KIND);
   let mut sum = Sum(0);
   drain_loop!(inp, {
@@ -1228,13 +887,7 @@ where
 }
 
 /// `collect_bare/`: `collect/` with `bare()`, which gives the machine up.
-fn flat_collect_bare_drain<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, ExprLexer<'inp>, Ctx>,
-) -> Result<i64, BenchError>
-where
-  Ctx: ParseContext<'inp, ExprLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, ExprLexer<'inp>, Error = BenchError>,
-{
+fn flat_collect_bare_drain<'a>(inp: &mut In<'a>) -> Out<'a, i64> {
   let mut driver = flat(TABLE, try_operand).bare();
   let mut sum = Sum(0);
   drain_loop!(inp, {
@@ -1345,7 +998,7 @@ impl Assoc {
 /// Deliberately a **second** spelling rather than a shared helper the fold calls. The expected
 /// accumulator's independence from the driver is structural — it is computed from the operand
 /// sequence the generator emitted and the tree shape the operator implies, with no lexer, no
-/// `InputRef` and no `Pratt` involved — and keeping the scalar kernel here as well means an edit
+/// input and no `Pratt` involved — and keeping the scalar kernel here as well means an edit
 /// to `fold_infix` *alone* changes the parse result without changing the prediction, which is
 /// exactly the class of regression [`Cell::expected`] exists to catch. The cost of the
 /// duplication is that an intentional change to the fold has to be made in both places; the
@@ -1878,27 +1531,11 @@ fn flat_cells() -> Vec<Cell> {
 ///
 /// # Why the default is not enough
 ///
-/// The typed Pratt driver's private `parse` (`src/pratt/expr.rs`) takes one level of the
-/// recursion budget per call — an `InputRef::descend` in its frame prologue — and its `Infix` arm
-/// recurses into `parse` again for a right-associative operator's right operand. So a chain of
-/// `d` right-associative operators reaches depth `d + 1`, and `right_chain/64`, this file's
-/// deepest fixture, is one past the ceiling `ParserContext` and the input layer install for a
-/// Pratt-driven parse. Left uncorrected, the very first `right_chain/64` iteration returns
-/// `RecursionLimitReached` (absorbed into `BenchError` by the `From` impl above), criterion's
-/// `.unwrap()` on that `Err` panics during warm-up, and the panic takes the whole bench binary
-/// down — every other cell included, measured or not. `left_chain/*` never approaches this at
-/// any depth: a left-associative operator recurses under `PrattInfix::Left`'s `Exclusive`
-/// floor, which declines the equal-power operator immediately, so the loop runs `d` times at a
-/// constant depth of 2 rather than descending.
-///
-/// **That whole paragraph is a claim about another crate's default, so it is checked and not
-/// asserted** — see [`check_recursion_budget`], which runs the deepest fixture under a default
-/// [`Parser`] and requires it to fail, then under this ceiling and requires it to produce the
-/// right accumulator. The figure the library actually installs is deliberately not named here:
-/// it is `RecursionLimiter::PARSE_DEFAULT_DEPTH` — public since the `stacker` feature work, and
-/// still not a literal worth copying, because it is a library figure derived from a stack
-/// measurement that this crate does not own. It is not `RecursionLimiter::new`'s figure, which is
-/// a *different* default and a larger one.
+/// A right-associative operator descends one level for its right operand, so `right_chain/64`, the
+/// deepest fixture, is one past the default of [`Limits::DEFAULT`]. Under the default it stops with
+/// `Halt::Depth`, and criterion's `unwrap` would take the whole binary down. `left_chain/*` never
+/// descends past two levels. [`check_recursion_budget`] asks both: that the deepest fixture stops
+/// under the default, and gives its accumulator under this ceiling.
 ///
 /// # Why the fix is here, not in the fixture
 ///
@@ -1909,10 +1546,10 @@ fn flat_cells() -> Vec<Cell> {
 ///
 /// # Why a bound and not `unlimited`
 ///
-/// [`RecursionLimiter::unlimited`] would also fix `right_chain/64`, but this file prefers an
+/// [`usize::MAX`] would also fix `right_chain/64`, but this file prefers an
 /// explicit ceiling: nothing here ever needs more than `max(DEPTHS) + 1`, and keeping a finite
 /// (if generous) bound means a future regression that makes the driver recurse without limit
-/// still fails with a catchable, reported `RecursionLimitReached` — not a raw native stack
+/// still fails with a catchable, reported `Halt::Depth` — not a raw native stack
 /// overflow with no diagnosis. The headroom over the depth this file reaches is a `const`
 /// assertion below rather than arithmetic in a sentence. At the other end, `2048` is comfortably
 /// under the ~3871 frames the *typed* driver measured on a 2 MiB thread stack in a **release**
@@ -1925,7 +1562,7 @@ const BENCH_RECURSION_LIMIT: usize = 2_048;
 
 // The headroom, as a compile-time fact rather than a sentence: the deepest fixture descends
 // `max(DEPTHS) + 1` frames, and the ceiling has to be above that or every measured iteration of
-// the deepest cell returns `RecursionLimitReached` instead of a parse.
+// the deepest cell returns `Halt::Depth` instead of a parse.
 const _: () = {
   let mut deepest = 0;
   let mut i = 0;
@@ -1956,8 +1593,7 @@ const _: () = {
 ///   a fix.
 fn check_recursion_budget(deepest: &Cell) {
   assert!(
-    Parser::new()
-      .apply(typed_pratt_drain)
+    Parser::new(typed_pratt_drain)
       .parse_str(deepest.src.as_str())
       .is_err(),
     "pratt_typed: {} now parses under the default recursion budget, so BENCH_RECURSION_LIMIT \
@@ -1965,8 +1601,8 @@ fn check_recursion_budget(deepest: &Cell) {
     deepest.name
   );
   assert_eq!(
-    bench_parser()
-      .apply(typed_pratt_drain)
+    Parser::new(typed_pratt_drain)
+      .with_limits(limits())
       .parse_str(deepest.src.as_str())
       .ok(),
     Some(deepest.expected),
@@ -1978,12 +1614,9 @@ fn check_recursion_budget(deepest: &Cell) {
 /// This file's `Parser`, built fresh per call exactly as `Parser::new()` was before it — the
 /// only change is [`BENCH_RECURSION_LIMIT`] in place of the library's default budget. See that
 /// constant's comment for why the default is not enough and why this value was chosen.
-fn bench_parser<'inp>()
--> Parser<(), ExprLexer<'inp>, i64, FatalContext<'inp, ExprLexer<'inp>, BenchError>> {
-  Parser::with_context(
-    ParserContext::of(Fatal::of())
-      .with_recursion_limiter(RecursionLimiter::with_limitation(BENCH_RECURSION_LIMIT)),
-  )
+/// The limits of the measured parses: the default, with the descent that the deepest chain needs.
+fn limits() -> Limits {
+  Limits::DEFAULT.with_levels(BENCH_RECURSION_LIMIT)
 }
 
 /// One parse of `src` through the typed driver, checked against the accumulator the generator
@@ -2029,12 +1662,24 @@ fn parse_once(driver: Driver, src: &str, expected: i64) -> i64 {
   // `Parser` over the same context, so what differs between two cells is the drain and nothing
   // around it.
   let parsed = match driver {
-    Driver::Typed => bench_parser().apply(typed_pratt_drain).parse_str(src),
-    Driver::Fold => bench_parser().apply(flat_fold_drain).parse_str(src),
-    Driver::FoldKept => bench_parser().apply(flat_fold_kept_drain).parse_str(src),
-    Driver::Collect => bench_parser().apply(flat_collect_drain).parse_str(src),
-    Driver::CollectBare => bench_parser().apply(flat_collect_bare_drain).parse_str(src),
-    Driver::CollectKind => bench_parser().apply(flat_collect_kind_drain).parse_str(src),
+    Driver::Typed => Parser::new(typed_pratt_drain)
+      .with_limits(limits())
+      .parse_str(src),
+    Driver::Fold => Parser::new(flat_fold_drain)
+      .with_limits(limits())
+      .parse_str(src),
+    Driver::FoldKept => Parser::new(flat_fold_kept_drain)
+      .with_limits(limits())
+      .parse_str(src),
+    Driver::Collect => Parser::new(flat_collect_drain)
+      .with_limits(limits())
+      .parse_str(src),
+    Driver::CollectBare => Parser::new(flat_collect_bare_drain)
+      .with_limits(limits())
+      .parse_str(src),
+    Driver::CollectKind => Parser::new(flat_collect_kind_drain)
+      .with_limits(limits())
+      .parse_str(src),
   };
   let got = parsed.expect(
     "pratt_typed: a fixture did not parse to the end of its input. Every source this file \

@@ -1,4 +1,4 @@
-//! A simple arithmetic expression evaluator using [`InputRef::pratt`](tokora::InputRef::pratt).
+//! A simple arithmetic expression evaluator using [`Input::pratt`](tokora::Input::pratt).
 //!
 //! Demonstrates the token-level Pratt API where the token type implements
 //! [`PrattToken`](tokora::token::PrattToken) to classify itself as an operand, prefix,
@@ -21,11 +21,12 @@
 //! parser, on the flat driver.
 
 use tokora::{
-  Emitter, EmitterView, InputRef, Parse, ParseContext, Parser, SimpleSpan, Token as TokenT,
-  emitter::PrattEmitter,
-  error::{NonAssociativeChain, RecursionLimitReached, UnexpectedEoLhs, UnexpectedEoRhs},
+  Context, FatalContext, Input, PResult, SimpleSpan, Token as TokenT,
+  error::{NonAssociativeChain, UnexpectedEoLhs, UnexpectedEoRhs, UnexpectedToken},
+  lexer::LogosLexer,
   logos::{self, Logos},
-  pratt::{PrattInfix, PrattLHS, PrattPower, PrattRHS, Precedenced},
+  parse::parse,
+  pratt::{PrattInfix, PrattLHS, PrattPower, PrattRHS, PrattTable, Precedenced},
   span::Spanned,
   token::PrattToken,
 };
@@ -133,7 +134,16 @@ impl TokenT<'_> for Token {
   }
 }
 
-type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Token>;
+type CalcLexer<'a> = LogosLexer<'a, Token>;
+
+/// What the productions ask of their context: its lexer and its error.
+trait CalcCx<'inp, E>: Context<'inp, Lexer = CalcLexer<'inp>, Error = E, Lang = ()> {}
+impl<'inp, E, C> CalcCx<'inp, E> for C where
+  C: Context<'inp, Lexer = CalcLexer<'inp>, Error = E, Lang = ()>
+{
+}
+
+type Cx<'inp> = FatalContext<'inp, CalcLexer<'inp>, CalcError>;
 
 // ── Errors ────────────────────────────────────────────────────────────────────
 
@@ -150,28 +160,17 @@ impl From<LexError> for CalcError {
   }
 }
 
-impl<'inp> From<tokora::error::UnexpectedTokenOf<'inp, CalcLexer<'inp>>> for CalcError {
-  fn from(_: tokora::error::UnexpectedTokenOf<'inp, CalcLexer<'inp>>) -> Self {
+impl<'a, T, K: Clone, S, G: ?Sized> From<UnexpectedToken<'a, T, K, S, G>> for CalcError {
+  fn from(_: UnexpectedToken<'a, T, K, S, G>) -> Self {
     CalcError::UnexpectedToken
   }
 }
 
-// The token-level bundle the entry points require: one `Set`-generic end-of-input impl covers
-// both the default expected-set spelling and the `Kind`-table one the committed dispatch
-// drivers raise, and one generic `FromUnclosed` covers every delimiter pair.
+// One impl generic in the expected set covers every end of the source.
 impl<O, Lang: ?Sized, Set: Clone + 'static> From<tokora::error::UnexpectedEot<O, Lang, Set>>
   for CalcError
 {
   fn from(_: tokora::error::UnexpectedEot<O, Lang, Set>) -> Self {
-    CalcError::UnexpectedEot
-  }
-}
-
-impl<'inp, L, Lang: ?Sized> tokora::emitter::FromUnclosed<'inp, L, Lang> for CalcError
-where
-  L: tokora::Lexer<'inp>,
-{
-  fn from_unclosed<D>(_: tokora::error::Unclosed<D, L::Span, Lang>) -> Self {
     CalcError::UnexpectedEot
   }
 }
@@ -184,11 +183,6 @@ impl From<UnexpectedEoLhs> for CalcError {
 
 impl From<UnexpectedEoRhs> for CalcError {
   fn from(_: UnexpectedEoRhs) -> Self {
-    CalcError::UnexpectedEot
-  }
-}
-impl From<RecursionLimitReached> for CalcError {
-  fn from(_: RecursionLimitReached) -> Self {
     CalcError::UnexpectedEot
   }
 }
@@ -242,23 +236,18 @@ impl PrattToken<'_, f64, Power> for Token {
 
 // ── Fold functions ─────────────────────────────────────────────────────────────
 //
-// Named functions (not closures) are used here because closures do not satisfy
-// the higher-rank lifetime bound `for<'lt> FnMut(..., &'lt mut Emitter)` that
-// the `PrattFoldToken*` blanket impls require. Function items are polymorphic
-// over their lifetime parameters and satisfy the bound automatically.
-//
 // Computed f64 values are encoded back into Token::Num so the Spanned<Token, Span>
 // result type used by the token-level API carries the result.
 
-fn fold_prefix<'inp, E>(
+fn fold_prefix<'inp, Ctx: CalcCx<'inp, CalcError>>(
   op: Spanned<Token, SimpleSpan>,
   operand: Spanned<Token, SimpleSpan>,
-  _: EmitterView<'_, 'inp, CalcLexer<'inp>, E>,
-) -> Result<Spanned<Token, SimpleSpan>, CalcError> {
+  _: &mut Input<'inp, Ctx>,
+) -> PResult<'inp, Spanned<Token, SimpleSpan>, Ctx> {
   let (span, op_tok) = op.into_components();
   match op_tok {
     Token::Minus => {
-      let n = match operand.into_data() {
+      let n = match operand.data {
         Token::Num(n) => n,
         _ => unreachable!(),
       };
@@ -268,22 +257,22 @@ fn fold_prefix<'inp, E>(
   }
 }
 
-fn fold_infix<'inp, E>(
+fn fold_infix<'inp, Ctx: CalcCx<'inp, CalcError>>(
   left: Spanned<Token, SimpleSpan>,
   right: Spanned<Token, SimpleSpan>,
   infix: Spanned<PrattInfix<Token, Token, Token>, SimpleSpan>,
-  _: EmitterView<'_, 'inp, CalcLexer<'inp>, E>,
-) -> Result<Spanned<Token, SimpleSpan>, CalcError> {
+  _: &mut Input<'inp, Ctx>,
+) -> PResult<'inp, Spanned<Token, SimpleSpan>, Ctx> {
   let (span, left_tok) = left.into_components();
   let l = match left_tok {
     Token::Num(n) => n,
     _ => unreachable!(),
   };
-  let r = match right.into_data() {
+  let r = match right.data {
     Token::Num(n) => n,
     _ => unreachable!(),
   };
-  let op = match infix.into_data() {
+  let op = match infix.data {
     PrattInfix::Left(t) | PrattInfix::Right(t) | PrattInfix::Neither(t) => t,
   };
   let result = match op {
@@ -297,36 +286,29 @@ fn fold_infix<'inp, E>(
   Ok(Spanned::new(span, Token::Num(result)))
 }
 
-fn fold_postfix<'inp, E>(
+fn fold_postfix<'inp, Ctx: CalcCx<'inp, CalcError>>(
   operand: Spanned<Token, SimpleSpan>,
   _op: Spanned<Token, SimpleSpan>,
-  _: EmitterView<'_, 'inp, CalcLexer<'inp>, E>,
-) -> Result<Spanned<Token, SimpleSpan>, CalcError> {
+  _: &mut Input<'inp, Ctx>,
+) -> PResult<'inp, Spanned<Token, SimpleSpan>, Ctx> {
   Ok(operand) // the table has no postfix row, so this fold never runs
 }
 
 // ── Expression entry point ────────────────────────────────────────────────────
 
-fn calc_expr<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, Ctx>,
-) -> Result<f64, CalcError>
-where
-  Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-  Ctx::Emitter:
-    Emitter<'inp, CalcLexer<'inp>, Error = CalcError> + PrattEmitter<'inp, CalcLexer<'inp>>,
-{
-  let result = inp.pratt::<_, _, _, f64, Power>(
-    fold_prefix::<Ctx::Emitter>,
-    fold_infix::<Ctx::Emitter>,
-    fold_postfix::<Ctx::Emitter>,
-  )?;
+fn calc_expr<'inp, Ctx: CalcCx<'inp, CalcError>>(
+  inp: &mut Input<'inp, Ctx>,
+) -> PResult<'inp, f64, Ctx> {
+  // The table's `f64` says which `PrattToken` rows are meant.
+  let table = PrattTable::<f64, Power>::new();
+  let result = inp.pratt(table, fold_prefix, fold_infix, fold_postfix)?;
 
   match result {
-    Some(tok) => match tok.into_data() {
+    Some(tok) => match tok.data {
       Token::Num(n) => Ok(n),
       _ => unreachable!(),
     },
-    None => Err(CalcError::UnexpectedEot),
+    None => Err(CalcError::UnexpectedEot.into()),
   }
 }
 
@@ -341,7 +323,7 @@ fn main() {
   ];
 
   for (src, expected) in cases {
-    let result: f64 = Parser::new().apply(calc_expr).parse_str(src).unwrap();
+    let result: f64 = parse::<Cx<'_>, _>(calc_expr, src).unwrap();
     println!("{src:20} = {result:>6}  (expected {expected})");
     assert_eq!(result, *expected, "mismatch for `{src}`");
   }

@@ -70,10 +70,11 @@ pub struct TokenHint;
 #[display("character")]
 pub struct CharacterHint;
 
-/// A zero-sized marker indicating the parser expected a right hand side of an expression.
+/// A zero-sized marker indicating that the right hand side of an expression is missing: an operator
+/// has no operand on its right, or an operand follows an operand.
 ///
 /// This hint type is used with [`UnexpectedEnd`] to create natural-reading error messages
-/// like: `"unexpected end of expression, expected either an infix or a postfix"`.
+/// like: `"unexpected end of expression, expected an operator or its operand"`.
 ///
 /// # Example
 ///
@@ -81,18 +82,19 @@ pub struct CharacterHint;
 /// use tokora::error::{UnexpectedEnd, PrattRhsHint};
 ///
 /// let error = UnexpectedEnd::eorhs(100);
-/// assert_eq!(error.to_string(), "unexpected end of expression (right hand side), expected either an infix or a postfix");
+/// assert_eq!(error.to_string(), "unexpected end of expression (right hand side), expected an operator or its operand");
 /// ```
 #[cfg(feature = "pratt")]
 #[cfg_attr(docsrs, doc(cfg(feature = "pratt")))]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Display)]
-#[display("either an infix or a postfix")]
+#[display("an operator or its operand")]
 pub struct PrattRhsHint;
 
-/// A zero-sized marker indicating the parser expected a right hand side of an expression.
+/// A zero-sized marker indicating that an expression, or the operand of a prefix operator, is
+/// missing.
 ///
 /// This hint type is used with [`UnexpectedEnd`] to create natural-reading error messages
-/// like: `"unexpected end of expression, expected one of an operand, an infix or a postfix"`.
+/// like: `"unexpected end of expression, expected an operand or a prefix operator"`.
 ///
 /// # Example
 ///
@@ -100,12 +102,12 @@ pub struct PrattRhsHint;
 /// use tokora::error::{UnexpectedEnd, PrattLhsHint};
 ///
 /// let error = UnexpectedEnd::eolhs(100);
-/// assert_eq!(error.to_string(), "unexpected end of expression (left hand side), expected one of an operand, an infix or a postfix");
+/// assert_eq!(error.to_string(), "unexpected end of expression (left hand side), expected an operand or a prefix operator");
 /// ```
 #[cfg(feature = "pratt")]
 #[cfg_attr(docsrs, doc(cfg(feature = "pratt")))]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Display)]
-#[display("one of an operand, an infix or a postfix")]
+#[display("an operand or a prefix operator")]
 pub struct PrattLhsHint;
 
 /// A zero-copy, composable error type for unexpected end-of-input conditions.
@@ -224,14 +226,7 @@ pub struct PrattLhsHint;
 ///
 /// The final type parameter `Set` is the element type of an **optional** end-of-input expected
 /// set — the "…, expected one of X, Y, Z" table a committed dispatch failure at end of input can
-#[cfg_attr(
-  feature = "peek",
-  doc = " attach (see [`DispatchOnKind`](crate::combinator::DispatchOnKind)). It is purely additive: `Set`"
-)]
-#[cfg_attr(
-  not(feature = "peek"),
-  doc = " attach (see `DispatchOnKind`). It is purely additive: `Set`"
-)]
+/// attach (see [`DispatchOnKind`](crate::combinator::DispatchOnKind)). It is purely additive: `Set`
 /// defaults to `&'static str` and every existing constructor leaves the set `None`, so the common
 /// end-of-input errors (`eof`/`eot`/`eos`) and the [type aliases](UnexpectedEof) are unchanged.
 /// The set is populated only through the dedicated `*_expected_*` constructors and read back
@@ -249,33 +244,35 @@ where
   /// dispatch tables), which keeps `Set` a single trailing type parameter rather than forcing a
   /// lifetime onto the whole type.
   expected: Option<Expected<'static, Set>>,
-  /// Whether this end-of-input error stands in for a **terminal scanner stop** (a resource-limit
-  /// trip, or the poison boundary it latches) rather than a genuine end of input. `false` for every
-  /// ordinary constructor; raised only through [`into_terminal`](Self::into_terminal). Read back
-  /// through [`is_terminal`](Self::is_terminal) — the signal recovery keys off via
-  /// [`MaybeTerminal`](crate::error::MaybeTerminal) to re-raise the stop instead of recovering it.
-  terminal: bool,
   _lang: PhantomData<Lang>,
 }
 
-impl<Hint, O, Lang> core::fmt::Display for UnexpectedEnd<Hint, O, Lang>
+/// What was expected is the [set](UnexpectedEnd::expected), if there is one, and else the hint.
+impl<Hint, O, Lang: ?Sized, Set> core::fmt::Display for UnexpectedEnd<Hint, O, Lang, Set>
 where
   Hint: core::fmt::Display,
+  Set: core::fmt::Display + Clone + 'static,
 {
   #[inline]
   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    match self.name() {
-      Some(name) => write!(f, "unexpected end of {name}, expected {}", self.hint),
-      None => write!(f, "unexpected end, expected {}", self.hint),
+    f.write_str("unexpected end")?;
+    if let Some(name) = &self.name {
+      write!(f, " of {name}")?;
+    }
+    match &self.expected {
+      // The set opens with the word itself: `expected one of: ..`.
+      Some(expected) => write!(f, ", {expected}"),
+      None => write!(f, ", expected {}", self.hint),
     }
   }
 }
 
-impl<Hint, O, Lang> core::error::Error for UnexpectedEnd<Hint, O, Lang>
+impl<Hint, O, Lang, Set> core::error::Error for UnexpectedEnd<Hint, O, Lang, Set>
 where
   Hint: core::fmt::Debug + core::fmt::Display,
   O: core::fmt::Debug,
-  Lang: core::fmt::Debug,
+  Lang: core::fmt::Debug + ?Sized,
+  Set: core::fmt::Debug + core::fmt::Display + Clone + 'static,
 {
 }
 
@@ -592,7 +589,6 @@ impl<Hint, O, Lang: ?Sized> UnexpectedEnd<Hint, O, Lang> {
       name,
       hint,
       expected: None,
-      terminal: false,
       _lang: PhantomData,
     }
   }
@@ -633,7 +629,6 @@ impl<Hint, O, Lang: ?Sized> UnexpectedEnd<Hint, O, Lang> {
       name: None,
       hint,
       expected: None,
-      terminal: false,
       _lang: PhantomData,
     }
   }
@@ -731,16 +726,14 @@ impl<Hint, O, Lang: ?Sized> UnexpectedEnd<Hint, O, Lang> {
       name: self.name,
       hint: f(self.hint),
       expected: self.expected,
-      terminal: self.terminal,
       _lang: PhantomData,
     }
   }
 
   /// Reconstructs the error with a new (optional) name and a transformed hint.
   ///
-  /// The offset, the optional end-of-input [`expected`](Self::expected) set, and the
-  /// [`terminal`](Self::is_terminal) stop flag all carry over unchanged — only the name and the
-  /// hint are replaced.
+  /// The offset and the [`expected`](Self::expected) set carry over; only the name and the hint are
+  /// replaced.
   ///
   /// ## Example
   ///
@@ -766,16 +759,14 @@ impl<Hint, O, Lang: ?Sized> UnexpectedEnd<Hint, O, Lang> {
       name: name.map(Into::into),
       hint: f(self.hint),
       expected: self.expected,
-      terminal: self.terminal,
       _lang: PhantomData,
     }
   }
 
   /// Reconstructs the error with a new name and a transformed hint.
   ///
-  /// The offset, the optional end-of-input [`expected`](Self::expected) set, and the
-  /// [`terminal`](Self::is_terminal) stop flag all carry over unchanged — only the name and the
-  /// hint are replaced.
+  /// The offset and the [`expected`](Self::expected) set carry over; only the name and the hint are
+  /// replaced.
   ///
   /// ## Example
   ///
@@ -801,16 +792,13 @@ impl<Hint, O, Lang: ?Sized> UnexpectedEnd<Hint, O, Lang> {
       name: Some(name.into()),
       hint: f(self.hint),
       expected: self.expected,
-      terminal: self.terminal,
       _lang: PhantomData,
     }
   }
 
   /// Reconstructs the error with a transformed hint.
   ///
-  /// The name is cleared, by contract. The offset, the optional end-of-input
-  /// [`expected`](Self::expected) set, and the [`terminal`](Self::is_terminal) stop flag all
-  /// carry over unchanged.
+  /// The name is cleared. The offset and the [`expected`](Self::expected) set carry over.
   ///
   /// ## Example
   ///
@@ -834,7 +822,6 @@ impl<Hint, O, Lang: ?Sized> UnexpectedEnd<Hint, O, Lang> {
       name: None,
       hint: f(self.hint),
       expected: self.expected,
-      terminal: self.terminal,
       _lang: PhantomData,
     }
   }
@@ -985,7 +972,6 @@ where
       name,
       hint,
       expected,
-      terminal: false,
       _lang: PhantomData,
     }
   }
@@ -994,50 +980,11 @@ where
   ///
   /// `None` for every end-of-input error built through the legacy constructors
   /// (`eof`/`eot`/`eos`/…); `Some` only for the `*_expected_*` forms — e.g. a committed
-  #[cfg_attr(
-    feature = "peek",
-    doc = " [`DispatchOnKind`](crate::combinator::DispatchOnKind) failure at end of input reports its whole"
-  )]
-  #[cfg_attr(
-    not(feature = "peek"),
-    doc = " `DispatchOnKind` failure at end of input reports its whole"
-  )]
+  /// [`DispatchOnKind`](crate::combinator::DispatchOnKind) failure at end of input reports its whole
   /// dispatch table here.
   #[inline]
   pub const fn expected(&self) -> Option<&Expected<'static, Set>> {
     self.expected.as_ref()
-  }
-
-  /// Returns whether this end-of-input error stands in for a **terminal scanner stop** — a
-  /// resource-limit trip, or the poison boundary it latches — rather than a genuine end of input.
-  ///
-  /// `false` for every ordinary constructor; `true` only after [`into_terminal`](Self::into_terminal).
-  /// This is the signal [`MaybeTerminal`](crate::error::MaybeTerminal) exposes so recovery re-raises
-  /// the stop instead of spending it as a recoverable failure.
-  #[inline]
-  pub const fn is_terminal(&self) -> bool {
-    self.terminal
-  }
-
-  /// Marks this end-of-input error as standing in for a **terminal scanner stop**, returning it by
-  /// value.
-  ///
-  /// The attempt/decline leaves and the delimited close use this so a resource-limit trip surfaces
-  /// as the committed form's end-of-input error yet stays distinguishable from a genuine end of
-  /// input — see [`is_terminal`](Self::is_terminal) and
-  /// [`MaybeTerminal`](crate::error::MaybeTerminal).
-  ///
-  /// They reach this constructor only once the trip's own diagnostic has been **accepted** by the
-  /// emitter. A fatal emitter's rejection of it propagates that emitter's own value from the
-  /// scan instead, converted from the lexer error, and nothing on that path is built for this
-  /// to mark — so the same trip can reach a caller unmarked. See
-  /// [`MaybeTerminal`](crate::error::MaybeTerminal#where-the-set-stops-being-closed) for the arm
-  /// that answers for it.
-  #[inline]
-  #[must_use]
-  pub fn into_terminal(mut self) -> Self {
-    self.terminal = true;
-    self
   }
 }
 
@@ -1045,12 +992,30 @@ impl<O, Lang: ?Sized, Set> UnexpectedEnd<TokenHint, O, Lang, Set>
 where
   Set: Clone + 'static,
 {
-  /// Creates an unexpected **end of token stream** (EOT) carrying the full **expected set** — the
-  /// "…, expected one of X, Y, Z" table a committed dispatch failure attaches at end of input.
+  /// The end of the tokens at `offset`, where `expected` has to stand: the sibling of
+  /// [`UnexpectedToken::expected_one`](crate::error::UnexpectedToken::expected_one), with the name and
+  /// the [`TokenHint`] of [`eot`](Self::eot).
   ///
-  /// This is the end-of-input sibling of
-  /// [`UnexpectedToken::expected_one_of`](crate::error::UnexpectedToken::expected_one_of):
-  /// same "token stream" name and [`TokenHint`] as [`eot`](Self::eot), plus the expected set.
+  /// ## Example
+  ///
+  /// ```rust
+  /// use tokora::{error::{TokenHint, UnexpectedEnd}, utils::Expected};
+  ///
+  /// let error: UnexpectedEnd<TokenHint, usize, (), char> = UnexpectedEnd::eot_expected_one(50, ';');
+  /// assert_eq!((error.offset(), error.name()), (50, Some("token stream")));
+  /// assert_eq!(error.expected(), Some(&Expected::One(';')));
+  /// ```
+  #[inline]
+  pub const fn eot_expected_one(offset: O, expected: Set) -> Self {
+    Self::maybe_expected_of(
+      offset,
+      Some(CowStr::from_static("token stream")),
+      TokenHint,
+      Some(Expected::one(expected)),
+    )
+  }
+
+  /// [`eot_expected_one`](Self::eot_expected_one) for a set of which any one will do.
   ///
   /// ## Example
   ///
@@ -1059,8 +1024,6 @@ where
   ///
   /// let error: UnexpectedEnd<TokenHint, usize, ()> =
   ///     UnexpectedEnd::eot_expected_one_of(50, &["if", "while", "for"]);
-  /// assert_eq!(error.offset(), 50);
-  /// assert_eq!(error.name(), Some("token stream"));
   /// if let Some(Expected::OneOf(set)) = error.expected() {
   ///     assert_eq!(set.as_slice(), &["if", "while", "for"]);
   /// }
@@ -1108,15 +1071,5 @@ impl<Hint, O, Lang: ?Sized> From<(O, Hint)> for UnexpectedEnd<Hint, O, Lang> {
   #[inline]
   fn from((offset, hint): (O, Hint)) -> Self {
     Self::of(offset, hint)
-  }
-}
-
-impl<Hint, O, Lang: ?Sized, Set> crate::error::MaybeTerminal for UnexpectedEnd<Hint, O, Lang, Set>
-where
-  Set: Clone + 'static,
-{
-  #[inline]
-  fn is_terminal(&self) -> bool {
-    self.terminal
   }
 }

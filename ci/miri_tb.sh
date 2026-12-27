@@ -141,20 +141,31 @@ cargo miri setup
 export MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-disable-isolation -Zmiri-symbolic-alignment-check -Zmiri-tree-borrows"
 export RUSTFLAGS="--cfg test_$CONFIG_FLAGS"
 
+# The library's tests leak texts on purpose, since the programs of `input::oracle` read a `&'static` one,
+# and Miri fails a run at its end for each. So it does not look for leaks in the pass that has `--lib`.
+# `ci/miri_shard.py` runs every integration target in one that has not.
+miri_test() {
+  local flags=$MIRIFLAGS
+  case " $* " in
+    *" --lib "*) flags="$flags -Zmiri-ignore-leaks" ;;
+  esac
+  MIRIFLAGS="$flags" cargo miri test --target "$TARGET" "$@"
+}
+
 # `$LOGOS_FLAGS` / `$RAW_FLAGS` are unquoted ON PURPOSE: each is a flag LIST — an optional
 # `--lib` followed by `--test <name>` pairs — and word splitting is how it becomes many
 # arguments. `ci/miri_shard.py` asserts every name matches `[A-Za-z0-9_-]+` before printing
 # them, which is what makes the unquoted expansion safe rather than an injection.
 #
 # `--lib` appears on exactly one shard per pass, and the two passes pin it to different shards,
-# so the two ~32-minute lib runs overlap instead of queueing behind each other.
+# so the two lib runs overlap instead of queueing behind each other.
 #
 # The old form was `--tests --lib`, which selected the same 102 targets `--tests` selects on its
 # own — verified with `cargo test --no-run --message-format=json`, the two sets are equal and
 # `--lib` alone is the single lib target. It is gone here because a shard names its targets
 # explicitly; there is no longer a selector that could be redundant with another.
 # shellcheck disable=SC2086
-cargo miri test --target "$TARGET" $LOGOS_FLAGS --features logos
+miri_test $LOGOS_FLAGS --features logos
 
 # The doctests are one indivisible unit, pinned to one shard. `SKIP` is a literal sentinel
 # rather than an empty string: a shell cannot tell an empty variable from a helper that died,
@@ -185,8 +196,8 @@ esac
 # as well, so the comment and the command disagreed and the command won: on
 # `miri-tb-x86_64-unknown-linux-gnu` this pass was 57.2 minutes of a 116.9-minute job — 32.1
 # for the lib and 25.1 re-interpreting all 98 integration targets. The sharded form below
-# preserves that coverage exactly, every shard running its own slice under
-# `logos,unstable-raw` too, and now describes it correctly.
+# preserves that coverage exactly: each target runs once more under `logos,unstable-raw`, one
+# shard further on than in the first pass.
 #
 # If the original `--lib`-only intent is what is wanted, this is the line to change and the
 # saving is real — roughly 25 minutes per Tree-Borrows cell and 10 per Stacked-Borrows cell.
@@ -198,4 +209,4 @@ esac
 # that can see the class at all, and widened because the already-paid spend should cover the
 # surfaces the campaign actually moved.
 # shellcheck disable=SC2086
-cargo miri test --target "$TARGET" $RAW_FLAGS --features logos,unstable-raw
+miri_test $RAW_FLAGS --features logos,unstable-raw

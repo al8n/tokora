@@ -19,18 +19,22 @@
 use core::fmt::Write as _;
 use std::hint::black_box;
 
+#[cfg(not(since_0_14))]
 use tokora::{
   Emitter, FatalContext, InputRef, ParseAttempt, ParseContext, Parser, ParserContext,
-  ScanLookahead, SimpleSpan, Token,
   emitter::Fatal,
-  error::{
-    NonAssociativeChain, PrattStackFull, RecursionLimitReached, UnexpectedEnd, UnexpectedToken,
-  },
+  error::{PrattStackFull, RecursionLimitReached},
   lexer::LogosLexer,
+  pratt::PrattHandler,
+  state::RecursionLimiter,
+};
+use tokora::{
+  ScanLookahead, SimpleSpan, Token,
+  error::{NonAssociativeChain, UnexpectedEnd, UnexpectedToken},
   logos::{self, Logos},
-  pratt::{PrattHandler, PrattInfix, PrattLHS, PrattRHS, PrattTable, Precedenced},
+  pratt::{PrattInfix, PrattLHS, PrattRHS, PrattTable, Precedenced},
   span::Spanned,
-  state::{RecursionLimiter, State},
+  state::State,
   token::PrattToken,
 };
 
@@ -163,6 +167,7 @@ impl Token<'_> for PTok {
   }
 }
 
+#[cfg(not(since_0_14))]
 pub type PLex<'a> = LogosLexer<'a, PTok>;
 
 // ── The table ───────────────────────────────────────────────────────────────────────────────
@@ -231,6 +236,7 @@ impl<H, O, Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEnd<H, O, Lang, Se
   }
 }
 
+#[cfg(not(since_0_14))]
 impl From<RecursionLimitReached> for PErr {
   fn from(_: RecursionLimitReached) -> Self {
     PErr
@@ -243,12 +249,14 @@ impl From<NonAssociativeChain> for PErr {
   }
 }
 
+#[cfg(not(since_0_14))]
 impl From<PrattStackFull> for PErr {
   fn from(_: PrattStackFull) -> Self {
     PErr
   }
 }
 
+#[cfg(not(since_0_14))]
 impl<'inp, L, Lang: ?Sized> tokora::emitter::FromUnclosed<'inp, L, Lang> for PErr
 where
   L: tokora::Lexer<'inp>,
@@ -266,12 +274,14 @@ where
 /// ceiling is raised for every row alike and the three drivers meet one limit.
 const RECURSION_LIMIT: usize = 256;
 
+#[cfg(not(since_0_14))]
 const _: () = assert!(
   RECURSION_LIMIT > CHAIN + 1,
   "tokora-icount: the Pratt rows' recursion ceiling is at or below the depth of their deepest \
    right chain, so the typed and the token-level rows would return `RecursionLimitReached`."
 );
 
+#[cfg(not(since_0_14))]
 /// The parser every Pratt row runs under: the fail-fast context, with [`RECURSION_LIMIT`] in place
 /// of the default budget.
 pub fn pratt_parser<'inp>() -> Parser<(), PLex<'inp>, i64, FatalContext<'inp, PLex<'inp>, PErr>> {
@@ -287,10 +297,12 @@ pub fn pratt_parser<'inp>() -> Parser<(), PLex<'inp>, i64, FatalContext<'inp, PL
 /// an operator.
 pub type PTokSpanned = Spanned<PTok, SimpleSpan>;
 
+#[cfg(not(since_0_14))]
 /// The error `Ctx`'s emitter returns.
 type ErrorIn<'inp, Ctx> =
   <<Ctx as ParseContext<'inp, PLex<'inp>>>::Emitter as Emitter<'inp, PLex<'inp>>>::Error;
 
+#[cfg(not(since_0_14))]
 /// One operand: an integer. It declines anything else, and leaves it on the input.
 pub fn try_operand<'inp, Ctx>(
   inp: &mut InputRef<'inp, '_, PLex<'inp>, Ctx>,
@@ -315,6 +327,7 @@ where
 #[derive(Debug, Default)]
 pub struct Sum(pub i64);
 
+#[cfg(not(since_0_14))]
 impl<'inp, Ctx> PrattHandler<'inp, i64, PLex<'inp>, i64, Ctx> for Sum
 where
   Ctx: ParseContext<'inp, PLex<'inp>>,
@@ -358,6 +371,7 @@ where
   }
 }
 
+#[cfg(not(since_0_14))]
 /// A prefix fold. Never reached: the table has no prefix operator.
 pub fn fold_prefix<'inp, Ctx>(
   _inp: &mut InputRef<'inp, '_, PLex<'inp>, Ctx>,
@@ -371,6 +385,7 @@ where
   Ok(operand.wrapping_neg())
 }
 
+#[cfg(not(since_0_14))]
 /// The one fold the sources reach, and it is associativity-blind: `+` and `^` run the same
 /// arithmetic, so a left chain and a right chain of one length run the same number of the same
 /// folds.
@@ -387,6 +402,7 @@ where
   Ok(left.wrapping_mul(31).wrapping_add(right))
 }
 
+#[cfg(not(since_0_14))]
 /// A postfix fold. Never reached: the table has no postfix operator.
 pub fn fold_postfix<'inp, Ctx>(
   _inp: &mut InputRef<'inp, '_, PLex<'inp>, Ctx>,
@@ -665,6 +681,7 @@ impl Token<'_> for PMixTok {
   }
 }
 
+#[cfg(not(since_0_14))]
 pub type PMixLex<'a> = LogosLexer<'a, PMixTok>;
 
 /// `+` and `-`: left-associative, the loosest.
@@ -709,6 +726,7 @@ impl PrattToken<'_, PExpr, i64> for PMixTok {
   }
 }
 
+#[cfg(not(since_0_14))]
 /// [`pratt_parser`] over [`PMixTok`]: the same context and the same ceiling.
 pub fn pratt_mix_parser<'inp>()
 -> Parser<(), PMixLex<'inp>, i64, FatalContext<'inp, PMixLex<'inp>, PErr>> {

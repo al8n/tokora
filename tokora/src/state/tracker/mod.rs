@@ -124,7 +124,7 @@ pub enum LimitExceeded {
 /// general-purpose **500** and not the
 /// [`PARSE_DEFAULT_DEPTH`](crate::state::RecursionLimiter::PARSE_DEFAULT_DEPTH)
 /// tokora's own Pratt-parser wiring uses: tokora's
-/// [`ParserContext`](crate::ParserContext) and [`InputContext`](crate::input::InputContext)
+/// [`ParserContext`](crate::ParserContext) and [`Limits`](crate::Limits)
 /// never build their recursion budget through `Limiter` — each holds a [`RecursionLimiter`]
 /// directly and requests `PARSE_DEFAULT_DEPTH` explicitly instead of inheriting either type's
 /// default — so
@@ -727,11 +727,6 @@ const _: () = {
     ($lib:ident) => {
       use $lib::{Lexer, Logos};
 
-      use crate::{
-        Token,
-        lexer::$lib::{FromLogos, LogosLexer},
-      };
-
       impl<'a, T> Tracker for Lexer<'a, T>
       where
         T: Logos<'a>,
@@ -757,34 +752,6 @@ const _: () = {
         #[inline(always)]
         fn check(&self) -> Result<(), Self::Error> {
           self.extras.check()
-        }
-      }
-
-      impl<'a, T> Tracker for LogosLexer<'a, T>
-      where
-        T: FromLogos<'a> + Token<'a>,
-        <T::Logos as Logos<'a>>::Extras: Tracker,
-      {
-        type Error = <<T::Logos as Logos<'a>>::Extras as Tracker>::Error;
-
-        #[inline(always)]
-        fn increase_token(&mut self) {
-          self.inner_mut().increase_token();
-        }
-
-        #[inline(always)]
-        fn increase_recursion(&mut self) {
-          self.inner_mut().increase_recursion();
-        }
-
-        #[inline(always)]
-        fn decrease_recursion(&mut self) {
-          self.inner_mut().decrease_recursion();
-        }
-
-        #[inline(always)]
-        fn check(&self) -> Result<(), Self::Error> {
-          self.inner().check()
         }
       }
     };

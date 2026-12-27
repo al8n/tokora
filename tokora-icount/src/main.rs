@@ -1,6 +1,7 @@
 //! Runs one workload a given number of times, and prints a checksum. A workload is a repetition
-//! engine (`workloads.rs`), a Pratt driver (`pratt_rows.rs`), or, in the `cst` build, a tree
-//! built through a recording CST sink (`cst_rows.rs`).
+//! engine (`workloads.rs`), a Pratt driver (`pratt_rows.rs`), a loop over the input alone
+//! (`input_rows.rs`), or, in the `cst` build, a tree built through a recording CST sink
+//! (`cst_rows.rs`).
 //!
 //! It counts nothing. Everything that counts instructions is outside the compiled artefact,
 //! in valgrind — `ci/icount/measure.py` runs this binary under `--tool=callgrind` at two
@@ -44,15 +45,32 @@
 
 mod compat;
 #[cfg(feature = "cst")]
+#[cfg_attr(since_0_14, path = "cst_next.rs")]
 mod cst_rows;
 #[cfg_attr(feature = "cst", allow(dead_code))]
 mod fixture;
 #[cfg_attr(feature = "cst", allow(dead_code))]
+mod input_rows;
+#[cfg_attr(feature = "cst", allow(dead_code))]
+mod list_rows;
+#[cfg_attr(any(feature = "cst", since_0_14), allow(dead_code))]
 mod pratt_fixture;
 #[cfg_attr(feature = "cst", allow(dead_code))]
+#[cfg_attr(since_0_14, path = "pratt_next.rs")]
 mod pratt_rows;
 #[cfg_attr(feature = "cst", allow(dead_code))]
+#[cfg(not(since_0_14))]
 mod workloads;
+/// The repetitions of the layer before 0.14 have no rows here: `list_rows` has them.
+#[cfg_attr(feature = "cst", allow(dead_code))]
+#[cfg(since_0_14)]
+mod workloads {
+  pub(crate) const NAMES: &[&str] = &[];
+
+  pub(crate) fn run(_: &str, _: u64) -> Option<usize> {
+    None
+  }
+}
 
 use std::process::ExitCode;
 
@@ -61,13 +79,19 @@ fn main() -> ExitCode {
   let args: Vec<String> = std::env::args().skip(1).collect();
   match args.as_slice() {
     [flag] if flag == "--list" => {
-      for name in workloads::NAMES.iter().chain(pratt_rows::NAMES) {
+      let names = workloads::NAMES.iter().chain(pratt_rows::NAMES);
+      let names = names.chain(input_rows::NAMES).chain(list_rows::NAMES);
+      for name in names {
         println!("{name}");
       }
       ExitCode::SUCCESS
     }
     [name, iters] => match iters.parse::<u64>() {
-      Ok(iters) => match workloads::run(name, iters).or_else(|| pratt_rows::run(name, iters)) {
+      Ok(iters) => match workloads::run(name, iters)
+        .or_else(|| pratt_rows::run(name, iters))
+        .or_else(|| input_rows::run(name, iters))
+        .or_else(|| list_rows::run(name, iters))
+      {
         // The checksum is printed rather than discarded so that a run which parsed nothing is
         // distinguishable from one that parsed everything. `ci/icount/measure.py` requires the
         // two runs to report checksums in the ratio their iteration counts are in, which is a
@@ -81,6 +105,8 @@ fn main() -> ExitCode {
           let known: Vec<&str> = workloads::NAMES
             .iter()
             .chain(pratt_rows::NAMES)
+            .chain(input_rows::NAMES)
+            .chain(list_rows::NAMES)
             .copied()
             .collect();
           eprintln!("tokora-icount: known workloads: {}", known.join(", "));

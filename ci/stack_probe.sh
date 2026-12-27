@@ -5,7 +5,7 @@
 #
 # ## Why this job exists
 #
-# `tests/stack_per_level.rs` reports bytes of native stack per nesting level, and
+# `tests/parsers/stack_per_level.rs` reports bytes of native stack per nesting level, and
 # `tests/pratt_limit_unit_sink.rs` corroborates the recursion tracker's frame accounting against
 # the machine. Both read the addresses of stack locals, which is a measurement only on a
 # contiguous native stack, so both refuse rather than report when the build cannot be shown to
@@ -60,7 +60,7 @@ fail() {
 }
 
 echo "=== stack_per_level (TOKORA_STACK_PROBE=native) ==="
-cargo test -p tokora "${FEATURES[@]}" --test stack_per_level -- --nocapture >"$log" 2>&1 \
+cargo test -p tokora "${FEATURES[@]}" --test parsers -- stack_per_level:: --nocapture >"$log" 2>&1 \
   || fail "the probe suite did not pass"
 cat "$log"
 
@@ -113,8 +113,8 @@ echo "=== pratt_limit_unit_sink (the frame-release witness must RUN) ==="
 # feature point without a lexer, and "the banner did not appear" is satisfied just as well by a
 # binary that ran no tests at all.
 WITNESS=every_level_and_every_frame_is_released_before_the_trip_surfaces
-cargo test -p tokora "${FEATURES[@]}" --test pratt_limit_unit_sink \
-  -- --nocapture --exact "$WITNESS" >"$log" 2>&1 \
+cargo test -p tokora "${FEATURES[@]}" --test parsers \
+  -- --nocapture --exact "pratt_limit_unit_sink::$WITNESS" >"$log" 2>&1 \
   || fail "the frame-release witness did not pass"
 cat "$log"
 

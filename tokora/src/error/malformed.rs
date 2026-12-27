@@ -83,6 +83,8 @@
 //! assert_eq!(error.knowledge().is_some(), true);
 //! ```
 
+use core::ops::AddAssign;
+
 use crate::{
   span::{SimpleSpan, Span},
   utils::{DisplayHuman, knowledge::*},
@@ -563,6 +565,7 @@ impl<Knowledge, S> Malformed<Knowledge, S> {
   pub fn bump(&mut self, offset: &S::Offset) -> &mut Self
   where
     S: Span,
+    S::Offset: for<'a> AddAssign<&'a S::Offset>,
   {
     self.span.bump(offset);
     self

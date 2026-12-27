@@ -56,7 +56,7 @@ description = "tokora's instruction-count workloads over the repetition matrix a
 tokora = { path = "../tokora", default-features = false, features = [
   "std",
   "logos",
-  "combinators",
+  "pratt",
 ] }
 
 hybrid-arraydeque = { version = "0.1", default-features = false, features = [

@@ -1,5 +1,4 @@
 use super::Token;
-use crate::span::Spanned;
 
 macro_rules! is_punctuator {
   ($this:ident($punct:ident, $($follow:ident),+$(,)?)) => {{
@@ -273,55 +272,6 @@ macro_rules! define_punctuator_token_traits {
       }
 
       impl<'a, T> PunctuatorTokenExt<'a> for T where T: PunctuatorToken<'a> {}
-
-      /// Extension trait providing default implementations for punctuator token methods.
-      pub trait SpannedPunctuatorToken<'a, L: crate::Lexer<'a>, Lang: ?Sized = ()>: Sized
-      where
-        L::Token: PunctuatorToken<'a>,
-      {
-        #[doc = "Returns `Some(_)` when the token is hyphen (`-`)."]
-        #[inline(always)]
-        fn expect_hyphen(self) -> Result<Spanned<L::Token, L::Span>, crate::error::UnexpectedToken<'a, L::Token, <L::Token as Token<'a>>::Kind, L::Span, Lang>>
-        {
-          self.expect_minus()
-        }
-
-        #[doc = "Returns `Some(_)` when the token is thin arrow (`->`)."]
-        #[inline(always)]
-        fn expect_thin_arrow(self) -> Result<Spanned<L::Token, L::Span>, crate::error::UnexpectedToken<'a, L::Token, <L::Token as Token<'a>>::Kind, L::Span, Lang>>
-        {
-          self.expect_arrow()
-        }
-
-        $(
-          #[doc = "Returns `Some(_)` when the token is " $punct " (`" $punct_char "`)."]
-          fn [< expect_ $punct >](self) -> Result<Spanned<L::Token, L::Span>, crate::error::UnexpectedToken<'a, L::Token, <L::Token as Token<'a>>::Kind, L::Span, Lang>>;
-        )*
-      }
-
-      impl<'a, L, Lang: ?Sized> SpannedPunctuatorToken<'a, L, Lang> for crate::span::Spanned<L::Token, L::Span>
-      where
-        L: crate::Lexer<'a>,
-        L::Token: PunctuatorToken<'a>,
-      {
-        $(
-          #[doc = "Returns `Some(_)` when the token is " $punct " (`" $punct_char "`)."]
-          #[inline(always)]
-          fn [< expect_ $punct >](self) -> Result<Spanned<L::Token, L::Span>, crate::error::UnexpectedToken<'a, L::Token, <L::Token as Token<'a>>::Kind, L::Span, Lang>> {
-            if self.data().[< is_ $punct >]() {
-              Ok(self)
-            } else {
-              let (span, tok) = self.into_components();
-              Err(crate::error::UnexpectedToken::expected_one(
-                span,
-                <L::Token>::$punct()
-                  .expect(concat!("`", stringify!($punct), "` should not be `None` if `is_", stringify!($punct), "` is `true`")))
-                  .with_found(tok)
-              )
-            }
-          }
-        )*
-      }
     }
   };
 }

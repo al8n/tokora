@@ -25,10 +25,10 @@ The enum carries numeric payloads in `Token::Num(f64)` and leaves classification
 `TokenKind` (a fieldless enum, so it can be `Copy + Eq + Hash` as the [`Token`](crate::Token)
 trait requires of its `Kind`). The program derives the Logos lexer, aliases it as `CalcLexer`, and
 has one `CalcError` family for lexical errors, an unexpected token, and an unexpected end. The
-`From` conversions are what let a generic `Ctx::Emitter` return the application error — including
-the two Pratt-specific expression-end errors, [`UnexpectedEoLhs`](crate::error::UnexpectedEoLhs)
-and [`UnexpectedEoRhs`](crate::error::UnexpectedEoRhs), that the token-level engine reports through
-the emitter when an operator runs out of operand.
+`From` conversions are what let tokora's own errors become the application's — among them the two
+ends of an expression, [`UnexpectedEoLhs`](crate::error::UnexpectedEoLhs) and
+[`UnexpectedEoRhs`](crate::error::UnexpectedEoRhs), that the token-level engine tells when an
+operator has no operand.
 
 ```rust
 use tokora::{Token as TokenT, logos::{self, Logos}};
@@ -92,14 +92,13 @@ type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Token>;
 enum CalcError { Lex(LexError), UnexpectedToken, UnexpectedEot }
 
 impl From<LexError> for CalcError { fn from(e: LexError) -> Self { Self::Lex(e) } }
-impl<'inp> From<tokora::error::UnexpectedTokenOf<'inp, CalcLexer<'inp>>> for CalcError {
-  fn from(_: tokora::error::UnexpectedTokenOf<'inp, CalcLexer<'inp>>) -> Self { Self::UnexpectedToken }
+impl<'a, T, K: Clone, S, G: ?Sized> From<tokora::error::UnexpectedToken<'a, T, K, S, G>> for CalcError {
+  fn from(_: tokora::error::UnexpectedToken<'a, T, K, S, G>) -> Self { Self::UnexpectedToken }
 }
-// Both Pratt expression-end errors collapse to the same "ran out of input" variant.
+// The ends of an expression collapse to the same "ran out of input" variant.
 impl From<tokora::error::UnexpectedEot> for CalcError { fn from(_: tokora::error::UnexpectedEot) -> Self { Self::UnexpectedEot } }
 impl From<tokora::error::UnexpectedEoLhs> for CalcError { fn from(_: tokora::error::UnexpectedEoLhs) -> Self { Self::UnexpectedEot } }
 impl From<tokora::error::UnexpectedEoRhs> for CalcError { fn from(_: tokora::error::UnexpectedEoRhs) -> Self { Self::UnexpectedEot } }
-impl<O, Lang: ?Sized> From<tokora::error::RecursionLimitReached<O, Lang>> for CalcError { fn from(_: tokora::error::RecursionLimitReached<O, Lang>) -> Self { Self::UnexpectedEot } }
 impl<O, Lang: ?Sized> From<tokora::error::NonAssociativeChain<O, Lang>> for CalcError { fn from(_: tokora::error::NonAssociativeChain<O, Lang>) -> Self { Self::UnexpectedEot } }
 
 assert_eq!(Token::Star.kind(), TokenKind::Star);
@@ -107,12 +106,12 @@ assert_eq!(Token::Num(1.5).kind(), TokenKind::Num);
 ```
 
 The relevant public APIs are `Token`, [`token::PrattToken`](crate::token::PrattToken),
-[`pratt::PrattPower`](crate::pratt::PrattPower),
-[`pratt::PrattLHS`](crate::pratt::PrattLHS),
-[`pratt::PrattRHS`](crate::pratt::PrattRHS),
-[`pratt::Precedenced`](crate::pratt::Precedenced),
-[`pratt::PrattInfix`](crate::pratt::PrattInfix), [`InputRef::pratt`](crate::InputRef::pratt),
-`PrattEmitter`, `Spanned`, `Parser`, and `Parse::parse_str`.
+[`PrattPower`](crate::pratt::PrattPower),
+[`PrattLHS`](crate::pratt::PrattLHS),
+[`PrattRHS`](crate::pratt::PrattRHS),
+[`Precedenced`](crate::pratt::Precedenced),
+[`PrattInfix`](crate::pratt::PrattInfix), [`PrattTable`](crate::pratt::PrattTable),
+[`Input::pratt`](crate::Input::pratt), `Spanned` and [`parse`](crate::parse::parse).
 
 ## Define the precedence constants
 
@@ -157,42 +156,87 @@ the one [`Right`](crate::pratt::PrattInfix)-associative row.
 
 ```rust
 # use tokora::{Token as TokenT, logos::{self, Logos}};
-# use tokora::EmitterView;
+#
 # #[derive(Clone, Debug, Default, PartialEq)]
 # struct LexError;
 # impl From<()> for LexError { fn from(_: ()) -> Self { Self } }
+#
 # #[derive(Debug, Clone, Logos)]
 # #[logos(crate = logos, skip r"[ \t\r\n]+", error = LexError)]
 # enum Token {
-#   #[regex(r"[0-9]+(\.[0-9]+)?", |lex| lex.slice().parse::<f64>().map_err(|_| LexError))] Num(f64),
-#   #[token("+")] Plus, #[token("-")] Minus, #[token("*")] Star, #[token("/")] Slash,
-#   #[token("^")] Caret, #[token("(")] LParen, #[token(")")] RParen,
+#   #[regex(r"[0-9]+(\.[0-9]+)?", |lex| lex.slice().parse::<f64>().map_err(|_| LexError))]
+#   Num(f64),
+#   #[token("+")] Plus,
+#   #[token("-")] Minus,
+#   #[token("*")] Star,
+#   #[token("/")] Slash,
+#   #[token("^")] Caret,
+#   #[token("(")] LParen,
+#   #[token(")")] RParen,
 # }
+#
 # #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 # enum TokenKind { Num, Plus, Minus, Star, Slash, Caret, LParen, RParen }
+#
 # impl core::fmt::Display for TokenKind {
 #   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-#     f.write_str(match self { Self::Num => "number", Self::Plus => "+", Self::Minus => "-", Self::Star => "*", Self::Slash => "/", Self::Caret => "^", Self::LParen => "(", Self::RParen => ")" })
+#     f.write_str(match self {
+#       Self::Num => "number", Self::Plus => "+", Self::Minus => "-", Self::Star => "*",
+#       Self::Slash => "/", Self::Caret => "^", Self::LParen => "(", Self::RParen => ")",
+#     })
 #   }
 # }
-# impl core::fmt::Display for Token { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { core::fmt::Display::fmt(&self.kind(), f) } }
+# impl core::fmt::Display for Token {
+#   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+#     core::fmt::Display::fmt(&self.kind(), f)
+#   }
+# }
+#
+# // Classification lives on a separate type; `kind()` just projects into it.
 # impl From<&Token> for TokenKind {
-#   fn from(t: &Token) -> Self { match t { Token::Num(_) => Self::Num, Token::Plus => Self::Plus, Token::Minus => Self::Minus, Token::Star => Self::Star, Token::Slash => Self::Slash, Token::Caret => Self::Caret, Token::LParen => Self::LParen, Token::RParen => Self::RParen } }
+#   fn from(t: &Token) -> Self {
+#     match t {
+#       Token::Num(_) => Self::Num, Token::Plus => Self::Plus, Token::Minus => Self::Minus,
+#       Token::Star => Self::Star, Token::Slash => Self::Slash, Token::Caret => Self::Caret,
+#       Token::LParen => Self::LParen, Token::RParen => Self::RParen,
+#     }
+#   }
 # }
 # impl TokenT<'_> for Token {
-#   type Kind = TokenKind; type Error = LexError;
+#   type Kind = TokenKind;
+#   type Error = LexError;
 #   const SCAN_LOOKAHEAD: tokora::ScanLookahead = tokora::ScanLookahead::Unbounded;
 #   fn kind(&self) -> TokenKind { TokenKind::from(self) }
 #   fn is_trivia(&self) -> bool { false }
 # }
+#
+# type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Token>;
+#
+# #[derive(Debug)]
+# enum CalcError { Lex(LexError), UnexpectedToken, UnexpectedEot }
+#
+# impl From<LexError> for CalcError { fn from(e: LexError) -> Self { Self::Lex(e) } }
+# impl<'a, T, K: Clone, S, G: ?Sized> From<tokora::error::UnexpectedToken<'a, T, K, S, G>> for CalcError {
+#   fn from(_: tokora::error::UnexpectedToken<'a, T, K, S, G>) -> Self { Self::UnexpectedToken }
+# }
+# // The ends of an expression collapse to the same "ran out of input" variant.
+# impl From<tokora::error::UnexpectedEot> for CalcError { fn from(_: tokora::error::UnexpectedEot) -> Self { Self::UnexpectedEot } }
+# impl From<tokora::error::UnexpectedEoLhs> for CalcError { fn from(_: tokora::error::UnexpectedEoLhs) -> Self { Self::UnexpectedEot } }
+# impl From<tokora::error::UnexpectedEoRhs> for CalcError { fn from(_: tokora::error::UnexpectedEoRhs) -> Self { Self::UnexpectedEot } }
+# impl<O, Lang: ?Sized> From<tokora::error::NonAssociativeChain<O, Lang>> for CalcError { fn from(_: tokora::error::NonAssociativeChain<O, Lang>) -> Self { Self::UnexpectedEot } }
+#
 # use tokora::pratt::PrattPower;
+#
 # #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 # struct Power(i32);
+#
+# // Nothing to implement: a binding power is only ever compared, never stepped.
 # impl PrattPower for Power {}
-# const PREC_SUM: Power = Power(1);
-# const PREC_PROD: Power = Power(2);
-# const PREC_NEG: Power = Power(3);
-# const PREC_EXP: Power = Power(4);
+#
+# const PREC_SUM: Power = Power(1);    // + -
+# const PREC_PROD: Power = Power(2);   // * /
+# const PREC_NEG: Power = Power(3);    // unary -
+# const PREC_EXP: Power = Power(4);    // ^
 use tokora::pratt::{PrattInfix, PrattLHS, PrattRHS, Precedenced};
 use tokora::token::PrattToken;
 
@@ -231,185 +275,100 @@ assert!(Token::Num(1.0).try_pratt_rhs().is_none());
 
 ## Implement the named prefix, infix, and postfix folds
 
-Use named functions rather than closures because the token-level fold traits require a
-higher-ranked lifetime bound on the emitter (`for<'lt> FnMut(…, &'lt mut Emitter)`); a closure is
-monomorphic in that lifetime and does not satisfy it, while a `fn` item is generic over its
-lifetimes and satisfies it for free. `fold_prefix` negates a number; `fold_infix` extracts the
-operator from [`PrattInfix`](crate::pratt::PrattInfix) and computes the next `f64` (here `^` is
-`powf`); `fold_postfix` returns its operand, and never runs, since the table has no postfix row. Each fold trades in [`Spanned`](crate::span::Spanned)`<Token>`, so the
-evaluated value goes back in as a `Token::Num`. The emitter parameter is unused here, so the folds
-can even be exercised directly with `E = ()`:
+A fold is handed what it folds and the input. `fold_prefix` negates a number; `fold_infix` takes
+the operator out of [`PrattInfix`](crate::pratt::PrattInfix) and computes the next `f64`
+(here `^` is `powf`); `fold_postfix` returns its operand, and never runs, since the table has no
+postfix row. Each fold trades in [`Spanned`](crate::span::Spanned)`<Token>`, so the evaluated value
+goes back in as a `Token::Num`. The folds do not touch the input here, so they can be called
+directly over an empty one:
 
 ```rust
 # use tokora::{Token as TokenT, logos::{self, Logos}};
-# use tokora::EmitterView;
+#
 # #[derive(Clone, Debug, Default, PartialEq)]
 # struct LexError;
 # impl From<()> for LexError { fn from(_: ()) -> Self { Self } }
+#
 # #[derive(Debug, Clone, Logos)]
 # #[logos(crate = logos, skip r"[ \t\r\n]+", error = LexError)]
 # enum Token {
-#   #[regex(r"[0-9]+(\.[0-9]+)?", |lex| lex.slice().parse::<f64>().map_err(|_| LexError))] Num(f64),
-#   #[token("+")] Plus, #[token("-")] Minus, #[token("*")] Star, #[token("/")] Slash,
-#   #[token("^")] Caret, #[token("(")] LParen, #[token(")")] RParen,
+#   #[regex(r"[0-9]+(\.[0-9]+)?", |lex| lex.slice().parse::<f64>().map_err(|_| LexError))]
+#   Num(f64),
+#   #[token("+")] Plus,
+#   #[token("-")] Minus,
+#   #[token("*")] Star,
+#   #[token("/")] Slash,
+#   #[token("^")] Caret,
+#   #[token("(")] LParen,
+#   #[token(")")] RParen,
 # }
+#
 # #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 # enum TokenKind { Num, Plus, Minus, Star, Slash, Caret, LParen, RParen }
+#
 # impl core::fmt::Display for TokenKind {
 #   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-#     f.write_str(match self { Self::Num => "number", Self::Plus => "+", Self::Minus => "-", Self::Star => "*", Self::Slash => "/", Self::Caret => "^", Self::LParen => "(", Self::RParen => ")" })
+#     f.write_str(match self {
+#       Self::Num => "number", Self::Plus => "+", Self::Minus => "-", Self::Star => "*",
+#       Self::Slash => "/", Self::Caret => "^", Self::LParen => "(", Self::RParen => ")",
+#     })
 #   }
 # }
-# impl core::fmt::Display for Token { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { core::fmt::Display::fmt(&self.kind(), f) } }
+# impl core::fmt::Display for Token {
+#   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+#     core::fmt::Display::fmt(&self.kind(), f)
+#   }
+# }
+#
+# // Classification lives on a separate type; `kind()` just projects into it.
 # impl From<&Token> for TokenKind {
-#   fn from(t: &Token) -> Self { match t { Token::Num(_) => Self::Num, Token::Plus => Self::Plus, Token::Minus => Self::Minus, Token::Star => Self::Star, Token::Slash => Self::Slash, Token::Caret => Self::Caret, Token::LParen => Self::LParen, Token::RParen => Self::RParen } }
+#   fn from(t: &Token) -> Self {
+#     match t {
+#       Token::Num(_) => Self::Num, Token::Plus => Self::Plus, Token::Minus => Self::Minus,
+#       Token::Star => Self::Star, Token::Slash => Self::Slash, Token::Caret => Self::Caret,
+#       Token::LParen => Self::LParen, Token::RParen => Self::RParen,
+#     }
+#   }
 # }
 # impl TokenT<'_> for Token {
-#   type Kind = TokenKind; type Error = LexError;
+#   type Kind = TokenKind;
+#   type Error = LexError;
 #   const SCAN_LOOKAHEAD: tokora::ScanLookahead = tokora::ScanLookahead::Unbounded;
 #   fn kind(&self) -> TokenKind { TokenKind::from(self) }
 #   fn is_trivia(&self) -> bool { false }
 # }
+#
 # type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Token>;
+#
 # #[derive(Debug)]
 # enum CalcError { Lex(LexError), UnexpectedToken, UnexpectedEot }
+#
 # impl From<LexError> for CalcError { fn from(e: LexError) -> Self { Self::Lex(e) } }
-# impl<'inp> From<tokora::error::UnexpectedTokenOf<'inp, CalcLexer<'inp>>> for CalcError { fn from(_: tokora::error::UnexpectedTokenOf<'inp, CalcLexer<'inp>>) -> Self { Self::UnexpectedToken } }
+# impl<'a, T, K: Clone, S, G: ?Sized> From<tokora::error::UnexpectedToken<'a, T, K, S, G>> for CalcError {
+#   fn from(_: tokora::error::UnexpectedToken<'a, T, K, S, G>) -> Self { Self::UnexpectedToken }
+# }
+# // The ends of an expression collapse to the same "ran out of input" variant.
 # impl From<tokora::error::UnexpectedEot> for CalcError { fn from(_: tokora::error::UnexpectedEot) -> Self { Self::UnexpectedEot } }
 # impl From<tokora::error::UnexpectedEoLhs> for CalcError { fn from(_: tokora::error::UnexpectedEoLhs) -> Self { Self::UnexpectedEot } }
 # impl From<tokora::error::UnexpectedEoRhs> for CalcError { fn from(_: tokora::error::UnexpectedEoRhs) -> Self { Self::UnexpectedEot } }
-impl<O, Lang: ?Sized> From<tokora::error::RecursionLimitReached<O, Lang>> for CalcError { fn from(_: tokora::error::RecursionLimitReached<O, Lang>) -> Self { Self::UnexpectedEot } }
-impl<O, Lang: ?Sized> From<tokora::error::NonAssociativeChain<O, Lang>> for CalcError { fn from(_: tokora::error::NonAssociativeChain<O, Lang>) -> Self { Self::UnexpectedEot } }
-use tokora::{SimpleSpan, pratt::PrattInfix, span::Spanned};
-
-fn fold_prefix<'inp, E>(
-  op: Spanned<Token, SimpleSpan>,
-  operand: Spanned<Token, SimpleSpan>,
-  _: EmitterView<'_, 'inp, CalcLexer<'inp>, E>,
-) -> Result<Spanned<Token, SimpleSpan>, CalcError> {
-  let (span, op) = op.into_components();
-  match op {
-    Token::Minus => {
-      let n = match operand.into_data() { Token::Num(n) => n, _ => unreachable!() };
-      Ok(Spanned::new(span, Token::Num(-n)))
-    }
-    _ => unreachable!("the LHS table admits only `-` as a prefix"),
-  }
-}
-
-fn fold_infix<'inp, E>(
-  left: Spanned<Token, SimpleSpan>,
-  right: Spanned<Token, SimpleSpan>,
-  infix: Spanned<PrattInfix<Token, Token, Token>, SimpleSpan>,
-  _: EmitterView<'_, 'inp, CalcLexer<'inp>, E>,
-) -> Result<Spanned<Token, SimpleSpan>, CalcError> {
-  let (span, left_tok) = left.into_components();
-  let l = match left_tok { Token::Num(n) => n, _ => unreachable!() };
-  let r = match right.into_data() { Token::Num(n) => n, _ => unreachable!() };
-  // Associativity has already done its job in the engine; the fold just wants the operator.
-  let (PrattInfix::Left(op) | PrattInfix::Right(op) | PrattInfix::Neither(op)) = infix.into_data();
-  let value = match op {
-    Token::Plus => l + r,
-    Token::Minus => l - r,
-    Token::Star => l * r,
-    Token::Slash => l / r,
-    Token::Caret => l.powf(r),
-    _ => unreachable!("the RHS table admits only the five arithmetic infixes"),
-  };
-  Ok(Spanned::new(span, Token::Num(value)))
-}
-
-fn fold_postfix<'inp, E>(
-  operand: Spanned<Token, SimpleSpan>,
-  _close: Spanned<Token, SimpleSpan>,
-  _: EmitterView<'_, 'inp, CalcLexer<'inp>, E>,
-) -> Result<Spanned<Token, SimpleSpan>, CalcError> {
-  Ok(operand) // the table has no postfix row, so this fold never runs
-}
-
-// The folds are pure arithmetic over `Spanned<Token>`, so they run with no parser context: pick
-// `E = ()` and lend its (empty) operations through an `EmitterView`. Building one needs a `&mut
-// E` in hand, which is why it grants nothing a caller did not already have — and why a fold body
-// stays unit-testable without standing up a parse.
-let span = SimpleSpan::new(0, 0);
-let sum = fold_infix::<()>(
-  Spanned::new(span, Token::Num(2.0)),
-  Spanned::new(span, Token::Num(3.0)),
-  Spanned::new(span, PrattInfix::Left(Token::Star)),
-  EmitterView::new(&mut ()),
-).unwrap();
-assert!(matches!(sum.into_data(), Token::Num(n) if n == 6.0));
-
-let neg = fold_prefix::<()>(
-  Spanned::new(span, Token::Minus),
-  Spanned::new(span, Token::Num(2.0)),
-  EmitterView::new(&mut ()),
-).unwrap();
-assert!(matches!(neg.into_data(), Token::Num(n) if n == -2.0));
-
-```
-
-## Build `calc_expr`
-
-`calc_expr` calls [`InputRef::pratt`](crate::InputRef::pratt) with the three folds, then unwraps
-the final `Token::Num`. The turbofish fixes the two type parameters the engine cannot infer:
-`Expr = f64` (what an expression *means*) and `Power` (how tightly things bind). Its `Ctx` bounds
-add [`PrattEmitter`](crate::emitter::PrattEmitter) to the ordinary
-[`Emitter`](crate::Emitter) bound because Pratt-specific diagnostics travel through the emitter
-too; a [`FatalContext`](crate::FatalContext) satisfies both with no extra work. The five
-assertions below are the maintained evaluator's behavior contract, now executable inline:
-
-```rust
-# use tokora::{Token as TokenT, logos::{self, Logos}};
-# use tokora::EmitterView;
-# #[derive(Clone, Debug, Default, PartialEq)]
-# struct LexError;
-# impl From<()> for LexError { fn from(_: ()) -> Self { Self } }
-# #[derive(Debug, Clone, Logos)]
-# #[logos(crate = logos, skip r"[ \t\r\n]+", error = LexError)]
-# enum Token {
-#   #[regex(r"[0-9]+(\.[0-9]+)?", |lex| lex.slice().parse::<f64>().map_err(|_| LexError))] Num(f64),
-#   #[token("+")] Plus, #[token("-")] Minus, #[token("*")] Star, #[token("/")] Slash,
-#   #[token("^")] Caret, #[token("(")] LParen, #[token(")")] RParen,
-# }
-# #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-# enum TokenKind { Num, Plus, Minus, Star, Slash, Caret, LParen, RParen }
-# impl core::fmt::Display for TokenKind {
-#   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-#     f.write_str(match self { Self::Num => "number", Self::Plus => "+", Self::Minus => "-", Self::Star => "*", Self::Slash => "/", Self::Caret => "^", Self::LParen => "(", Self::RParen => ")" })
-#   }
-# }
-# impl core::fmt::Display for Token { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { core::fmt::Display::fmt(&self.kind(), f) } }
-# impl From<&Token> for TokenKind {
-#   fn from(t: &Token) -> Self { match t { Token::Num(_) => Self::Num, Token::Plus => Self::Plus, Token::Minus => Self::Minus, Token::Star => Self::Star, Token::Slash => Self::Slash, Token::Caret => Self::Caret, Token::LParen => Self::LParen, Token::RParen => Self::RParen } }
-# }
-# impl TokenT<'_> for Token {
-#   type Kind = TokenKind; type Error = LexError;
-#   const SCAN_LOOKAHEAD: tokora::ScanLookahead = tokora::ScanLookahead::Unbounded;
-#   fn kind(&self) -> TokenKind { TokenKind::from(self) }
-#   fn is_trivia(&self) -> bool { false }
-# }
-# type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Token>;
-# #[derive(Debug)]
-# enum CalcError { Lex(LexError), UnexpectedToken, UnexpectedEot }
-# impl From<LexError> for CalcError { fn from(e: LexError) -> Self { Self::Lex(e) } }
-# impl<'inp> From<tokora::error::UnexpectedTokenOf<'inp, CalcLexer<'inp>>> for CalcError { fn from(_: tokora::error::UnexpectedTokenOf<'inp, CalcLexer<'inp>>) -> Self { Self::UnexpectedToken } }
-# impl<O, Lang: ?Sized, Set: Clone + 'static> From<tokora::error::UnexpectedEot<O, Lang, Set>> for CalcError { fn from(_: tokora::error::UnexpectedEot<O, Lang, Set>) -> Self { Self::UnexpectedEot } }
-# impl<'inp, L: tokora::Lexer<'inp>, Lang: ?Sized> tokora::emitter::FromUnclosed<'inp, L, Lang> for CalcError { fn from_unclosed<D>(_: tokora::error::Unclosed<D, L::Span, Lang>) -> Self { Self::UnexpectedEot } }
-# impl From<tokora::error::UnexpectedEoLhs> for CalcError { fn from(_: tokora::error::UnexpectedEoLhs) -> Self { Self::UnexpectedEot } }
-# impl From<tokora::error::UnexpectedEoRhs> for CalcError { fn from(_: tokora::error::UnexpectedEoRhs) -> Self { Self::UnexpectedEot } }
-impl<O, Lang: ?Sized> From<tokora::error::RecursionLimitReached<O, Lang>> for CalcError { fn from(_: tokora::error::RecursionLimitReached<O, Lang>) -> Self { Self::UnexpectedEot } }
-impl<O, Lang: ?Sized> From<tokora::error::NonAssociativeChain<O, Lang>> for CalcError { fn from(_: tokora::error::NonAssociativeChain<O, Lang>) -> Self { Self::UnexpectedEot } }
+# impl<O, Lang: ?Sized> From<tokora::error::NonAssociativeChain<O, Lang>> for CalcError { fn from(_: tokora::error::NonAssociativeChain<O, Lang>) -> Self { Self::UnexpectedEot } }
+#
 # use tokora::pratt::PrattPower;
+#
 # #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 # struct Power(i32);
+#
+# // Nothing to implement: a binding power is only ever compared, never stepped.
 # impl PrattPower for Power {}
-# const PREC_SUM: Power = Power(1);
-# const PREC_PROD: Power = Power(2);
-# const PREC_NEG: Power = Power(3);
-# const PREC_EXP: Power = Power(4);
+#
+# const PREC_SUM: Power = Power(1);    // + -
+# const PREC_PROD: Power = Power(2);   // * /
+# const PREC_NEG: Power = Power(3);    // unary -
+# const PREC_EXP: Power = Power(4);    // ^
+#
 # use tokora::pratt::{PrattInfix, PrattLHS, PrattRHS, Precedenced};
 # use tokora::token::PrattToken;
+#
 # impl PrattToken<'_, f64, Power> for Token {
 #   fn try_pratt_lhs(&self) -> Option<PrattLHS<(), (), Power>> {
 #     Some(match self {
@@ -418,60 +377,259 @@ impl<O, Lang: ?Sized> From<tokora::error::NonAssociativeChain<O, Lang>> for Calc
 #       _ => return None,
 #     })
 #   }
+#
 #   fn try_pratt_rhs(&self) -> Option<PrattRHS<(), (), (), (), Power>> {
 #     Some(match self {
 #       Token::Plus => PrattRHS::Infix(Precedenced::new(PrattInfix::Left(()), PREC_SUM)),
 #       Token::Minus => PrattRHS::Infix(Precedenced::new(PrattInfix::Left(()), PREC_SUM)),
 #       Token::Star => PrattRHS::Infix(Precedenced::new(PrattInfix::Left(()), PREC_PROD)),
 #       Token::Slash => PrattRHS::Infix(Precedenced::new(PrattInfix::Left(()), PREC_PROD)),
+#       // The one right-associative row: `2 ^ 3 ^ 2` groups as `2 ^ (3 ^ 2)`.
 #       Token::Caret => PrattRHS::Infix(Precedenced::new(PrattInfix::Right(()), PREC_EXP)),
 #       _ => return None,
 #     })
 #   }
 # }
-# use tokora::{SimpleSpan, span::Spanned};
-# fn fold_prefix<'inp, E>(op: Spanned<Token, SimpleSpan>, operand: Spanned<Token, SimpleSpan>, _: EmitterView<'_, 'inp, CalcLexer<'inp>, E>) -> Result<Spanned<Token, SimpleSpan>, CalcError> {
-#   let (span, op) = op.into_components();
-#   match op {
-#     Token::Minus => { let n = match operand.into_data() { Token::Num(n) => n, _ => unreachable!() }; Ok(Spanned::new(span, Token::Num(-n))) }
-#     _ => unreachable!(),
-#   }
-# }
-# fn fold_infix<'inp, E>(left: Spanned<Token, SimpleSpan>, right: Spanned<Token, SimpleSpan>, infix: Spanned<PrattInfix<Token, Token, Token>, SimpleSpan>, _: EmitterView<'_, 'inp, CalcLexer<'inp>, E>) -> Result<Spanned<Token, SimpleSpan>, CalcError> {
-#   let (span, left_tok) = left.into_components();
-#   let l = match left_tok { Token::Num(n) => n, _ => unreachable!() };
-#   let r = match right.into_data() { Token::Num(n) => n, _ => unreachable!() };
-#   let (PrattInfix::Left(op) | PrattInfix::Right(op) | PrattInfix::Neither(op)) = infix.into_data();
-#   let value = match op { Token::Plus => l + r, Token::Minus => l - r, Token::Star => l * r, Token::Slash => l / r, Token::Caret => l.powf(r), _ => unreachable!() };
-#   Ok(Spanned::new(span, Token::Num(value)))
-# }
-# fn fold_postfix<'inp, E>(operand: Spanned<Token, SimpleSpan>, _close: Spanned<Token, SimpleSpan>, _: EmitterView<'_, 'inp, CalcLexer<'inp>, E>) -> Result<Spanned<Token, SimpleSpan>, CalcError> { Ok(operand) }
-use tokora::{Emitter, InputRef, Parse, ParseContext, Parser, emitter::PrattEmitter};
+use tokora::{
+  SimpleSpan,
+  FatalContext, Input, PResult,
+  span::Spanned,
+};
 
-fn calc_expr<'inp, Ctx>(
-  inp: &mut InputRef<'inp, '_, CalcLexer<'inp>, Ctx>,
-) -> Result<f64, CalcError>
-where
-  Ctx: ParseContext<'inp, CalcLexer<'inp>>,
-  Ctx::Emitter:
-    Emitter<'inp, CalcLexer<'inp>, Error = CalcError> + PrattEmitter<'inp, CalcLexer<'inp>>,
-{
-  let folded = inp.pratt::<_, _, _, f64, Power>(
-    fold_prefix::<Ctx::Emitter>,
-    fold_infix::<Ctx::Emitter>,
-    fold_postfix::<Ctx::Emitter>,
-  )?;
-  // `Ok(None)` means the cursor was not looking at an expression at all.
-  match folded {
-    Some(tok) => match tok.into_data() {
-      Token::Num(n) => Ok(n),
-      _ => unreachable!(),
-    },
-    None => Err(CalcError::UnexpectedEot),
+type Cx<'inp> = FatalContext<'inp, CalcLexer<'inp>, CalcError>;
+type Ir<'inp> = Input<'inp, Cx<'inp>>;
+type Item = Spanned<Token, SimpleSpan>;
+
+fn fold_prefix<'inp>(op: Item, operand: Item, _: &mut Ir<'inp>) -> PResult<'inp, Item, Cx<'inp>> {
+  match op.data {
+    Token::Minus => {
+      let n = match operand.data { Token::Num(n) => n, _ => unreachable!() };
+      Ok(Spanned::new(op.span, Token::Num(-n)))
+    }
+    _ => unreachable!("the table admits only `-` as a prefix"),
   }
 }
 
-let eval = |src| Parser::new().apply(calc_expr).parse_str(src);
+fn fold_infix<'inp>(
+  left: Item,
+  right: Item,
+  infix: Spanned<PrattInfix<Token, Token, Token>, SimpleSpan>,
+  _: &mut Ir<'inp>,
+) -> PResult<'inp, Item, Cx<'inp>> {
+  let l = match left.data { Token::Num(n) => n, _ => unreachable!() };
+  let r = match right.data { Token::Num(n) => n, _ => unreachable!() };
+  // Associativity has already done its job in the engine; the fold just wants the operator.
+  let (PrattInfix::Left(op) | PrattInfix::Right(op) | PrattInfix::Neither(op)) = infix.data;
+  let value = match op {
+    Token::Plus => l + r,
+    Token::Minus => l - r,
+    Token::Star => l * r,
+    Token::Slash => l / r,
+    Token::Caret => l.powf(r),
+    _ => unreachable!("the table admits only the five arithmetic infixes"),
+  };
+  Ok(Spanned::new(left.span, Token::Num(value)))
+}
+
+fn fold_postfix<'inp>(operand: Item, _close: Item, _: &mut Ir<'inp>) -> PResult<'inp, Item, Cx<'inp>> {
+  Ok(operand) // the table has no postfix row, so this fold never runs
+}
+
+// The folds are arithmetic over `Spanned<Token>`: an input over nothing is enough to call them.
+let mut inp = Ir::new("", tokora::Fatal);
+let span = SimpleSpan::new(0, 0);
+let sum = fold_infix(
+  Spanned::new(span, Token::Num(2.0)),
+  Spanned::new(span, Token::Num(3.0)),
+  Spanned::new(span, PrattInfix::Left(Token::Star)),
+  &mut inp,
+).unwrap();
+assert!(matches!(sum.data, Token::Num(n) if n == 6.0));
+
+let neg = fold_prefix(
+  Spanned::new(span, Token::Minus),
+  Spanned::new(span, Token::Num(2.0)),
+  &mut inp,
+).unwrap();
+assert!(matches!(neg.data, Token::Num(n) if n == -2.0));
+```
+
+## Build `calc_expr`
+
+`calc_expr` calls [`Input::pratt`](crate::Input::pratt) with a table and the three folds,
+then unwraps the final `Token::Num`. The table's type says the two things the engine cannot infer:
+`f64`, which `PrattToken` rows are meant, and `Power`, how tightly things bind. The assertions
+below are the maintained evaluator's behavior contract:
+
+```rust
+# use tokora::{Token as TokenT, logos::{self, Logos}};
+#
+# #[derive(Clone, Debug, Default, PartialEq)]
+# struct LexError;
+# impl From<()> for LexError { fn from(_: ()) -> Self { Self } }
+#
+# #[derive(Debug, Clone, Logos)]
+# #[logos(crate = logos, skip r"[ \t\r\n]+", error = LexError)]
+# enum Token {
+#   #[regex(r"[0-9]+(\.[0-9]+)?", |lex| lex.slice().parse::<f64>().map_err(|_| LexError))]
+#   Num(f64),
+#   #[token("+")] Plus,
+#   #[token("-")] Minus,
+#   #[token("*")] Star,
+#   #[token("/")] Slash,
+#   #[token("^")] Caret,
+#   #[token("(")] LParen,
+#   #[token(")")] RParen,
+# }
+#
+# #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+# enum TokenKind { Num, Plus, Minus, Star, Slash, Caret, LParen, RParen }
+#
+# impl core::fmt::Display for TokenKind {
+#   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+#     f.write_str(match self {
+#       Self::Num => "number", Self::Plus => "+", Self::Minus => "-", Self::Star => "*",
+#       Self::Slash => "/", Self::Caret => "^", Self::LParen => "(", Self::RParen => ")",
+#     })
+#   }
+# }
+# impl core::fmt::Display for Token {
+#   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+#     core::fmt::Display::fmt(&self.kind(), f)
+#   }
+# }
+#
+# // Classification lives on a separate type; `kind()` just projects into it.
+# impl From<&Token> for TokenKind {
+#   fn from(t: &Token) -> Self {
+#     match t {
+#       Token::Num(_) => Self::Num, Token::Plus => Self::Plus, Token::Minus => Self::Minus,
+#       Token::Star => Self::Star, Token::Slash => Self::Slash, Token::Caret => Self::Caret,
+#       Token::LParen => Self::LParen, Token::RParen => Self::RParen,
+#     }
+#   }
+# }
+# impl TokenT<'_> for Token {
+#   type Kind = TokenKind;
+#   type Error = LexError;
+#   const SCAN_LOOKAHEAD: tokora::ScanLookahead = tokora::ScanLookahead::Unbounded;
+#   fn kind(&self) -> TokenKind { TokenKind::from(self) }
+#   fn is_trivia(&self) -> bool { false }
+# }
+#
+# type CalcLexer<'a> = tokora::lexer::LogosLexer<'a, Token>;
+#
+# #[derive(Debug)]
+# enum CalcError { Lex(LexError), UnexpectedToken, UnexpectedEot }
+#
+# impl From<LexError> for CalcError { fn from(e: LexError) -> Self { Self::Lex(e) } }
+# impl<'a, T, K: Clone, S, G: ?Sized> From<tokora::error::UnexpectedToken<'a, T, K, S, G>> for CalcError {
+#   fn from(_: tokora::error::UnexpectedToken<'a, T, K, S, G>) -> Self { Self::UnexpectedToken }
+# }
+# // The ends of an expression collapse to the same "ran out of input" variant.
+# impl From<tokora::error::UnexpectedEot> for CalcError { fn from(_: tokora::error::UnexpectedEot) -> Self { Self::UnexpectedEot } }
+# impl From<tokora::error::UnexpectedEoLhs> for CalcError { fn from(_: tokora::error::UnexpectedEoLhs) -> Self { Self::UnexpectedEot } }
+# impl From<tokora::error::UnexpectedEoRhs> for CalcError { fn from(_: tokora::error::UnexpectedEoRhs) -> Self { Self::UnexpectedEot } }
+# impl<O, Lang: ?Sized> From<tokora::error::NonAssociativeChain<O, Lang>> for CalcError { fn from(_: tokora::error::NonAssociativeChain<O, Lang>) -> Self { Self::UnexpectedEot } }
+#
+# use tokora::pratt::PrattPower;
+#
+# #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+# struct Power(i32);
+#
+# // Nothing to implement: a binding power is only ever compared, never stepped.
+# impl PrattPower for Power {}
+#
+# const PREC_SUM: Power = Power(1);    // + -
+# const PREC_PROD: Power = Power(2);   // * /
+# const PREC_NEG: Power = Power(3);    // unary -
+# const PREC_EXP: Power = Power(4);    // ^
+#
+# use tokora::pratt::{PrattInfix, PrattLHS, PrattRHS, Precedenced};
+# use tokora::token::PrattToken;
+#
+# impl PrattToken<'_, f64, Power> for Token {
+#   fn try_pratt_lhs(&self) -> Option<PrattLHS<(), (), Power>> {
+#     Some(match self {
+#       Token::Num(_) => PrattLHS::Operand(()),
+#       Token::Minus => PrattLHS::Prefix(Precedenced::new((), PREC_NEG)),
+#       _ => return None,
+#     })
+#   }
+#
+#   fn try_pratt_rhs(&self) -> Option<PrattRHS<(), (), (), (), Power>> {
+#     Some(match self {
+#       Token::Plus => PrattRHS::Infix(Precedenced::new(PrattInfix::Left(()), PREC_SUM)),
+#       Token::Minus => PrattRHS::Infix(Precedenced::new(PrattInfix::Left(()), PREC_SUM)),
+#       Token::Star => PrattRHS::Infix(Precedenced::new(PrattInfix::Left(()), PREC_PROD)),
+#       Token::Slash => PrattRHS::Infix(Precedenced::new(PrattInfix::Left(()), PREC_PROD)),
+#       // The one right-associative row: `2 ^ 3 ^ 2` groups as `2 ^ (3 ^ 2)`.
+#       Token::Caret => PrattRHS::Infix(Precedenced::new(PrattInfix::Right(()), PREC_EXP)),
+#       _ => return None,
+#     })
+#   }
+# }
+#
+# use tokora::{
+#   SimpleSpan,
+#   FatalContext, Input, PResult,
+#   span::Spanned,
+# };
+#
+# type Cx<'inp> = FatalContext<'inp, CalcLexer<'inp>, CalcError>;
+# type Ir<'inp> = Input<'inp, Cx<'inp>>;
+# type Item = Spanned<Token, SimpleSpan>;
+#
+# fn fold_prefix<'inp>(op: Item, operand: Item, _: &mut Ir<'inp>) -> PResult<'inp, Item, Cx<'inp>> {
+#   match op.data {
+#     Token::Minus => {
+#       let n = match operand.data { Token::Num(n) => n, _ => unreachable!() };
+#       Ok(Spanned::new(op.span, Token::Num(-n)))
+#     }
+#     _ => unreachable!("the table admits only `-` as a prefix"),
+#   }
+# }
+#
+# fn fold_infix<'inp>(
+#   left: Item,
+#   right: Item,
+#   infix: Spanned<PrattInfix<Token, Token, Token>, SimpleSpan>,
+#   _: &mut Ir<'inp>,
+# ) -> PResult<'inp, Item, Cx<'inp>> {
+#   let l = match left.data { Token::Num(n) => n, _ => unreachable!() };
+#   let r = match right.data { Token::Num(n) => n, _ => unreachable!() };
+#   // Associativity has already done its job in the engine; the fold just wants the operator.
+#   let (PrattInfix::Left(op) | PrattInfix::Right(op) | PrattInfix::Neither(op)) = infix.data;
+#   let value = match op {
+#     Token::Plus => l + r,
+#     Token::Minus => l - r,
+#     Token::Star => l * r,
+#     Token::Slash => l / r,
+#     Token::Caret => l.powf(r),
+#     _ => unreachable!("the table admits only the five arithmetic infixes"),
+#   };
+#   Ok(Spanned::new(left.span, Token::Num(value)))
+# }
+#
+# fn fold_postfix<'inp>(operand: Item, _close: Item, _: &mut Ir<'inp>) -> PResult<'inp, Item, Cx<'inp>> {
+#   Ok(operand) // the table has no postfix row, so this fold never runs
+# }
+use tokora::{parse::parse, pratt::PrattTable};
+
+fn calc_expr<'inp>(inp: &mut Ir<'inp>) -> PResult<'inp, f64, Cx<'inp>> {
+  // The table's `f64` says which `PrattToken` rows are meant; `Power` how tightly they bind.
+  let table = PrattTable::<f64, Power>::new();
+  // `Ok(None)` means the next token begins no expression at all.
+  match inp.pratt(table, fold_prefix, fold_infix, fold_postfix)? {
+    Some(tok) => match tok.data {
+      Token::Num(n) => Ok(n),
+      _ => unreachable!(),
+    },
+    None => Err(CalcError::UnexpectedEot.into()),
+  }
+}
+
+let eval = |src| parse::<Cx<'_>, _>(calc_expr, src);
 
 # // `^` folds through `f64::powf`, and Miri intentionally perturbs transcendental floats to catch
 # // code that assumes bit-exact results across platforms — so this table compares with a small

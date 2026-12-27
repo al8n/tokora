@@ -20,29 +20,29 @@ pub trait Container<T> {
   /// Takes `item`, or refuses it and hands it back unchanged.
   ///
   /// **Refuse an item only when the container cannot hold it.** `Err` is this crate's sole
-  /// capacity channel: a refusal becomes a
+  /// capacity channel. A refusal by a container that is full becomes a
   /// [`FullContainer`](crate::error::FullContainer) diagnostic naming
-  /// [`max_capacity`](Self::max_capacity), so a refusal for any other reason reports a capacity
-  /// the container never reached.
-  ///
-  /// A refusal is not a parse failure. The drivers drop the refused element, count it like any
-  /// other parsed element, and carry on.
+  /// [`max_capacity`](Self::max_capacity), and the drivers drop the refused element, count it like
+  /// any other parsed element, and carry on. A refusal by one that can grow says that there was no
+  /// memory, and stops the parse.
   ///
   /// # When this crate's containers refuse, and when growing panics instead
   ///
   /// - **A container with a fixed capacity refuses once it is full:** `ArrayDeque`, `Option`,
   ///   heapless's `Vec` and `Deque`, tinyvec's `ArrayVec` and `SliceVec`, and the Pratt family's
   ///   `PrattStack` where the crate cannot allocate.
-  /// - **A container that grows refuses zero-sized items only, at `usize::MAX`:** `Vec`,
-  ///   `VecDeque`, `SmallVec`, tinyvec's `TinyVec`, and `PrattStack` where the crate can allocate.
-  ///   Each grows as its collection does. Zero-sized items take no memory, so nothing but the
-  ///   length stops them, and the push refuses the item the length could not count.
+  /// - **A container that asks its allocator refuses when it gets nothing:** `Vec`, packvec's
+  ///   `VecMut`, and `PrattStack` where the crate can allocate.
+  /// - **One that takes from the heap of the program and knows no other allocator refuses zero-sized
+  ///   items only, at `usize::MAX`:** `VecDeque`, `SmallVec`, and tinyvec's `TinyVec`. Zero-sized items
+  ///   take no memory, so nothing but the length stops them, and the push refuses the item the length
+  ///   could not count.
   /// - **The three that discard, `()`, `PhantomData` and `Ignored`, take every item and refuse
   ///   none,** and `&mut C` answers as `C` does.
-  /// - **Growing is not refusing.** A growth whose capacity overflows, by needing a layout of more
-  ///   than `isize::MAX` bytes, panics as `Vec::push` does. An allocation failure goes to the global
-  ///   allocation error handler, which aborts the process in a default `std` build. Neither reaches
-  ///   the caller as an `Err`, so neither becomes a diagnostic.
+  /// - **In those three growing is not refusing.** A growth whose capacity overflows, by needing a
+  ///   layout of more than `isize::MAX` bytes, panics as `Vec::push` does. An allocation failure goes
+  ///   to the global allocation error handler, which aborts the process in a default `std` build.
+  ///   Neither reaches the caller as an `Err`.
   fn push(&mut self, item: T) -> Result<(), T>;
 
   /// Returns the first item in the container, if any.
@@ -67,10 +67,8 @@ pub trait Container<T> {
   /// names, so it must be the bound [`push`](Self::push) refuses at.
   ///
   /// For a container that grows, `usize::MAX` is a logical bound. Zero-sized items meet it and are
-  /// refused there. For a sized item, growth can panic before it: no layout holds more than
-  /// `isize::MAX` bytes, and a collection that grows by doubling asks for more room than one item
-  /// needs, so a 1 GiB `Vec<u8>` on a 32-bit target panics on the push that would double it. See
-  /// [`push`](Self::push).
+  /// refused there. For a sized item memory ends before it: a container that asks its allocator
+  /// refuses the item then, and the others panic or end the program. See [`push`](Self::push).
   fn max_capacity(&self) -> usize;
 }
 
@@ -331,9 +329,10 @@ where
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 const _: () = {
+  use core::alloc::Allocator;
   use std::{collections::VecDeque, vec::Vec};
 
-  impl<T> Container<T> for Vec<T> {
+  impl<T, A: Allocator> Container<T> for Vec<T, A> {
     #[inline(always)]
     fn max_capacity(&self) -> usize {
       usize::MAX
@@ -348,18 +347,22 @@ const _: () = {
       if core::mem::size_of::<T>() == 0 && Vec::len(self) == usize::MAX {
         return Err(item);
       }
+      // The allocator is asked, and may have nothing.
+      if Vec::len(self) == Vec::capacity(self) && !has_grown(self) {
+        return Err(item);
+      }
       Vec::push(self, item);
       Ok(())
     }
 
     #[inline(always)]
     fn first(&self) -> Option<&T> {
-      self.as_slice().first()
+      <[T]>::first(self)
     }
 
     #[inline(always)]
     fn last(&self) -> Option<&T> {
-      self.as_slice().last()
+      <[T]>::last(self)
     }
 
     #[inline(always)]
@@ -368,7 +371,14 @@ const _: () = {
     }
   }
 
-  impl<T> Stack<T> for Vec<T> {
+  /// Makes room for one more item, if there is memory for it.
+  #[cold]
+  #[inline(never)]
+  fn has_grown<T, A: Allocator>(items: &mut Vec<T, A>) -> bool {
+    items.try_reserve(1).is_ok()
+  }
+
+  impl<T, A: Allocator> Stack<T> for Vec<T, A> {
     #[inline(always)]
     fn pop(&mut self) -> Option<T> {
       Vec::pop(self)
@@ -376,7 +386,7 @@ const _: () = {
 
     #[inline(always)]
     fn last_mut(&mut self) -> Option<&mut T> {
-      self.as_mut_slice().last_mut()
+      <[T]>::last_mut(self)
     }
   }
 

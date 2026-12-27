@@ -1,0 +1,16 @@
+[package]
+name = "tokora-downstream"
+version = "0.0.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "A crate that knows tokora and nothing else: what tokora's macros expand to is found through tokora."
+
+# Nothing else belongs here. Inside of tokora its own dependencies are at hand, so no test there can see a
+# macro that names one of them.
+[dependencies]
+tokora = { path = "../tokora", features = ["logos", "rowan"] }
+
+[lints]
+workspace = true

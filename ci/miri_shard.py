@@ -27,18 +27,14 @@ converging to it as `SHARD_TOTAL` grows) rather than an ad hoc heuristic. See `T
 below for where the weight per target comes from and how a target with no entry is handled.
 
 Three units cannot be split by test target and are each PINNED to exactly one shard so they are
-paid once instead of `SHARD_TOTAL` times:
+paid once instead of `SHARD_TOTAL` times (the two runs of the library's tests, one for each
+feature set, and the doctests: see the `*_SHARD` constants).
 
-    lib unit tests, `--features logos`                 → shard 0
-    doctests                                           → shard 0
-    lib unit tests, `--features logos,unstable-raw`    → shard 1 (`1 % SHARD_TOTAL`)
-
-The two lib runs are deliberately on DIFFERENT shards. They are the largest indivisible units in
-the job — 31.6 and 32.1 minutes on the worst cell, 55% of it between them — so putting both on
-one shard would leave that shard at ~64 minutes and cap the whole exercise there. Split across
-two shards they overlap, and the cell's critical path becomes one lib run plus one integration
-slice. `1 % SHARD_TOTAL` rather than a bare `1` keeps the pinning total: at `SHARD_TOTAL = 1`
-the raw lib run lands back on shard 0 rather than on a shard that does not exist.
+Four units are large: the target `parsers` and the library's tests, each once for each of the two
+feature sets. No two of them may meet on one shard. The library's two runs are pinned apart. `parsers`
+is kept apart from itself by a ROTATION: the pass `logos,unstable-raw` runs the slices of the pass
+`logos` one shard further on. That is the same partition with its shards in another order, so every
+target is still in exactly one shard of each pass, and `main` puts both orders through guard (7).
 
 ──────────────────────────────────────────────────────────────────────────────────────────────
 THE GUARD, and why it is written the way it is
@@ -128,7 +124,7 @@ Modes:
     plan                    validate, print the partition, and emit `shards=[…]` to
                             `$GITHUB_OUTPUT` for the Miri matrices to consume.
     flags <shard> logos     `[--lib ]--test=a --test=b …` for the `logos` pass.
-    flags <shard> raw       `[--lib ]--test=a --test=b …` for the `logos,unstable-raw` pass.
+    flags <shard> raw       the same for the `logos,unstable-raw` pass: the slice of the shard before.
     flags <shard> doc       `--doc` if this shard owns the doctests, else the literal `SKIP`.
     selftest                exercise every testable guard — (2) through (8), skipping only (1)
                             — against mocked `cargo metadata` JSON, hand-built shard lists, and
@@ -152,20 +148,19 @@ from pathlib import Path
 # the partition all follow from it. See the header for why it is not also written in the
 # workflows.
 #
-# 4 is the knee. The integration work is ~50 minutes on the worst cell and divides cleanly, but
-# the indivisible lib runs are ~32 minutes each, so the cell cannot go below ~33 minutes however
-# far this is pushed: 3 shards give ~50 minutes, 4 give ~46, 6 give ~42, 8 give ~40. The count
-# exists to bound each cell's wall clock, and past 4 an extra shard buys a couple of minutes a
-# cell for six more jobs — one per target and model, every one on `ubuntu-latest` since #216 —
-# each paying its own toolchain install and `cargo miri setup` before it interprets anything.
+# 4, because four units are large (see the header) and each has a shard to itself. A fifth shard would
+# take nothing from them: it needs a split of one of the four by module first.
 SHARD_TOTAL = 4
 
 PACKAGE = "tokora"
 
-# The pinned units. See the header for why the two lib runs are on different shards.
-LIB_LOGOS_SHARD = 0
-DOC_SHARD = 0
-LIB_RAW_SHARD = 1 % SHARD_TOTAL
+# The pinned units. `parsers`, the heaviest target, lies on shard 0 in the first pass and on shard 1 in
+# the second, so the library's two runs take the two shards that are left. In this order each target
+# has a pass in which it runs without the library's tests, so with Miri's search for leaks: see
+# `miri_test` in the two scripts.
+LIB_LOGOS_SHARD = 3 % SHARD_TOTAL
+LIB_RAW_SHARD = 2 % SHARD_TOTAL
+DOC_SHARD = 3 % SHARD_TOTAL
 
 NAME_RE = re.compile(r"\A[A-Za-z0-9_-]+\Z")
 
@@ -176,14 +171,12 @@ NAME_RE = re.compile(r"\A[A-Za-z0-9_-]+\Z")
 # are target names; values are the approved source path, relative to the repository root.
 PATH_EXCEPTIONS: dict[str, str] = {}
 
-# Per-target LPT weight: seconds to interpret that target under Miri, averaged over the two
-# feature passes (`logos` and `logos,unstable-raw`) `miri_tb.sh`/`miri_sb.sh` run per shard.
-# Measured from GitHub Actions run 30904621015 (main @ b78e854, 2026-08-04), job
-# `miri-tb-x86_64-unknown-linux-gnu-shard{0,1,2,3}`, by pairing each `Running tests/<name>.rs`
-# line in the raw job log with the `finished in <N>s` line that follows it. Real interpreted
-# cost, not a size proxy: file size was checked and rejected as a stand-in — the largest test
-# file by line count (`parser_delim`) is one of the cheaper targets below, and a mid-sized file
-# (`pratt_txn_retention`) is the single most expensive.
+# Per-target LPT weight: seconds to interpret that target once under Tree Borrows, the slower model, on
+# the slowest of the three targets. Measured from the logs of GitHub Actions run 51947907930 (`b495c343`,
+# 2026-12-26), and of 50557243574 for what that run did not come to, by pairing each `Running tests/<name>.rs` line with the `finished in <N>s` line that
+# follows it. `parsers`, `no_heap`, `stops` and `pratt` are ESTIMATES: their tests do less under Miri
+# since that run, or never ran in it, and their weight is scaled by the instructions that they retire
+# natively. A size is no proxy: the largest file is one of the cheap ones.
 #
 # A single-run snapshot, not a byte-identity requirement on this file: Miri timing drifts with
 # the suite and with shared-runner noise, and nothing here asserts this table still matches a
@@ -193,114 +186,32 @@ PATH_EXCEPTIONS: dict[str, str] = {}
 # was captured — falls back to `DEFAULT_WEIGHT` rather than being dropped or refused; see the
 # `note()` in `partition()` for how that fallback is surfaced rather than silently absorbed.
 TARGET_WEIGHTS: dict[str, float] = {
-  "absence_terminal_stop": 7.0,
-  "boost": 7.6,
-  "bstr_gate": 0.0,
-  "bundle_elaboration": 1.0,
-  "bytes_gate": 0.0,
-  "cmpl_pins": 1.0,
-  "collection_resource_trip": 20.2,
-  "collection_terminal_stop": 3.1,
-  "combinators": 3.1,
-  "container": 1.9,
-  "delim_branded_lang": 0.8,
-  "delim_unclosed": 4.9,
-  "delim_wrong_opener_eoi": 4.4,
-  "delimited": 2.6,
-  "delimited_edges": 6.0,
-  "delimited_errors": 10.8,
-  "delimited_front_witness": 58.8,
-  "delimited_route_parity": 2.0,
-  "diagnostics": 0.0,
-  "dialect_anchor": 0.5,
-  "dispatch": 4.6,
-  "dispatch_terminal_stop": 0.9,
-  "downcast": 0.3,
-  "emitter": 9.8,
-  "end_state_parity": 9.9,
-  "error": 19.5,
-  "error_extra": 7.6,
-  "escaped": 3.4,
-  "expect": 3.1,
-  "expect_with_cache": 4.3,
-  "handler": 18.9,
-  "handler_coverage": 22.1,
-  "handler_extra": 12.6,
-  "hipstr_gate": 0.0,
-  "input_ref": 5.0,
-  "keyword": 6.0,
-  "lexer_error_paths": 2.3,
-  "lit_token": 5.5,
-  "misc": 5.4,
-  "missing_separator": 1.2,
-  "nonparser": 28.7,
-  "parse_input": 2.3,
-  "parser_atoms": 9.6,
-  "parser_basic": 3.4,
-  "parser_delim": 25.1,
-  "parser_extra": 2.3,
-  "parser_fold": 4.2,
-  "parser_misc": 6.5,
-  "parser_node": 0.0,
-  "parser_padded": 5.7,
-  "parser_pratt": 2.9,
-  "parser_recover": 1.9,
-  "parser_repeated": 5.0,
-  "parser_repeated_delim": 4.1,
-  "parser_repeated_while": 8.7,
-  "parser_small": 48.0,
-  "pratt_end": 1.0,
-  "pratt_floor": 25.7,
-  "pratt_limit": 162.1,
-  "pratt_limit_unit_sink": 122.8,
-  "pratt_prefix_progress": 60.0,
-  "pratt_progress_guard": 166.8,
-  "pratt_txn_retention": 261.2,
-  "probe_close_no_rescan": 1.3,
-  "punct": 2.6,
-  "punct_branded_lang": 0.4,
-  "recovery_terminal_stop": 1.9,
-  "render_freeze": 1.0,
-  "repeated_while_max_hook_order": 1.3,
-  "sep_delim": 19.7,
-  "sep_delim_extra": 6.5,
-  "sep_delim_mutref": 6.3,
-  "sep_parse": 14.1,
-  "sep_parse_extra": 4.5,
-  "sep_parse_mutref": 5.9,
-  "sep_require": 18.0,
-  "sep_while": 10.1,
-  "sep_while_delim": 6.9,
-  "sep_while_delim_extra": 6.1,
-  "sep_while_delim_mutref": 6.5,
-  "sep_while_delim_terminal_stop": 0.6,
-  "sep_while_parse": 14.1,
-  "sep_while_parse_extra": 6.0,
-  "sep_while_parse_mutref": 6.2,
-  "sep_while_terminal_stop": 0.6,
-  "separated": 10.9,
-  "separator_delivery": 2.0,
-  "separator_position": 1.3,
-  "session_points": 0.9,
-  "shape_unclosed": 4.4,
-  "span": 63.7,
-  "state_machine": 10.9,
-  "sync": 3.6,
-  "token_error": 2.2,
-  "tracker": 5.0,
-  "tryshape_terminal_stop": 3.1,
-  "typed_unclosed": 0.8,
-  "types": 12.4,
-  "unclosed_kind_dispatch": 1.0,
+  "parsers": 3900.0,
+  "stops": 380.0,
+  "no_heap": 140.0,
+  "pratt": 84.0,
+  "span": 39.8,
+  "error": 33.0,
+  "types": 17.8,
+  "tracker": 11.0,
+  "error_extra": 9.8,
+  "lit_token": 8.6,
   "utils": 7.4,
-  "verbose_conformance": 17.6,
-  "wapi_b": 5.7,
+  "pratt_flat_alloc": 6.5,
+  "delimited": 4.0,
+  "escaped": 4.0,
+  "token_error": 3.2,
+  "diagnostic_contract": 3.0,
+  "render_freeze": 1.0,
+  "token_ref_capabilities": 0.8,
+  "downcast": 0.3,
+  "build_script": 0.1,
+  "diagnostics": 0.0,
 }
 
 # The median of TARGET_WEIGHTS' values at capture time, used for any live target the table does
-# not name. Median rather than mean: the distribution is dominated by a handful of outliers
-# (five targets over 60s against this 5.0s median; the mean is ~15s), so the mean would overstate
-# a typical new target while still understating what the tail actually costs. An unweighted
+# not name. Median rather than mean: the distribution is dominated by a handful of outliers, so the
+# mean would overstate a typical new target while still understating what the tail actually costs. An unweighted
 # target is not a failure — `partition()` still produces a valid, exhaustive, disjoint split,
 # see guards (6)-(7) — only one LPT cannot yet balance correctly against real cost.
 DEFAULT_WEIGHT = 5.0
@@ -583,6 +494,11 @@ def verify_partition(names: list[str], shards: list[list[str]]) -> None:
         die(f"the union of the shards is not the enumerated list; omitted: {omitted}")
 
 
+def slices(unit: str, shards: list[list[str]]) -> list[list[str]]:
+    """The slice of each shard in the pass `unit`: those of `raw` lie one shard further on."""
+    return shards[-1:] + shards[:-1] if unit == "raw" else shards
+
+
 def emit_flags(shard: int, unit: str, shards: list[list[str]]) -> None:
     if unit == "doc":
         if shard == DOC_SHARD:
@@ -600,7 +516,7 @@ def emit_flags(shard: int, unit: str, shards: list[list[str]]) -> None:
     else:
         die(f"unknown unit `{unit}`; expected one of: logos, raw, doc")
 
-    slice_ = shards[shard]
+    slice_ = slices(unit, shards)[shard]
     # Guard (8) already proved every name matches `[A-Za-z0-9_-]+`, but a name starting with
     # `-` — e.g. a target literally named `--help` — is still a legal match for that regex. If
     # `--test` and the name were emitted as two separate words, the calling shell's word-split
@@ -624,6 +540,7 @@ def mode_plan(names: list[str], shards: list[list[str]]) -> None:
         f"pinned: lib(logos)=shard {LIB_LOGOS_SHARD}, doctests=shard {DOC_SHARD}, "
         f"lib(logos,unstable-raw)=shard {LIB_RAW_SHARD}"
     )
+    raw = slices("raw", shards)
     for s, shard in enumerate(shards):
         pinned = []
         if s == LIB_LOGOS_SHARD:
@@ -633,7 +550,9 @@ def mode_plan(names: list[str], shards: list[list[str]]) -> None:
         if s == LIB_RAW_SHARD:
             pinned.append("lib(raw)")
         extra = f"  + {', '.join(pinned)}" if pinned else ""
-        print(f"  shard {s}: {len(shard):3d} targets{extra}")
+        print(f"  shard {s}: {len(shard):3d} targets, {len(raw[s]):3d} in the raw pass{extra}")
+        print(f"    logos: {' '.join(shard)}")
+        print(f"    raw:   {' '.join(raw[s])}")
     print(f"union verified: {sum(len(s) for s in shards)} == {len(names)}, no duplicates")
 
     out = os.environ.get("GITHUB_OUTPUT")
@@ -913,6 +832,25 @@ def mode_selftest() -> None:
             out,
         )
 
+        # GREEN: over all shards each pass runs every target once, and no shard runs one in both.
+        split = [["alpha"], ["beta", "delta"], ["gamma"]]
+        passes = {
+            unit: [run_stdout(emit_flags, s, unit, split)[1].split() for s in range(len(split))]
+            for unit in ("logos", "raw")
+        }
+        for unit, flags in passes.items():
+            each = sorted(flag for shard in flags for flag in shard if flag != "--lib")
+            check(
+                f"emit_flags green: the pass {unit} runs each target on exactly one shard",
+                each == [f"--test={n}" for n in ("alpha", "beta", "delta", "gamma")],
+                str(flags),
+            )
+        check(
+            "emit_flags green: no shard runs a target in both passes",
+            all(not {*a} & {*b} for a, b in zip(passes["logos"], passes["raw"])),
+            str(passes),
+        )
+
         # ── guard (6): SHARD_TOTAL bounds, driven through partition() ───────────────────────
         # `partition()` reads the module-level SHARD_TOTAL directly (never as a parameter), so
         # these three cases save and restore it exactly like the PATH_EXCEPTIONS cases above
@@ -942,6 +880,20 @@ def mode_selftest() -> None:
             check("guard(6) green: SHARD_TOTAL within bounds is accepted", code == 0, err)
         finally:
             SHARD_TOTAL = saved_shard_total
+
+        # GREEN: each target runs without the library's tests in one of the passes, which is where
+        # the scripts let Miri look for leaks.
+        split = [[f"t{s}"] for s in range(SHARD_TOTAL)]
+        searched = set()
+        for unit in ("logos", "raw"):
+            for s in range(SHARD_TOTAL):
+                flags = run_stdout(emit_flags, s, unit, split)[1].split()
+                searched |= set() if "--lib" in flags else set(flags)
+        check(
+            "emit_flags green: each target runs in some pass without the library's tests",
+            searched == {f"--test=t{s}" for s in range(SHARD_TOTAL)},
+            str(searched),
+        )
 
         # ── guard (7): verify_partition, driven directly with a deliberately broken `shards` ──
         # `partition()` itself can never produce most of these — LPT cannot emit an empty
@@ -1030,6 +982,7 @@ def main(argv: list[str]) -> None:
     # perturb — the real repository's `cargo metadata` output.
     names = enumerate_targets()
     shards = partition(names)
+    verify_partition(names, slices("raw", shards))
 
     if mode == "plan":
         if len(argv) != 2:

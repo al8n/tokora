@@ -17,12 +17,11 @@
 
 use tokora::rowan::{Language, NodeOrToken, SyntaxNode};
 use tokora::{
-  Emitter, InputRef, ParseContext, ParseInput, Token as TokenT,
-  cache::DefaultCache,
+  Context, CstEmitter, Fatal, Input, Limits, PResult, ParseInput, Token as TokenT,
   combinator::node,
-  cst::{CstProfile, KindValidator, parse_lossless},
-  emitter::{CstEmitter, Fatal},
-  error::UnexpectedTokenOf,
+  cst::{CstProfile, KindValidator, LosslessContext, parse_lossless},
+  error::UnexpectedToken,
+  lexer::LogosLexer,
   logos::{self, Logos},
 };
 
@@ -106,7 +105,32 @@ impl TokenT<'_> for Token {
   }
 }
 
-type JsonLexer<'a> = tokora::lexer::LogosLexer<'a, Token>;
+type JsonLexer<'a> = LogosLexer<'a, Token>;
+
+/// What the productions ask of their context: its lexer, its error, and an emitter that writes a
+/// tree.
+trait JsonCx<'inp, E>:
+  Context<
+    'inp,
+    Lexer = JsonLexer<'inp>,
+    Error = E,
+    Lang = (),
+    Emitter: CstEmitter<'inp, JsonLexer<'inp>, E>,
+  >
+{
+}
+impl<'inp, E, C> JsonCx<'inp, E> for C where
+  C: Context<
+      'inp,
+      Lexer = JsonLexer<'inp>,
+      Error = E,
+      Lang = (),
+      Emitter: CstEmitter<'inp, JsonLexer<'inp>, E>,
+    >
+{
+}
+
+type Cx<'inp> = LosslessContext<'inp, JsonLexer<'inp>, JsonError, Fatal>;
 
 // ── Error ───────────────────────────────────────────────────────────────────────
 
@@ -123,8 +147,8 @@ impl From<LexError> for JsonError {
   }
 }
 
-impl<'inp> From<UnexpectedTokenOf<'inp, JsonLexer<'inp>>> for JsonError {
-  fn from(_: UnexpectedTokenOf<'inp, JsonLexer<'inp>>) -> Self {
+impl<'a, T, K: Clone, S, G: ?Sized> From<UnexpectedToken<'a, T, K, S, G>> for JsonError {
+  fn from(_: UnexpectedToken<'a, T, K, S, G>) -> Self {
     JsonError::UnexpectedToken
   }
 }
@@ -164,7 +188,7 @@ impl SyntaxKind {
   }
 }
 
-fn map_token(tok: &Token) -> u16 {
+fn map_token(tok: <Token as TokenT<'_>>::Kind, _: &str) -> u16 {
   (match tok {
     Token::Whitespace => K::Whitespace,
     Token::True => K::True,
@@ -218,67 +242,59 @@ impl Language for JsonLang {
 
 // ── Grammar: structure declared by `node(...)` ───────────────────────────────────
 
-type JsonIn<'inp, 'x, Ctx> = InputRef<'inp, 'x, JsonLexer<'inp>, Ctx>;
+type JsonIn<'inp, Ctx> = Input<'inp, Ctx>;
 
 /// Commits leading trivia, then reports the next token's kind without consuming it.
-fn peek<'inp, Ctx>(inp: &mut JsonIn<'inp, '_, Ctx>) -> Result<Option<Token>, JsonError>
-where
-  Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, JsonLexer<'inp>, Error = JsonError>,
-{
+fn peek<'inp, Ctx: JsonCx<'inp, JsonError>>(
+  inp: &mut JsonIn<'inp, Ctx>,
+) -> PResult<'inp, Option<Token>, Ctx> {
   inp.skip_while(|t| t.is_trivia())?;
   let mut ahead = None;
   inp.try_expect(|t| {
-    ahead = Some(t.data().kind());
+    ahead = Some(t.data.kind());
     false
   })?;
   Ok(ahead)
 }
 
 /// Skips leading trivia, then consumes exactly `want`.
-fn expect<'inp, Ctx>(inp: &mut JsonIn<'inp, '_, Ctx>, want: Token) -> Result<(), JsonError>
-where
-  Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-  Ctx::Emitter: Emitter<'inp, JsonLexer<'inp>, Error = JsonError>,
-{
+fn expect<'inp, Ctx: JsonCx<'inp, JsonError>>(
+  inp: &mut JsonIn<'inp, Ctx>,
+  want: Token,
+) -> PResult<'inp, (), Ctx> {
   inp.skip_while(|t| t.is_trivia())?;
-  match inp.try_expect(|t| t.data().kind() == want)? {
+  match inp.try_expect(|t| t.data.kind() == want)? {
     Some(_) => Ok(()),
-    None => Err(JsonError::UnexpectedToken),
+    None => Err(JsonError::UnexpectedToken.into()),
   }
 }
 
 /// `value := object | array | string | number | true | false | null` — scalars stay bare
 /// tokens (no node); only the two container shapes and members open nodes.
-fn value<'inp, Ctx>(inp: &mut JsonIn<'inp, '_, Ctx>) -> Result<(), JsonError>
-where
-  Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-  Ctx::Emitter:
-    CstEmitter<'inp, JsonLexer<'inp>> + Emitter<'inp, JsonLexer<'inp>, Error = JsonError>,
-{
+fn value<'inp, Ctx: JsonCx<'inp, JsonError>>(
+  inp: &mut JsonIn<'inp, Ctx>,
+) -> PResult<'inp, (), Ctx> {
   match peek(inp)? {
-    Some(Token::LBrace) => object(inp),
-    Some(Token::LBracket) => array(inp),
+    // Both come back here, as deeply as the text is nested: so they count a level.
+    Some(Token::LBrace) => inp.descend(object),
+    Some(Token::LBracket) => inp.descend(array),
     Some(Token::String | Token::Number | Token::True | Token::False | Token::Null) => {
       // A scalar: consume the one token the peek already settled trivia in front of.
       match inp.try_expect(|_| true)? {
         Some(_) => Ok(()),
-        None => Err(JsonError::UnexpectedEot),
+        None => Err(JsonError::UnexpectedEot.into()),
       }
     }
-    _ => Err(JsonError::UnexpectedToken),
+    _ => Err(JsonError::UnexpectedToken.into()),
   }
 }
 
 /// `object := "{" (member ("," member)*)? "}"` — one `node()` bracket over the braces, the
 /// commas, the trivia, and every member.
-fn object<'inp, Ctx>(inp: &mut JsonIn<'inp, '_, Ctx>) -> Result<(), JsonError>
-where
-  Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-  Ctx::Emitter:
-    CstEmitter<'inp, JsonLexer<'inp>> + Emitter<'inp, JsonLexer<'inp>, Error = JsonError>,
-{
-  node(K::Object.raw(), |inp: &mut JsonIn<'inp, '_, Ctx>| {
+fn object<'inp, Ctx: JsonCx<'inp, JsonError>>(
+  inp: &mut JsonIn<'inp, Ctx>,
+) -> PResult<'inp, (), Ctx> {
+  node(K::Object.raw(), |inp: &mut JsonIn<'inp, Ctx>| {
     expect(inp, Token::LBrace)?;
     if let Some(Token::RBrace) = peek(inp)? {
       return expect(inp, Token::RBrace); // empty object
@@ -288,7 +304,7 @@ where
       match peek(inp)? {
         Some(Token::Comma) => expect(inp, Token::Comma)?,
         Some(Token::RBrace) => return expect(inp, Token::RBrace),
-        _ => return Err(JsonError::UnexpectedToken),
+        _ => return Err(JsonError::UnexpectedToken.into()),
       }
     }
   })
@@ -297,13 +313,10 @@ where
 
 /// `member := string ":" value` — `Member[String, Colon, value]`, plus whatever trivia was
 /// crossed along the way.
-fn member<'inp, Ctx>(inp: &mut JsonIn<'inp, '_, Ctx>) -> Result<(), JsonError>
-where
-  Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-  Ctx::Emitter:
-    CstEmitter<'inp, JsonLexer<'inp>> + Emitter<'inp, JsonLexer<'inp>, Error = JsonError>,
-{
-  node(K::Member.raw(), |inp: &mut JsonIn<'inp, '_, Ctx>| {
+fn member<'inp, Ctx: JsonCx<'inp, JsonError>>(
+  inp: &mut JsonIn<'inp, Ctx>,
+) -> PResult<'inp, (), Ctx> {
+  node(K::Member.raw(), |inp: &mut JsonIn<'inp, Ctx>| {
     expect(inp, Token::String)?;
     expect(inp, Token::Colon)?;
     value(inp)
@@ -312,13 +325,10 @@ where
 }
 
 /// `array := "[" (value ("," value)*)? "]"`.
-fn array<'inp, Ctx>(inp: &mut JsonIn<'inp, '_, Ctx>) -> Result<(), JsonError>
-where
-  Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-  Ctx::Emitter:
-    CstEmitter<'inp, JsonLexer<'inp>> + Emitter<'inp, JsonLexer<'inp>, Error = JsonError>,
-{
-  node(K::Array.raw(), |inp: &mut JsonIn<'inp, '_, Ctx>| {
+fn array<'inp, Ctx: JsonCx<'inp, JsonError>>(
+  inp: &mut JsonIn<'inp, Ctx>,
+) -> PResult<'inp, (), Ctx> {
+  node(K::Array.raw(), |inp: &mut JsonIn<'inp, Ctx>| {
     expect(inp, Token::LBracket)?;
     if let Some(Token::RBracket) = peek(inp)? {
       return expect(inp, Token::RBracket); // empty array
@@ -328,7 +338,7 @@ where
       match peek(inp)? {
         Some(Token::Comma) => expect(inp, Token::Comma)?,
         Some(Token::RBracket) => return expect(inp, Token::RBracket),
-        _ => return Err(JsonError::UnexpectedToken),
+        _ => return Err(JsonError::UnexpectedToken.into()),
       }
     }
   })
@@ -336,12 +346,9 @@ where
 }
 
 /// The top-level driver: one value, then any trailing trivia (kept, so the round trip holds).
-fn document<'inp, Ctx>(inp: &mut JsonIn<'inp, '_, Ctx>) -> Result<(), JsonError>
-where
-  Ctx: ParseContext<'inp, JsonLexer<'inp>>,
-  Ctx::Emitter:
-    CstEmitter<'inp, JsonLexer<'inp>> + Emitter<'inp, JsonLexer<'inp>, Error = JsonError>,
-{
+fn document<'inp, Ctx: JsonCx<'inp, JsonError>>(
+  inp: &mut JsonIn<'inp, Ctx>,
+) -> PResult<'inp, (), Ctx> {
   value(inp)?;
   inp.skip_while(|t| t.is_trivia())?;
   Ok(())
@@ -389,14 +396,8 @@ fn main() {
   // argument is the lexer's `State`: `LogosLexer` inherits logos' `Extras`, which this grammar
   // leaves at `()`. Spell the unit literal rather than `Default::default()` — the latter is a
   // `clippy::unit_arg` and reads as though a state were being configured.
-  let (cst, parsed) = parse_lossless(
-    src,
-    (),
-    Fatal::<JsonError>::new(),
-    profile,
-    DefaultCache::<JsonLexer<'_>>::default(),
-    document,
-  );
+  let (cst, parsed) =
+    parse_lossless::<Cx<'_>, _, _>(src, (), Fatal, profile, Limits::DEFAULT, document);
   parsed.expect("parse succeeds");
 
   let (green, _emitter) = cst.finish(K::Root.raw());

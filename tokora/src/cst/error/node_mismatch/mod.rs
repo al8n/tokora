@@ -1,4 +1,6 @@
-use super::super::{Element, Language};
+use rowan::Language;
+
+use super::super::Element;
 use derive_more::{From, Into};
 use rowan::SyntaxNode;
 

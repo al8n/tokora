@@ -5,17 +5,23 @@
 //! anything the lexer does is work the repetition engines did not do — see `workloads.rs`'s
 //! `scan_drain` control, which measures exactly that share.
 
+#[cfg(not(since_0_14))]
 use tokora::{
-  Emitter, InputRef, ParseContext, ScanLookahead, Token,
-  error::{MaybeIncomplete, MaybeTerminal, UnexpectedEnd},
+  Emitter, InputRef, ParseContext,
+  error::{MaybeIncomplete, MaybeTerminal},
   lexer::LogosLexer,
+};
+use tokora::{
+  ScanLookahead, Token,
+  error::UnexpectedEnd,
   logos::{self, Logos},
   punct::{CloseParen, Comma, OpenParen},
 };
 
+#[cfg(not(since_0_14))]
+use crate::compat::ParseAttempt;
 use crate::compat::{
-  FullContainer, MissingSyntax, MissingToken, ParseAttempt, SeparatedError, TooFew, TooMany,
-  UnexpectedToken,
+  FullContainer, MissingSyntax, MissingToken, SeparatedError, TooFew, TooMany, UnexpectedToken,
 };
 
 /// Dense discriminants, so a kind match beside a dispatch table compiles to a jump table.
@@ -123,6 +129,7 @@ impl From<CloseParen<(), (), ()>> for Kind {
   }
 }
 
+#[cfg(not(since_0_14))]
 pub type Lex<'a> = LogosLexer<'a, Tok>;
 
 // ── The error absorber ──────────────────────────────────────────────────────────────────────
@@ -156,6 +163,7 @@ impl<H, O, Lang: ?Sized, Set: Clone + 'static> From<UnexpectedEnd<H, O, Lang, Se
   }
 }
 
+#[cfg(not(since_0_14))]
 /// The delimiter half of the bundle: one generic impl for every pair, which is what the
 /// `delim` arm of each family needs.
 impl<'inp, L, Lang: ?Sized> tokora::emitter::FromUnclosed<'inp, L, Lang> for Err0
@@ -203,11 +211,14 @@ impl<'a, T, K: Clone, S, Lang: ?Sized> From<SeparatedError<'a, T, K, S, Lang>> f
   }
 }
 
+#[cfg(not(since_0_14))]
 impl MaybeIncomplete for Err0 {}
+#[cfg(not(since_0_14))]
 impl MaybeTerminal for Err0 {}
 
 // ── Elements ────────────────────────────────────────────────────────────────────────────────
 
+#[cfg(not(since_0_14))]
 /// The try-shaped integer element the lookahead-owning families are built on: a non-integer
 /// is put back and the element declines, which is how `repeated` and `separated` stop.
 pub fn try_int<'inp, Ctx>(
@@ -226,6 +237,7 @@ where
   })
 }
 
+#[cfg(not(since_0_14))]
 /// The plain-shaped integer element the `*_while` families need: their element bound is
 /// `ParseInput`, not `TryParseInput`, because the caller's `Decision` has already answered the
 /// question a decline would have answered. A missing integer here is a hard failure.

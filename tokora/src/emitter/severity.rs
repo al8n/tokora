@@ -1,3 +1,5 @@
+//! The tier of a diagnostic.
+
 use derive_more::{Display, IsVariant};
 
 /// The severity tier of a diagnostic.

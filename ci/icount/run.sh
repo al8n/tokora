@@ -216,6 +216,9 @@ cp "$ICOUNT_WORK/head/Cargo.lock" "$ICOUNT_WORK/base/Cargo.lock"
 
 for side in head base; do
   dir="$ICOUNT_WORK/$side"
+  # Before 0.14 the combinators are behind a feature of tokora's own, and the rows need them.
+  families=""
+  if grep -q '^combinators = ' "$dir/tokora/Cargo.toml"; then families="tokora/combinators"; fi
   # The two builds of a side; see TWO BUILDS A SIDE above. The first is the one this loop always
   # made: no feature, `target-$side`, `$side.build.json`.
   for feature in "" cst; do
@@ -235,6 +238,7 @@ for side in head base; do
       && CARGO_TARGET_DIR="$ICOUNT_WORK/target-$build" \
          RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$dir=/tokora" \
          cargo build -p tokora-icount --profile bench ${feature:+--features "$feature"} \
+           ${families:+--features "$families"} \
            --message-format=json-render-diagnostics \
            > "$ICOUNT_WORK/$build.build.json" ) || {
       echo "::error::the $side side did not build${feature:+ with \`--features $feature\`}."

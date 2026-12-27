@@ -48,7 +48,7 @@
 //! assert!(matches!(error.expected(), Some(Expected::One(value)) if *value == "if"));
 //! ```
 
-use core::marker::PhantomData;
+use core::{marker::PhantomData, ops::AddAssign};
 
 use crate::{
   Lexer, Token,
@@ -593,6 +593,7 @@ impl<'a, T, Kind: Clone, S, Lang: ?Sized> UnexpectedToken<'a, T, Kind, S, Lang> 
   pub fn bump(&mut self, offset: &S::Offset)
   where
     S: Span,
+    S::Offset: for<'n> AddAssign<&'n S::Offset>,
   {
     self.span.bump(offset);
   }
@@ -695,5 +696,29 @@ where
         None => write!(f, "unexpected token"),
       },
     }
+  }
+}
+
+impl<T, Kind, S, Lang: ?Sized> core::fmt::Debug for UnexpectedToken<'_, T, Kind, S, Lang>
+where
+  T: core::fmt::Debug,
+  Kind: core::fmt::Debug + Clone,
+  S: core::fmt::Debug + Span,
+{
+  #[inline]
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    self.debug_fmt(f)
+  }
+}
+
+impl<T, Kind, S, Lang: ?Sized> core::fmt::Display for UnexpectedToken<'_, T, Kind, S, Lang>
+where
+  T: core::fmt::Display,
+  Kind: core::fmt::Display + Clone,
+  S: Span,
+{
+  #[inline]
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    self.display_fmt(f)
   }
 }
