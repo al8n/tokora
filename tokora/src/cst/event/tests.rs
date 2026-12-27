@@ -141,9 +141,29 @@ fn a_current_era_mark_compares_no_entries() {
   // Without the exit, each of these calls reads about 15 comparisons.
   assert_eq!(super::comparisons::read(), 0);
 
-  // The counter counts: an older mark pays the search.
+  // The counter counts: an older mark compares at least one entry.
   assert!(ledger.is_stale(era - 1, u64::MAX));
   assert!(super::comparisons::read() > 0);
+}
+
+#[test]
+fn older_mark_uses_direct_entry_or_searches_merged_history() {
+  let mut ledger = TruncationLedger::new();
+  assert!(ledger.record_truncation(5));
+  assert!(ledger.record_truncation(12));
+  assert!(ledger.record_truncation(10));
+  assert_eq!(ledger.entries, [(1, 5), (3, 10)]);
+
+  // Era 0 has its first younger entry at slot 0.
+  super::comparisons::reset();
+  assert!(ledger.is_stale(0, 5));
+  assert_eq!(super::comparisons::read(), 1);
+
+  // Slot 1 contains era 3, so the missing era 2 must fall back to the search.
+  super::comparisons::reset();
+  assert!(!ledger.is_stale(1, 9));
+  assert!(super::comparisons::read() > 1);
+  assert!(ledger.is_stale(1, 10));
 }
 
 /// The era is checked, not wrapped: the last valid truncation works, and the next one

@@ -225,15 +225,15 @@ instinct, and the inversion is the point:
   it and is merged away first, so one place is enough, and a rewind needs no memory.
 
 A mark is stale iff **some truncation younger than the mark's era reached the mark's index or below**.
-The staleness query answers a mark of the current era from the era alone, and an older mark by one binary search: the stack is kept strictly increasing in both era and
-low-water mark (a new truncation subsumes every recorded truncation at an equal-or-higher low-water
-mark — anything an older, shallower entry would invalidate, the newer, deeper one also invalidates —
-so subsumed entries are merged away on push). The entries younger than a mark's era are therefore a
-suffix, the smallest low-water mark among them is that suffix's first entry, and a single lookup
-decides. A truncation strictly *above* a mark's index leaves it live; one that *reaches* its index
-kills it forever; and a mark issued *after* a truncation is untouched by it. Regrow-then-truncate-
-shallow keeps both records, because they invalidate different ranges. This is the mechanism behind
-the flat claim "truncation makes old marks stale forever."
+A mark of the current era is answered from the era alone. An older mark takes at most one binary
+search. The stack increases strictly in both era and low-water mark because a new truncation
+subsumes and removes entries at an equal or higher low-water mark. The entries younger than the mark
+form a suffix whose first entry has the smallest low-water mark. Each era adds at most one entry.
+For a mark in era `e`, if the entry at zero-based index `e` has era `e + 1`, it is the first younger
+entry and the query uses it directly. A truncation strictly *above* a mark's index leaves it live.
+One that *reaches* the index kills it forever. A mark issued *after* a truncation is untouched by it.
+Regrow-then-truncate-shallow keeps both records, because they invalidate different ranges. This is
+the mechanism behind the flat claim "truncation makes old marks stale forever."
 
 The sink's identity — the `witness` stamped into every mark — comes from a process-unique, 1-based
 atomic counter (`0` is reserved for the inert mark). It is minted unconditionally in every build,

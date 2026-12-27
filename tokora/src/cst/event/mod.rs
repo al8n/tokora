@@ -471,9 +471,8 @@ impl<A: core::alloc::Allocator> TruncationLedger<A> {
   /// mark's index or below.
   ///
   /// A mark of the current era is answered from the era alone: no truncation is younger
-  /// than it. An older mark is answered by one binary search: the stack is strictly
-  /// increasing in both fields, so the younger-than-`mark_era` entries are a suffix and the
-  /// smallest low-water mark among them is the suffix's first entry.
+  /// than it. For an older mark, the younger entries form a suffix of the stack, and its
+  /// first entry has the smallest low-water mark among them.
   #[inline]
   pub(crate) fn is_stale(&self, mark_era: u64, index: u64) -> bool {
     // No entry is younger than a mark of the current era. `record_truncation` stamps each
@@ -488,6 +487,18 @@ impl<A: core::alloc::Allocator> TruncationLedger<A> {
   /// The search for a mark older than the current era, out of line: the exit in
   /// [`is_stale`](Self::is_stale) is what the callers inline.
   fn stale_after(&self, mark_era: u64, index: u64) -> bool {
+    // Each era adds at most one entry, and merging only removes entries. If the entry
+    // at this index has the next era, no earlier entry can be younger than the mark.
+    if let Ok(slot) = usize::try_from(mark_era)
+      && let Some((entry_era, low)) = self.entries.get(slot)
+    {
+      #[cfg(test)]
+      comparisons::bump();
+      if *entry_era == mark_era + 1 {
+        return *low <= index;
+      }
+    }
+
     let split = self.entries.partition_point(|(e, _)| {
       #[cfg(test)]
       comparisons::bump();

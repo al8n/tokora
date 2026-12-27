@@ -719,22 +719,16 @@ fn ceil_log2(k: u64) -> u64 {
 /// points touches the builder, so the run still lands in exactly the node that was open when
 /// it opened — the placement `finish`'s *Where a gap lands* note states.
 ///
-/// `probe` is a **monotone** cursor into `events`: it only ever moves forward, so the total
-/// scanning over one materialization is bounded by the event count and no region is ever
-/// examined twice (the same discipline as [`first_uncovered`]'s shared cover cursor). Regions
-/// whose runs were resolved by a directly-following token are skipped outright — the cursor
-/// starts at `from + 1` whenever that is further along than the cursor itself.
+/// A scan ends at the next token or the end of the events. A later scan is forced only
+/// after another token has been visited, so it starts past the previous scan's end. The total
+/// scanning over one materialization is bounded by the event count.
 ///
 /// A run whose text does not slice the source (a following token span that starts off a
 /// `char` boundary) is left untiled; the walk then refuses at that token's own index, exactly
 /// as it did when the run list was precomputed.
 ///
-/// `probe` and `covered` travel **by value, in and out** rather than behind `&mut`, and that
-/// is deliberate: they are the walk's two hottest scalars, and letting their addresses escape
-/// into a call inside the loop is enough to pin them to the stack for the whole
-/// materialization. Measured on the 57.7 KB entry, the `&mut` shape gave back a third of what
-/// deleting the gather pass won.
-#[inline]
+/// `covered` travels by value so that its address need not escape inside the replay loop.
+#[inline(always)]
 #[allow(clippy::too_many_arguments)]
 fn tile_pending_run<S, K, A: Allocator>(
   events: &[Event<S, K>],
@@ -742,16 +736,15 @@ fn tile_pending_run<S, K, A: Allocator>(
   source_len: u32,
   gap_kind: u16,
   from: usize,
-  probe: usize,
   covered: u32,
   tiled: &mut Vec<(u32, u32), A>,
   builder: &mut GreenNodeBuilder<'_>,
-) -> Result<(usize, u32), FinishError>
+) -> Result<u32, FinishError>
 where
   S: Span,
   S::Offset: TryInto<u32>,
 {
-  let mut at = probe.max(from + 1);
+  let mut at = from + 1;
   let run_end = loop {
     w_tick(); // W row 2 — one monotone lookahead step
     match events.get(at) {
@@ -763,14 +756,27 @@ where
     }
   };
   let Some(run_end) = run_end.filter(|&end| end > covered) else {
-    return Ok((at, covered));
+    return Ok(covered);
   };
+  tile_run(source, gap_kind, covered, run_end, tiled, builder)
+}
+
+#[cold]
+#[inline(never)]
+fn tile_run<A: Allocator>(
+  source: &str,
+  gap_kind: u16,
+  covered: u32,
+  run_end: u32,
+  tiled: &mut Vec<(u32, u32), A>,
+  builder: &mut GreenNodeBuilder<'_>,
+) -> Result<u32, FinishError> {
   let Some(gap) = source.get(covered as usize..run_end as usize) else {
-    return Ok((at, covered));
+    return Ok(covered);
   };
   put(tiled, (covered, run_end))?;
   builder.token(SyntaxKind(gap_kind), gap);
-  Ok((at, run_end))
+  Ok(run_end)
 }
 
 /// The validating replay: **one pass — linear in events, plus one `k log k` ordering of
@@ -901,8 +907,6 @@ where
   // covers, which is the ordinary case — one `(u32, u32)` per gap, nothing per event.
   let mut tiled: Vec<(u32, u32), A> = Vec::new_in(alloc.clone());
 
-  // The monotone lookahead cursor into `events` — see `tile_pending_run`.
-  let mut probe: usize = 0;
   // Whether the last committed token may have opened an uncovered run whose far end is not
   // known yet. Resolved by the next token (for free, in the leading-run branch), or forced by
   // the next builder-visible event, or by the end of the walk.
@@ -964,13 +968,12 @@ where
           // settled in, not inside the wrap about to open around it.
           if pending_run && forward_parent.is_some() {
             pending_run = false;
-            (probe, covered) = tile_pending_run(
+            covered = tile_pending_run(
               events,
               source,
               source_len,
               gap_kind,
               index as usize,
-              probe,
               covered,
               &mut tiled,
               &mut builder,
@@ -1023,13 +1026,12 @@ where
           }
           if pending_run {
             pending_run = false;
-            (probe, covered) = tile_pending_run(
+            covered = tile_pending_run(
               events,
               source,
               source_len,
               gap_kind,
               index as usize,
-              probe,
               covered,
               &mut tiled,
               &mut builder,
@@ -1086,13 +1088,12 @@ where
         Event::FinishNode { kind } => {
           if pending_run {
             pending_run = false;
-            (probe, covered) = tile_pending_run(
+            covered = tile_pending_run(
               events,
               source,
               source_len,
               gap_kind,
               index as usize,
-              probe,
               covered,
               &mut tiled,
               &mut builder,
@@ -1229,13 +1230,12 @@ where
     let index = from as u64;
     if pending_run {
       pending_run = false;
-      (probe, covered) = tile_pending_run(
+      covered = tile_pending_run(
         events,
         source,
         source_len,
         gap_kind,
         from - 1,
-        probe,
         covered,
         &mut tiled,
         &mut builder,
@@ -1404,7 +1404,7 @@ where
 /// | # | Construct in `replay` + helpers | Disposition |
 /// |---|---|---|
 /// | 1 | the walk over every event — the ONE pass | **ticked** (W row 1) |
-/// | 2 | `tile_pending_run`'s lookahead for a run's far end | **ticked** (W row 2) — bounded by the event count in total, because the cursor is shared and monotone, and it starts at the forcing event whenever that is further along, so a region whose run the next token resolved is never examined at all |
+/// | 2 | `tile_pending_run`'s lookahead for a run's far end | **ticked** (W row 2) — bounded by the event count in total, because another scan cannot start until the token that ended the previous scan has been visited |
 /// | 3 | the retro-wrap chain hop | **ticked** (W row 3) |
 /// | 4 | `error_spans.sort_unstable()` | **CHARGED AT COST** (W row 4): unticked inside `std`, so `k·⌈log₂ k⌉` — its real cost, not its element count — is added to `W`. One `O(k log k)` over **diagnostics**, `k ≤ events`, once per finish. Charging the element count instead would make the charged quantity linear by construction and leave the growth cell unable to fail |
 /// | 5 | the cover-merge loop | **ticked** (W row 5) |

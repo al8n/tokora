@@ -9,6 +9,8 @@ use std::hint::black_box;
 pub(crate) const NAMES: &[&str] = &[
   "list_repeated",
   "list_repeated_while",
+  #[cfg(since_0_14)]
+  "list_repeated_while_loop",
   "list_separated",
   "list_separated_while",
   "list_delimited",
@@ -23,6 +25,8 @@ pub(crate) fn run(name: &str, iters: u64) -> Option<usize> {
   let (row, source): (fn(&str) -> usize, String) = match name {
     "list_repeated" => (lists::repeated, run),
     "list_repeated_while" => (lists::repeated_while, run),
+    #[cfg(since_0_14)]
+    "list_repeated_while_loop" => (lists::repeated_while_loop, run),
     "list_separated" => (lists::separated, commas),
     "list_separated_while" => (lists::separated_while, commas),
     "list_delimited" => (lists::delimited, short),
@@ -42,7 +46,9 @@ mod lists {
 
   use tokora::{
     Fatal, FatalContext, Input, PResult, ParseAttempt, ParseInput, TryParseInput,
+    alloc::NewIn,
     combinator::while_kind,
+    container::Container,
     lexer::LogosLexer,
     problem::{Edge, MissingSeparator, Position, UnexpectedSeparator},
   };
@@ -113,6 +119,22 @@ mod lists {
   pub(super) fn repeated_while(source: &str) -> usize {
     over(source, |inp| {
       lists!(inp, int.repeated_while(while_kind(Kind::Int)))
+    })
+  }
+
+  pub(super) fn repeated_while_loop(source: &str) -> usize {
+    over(source, |inp| {
+      let mut n = 0;
+      while !inp.is_end()? {
+        let mut items: Vec<i64> = NewIn::new_in(inp.alloc());
+        while inp.peek()? == Some(Kind::Int) {
+          if Container::push(&mut items, int(inp)?).is_err() {
+            return Err(inp.out_of_memory());
+          }
+        }
+        n += black_box(items).len();
+      }
+      Ok(n)
     })
   }
 
