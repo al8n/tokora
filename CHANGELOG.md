@@ -67,6 +67,20 @@ red the day this section became `0.9.0`. `ci/changelog_structure.sh` enforces ev
 and will red until they do.
 -->
 
+## 0.14.1 (2026-12-28)
+
+<a id="0.14.1-performance"></a>
+
+### Performance
+
+Nothing to change: the same answers, for fewer instructions. The numbers are instructions on Linux, x86-64
+and then ARM64, against 0.14.0.
+
+- **`Tokens` over a lexer that builds its tokens itself** matches the token once: −6.7 % and −4.6 % (#424).
+- **Syntax trees:** a mark finds the cut that belongs to it at once in the common case, and a replay
+  looks for a gap only where one can begin. Without rollback −6.4 % and −7.4 %, with rollback to the
+  current place −3.9 % and −4.9 %, with an older mark held −4.1 % and −4.2 % (#423).
+
 ## 0.14.0 (2026-12-27)
 
 <a id="0.14.0-a-new-input-layer-breaking"></a>
