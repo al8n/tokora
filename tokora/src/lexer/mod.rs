@@ -421,15 +421,13 @@ impl<'inp, L: Lexer<'inp>> Iterator for Tokens<'inp, L> {
       | Scan::Looked {
         kind, start, end, ..
       } => {
-        let token = if out.is_empty() {
-          L::token(kind, text(self.src, &start, &end))
-        } else {
-          match ManuallyDrop::into_inner(out) {
-            Aside::Token(token) => token,
-            left => {
-              nobodys(left);
-              L::token(kind, text(self.src, &start, &end))
-            }
+        let token = match ManuallyDrop::into_inner(out) {
+          Aside::Token(token) => token,
+          Aside::Empty => L::token(kind, text(self.src, &start, &end)),
+          left @ Aside::Error(_) => {
+            core::hint::cold_path();
+            nobodys(left);
+            L::token(kind, text(self.src, &start, &end))
           }
         };
         if end > self.at {
