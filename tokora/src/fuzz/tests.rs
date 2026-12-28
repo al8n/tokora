@@ -91,6 +91,10 @@ fn every_door_of_the_input_is_driven() {
       &["enter_label", "exit_label"],
     ),
     (
+      "who is told, and nothing that is read: see `trace::tests`",
+      &["with_tracer"],
+    ),
+    (
       "numbers that are handed on",
       &["limits", "with_items", "with_levels", "with_is_final"],
     ),

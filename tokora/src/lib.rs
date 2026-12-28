@@ -15,6 +15,11 @@ extern crate alloc as std;
 extern crate std;
 
 // The macro `trace!` of this module is in scope for all that come behind it.
+#[cfg(feature = "trace")]
+#[cfg_attr(docsrs, doc(cfg(feature = "trace")))]
+#[macro_use]
+pub mod trace;
+#[cfg(not(feature = "trace"))]
 #[macro_use]
 mod trace;
 

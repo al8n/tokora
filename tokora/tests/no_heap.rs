@@ -1,4 +1,4 @@
-#![cfg(all(feature = "std", feature = "pratt", not(feature = "trace")))]
+#![cfg(all(feature = "std", feature = "pratt"))]
 
 //! A parse takes its memory where its context says, and nothing from the heap of the program.
 //!
@@ -7,8 +7,9 @@
 //! named parts, over an arena. It runs with every size of the arena: either there is the whole answer,
 //! or the parse stops with `Halt::Memory`. Nothing else happens, and the heap is never asked.
 //!
-//! It counts through a global allocator, so it is a test binary of its own. It is compiled without
-//! `trace`, which writes a line at each read.
+//! It counts through a global allocator, so it is a test binary of its own. Without `trace` the
+//! existing tests run as written; with `trace` a dedicated test attaches a stack-buffered `Tracer`
+//! and proves tracing itself asks nothing of the heap either.
 
 use core::{
   alloc::{AllocError, Allocator, Layout},
@@ -22,14 +23,18 @@ use std::alloc::{GlobalAlloc, System};
 use tokora::{
   Aside, Context, Failure, Fatal, Halt, Input, Lexer, PResult, ParseAttempt, ParseInput,
   ParserContext, Parts, Scan, ScanLookahead, SimpleSpan, Token, TryParseInput, Verbose,
-  alloc::{DefaultAlloc, NewIn, NoHeap},
+  alloc::NewIn,
   combinator::{braces, just, labelled, parens, until},
   error::{MissingSyntax, NonAssociativeChain, Unclosed, UnexpectedEnd, UnexpectedToken},
-  parse::parse_in,
   pratt::{PrattInfix, PrattLHS, PrattRHS, PrattTable, Precedenced, Spelled, flat},
   problem::{MissingSeparator, UnexpectedSeparator},
   punct::{CloseBrace, CloseParen, Comma, OpenBrace, OpenParen},
   token::PrattToken,
+};
+#[cfg(not(feature = "trace"))]
+use tokora::{
+  alloc::{DefaultAlloc, NoHeap},
+  parse::parse_in,
 };
 
 // ── the heap of the program, counted ──
@@ -491,8 +496,10 @@ type InArena<'inp, 'a> =
   ParserContext<'inp, Lex, Wrong, Verbose<Wrong, SimpleSpan, &'a Arena>, (), &'a Arena>;
 
 /// The document and what was told, as texts.
+#[cfg(not(feature = "trace"))]
 type Answer = Result<(String, Vec<String>), Halt>;
 
+#[cfg(not(feature = "trace"))]
 fn answer<A: Allocator, B: tokora::alloc::Alloc>(
   out: Result<Vec<Item<'_, A>, A>, Failure<Wrong>>,
   told: &Verbose<Wrong, SimpleSpan, B>,
@@ -508,12 +515,14 @@ fn answer<A: Allocator, B: tokora::alloc::Alloc>(
 }
 
 /// The same over the heap of the program.
+#[cfg(not(feature = "trace"))]
 fn over_the_heap(text: &str) -> Answer {
   type Cx<'inp> = ParserContext<'inp, Lex, Wrong, Verbose<Wrong>, (), DefaultAlloc>;
   let (out, parts) = parse_in::<Cx<'_>, _>(document, text, Parts::new(Verbose::new()));
   answer(out, &parts.emitter)
 }
 
+#[cfg(not(feature = "trace"))]
 #[test]
 fn every_size_of_the_memory_gives_the_answer_or_a_stop() {
   let whole = over_the_heap(TEXT).expect("the heap has enough");
@@ -549,6 +558,7 @@ fn every_size_of_the_memory_gives_the_answer_or_a_stop() {
 }
 
 /// What a server does: one block for every text, and nothing from the heap.
+#[cfg(not(feature = "trace"))]
 #[test]
 fn a_block_serves_one_text_after_the_other() {
   let mut arena = Arena::new();
@@ -570,6 +580,7 @@ fn a_block_serves_one_text_after_the_other() {
 
 /// With no memory at all, what needs none has its answer, and the first thing that needs some stops the
 /// parse.
+#[cfg(not(feature = "trace"))]
 #[test]
 fn a_parse_may_have_no_memory() {
   type Cx<'inp> = ParserContext<'inp, Lex, Wrong, Fatal, (), NoHeap>;
@@ -593,6 +604,7 @@ fn a_parse_may_have_no_memory() {
 }
 
 /// One list in another memory than the others: what lives longer than the parse, or shorter.
+#[cfg(not(feature = "trace"))]
 #[test]
 fn a_list_may_lie_elsewhere() {
   let (context, other) = (Arena::new(), Arena::new());
@@ -639,7 +651,7 @@ fn a_list_may_lie_elsewhere() {
   assert_eq!((out, asked), (Ok((5, 5)), 0));
 }
 
-#[cfg(feature = "rowan_0_17")]
+#[cfg(all(feature = "rowan_0_17", not(feature = "trace")))]
 mod tree {
   use super::*;
   use tokora::{
@@ -756,5 +768,144 @@ mod tree {
     }
     assert!(stops > 0 && without > 0, "{stops} {without}");
     assert_eq!(run(needed).0, whole);
+  }
+}
+
+#[cfg(feature = "trace")]
+mod traced_no_heap {
+  use core::{
+    fmt::{self, Write as _},
+    sync::atomic::{AtomicUsize, Ordering},
+  };
+
+  use super::*;
+  use tokora::{
+    Limits,
+    combinator::traced,
+    trace::{TraceEvent, TraceKind, Tracer},
+  };
+
+  struct StackBuf {
+    buf: [u8; 256],
+    len: usize,
+  }
+
+  impl StackBuf {
+    const fn new() -> Self {
+      Self {
+        buf: [0; 256],
+        len: 0,
+      }
+    }
+  }
+
+  impl fmt::Write for StackBuf {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+      let avail = self.buf.len() - self.len;
+      let take = s.len().min(avail);
+      self.buf[self.len..self.len + take].copy_from_slice(&s.as_bytes()[..take]);
+      self.len += take;
+      Ok(())
+    }
+  }
+
+  #[derive(Default)]
+  struct StackTracer {
+    enter: AtomicUsize,
+    ok: AtomicUsize,
+    decline: AtomicUsize,
+    error: AtomicUsize,
+    stop: AtomicUsize,
+    step: AtomicUsize,
+    back_to: AtomicUsize,
+  }
+
+  impl Tracer for StackTracer {
+    fn trace(&self, event: &TraceEvent<'_>) {
+      let mut out = StackBuf::new();
+      let _ = write!(out, "{event}");
+      let written = &out.buf[..out.len];
+      if written.windows(b"back to".len()).any(|w| w == b"back to") {
+        self.back_to.fetch_add(1, Ordering::Relaxed);
+      }
+      let _ = (event.depth(), event.name());
+      let slot = match event.kind() {
+        TraceKind::Enter => &self.enter,
+        TraceKind::Ok => &self.ok,
+        TraceKind::Decline => &self.decline,
+        TraceKind::Error => &self.error,
+        TraceKind::Stop => &self.stop,
+        TraceKind::Step => &self.step,
+        _ => unreachable!(),
+      };
+      slot.fetch_add(1, Ordering::Relaxed);
+    }
+  }
+
+  /// Tracing over an arena asks nothing of the heap, formats every event by `Display` into a
+  /// stack buffer, and exercises all six `TraceKind` variants plus a look-ahead that is given back.
+  #[test]
+  fn tracing_asks_nothing_of_the_heap() {
+    let mut arena = Arena::new();
+    let tracer = StackTracer::default();
+
+    // 1. Full document parse over the arena: exercises Enter, Ok, Decline, Step, and look-ahead
+    //    that is given back (`document` runs `look_ahead` over the whole text before committing).
+    arena.reset(ARENA);
+    let lent = &*arena;
+    let (doc_out, asked) = asks(|| {
+      let parts = Parts::new_in(Verbose::new_in(lent), lent);
+      let mut inp = Input::<InArena<'_, '_>>::from_parts(TEXT, parts).with_tracer(&tracer);
+      let probe = inp.look_ahead(|inp| {
+        traced("probe_call", call).try_parse_input(inp)?;
+        traced("probe_item", item).parse_input(inp).map(drop)
+      });
+      assert!(probe.is_ok());
+      traced("document", document)
+        .parse_input(&mut inp)
+        .map(|v| v.len())
+    });
+    assert_eq!(asked, 0, "document trace asked the heap");
+    assert!(doc_out.is_ok());
+
+    // 2. A parse error under `Fatal` (exercises `TraceKind::Error`).
+    type FatalArena<'inp, 'a> = ParserContext<'inp, Lex, Wrong, Fatal, (), &'a Arena>;
+    arena.reset(ARENA);
+    let lent = &*arena;
+    let (err_out, asked) = asks(|| {
+      let parts = Parts::new_in(Fatal, lent);
+      let mut inp = Input::<FatalArena<'_, '_>>::from_parts("?", parts).with_tracer(&tracer);
+      traced("bad_item", item).parse_input(&mut inp).map(drop)
+    });
+    assert_eq!(asked, 0, "error trace asked the heap");
+    assert!(matches!(err_out, Err(Failure::Error(_))));
+
+    // 3. A stop via tight item budget (exercises `TraceKind::Stop`).
+    arena.reset(ARENA);
+    let lent = &*arena;
+    let (stop_out, asked) = asks(|| {
+      let mut parts = Parts::new_in(Verbose::new_in(lent), lent);
+      parts.limits = Limits::DEFAULT.with_items(2);
+      let mut inp = Input::<InArena<'_, '_>>::from_parts(TEXT, parts).with_tracer(&tracer);
+      traced("short_doc", document)
+        .parse_input(&mut inp)
+        .map(drop)
+    });
+    assert_eq!(asked, 0, "stop trace asked the heap");
+    assert!(matches!(stop_out, Err(Failure::Halt(Halt::Budget { .. }))));
+
+    assert!(tracer.enter.load(Ordering::Relaxed) > 0, "no Enter event");
+    assert!(tracer.ok.load(Ordering::Relaxed) > 0, "no Ok event");
+    assert!(
+      tracer.decline.load(Ordering::Relaxed) > 0,
+      "no Decline event"
+    );
+    assert!(tracer.error.load(Ordering::Relaxed) > 0, "no Error event");
+    assert!(tracer.stop.load(Ordering::Relaxed) > 0, "no Stop event");
+    assert!(tracer.step.load(Ordering::Relaxed) > 0, "no Step event");
+    assert!(
+      tracer.back_to.load(Ordering::Relaxed) > 0,
+      "no look-ahead rollback event"
+    );
   }
 }

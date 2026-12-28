@@ -579,7 +579,7 @@ CAS-free fallback.
 |---------|---------|---------|----------------|
 | `rowan` / `rowan_0_17` | the recording CST sink + typed lossless tree (the Rowan chapter), and the `tokora::rowan` / `tokora::rowan_0_17` re-exports | `rowan_0_17` → `dep:rowan_0_17`, **`std`** | requires `std` |
 | `unstable-raw` | the raw `save`/`restore`/`commit` triple | — | no_std-clean |
-| `trace` | `traced`, and a line for each step of an input: see [`trace`](crate::combinator::traced) | **`std`** | requires `std`; zero-cost when off |
+| `trace` | `traced`, `Input::with_tracer`, and the `trace` module (`Tracer`, `TraceEvent`, `TraceKind`) | — | no_std-clean; zero-cost when off (writes to stderr when `std` is on and no tracer is attached) |
 | `conformance` | the `conformance` lexer test kit | **`alloc`** | requires `alloc` |
 | `fuzz` | the `fuzz` operation-script harness | **`std`**, `unstable-raw` | requires `std` |
 | `stacker` | runs each **Pratt frame prologue** on a fresh heap stack segment when the native stack is nearly exhausted. It does not raise the recursion budget — see [Recursion limits](super::ref_pratt#recursion-limits) | `dep:stacker`, **`std`**, `pratt` | requires `std` |
@@ -588,7 +588,7 @@ CAS-free fallback.
 
 The base crate is `no-std` / `no-std::no-alloc` (its Cargo categories): drop `default` for core-only
 parsing, add `alloc` for the allocator tier, or keep `std`. Features that **force `std`**: `rowan_0_17`
-(so its `rowan` alias), `stacker`, `trace`, `fuzz`. The feature that **forces `alloc`**:
+(so its `rowan` alias), `stacker`, `fuzz`. The feature that **forces `alloc`**:
 `conformance`. Every other feature adds no tier floor of its own. `smallvec` is the one backend
 that needs a tier it does not turn on: a `SmallVec` spills to the heap, so its impls compile only
 with `alloc` or `std`. Every other third-party backend compiles wherever that crate's own

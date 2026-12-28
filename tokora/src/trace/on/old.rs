@@ -1,7 +1,9 @@
 //! What the old preview's tests ask of the new one.
 
+extern crate std as host;
+
 use core::fmt;
-use std::{format, string::String};
+use host::{format, string::String};
 
 use super::Preview;
 

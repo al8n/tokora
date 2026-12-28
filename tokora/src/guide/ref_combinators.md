@@ -1599,7 +1599,7 @@ is the part of the table that concerns them; the
 | `unstable-raw` | the raw checkpoint triple | otherwise the guards are the surface |
 | `conformance` | the lexer test kit | implies `alloc` |
 | `fuzz` | the operation-script harness | implies `std` |
-| `trace` | `traced`, and what each input does: see [`trace`](crate::combinator::traced) | implies `std` |
+| `trace` | `traced`, `Input::with_tracer`, and what each input does: see [`traced`](crate::combinator::traced) | no_std-clean; writes to stderr with `std` when no tracer is attached |
 | `stacker` | a fresh stack segment under each Pratt frame when the native stack is nearly used up | implies `std` and `pratt`; it does not raise the depth budget |
 | `bytes` / `bstr` / `hipstr` / `packvec` | more [`Source`](crate::Source)/[`Slice`](crate::Slice) backends | none implies `std` |
 | `smallvec` / `heapless` / `tinyvec` | more [`Container`](crate::container::Container) backends | `smallvec` needs `alloc` or `std` beside it |

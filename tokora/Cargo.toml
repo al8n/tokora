@@ -39,10 +39,10 @@ pratt = []
 
 stacker = ["dep:stacker", "std", "pratt"]
 
-# What a parse does, on stderr: `traced(name, parser)` and tokora's own parsers print where they begin and
-# how they end, with a line for each way that is given up. Without the feature `traced` gives its parser
-# back as it is, and nothing else is built.
-trace = ["std"]
+# What a parse does, line by line: `traced(name, parser)` and tokora's own parsers hand events to a
+# `Tracer` (or print to stderr with `std`). Without the feature `traced` gives its parser back as it
+# is, and nothing else is built.
+trace = []
 
 # Checkpoints by hand: `Input::{save, restore, commit}`. What a parser needs is there without them:
 # `attempt`, the guards and the savepoints.

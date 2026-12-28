@@ -271,7 +271,7 @@ EXTRA_LEGS = [
     {
         "features": "std,logos,trace",
         "tests": True,
-        "unique_predicates": False,
+        "unique_predicates": True,
         "unique_suites": True,
         # `trace = ["std"]` and nothing pulls `trace`, so `trace` alone has no logos and no leg
         # that has logos has `trace`. This is the leg the derivation for #200 did not have: its

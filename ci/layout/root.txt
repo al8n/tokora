@@ -104,5 +104,6 @@ mod span
 mod state
 mod syntax
 mod token
+mod trace
 mod types
 mod utils

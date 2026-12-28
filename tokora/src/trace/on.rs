@@ -1,6 +1,9 @@
-//! The lines themselves.
+//! The lines themselves, and the sink that receives them.
 
-use core::fmt::{self, Write as _};
+use core::{
+  fmt::{self, Write as _},
+  panic::RefUnwindSafe,
+};
 
 use crate::{
   context::Context,
@@ -8,8 +11,85 @@ use crate::{
   input::{Input, Offset},
   parse::{ParseAttempt, ParseInput, TryParseInput},
   source::Source as _,
-  trace::{line::Traced, write_line},
+  trace::line::{Traced, write_line},
 };
+
+/// Receives what a parse does, line by line.
+///
+/// Attach one to an [`Input`] with [`Input::with_tracer`]. The `Sync` and [`RefUnwindSafe`] bounds
+/// keep [`Input`] `Send` and [`UnwindSafe`](core::panic::UnwindSafe) when the `trace` feature is
+/// turned on.
+pub trait Tracer: Sync + RefUnwindSafe {
+  /// Called for each event of the parse, in order.
+  fn trace(&self, event: &TraceEvent<'_>);
+}
+
+/// Which kind of line a [`TraceEvent`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TraceKind {
+  /// A [`traced`](crate::combinator::traced) parser began.
+  Enter,
+  /// A [`traced`](crate::combinator::traced) parser returned `Ok` (or accepted an attempt).
+  Ok,
+  /// A [`traced`](crate::combinator::traced) [`TryParseInput`] declined.
+  Decline,
+  /// A [`traced`](crate::combinator::traced) parser returned a parse error.
+  Error,
+  /// A [`traced`](crate::combinator::traced) parser returned a [`Halt`](crate::Halt).
+  Stop,
+  /// Something happened at the input's place (a read, take, look-ahead, mark, diagnostic, or stop).
+  Step,
+}
+
+/// One line. [`Display`](fmt::Display) writes it as it is printed to stderr, with its indent and
+/// without an end of line.
+#[non_exhaustive]
+pub struct TraceEvent<'a> {
+  depth: usize,
+  kind: TraceKind,
+  name: Option<&'a str>,
+  line: fmt::Arguments<'a>,
+}
+
+impl TraceEvent<'_> {
+  /// The nesting depth of active [`traced`](crate::combinator::traced) parsers when this event
+  /// occurred.
+  #[inline]
+  pub const fn depth(&self) -> usize {
+    self.depth
+  }
+
+  /// What kind of event this is.
+  #[inline]
+  pub const fn kind(&self) -> TraceKind {
+    self.kind
+  }
+
+  /// The parser's name, where one begins or ends.
+  #[inline]
+  pub const fn name(&self) -> Option<&str> {
+    self.name
+  }
+}
+
+impl fmt::Display for TraceEvent<'_> {
+  #[inline]
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt::Display::fmt(&self.line, f)
+  }
+}
+
+impl fmt::Debug for TraceEvent<'_> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("TraceEvent")
+      .field("depth", &self.depth)
+      .field("kind", &self.kind)
+      .field("name", &self.name)
+      .field("line", &self.line)
+      .finish()
+  }
+}
 
 /// How much of the text that comes a line shows.
 const WINDOW: usize = 24;
@@ -67,11 +147,29 @@ impl fmt::Display for Indent {
 }
 
 impl<'inp, C: Context<'inp>> Input<'inp, C> {
+  /// Delivers one trace event to the installed [`Tracer`], or to stderr when none is installed.
+  #[inline]
+  fn emit_trace(&self, kind: TraceKind, name: Option<&str>, line: fmt::Arguments<'_>) {
+    match self.tracer() {
+      Some(tracer) => {
+        let event = TraceEvent {
+          depth: self.trace_depth(),
+          kind,
+          name,
+          line,
+        };
+        tracer.trace(&event);
+      }
+      None => write_line(line),
+    }
+  }
+
   /// Something happened at this place.
   #[cold]
   #[inline(never)]
   pub(crate) fn trace(&self, what: fmt::Arguments<'_>) {
-    write_line(format_args!("{}· {what}", Indent(self.trace_depth())));
+    let indent = Indent(self.trace_depth());
+    self.emit_trace(TraceKind::Step, None, format_args!("{indent}· {what}"));
   }
 
   #[cold]
@@ -79,8 +177,16 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
   fn trace_enter(&mut self, name: &str) {
     let (indent, at) = (Indent(self.trace_depth()), self.offset());
     match self.source().slice(at.clone()..) {
-      Some(rest) => write_line(format_args!("{indent}> {name}  @{at:?} {}", Preview(rest))),
-      None => write_line(format_args!("{indent}> {name}  @{at:?}")),
+      Some(rest) => self.emit_trace(
+        TraceKind::Enter,
+        Some(name),
+        format_args!("{indent}> {name}  @{at:?} {}", Preview(rest)),
+      ),
+      None => self.emit_trace(
+        TraceKind::Enter,
+        Some(name),
+        format_args!("{indent}> {name}  @{at:?}"),
+      ),
     }
   }
 
@@ -91,13 +197,27 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     match how {
       How::Ok(start) => {
         let end = self.offset();
-        write_line(format_args!("{indent}< {name}  ok  {start:?}..{end:?}"));
+        self.emit_trace(
+          TraceKind::Ok,
+          Some(name),
+          format_args!("{indent}< {name}  ok  {start:?}..{end:?}"),
+        );
       }
-      How::Decline => write_line(format_args!("{indent}< {name}  decline")),
-      How::Failure(Failure::Error(())) => write_line(format_args!("{indent}< {name}  err")),
-      How::Failure(Failure::Halt(halt)) => {
-        write_line(format_args!("{indent}< {name}  stop: {halt}"));
-      }
+      How::Decline => self.emit_trace(
+        TraceKind::Decline,
+        Some(name),
+        format_args!("{indent}< {name}  decline"),
+      ),
+      How::Failure(Failure::Error(())) => self.emit_trace(
+        TraceKind::Error,
+        Some(name),
+        format_args!("{indent}< {name}  err"),
+      ),
+      How::Failure(Failure::Halt(halt)) => self.emit_trace(
+        TraceKind::Stop,
+        Some(name),
+        format_args!("{indent}< {name}  stop: {halt}"),
+      ),
     }
   }
 }

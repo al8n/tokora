@@ -353,6 +353,9 @@ struct Cold<'inp, C: Context<'inp>> {
   /// How many traced parsers are running.
   #[cfg(feature = "trace")]
   depth: usize,
+  /// Where trace events are handed; `None` falls back to stderr (with `std`) or nothing.
+  #[cfg(feature = "trace")]
+  tracer: Option<&'inp dyn crate::trace::Tracer>,
 }
 
 /// Which limit the lexer has met, and with what text. It goes with the stop: into each place that is
@@ -492,10 +495,23 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
         alloc,
         #[cfg(feature = "trace")]
         depth: 0,
+        #[cfg(feature = "trace")]
+        tracer: None,
       },
     };
     input.heat();
     input
+  }
+
+  /// Hands every [`TraceEvent`](crate::trace::TraceEvent) of this parse to `tracer` instead of
+  /// writing to stderr.
+  #[cfg(feature = "trace")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "trace")))]
+  #[inline]
+  #[must_use]
+  pub fn with_tracer(mut self, tracer: &'inp dyn crate::trace::Tracer) -> Self {
+    self.cold.tracer = Some(tracer);
+    self
   }
 
   /// All that the input was made of, at the place where it stands: to go on over a source that has
@@ -1477,6 +1493,10 @@ impl<'inp, C: Context<'inp>> Input<'inp, C> {
     &mut self.cold.depth
   }
 
+  pub(crate) const fn tracer(&self) -> Option<&'inp dyn crate::trace::Tracer> {
+    self.cold.tracer
+  }
+
   /// What was read into the head.
   fn trace_head(&self) -> impl fmt::Display + '_ {
     fmt::from_fn(|f| match self.head {
@@ -1504,3 +1524,58 @@ impl<'inp, C: Context<'inp>> fmt::Debug for Input<'inp, C> {
 pub(super) mod oracle;
 #[cfg(all(test, feature = "std"))]
 mod tests;
+
+#[cfg(test)]
+mod auto_traits_test {
+  use core::panic::UnwindSafe;
+
+  use super::*;
+  use crate::{Fatal, FatalContext, ScanLookahead, SimpleSpan, Token};
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+  struct Tok;
+
+  impl Token<'_> for Tok {
+    type Kind = char;
+    type Error = ();
+    const SCAN_LOOKAHEAD: ScanLookahead = ScanLookahead::WithinSpan;
+    fn kind(&self) -> char {
+      ' '
+    }
+    fn is_trivia(&self) -> bool {
+      false
+    }
+  }
+
+  struct Lex;
+
+  impl<'inp> Lexer<'inp> for Lex {
+    type Offset = usize;
+    type Source = str;
+    type Token = Tok;
+    type State = ();
+    type Scratch = ();
+    type Span = SimpleSpan;
+
+    fn scan(
+      _: &'inp str,
+      at: usize,
+      (): &mut (),
+      _: &mut Aside<Tok, ()>,
+      (): &mut (),
+    ) -> Scan<char> {
+      Scan::End { at }
+    }
+
+    fn token(_: char, _: &'inp str) -> Tok {
+      Tok
+    }
+  }
+
+  #[test]
+  fn input_is_send_and_unwind_safe() {
+    fn assert_auto<T: Send + UnwindSafe>() {}
+    assert_auto::<Input<'static, FatalContext<'static, Lex, ()>>>();
+    let _ = Input::<FatalContext<'_, Lex, ()>>::new("", Fatal);
+  }
+}

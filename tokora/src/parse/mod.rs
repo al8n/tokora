@@ -126,7 +126,8 @@ pub trait ParseInput<'inp, C: Context<'inp>> {
     ByRef(self)
   }
 
-  /// [`traced(name, parser)`](crate::combinator::traced): each run says on stderr what it does.
+  /// [`traced(name, parser)`](crate::combinator::traced): each run reports what it does to the
+  /// input's [`Tracer`](crate::trace::Tracer) (or stderr with `std`).
   #[cfg(feature = "trace")]
   #[cfg_attr(docsrs, doc(cfg(feature = "trace")))]
   #[inline(always)]

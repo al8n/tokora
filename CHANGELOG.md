@@ -67,6 +67,19 @@ red the day this section became `0.9.0`. `ci/changelog_structure.sh` enforces ev
 and will red until they do.
 -->
 
+## Unreleased
+
+<a id="unreleased-added"></a>
+
+### Added
+
+- **Trace events handed to a caller-supplied sink (`tokora::trace`), and `no_std` support for `trace`.**
+  Behind the `trace` feature, `pub mod trace` exports `Tracer`, `TraceEvent`, and `TraceKind`, and
+  `Input::with_tracer` attaches a `&'inp dyn Tracer` to receive each event (with `Display`
+  formatting the exact indented line without a trailing newline). The `trace` feature no longer
+  implies `std`: without a tracer it writes to stderr when `std` is enabled and drops lines
+  otherwise, with zero heap allocation (#367).
+
 ## 0.14.2 (2026-12-29)
 
 <a id="0.14.2-added"></a>

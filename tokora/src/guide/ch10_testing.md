@@ -37,8 +37,10 @@ There are kits for the other parts that you may write, too: an emitter
 ## Watching a parse
 
 When a parse surprises you, name its parsers with [`traced`](crate::combinator::traced). With the feature
-`trace` each run of one prints to stderr where it begins, what the input did meanwhile, what was taken
-back, and how it ended. Without the feature `traced(name, parser)` is `parser`, so the name may stay.
+`trace` each run of one reports where it begins, what the input did meanwhile, what was taken
+back, and how it ended — to stderr by default (with `std`), or to a caller-supplied
+`Tracer` attached via `Input::with_tracer` (including without `std`). Without the feature
+`traced(name, parser)` is `parser`, so the name may stay.
 
 ```rust
 # use tokora::{Token as TokenT, logos::{self, Logos}};

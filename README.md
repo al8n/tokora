@@ -252,7 +252,7 @@ version.
 | `smallvec`, `smallvec_1` | `SmallVec` as a container, with `alloc` or `std`. |
 | `heapless`, `heapless_0_9` | `heapless::Vec` and `Deque` as containers. |
 | `tinyvec`, `tinyvec_1` | `ArrayVec` and `SliceVec` as containers, and `TinyVec` with `alloc`. |
-| `trace` | `traced` prints what a parse does, to stderr. Implies `std`. |
+| `trace` | `traced`, `trace::Tracer` and `Input::with_tracer`. Writes to stderr with `std`, or to a caller-supplied `Tracer` in any build. |
 | `unstable-raw` | Checkpoints by hand: `save`, `restore`, `commit`. |
 | `conformance` | The kits. Implies `alloc`. |
 | `fuzz` | The random programs over the input. Implies `std`. |
@@ -282,7 +282,7 @@ tokora = { version = "0.14", default-features = false }                      # n
 tokora = { version = "0.14", default-features = false, features = ["alloc"] } # with one
 ```
 
-`rowan`, `trace` and `fuzz` need `std`. `conformance` needs `alloc`. `bytes` and `hipstr` need
+`rowan` and `fuzz` need `std`. `conformance` needs `alloc`. `bytes` and `hipstr` need
 atomic compare-and-swap, so they do not build for `thumbv6m-none-eabi`.
 
 ## Inspirations
