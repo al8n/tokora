@@ -28,10 +28,10 @@ use tokora::{
 // ── A tiny real lexer: one byte per token ──────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Tok(u8);
+pub(super) struct Tok(u8);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct LexErr;
+pub(super) struct LexErr;
 
 impl Token<'_> for Tok {
   type Kind = u8;
@@ -51,7 +51,7 @@ impl Token<'_> for Tok {
   }
 }
 
-struct ByteLexer<'inp>(PhantomData<&'inp str>);
+pub(super) struct ByteLexer<'inp>(PhantomData<&'inp str>);
 
 impl<'inp> Lexer<'inp> for ByteLexer<'inp> {
   type Offset = usize;
@@ -90,7 +90,7 @@ impl<'inp> Lexer<'inp> for ByteLexer<'inp> {
 // ── Error plumbing ──────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum TestErr {
+pub(super) enum TestErr {
   Lex,
   Unexpected,
   Boom,
@@ -158,9 +158,9 @@ impl<O, Lang: ?Sized> From<tokora::error::NonAssociativeChain<O, Lang>> for Test
 
 // ── Dialect fixture: the unified kind space, the mapper, the tree reader ────────
 
-const K_ROOT: u16 = 1;
-const K_NODE: u16 = 2;
-const K_INNER: u16 = 3;
+pub(super) const K_ROOT: u16 = 1;
+pub(super) const K_NODE: u16 = 2;
+pub(super) const K_INNER: u16 = 3;
 const K_LIST: u16 = 4;
 const K_WRAP: u16 = 5;
 const K_BIN: u16 = 6;
@@ -173,8 +173,8 @@ fn map_tok(kind: u8, _: &str) -> u16 {
   100 + kind as u16
 }
 
-type Ctx<'inp> = LosslessContext<'inp, ByteLexer<'inp>, TestErr, Verbose<TestErr>>;
-type Ir<'inp> = Input<'inp, Ctx<'inp>>;
+pub(super) type Ctx<'inp> = LosslessContext<'inp, ByteLexer<'inp>, TestErr, Verbose<TestErr>>;
+pub(super) type Ir<'inp> = Input<'inp, Ctx<'inp>>;
 /// What a parser of this file fails with.
 type Failed = Failure<TestErr>;
 
@@ -183,7 +183,7 @@ fn in_kind_space(kind: u16) -> bool {
   matches!(kind, K_ROOT..=K_BIN | K_ERR | K_GAP) || kind >= 100
 }
 
-fn profile() -> CstProfile<u8> {
+pub(super) fn profile() -> CstProfile<u8> {
   CstProfile::new(
     map_tok,
     tokora::cst::KindValidator::new(in_kind_space),
@@ -623,6 +623,20 @@ fn pratt_fold_postfix<'inp>(
   _: Precedenced<(), i64>,
 ) -> PResult<'inp, i64, Ctx<'inp>> {
   Ok(operand)
+}
+
+pub(super) fn pratt_expr<'inp>(inp: &mut Ir<'inp>) -> PResult<'inp, i64, Ctx<'inp>> {
+  let out = pratt(
+    pratt_lhs,
+    pratt_rhs,
+    pratt_fold_prefix,
+    pratt_fold_infix,
+    pratt_fold_postfix,
+  )
+  .with_cst_kinds(bin_kinds)
+  .parse_input(inp)?;
+  while inp.next()?.is_some() {}
+  Ok(out)
 }
 
 /// Every infix fold wraps as a binary expression; nothing else records a node.

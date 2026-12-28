@@ -22,7 +22,7 @@ use tokora::{
 
 // ── The kinds, the profile and the tree ──────────────────────────────────────────────────────
 
-const K_ROOT: u16 = 1;
+pub(super) const K_ROOT: u16 = 1;
 const K_EXPR: u16 = 2;
 const K_LIT: u16 = 3;
 const K_BIN: u16 = 4;
@@ -39,7 +39,7 @@ fn in_kind_space(kind: u16) -> bool {
   matches!(kind, K_ROOT..=K_HOLE | K_ERR | K_GAP) || kind >= 100
 }
 
-fn profile() -> CstProfile<u8> {
+pub(super) fn profile() -> CstProfile<u8> {
   CstProfile::new(map_tok, KindValidator::new(in_kind_space), K_ERR, K_GAP)
 }
 
@@ -91,8 +91,8 @@ fn depth(node: &SyntaxNode<Raw>) -> usize {
     .unwrap_or(0)
 }
 
-type Ctx<'inp> = LosslessContext<'inp, Surface<'inp>, Fail, Verbose<Fail>>;
-type Ir<'inp> = Input<'inp, Ctx<'inp>>;
+pub(super) type Ctx<'inp> = LosslessContext<'inp, Surface<'inp>, Fail, Verbose<Fail>>;
+pub(super) type Ir<'inp> = Input<'inp, Ctx<'inp>>;
 /// What a parser of this file fails with.
 type Failed = Failure<Fail>;
 
@@ -138,12 +138,12 @@ fn drain<'inp>(input: &mut Ir<'inp>) -> Result<(), Failed> {
 /// neither trivia nor a prefix operator is a hole: one diagnostic, and an empty error node. With
 /// `failing`, a `#` is an error of the operand parser's own.
 #[derive(Debug, Clone, Copy)]
-struct Lit {
-  recovering: bool,
-  failing: bool,
+pub(super) struct Lit {
+  pub(super) recovering: bool,
+  pub(super) failing: bool,
 }
 
-const PLAIN: Lit = Lit {
+pub(super) const PLAIN: Lit = Lit {
   recovering: false,
   failing: false,
 };
@@ -218,7 +218,11 @@ where
 }
 
 /// A checked driver with a node of `K_EXPR`, and then the rest of the input drained.
-fn checked<'inp>(input: &mut Ir<'inp>, lit: Lit, floor: u8) -> Result<Result<(), Fail>, Failed> {
+pub(super) fn checked<'inp>(
+  input: &mut Ir<'inp>,
+  lit: Lit,
+  floor: u8,
+) -> Result<Result<(), Fail>, Failed> {
   let result = flat(TABLE, lit)
     .min_precedence(floor)
     .with_cst_kind(K_EXPR)

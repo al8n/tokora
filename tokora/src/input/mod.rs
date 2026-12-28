@@ -23,6 +23,8 @@ mod back;
 mod balance;
 mod look;
 mod session;
+#[cfg(feature = "rowan_0_17")]
+mod session_lossless;
 mod skip;
 
 use core::{fmt, mem};

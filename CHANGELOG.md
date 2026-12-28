@@ -67,6 +67,16 @@ red the day this section became `0.9.0`. `ci/changelog_structure.sh` enforces ev
 and will red until they do.
 -->
 
+## Unreleased
+
+<a id="unreleased-added"></a>
+
+### Added
+
+- **`PartialSession::parse_lossless` and `PartialSession::parse_lossless_in`** (under
+  `rowan_0_17`) run a lossless syntax-tree parse over growing prefixes under one `Budget` and
+  latch, minting a fresh `Sink` per attempt (#251).
+
 ## 0.14.1 (2026-12-28)
 
 <a id="0.14.1-performance"></a>

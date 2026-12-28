@@ -12,7 +12,7 @@ use tokora::{
 use crate::support::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum K {
+pub(super) enum K {
   Text,
   Open,
   Close,
@@ -30,7 +30,7 @@ impl fmt::Display for K {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Tok(K);
+pub(super) struct Tok(K);
 
 impl TokenT<'_> for Tok {
   type Kind = K;
@@ -49,12 +49,12 @@ impl TokenT<'_> for Tok {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Mode {
+pub(super) struct Mode {
   code: bool,
   parens: u32,
 }
 
-struct Template;
+pub(super) struct Template;
 
 impl<'inp> Lexer<'inp> for Template {
   type Offset = usize;
@@ -120,11 +120,11 @@ const ARGUMENT: u16 = 4;
 const BLANK: u16 = 5;
 const ERROR: u16 = 6;
 const GAP: u16 = 7;
-const ROOT: u16 = 8;
+pub(super) const ROOT: u16 = 8;
 const HOLE: u16 = 9;
 const CALL: u16 = 10;
 
-fn profile() -> CstProfile<K> {
+pub(super) fn profile() -> CstProfile<K> {
   let of = |kind: K, text: &str| match kind {
     K::Text => TEXT,
     K::Open | K::Close | K::Paren => MARK,
@@ -136,7 +136,7 @@ fn profile() -> CstProfile<K> {
   CstProfile::new(of, KindValidator::new(|kind| kind <= CALL), ERROR, GAP)
 }
 
-type Cx<'inp> = LosslessContext<'inp, Template, (), Fatal>;
+pub(super) type Cx<'inp> = LosslessContext<'inp, Template, (), Fatal>;
 type In<'inp> = Input<'inp, Cx<'inp>>;
 
 fn blanks<'inp>(inp: &mut In<'inp>) -> PResult<'inp, (), Cx<'inp>> {
@@ -169,7 +169,7 @@ fn hole<'inp>(inp: &mut In<'inp>) -> PResult<'inp, (), Cx<'inp>> {
   inp.expect(K::Close).map(drop)
 }
 
-fn template<'inp>(inp: &mut In<'inp>) -> PResult<'inp, (), Cx<'inp>> {
+pub(super) fn template<'inp>(inp: &mut In<'inp>) -> PResult<'inp, (), Cx<'inp>> {
   // A look over the whole text goes through every mode, and back to the first one.
   inp.look_ahead(|inp| while let Ok(Some(_)) = inp.next() {});
   while let Some(kind) = inp.peek()? {

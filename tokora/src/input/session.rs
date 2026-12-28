@@ -197,13 +197,40 @@ impl<S, O> PartialSession<S, O> {
     S: Clone,
     O: Default + Ord + Clone + TryInto<u64>,
   {
+    self.attempt(src, is_final, parts, parser).0
+  }
+
+  /// Where each attempt begins.
+  #[cfg(feature = "rowan_0_17")]
+  #[inline(always)]
+  pub(super) const fn state(&self) -> &S {
+    &self.state
+  }
+
+  /// Runs one attempt without requiring [`ReplaySafeEmitter`]: `parse_in` enforces that bound on
+  /// its own emitter, and `parse_lossless_in` enforces it on the emitter inside a fresh sink.
+  ///
+  /// Returns the emitter untouched when the attempt is refused by the latch or budget, or back
+  /// out of the input once the parser finishes.
+  pub(super) fn attempt<'inp, C, T>(
+    &mut self,
+    src: &'inp Src<'inp, C>,
+    is_final: bool,
+    parts: Parts<'inp, C>,
+    parser: impl FnOnce(&mut Input<'inp, C>) -> PResult<'inp, T, C>,
+  ) -> (PResult<'inp, T, C>, C::Emitter)
+  where
+    C: Context<'inp, Lexer: Lexer<'inp, Offset = O, State = S>>,
+    S: Clone,
+    O: Default + Ord + Clone + TryInto<u64>,
+  {
     let len: O = src.len();
     assert!(
       len >= self.committed,
       "the source is shorter than what the session took: a caller may only append to it"
     );
     if let Some(halt) = &self.latched {
-      return Err(Failure::Halt(halt.clone()));
+      return (Err(Failure::Halt(halt.clone())), parts.emitter);
     }
     // An overflow refuses, and no buffer comes near it.
     let spent = self
@@ -212,10 +239,13 @@ impl<S, O> PartialSession<S, O> {
     if let Budget::Bytes(budget) = self.budget
       && spent > budget
     {
-      return Err(Failure::Halt(Halt::Bytes {
-        at: self.committed.clone(),
-        limit: shown(budget),
-      }));
+      return (
+        Err(Failure::Halt(Halt::Bytes {
+          at: self.committed.clone(),
+          limit: shown(budget),
+        })),
+        parts.emitter,
+      );
     }
     self.spent = spent;
     let limits = Limits {
@@ -238,7 +268,7 @@ impl<S, O> PartialSession<S, O> {
     {
       self.latched = Some(halt.clone());
     }
-    out
+    (out, input.emitter)
   }
 }
 

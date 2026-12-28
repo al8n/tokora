@@ -9,7 +9,7 @@ use tokora::{
 use crate::support::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct Kind(u8);
+pub(super) struct Kind(u8);
 
 impl core::fmt::Display for Kind {
   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -18,10 +18,10 @@ impl core::fmt::Display for Kind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Byte(u8);
+pub(super) struct Byte(u8);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Refused;
+pub(super) struct Refused;
 
 impl TokenT<'_> for Byte {
   type Kind = Kind;
@@ -46,7 +46,7 @@ impl From<Refused> for E {
 }
 
 /// A token for each byte.
-struct Bytes;
+pub(super) struct Bytes;
 
 impl<'inp> Lexer<'inp> for Bytes {
   type Offset = usize;
@@ -79,17 +79,17 @@ impl<'inp> Lexer<'inp> for Bytes {
   }
 }
 
-type Cx<'a> = LosslessContext<'a, Bytes, E, Silent>;
+pub(super) type Cx<'a> = LosslessContext<'a, Bytes, E, Silent>;
 
 const TOKEN: u16 = 1;
-const ROOT: u16 = 2;
+pub(super) const ROOT: u16 = 2;
 
-fn profile() -> CstProfile<Kind> {
+pub(super) fn profile() -> CstProfile<Kind> {
   CstProfile::new(|_, _| TOKEN, KindValidator::new(|kind| kind <= 4), 3, 4)
 }
 
 /// Reads to the end, a level deeper behind each `(`.
-fn nest<'a>(inp: &mut Input<'a, Cx<'a>>) -> PResult<'a, (), Cx<'a>> {
+pub(super) fn nest<'a>(inp: &mut Input<'a, Cx<'a>>) -> PResult<'a, (), Cx<'a>> {
   while let Some(token) = inp.next()? {
     match token.data.0 {
       b'(' => inp.descend(nest)?,

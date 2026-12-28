@@ -64,6 +64,8 @@ mod input_ref;
 mod keyword;
 mod languages;
 mod lexer_error_paths;
+#[cfg(feature = "rowan_0_17")]
+mod lossless_session;
 mod many;
 mod misc;
 mod misc_parsers;

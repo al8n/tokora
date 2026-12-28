@@ -322,6 +322,108 @@ buffer.push_str(" 2 + 30");
 assert_eq!(session.parse::<Cx<'_>, _>(&buffer, true, Fatal, sum), Ok(33));
 ```
 
+### Lossless trees in a session
+
+With the `rowan` feature, [`PartialSession::parse_lossless`](crate::input::PartialSession::parse_lossless)
+(and [`PartialSession::parse_lossless_in`](crate::input::PartialSession::parse_lossless_in) with
+a caller's allocator) builds a fresh [`Sink`](crate::cst::Sink) for each attempt and hands back a
+[`Cst`](crate::cst::Cst) beside the parse result. The session's [`Budget`](crate::input::Budget)
+bounds the sum of both tokens and tree events across all attempts, while
+[`Limits::items`](crate::Limits::items) and the allocator bound the memory live during one attempt.
+Passing an owned inner emitter per attempt keeps only the last attempt's diagnostics; a refused
+attempt reads nothing and returns an unbound [`Cst`](crate::cst::Cst) whose
+[`finish`](crate::cst::Cst::finish) and [`finish_partial`](crate::cst::Cst::finish_partial) answer
+[`FinishError::NoSource`](crate::cst::FinishError::NoSource).
+
+```rust
+# #[cfg(feature = "rowan_0_17")] {
+# use tokora::{Token as TokenT, logos::{self, Logos}};
+# #[derive(Clone, Debug, Default, PartialEq)]
+# struct LexError;
+# impl From<()> for LexError { fn from(_: ()) -> Self { LexError } }
+# #[derive(Debug, Clone, PartialEq, Logos)]
+# #[logos(crate = logos, error = LexError)]
+# enum Tok {
+#   #[regex(r"[ \t\r\n]+")] Space,
+#   #[regex(r"[0-9]+", |lex| lex.slice().parse::<i64>().map_err(|_| LexError))]
+#   Int(i64),
+#   #[token("+")] Plus,
+# }
+# #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+# enum TokKind { Space, Int, Plus }
+# impl core::fmt::Display for TokKind {
+#   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+#     core::fmt::Debug::fmt(self, f)
+#   }
+# }
+# impl TokenT<'_> for Tok {
+#   type Kind = TokKind;
+#   type Error = LexError;
+#   const SCAN_LOOKAHEAD: tokora::ScanLookahead = tokora::ScanLookahead::Unbounded;
+#   const SURFACES_TRIVIA: bool = true;
+#   fn kind(&self) -> TokKind {
+#     match self { Tok::Space => TokKind::Space, Tok::Int(_) => TokKind::Int, Tok::Plus => TokKind::Plus }
+#   }
+#   fn is_trivia(&self) -> bool { matches!(self, Tok::Space) }
+# }
+# type SumLexer<'a> = tokora::lexer::LogosLexer<'a, Tok>;
+# use tokora::{
+#   Context, CstEmitter, Failure, Fatal, Halt, Input, PResult, ParseInput as _,
+#   combinator::node,
+#   cst::{CstProfile, KindValidator, LosslessContext},
+#   input::{Budget, PartialSession},
+# };
+# type Cx<'inp> = LosslessContext<'inp, SumLexer<'inp>, LexError, Fatal>;
+const ROOT: u16 = 0;
+const EXPR: u16 = 1;
+const SPACE: u16 = 2;
+const INT: u16 = 3;
+const PLUS: u16 = 4;
+const ERROR: u16 = 5;
+const GAP: u16 = 6;
+
+let profile = CstProfile::new(
+  |kind: TokKind, _: &str| match kind {
+    TokKind::Space => SPACE,
+    TokKind::Int => INT,
+    TokKind::Plus => PLUS,
+  },
+  KindValidator::new(|kind| kind <= GAP),
+  ERROR,
+  GAP,
+);
+
+fn sum<'inp, C>(inp: &mut Input<'inp, C>) -> PResult<'inp, i64, C>
+where
+  C: Context<'inp, Lexer = SumLexer<'inp>, Error = LexError>,
+  C::Emitter: CstEmitter<'inp, SumLexer<'inp>, LexError>,
+{
+  node(EXPR, |inp: &mut Input<'inp, C>| {
+    let mut total = 0i64;
+    while let Some(tok) = inp.next()? {
+      if let Tok::Int(n) = tok.data {
+        total += n;
+      }
+    }
+    Ok(total)
+  })
+  .parse_input(inp)
+}
+
+let mut session = PartialSession::new((), Budget::Bytes(1024));
+let mut buffer = String::from("1 +");
+
+let (partial_cst, first) = session.parse_lossless::<Cx<'_>, _, _>(&buffer, false, Fatal, profile, sum);
+assert!(matches!(first, Err(Failure::Halt(Halt::Incomplete { .. }))));
+assert_eq!(partial_cst.finish_partial(ROOT).0.unwrap().to_string(), "1 +");
+
+buffer.push_str(" 2 + 30");
+let (cst, out) = session.parse_lossless::<Cx<'_>, _, _>(&buffer, true, Fatal, profile, sum);
+assert_eq!(out, Ok(33));
+assert_eq!(cst.finish(ROOT).0.unwrap().to_string(), "1 + 2 + 30");
+# }
+```
+
 A grammar whose text is a row of items need not start over at all:
 [`resume`](crate::Input::resume) gives the place and the lexer's state between two items, and
 [`resume_at`](crate::Input::resume_at) makes an input that goes on from there when more has

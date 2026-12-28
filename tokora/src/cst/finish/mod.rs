@@ -334,8 +334,10 @@ pub enum FinishError {
 
   /// The sink was never told which source is read.
   ///
-  /// An input tells its emitter so before anything else. So the sink was in no input, or an emitter
-  /// around it does not pass on `bind`.
+  /// An input tells its emitter so before anything else. So the sink was in no input — as when
+  /// [`PartialSession::parse_lossless`](crate::input::PartialSession::parse_lossless) or
+  /// [`PartialSession::parse_lossless_in`](crate::input::PartialSession::parse_lossless_in)
+  /// refuses an attempt before reading — or an emitter around it does not pass on `bind`.
   #[error(
     "the sink was never told its source (was it in an input, and does each emitter around it pass \
      on `bind`?)"
