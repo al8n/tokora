@@ -148,7 +148,8 @@ mod surface_marks;
   feature = "bytes_1",
   feature = "bstr_1",
   feature = "hipstr_0_8",
-  feature = "packvec_0_2"
+  feature = "packvec_0_2",
+  feature = "packvec_0_3"
 ))]
 mod surface_sources;
 mod surface_unit_error;

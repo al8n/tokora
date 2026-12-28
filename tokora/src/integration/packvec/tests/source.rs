@@ -1,20 +1,4 @@
-use packvec_0_2::{
-  DefaultSize, InlineSize, Utf8Vec, Vec as PackVec,
-  typenum::{U0, U64},
-};
-
-use crate::Source;
-
-// The same matrix runs against three budgets: the default, a wide one, and `U0`, which keeps
-// every byte out of the handle.
-
-// ── Byte-shaped sources (`PackVec<u8, S>`) ─────────────────────────
-//
-// They mirror the `bytes_1::Bytes` source matrix: the bound-checked
-// `slice` body returns `None` for out-of-bounds ranges, and
-// `is_boundary` uses byte (not char) semantics.
-
-macro_rules! byte_source_tests {
+macro_rules! packvec_byte_source_tests {
   ($modname:ident, $ty:ty) => {
     mod $modname {
       use super::*;
@@ -144,17 +128,7 @@ macro_rules! byte_source_tests {
   };
 }
 
-byte_source_tests!(default_budget_bytes, PackVec<u8, DefaultSize>);
-byte_source_tests!(wide_budget_bytes, PackVec<u8, U64>);
-byte_source_tests!(heap_budget_bytes, PackVec<u8, U0>);
-
-// ── Str-shaped sources (`Utf8Vec<S>`) ──────────────────────────────
-//
-// They mirror the `&str` / `HipStr` source matrix: `slice` returns `None`
-// for out-of-bounds ranges AND for ranges that split a code point, and
-// `is_boundary` / `find_boundary` use char-boundary semantics.
-
-macro_rules! utf8_source_tests {
+macro_rules! packvec_utf8_source_tests {
   ($modname:ident, $ty:ty) => {
     mod $modname {
       use super::*;
@@ -280,37 +254,57 @@ macro_rules! utf8_source_tests {
   };
 }
 
-utf8_source_tests!(default_budget_utf8, Utf8Vec<DefaultSize>);
-utf8_source_tests!(wide_budget_utf8, Utf8Vec<U64>);
-utf8_source_tests!(heap_budget_utf8, Utf8Vec<U0>);
+macro_rules! packvec_source_tests {
+  ($packvec:ident) => {
+    mod source {
+      use $packvec::{
+        DefaultSize, InlineSize, Utf8Vec, Vec as PackVec,
+        typenum::{U0, U64},
+      };
 
-// A source of one budget slices into a source of the same budget.
-fn assert_slice_keeps_budget<S: InlineSize>(src: &PackVec<u8, S>) {
-  let sliced: Option<PackVec<u8, S>> = Source::slice(src, 1..3);
-  assert_eq!(sliced.as_deref(), Some(b"bc".as_slice()));
-}
+      use crate::Source;
 
-#[test]
-fn slice_keeps_the_budget() {
-  assert_slice_keeps_budget(&PackVec::<u8, DefaultSize>::copy_from_slice(b"abcde"));
-  assert_slice_keeps_budget(&PackVec::<u8, U0>::copy_from_slice(b"abcde"));
-}
+      // The same matrix runs against three budgets: the default, a wide one, and `U0`, which keeps
+      // every byte out of the handle.
 
-// Text past the inline capacity of the default budget is held on the heap, and every
-// operation of the source still agrees with the string.
-#[test]
-fn long_text_slices_like_the_string() {
-  let text: std::string::String = "\u{00E9}abc".repeat(40);
-  let src = Utf8Vec::<DefaultSize>::copy_from_str(&text);
-  assert!(text.len() > Utf8Vec::<DefaultSize>::INLINE_CAPACITY);
-  assert_eq!(Source::len(&src), text.len());
-  for end in 0..=text.len() {
-    assert_eq!(Source::is_boundary(&src, end), text.is_char_boundary(end));
-    let sliced = Source::slice(&src, 0..end);
-    if text.is_char_boundary(end) {
-      assert_eq!(sliced.as_deref(), Some(&text[..end]));
-    } else {
-      assert!(sliced.is_none());
+      packvec_byte_source_tests!(default_budget_bytes, PackVec<u8, DefaultSize>);
+      packvec_byte_source_tests!(wide_budget_bytes, PackVec<u8, U64>);
+      packvec_byte_source_tests!(heap_budget_bytes, PackVec<u8, U0>);
+
+      packvec_utf8_source_tests!(default_budget_utf8, Utf8Vec<DefaultSize>);
+      packvec_utf8_source_tests!(wide_budget_utf8, Utf8Vec<U64>);
+      packvec_utf8_source_tests!(heap_budget_utf8, Utf8Vec<U0>);
+
+      // A source of one budget slices into a source of the same budget.
+      fn assert_slice_keeps_budget<S: InlineSize>(src: &PackVec<u8, S>) {
+        let sliced: Option<PackVec<u8, S>> = Source::slice(src, 1..3);
+        assert_eq!(sliced.as_deref(), Some(b"bc".as_slice()));
+      }
+
+      #[test]
+      fn slice_keeps_the_budget() {
+        assert_slice_keeps_budget(&PackVec::<u8, DefaultSize>::copy_from_slice(b"abcde"));
+        assert_slice_keeps_budget(&PackVec::<u8, U0>::copy_from_slice(b"abcde"));
+      }
+
+      // Text past the inline capacity of the default budget is held on the heap, and every
+      // operation of the source still agrees with the string.
+      #[test]
+      fn long_text_slices_like_the_string() {
+        let text: std::string::String = "\u{00E9}abc".repeat(40);
+        let src = Utf8Vec::<DefaultSize>::copy_from_str(&text);
+        assert!(text.len() > Utf8Vec::<DefaultSize>::INLINE_CAPACITY);
+        assert_eq!(Source::len(&src), text.len());
+        for end in 0..=text.len() {
+          assert_eq!(Source::is_boundary(&src, end), text.is_char_boundary(end));
+          let sliced = Source::slice(&src, 0..end);
+          if text.is_char_boundary(end) {
+            assert_eq!(sliced.as_deref(), Some(&text[..end]));
+          } else {
+            assert!(sliced.is_none());
+          }
+        }
+      }
     }
-  }
+  };
 }

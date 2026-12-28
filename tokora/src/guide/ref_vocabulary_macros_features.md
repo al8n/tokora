@@ -547,6 +547,7 @@ currently-supported versioned feature (`bytes_1`), which pulls the optional depe
 | `bstr` / `bstr_1` | `BStr` byte-string source | `bstr_1` → `dep:bstr_1` | no_std **+ allocator**, CAS-free |
 | `hipstr` / `hipstr_0_8` | `HipStr` / `HipByt` source | `hipstr_0_8` → `dep:hipstr_0_8` | needs atomic CAS |
 | `packvec` / `packvec_0_2` | the vectors of packvec 0.2 as sources, and `VecMut` as a container, for every budget `S` and allocator `A` | `packvec_0_2` → `dep:packvec_0_2`; `std` and `alloc` forward to packvec's own, weakly | builds without atomic CAS (shared storage needs it) |
+| `packvec_0_3` | the vectors of packvec 0.3 as sources, and `VecMut` as a container, for every budget `S` and allocator `A` (can be enabled alongside `packvec_0_2`) | `packvec_0_3` → `dep:packvec_0_3`; `std` and `alloc` forward to packvec's own, weakly | builds without atomic CAS (shared storage needs it) |
 
 "Needs atomic CAS" is a property of the dependency, not of tokora: `bytes` and `hipstr`
 reach a refcounted buffer through `Arc`-shaped sharing whose `fetch_add` /
@@ -558,7 +559,8 @@ top of the allocator. `packvec` is the other: on a target without atomic CAS it 
 shared storage, and a handle holds only what fits inline or a static borrow, so its copying
 conversions (`ToEquivalent` and `IntoEquivalent`, which need a `SharedSize` budget) have no impl.
 That is pinned rather than asserted — CI compiles
-`--target thumbv6m-none-eabi --no-default-features --features alloc,bstr_1,packvec_0_2` on every
+`--target thumbv6m-none-eabi --no-default-features --features alloc,bstr_1,packvec_0_2` and
+`--features alloc,bstr_1,packvec_0_3` on every
 run. The CAS-needing two are documented here rather than pinned as expected-failures, because an
 expected-failure cell would go green for the wrong reason the day an upstream crate gained a
 CAS-free fallback.

@@ -139,24 +139,33 @@ over!(
   outlives: the_source
 );
 
-#[cfg(feature = "packvec_0_2")]
-over!(
-  packvec_bytes,
-  packvec_0_2::Vec<u8>,
-  source: |s: &str| packvec_0_2::Vec::<u8>::copy_from_slice(s.as_bytes()),
-  lent: |src| src,
-  bytes: |src| &src[..],
-  slice: |slice: &packvec_0_2::Vec<u8>| slice.to_vec(),
-  outlives: the_source
-);
+#[cfg(any(feature = "packvec_0_2", feature = "packvec_0_3"))]
+macro_rules! over_packvec {
+  ($bytes_mod:ident, $text_mod:ident, $packvec:ident) => {
+    over!(
+      $bytes_mod,
+      $packvec::Vec<u8>,
+      source: |s: &str| $packvec::Vec::<u8>::copy_from_slice(s.as_bytes()),
+      lent: |src| src,
+      bytes: |src| &src[..],
+      slice: |slice: &$packvec::Vec<u8>| slice.to_vec(),
+      outlives: the_source
+    );
+
+    over!(
+      $text_mod,
+      $packvec::Utf8Vec,
+      source: |s: &str| $packvec::Utf8Vec::copy_from_str(s),
+      lent: |src| src,
+      bytes: |src| src.as_str().as_bytes(),
+      slice: |slice: &$packvec::Utf8Vec| slice.as_str().as_bytes().to_vec(),
+      outlives: the_source
+    );
+  };
+}
 
 #[cfg(feature = "packvec_0_2")]
-over!(
-  packvec_text,
-  packvec_0_2::Utf8Vec,
-  source: |s: &str| packvec_0_2::Utf8Vec::copy_from_str(s),
-  lent: |src| src,
-  bytes: |src| src.as_str().as_bytes(),
-  slice: |slice: &packvec_0_2::Utf8Vec| slice.as_str().as_bytes().to_vec(),
-  outlives: the_source
-);
+over_packvec!(packvec_0_2_bytes, packvec_0_2_text, packvec_0_2);
+
+#[cfg(feature = "packvec_0_3")]
+over_packvec!(packvec_0_3_bytes, packvec_0_3_text, packvec_0_3);

@@ -167,17 +167,28 @@ impl<O, A: core::alloc::Allocator> NewIn<A> for std::vec::Vec<O, A> {
   }
 }
 
-#[cfg(feature = "packvec_0_2")]
-impl<O, S, A> NewIn<A> for packvec_0_2::VecMut<O, S, A>
-where
-  S: packvec_0_2::WritableSize<O>,
-  A: packvec_0_2::Allocator,
-{
-  #[inline(always)]
-  fn new_in(alloc: A) -> Self {
-    Self::new_in(alloc)
-  }
+#[cfg(any(feature = "packvec_0_2", feature = "packvec_0_3"))]
+macro_rules! packvec_new_in {
+  ($packvec:ident, $feature:literal) => {
+    #[cfg_attr(docsrs, doc(cfg(feature = $feature)))]
+    impl<O, S, A> NewIn<A> for $packvec::VecMut<O, S, A>
+    where
+      S: $packvec::WritableSize<O>,
+      A: $packvec::Allocator,
+    {
+      #[inline(always)]
+      fn new_in(alloc: A) -> Self {
+        Self::new_in(alloc)
+      }
+    }
+  };
 }
+
+#[cfg(feature = "packvec_0_2")]
+packvec_new_in!(packvec_0_2, "packvec_0_2");
+
+#[cfg(feature = "packvec_0_3")]
+packvec_new_in!(packvec_0_3, "packvec_0_3");
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 macro_rules! from_the_heap {

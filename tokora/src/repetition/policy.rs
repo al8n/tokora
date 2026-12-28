@@ -966,10 +966,20 @@ sees_no_marks! {
   [O] std::collections::VecDeque<O>: Allocated;
 }
 
-#[cfg(feature = "packvec_0_2")]
-sees_no_marks! {
-  [O, S: packvec_0_2::SharedSize, A: packvec_0_2::Allocator] packvec_0_2::VecMut<O, S, A>: Allocated;
+#[cfg(any(feature = "packvec_0_2", feature = "packvec_0_3"))]
+macro_rules! packvec_sees_no_marks {
+  ($packvec:ident) => {
+    sees_no_marks! {
+      [O, S: $packvec::SharedSize, A: $packvec::Allocator] $packvec::VecMut<O, S, A>: Allocated;
+    }
+  };
 }
+
+#[cfg(feature = "packvec_0_2")]
+packvec_sees_no_marks!(packvec_0_2);
+
+#[cfg(feature = "packvec_0_3")]
+packvec_sees_no_marks!(packvec_0_3);
 
 #[cfg(feature = "heapless_0_9")]
 sees_no_marks! {

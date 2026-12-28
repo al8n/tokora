@@ -1144,6 +1144,8 @@ jobs:
       # expected-failures — an expected-fail cell inverts silently the day upstream fixes it.
       - name: cargo check --target thumbv6m-none-eabi --no-default-features --features alloc,bstr_1,packvec_0_2
         run: cargo check --target thumbv6m-none-eabi --no-default-features --features alloc,bstr_1,packvec_0_2
+      - name: cargo check --target thumbv6m-none-eabi --no-default-features --features alloc,bstr_1,packvec_0_3
+        run: cargo check --target thumbv6m-none-eabi --no-default-features --features alloc,bstr_1,packvec_0_3
 
   # ── Gate: docs build with deny-warnings ─────────────────────────────────────
   doc:

@@ -450,85 +450,128 @@ fn hipstr_equivalent_both_directions() {
 
 // ── packvec `Equivalent` (both directions) ──────────────────────────────────
 
+#[cfg(all(
+  any(feature = "packvec_0_2", feature = "packvec_0_3"),
+  any(feature = "std", feature = "alloc")
+))]
+macro_rules! packvec_bytes_equiv_matrix {
+  ($packvec:ident, $size:ty, $equiv:ident) => {{
+    type B = $packvec::Vec<u8, $size>;
+    let b = B::copy_from_slice(b"hello");
+    // `B` on the left (the previously-missing direction).
+    assert!($equiv::<B, str>(&b, "hello"));
+    assert!(!$equiv::<B, str>(&b, "world"));
+    assert!($equiv::<B, [u8]>(&b, b"hello"));
+    assert!(!$equiv::<B, [u8]>(&b, b"world"));
+    assert!($equiv::<B, B>(&b, &B::copy_from_slice(b"hello")));
+    assert!(!$equiv::<B, B>(&b, &B::copy_from_slice(b"world")));
+    // The other budgets compare by their bytes.
+    assert!($equiv::<B, $packvec::Vec<u8, $packvec::typenum::U0>>(
+      &b,
+      &$packvec::Vec::<u8, $packvec::typenum::U0>::copy_from_slice(b"hello")
+    ));
+    assert!(!$equiv::<B, $packvec::Vec<u8, $packvec::typenum::U64>>(
+      &b,
+      &$packvec::Vec::<u8, $packvec::typenum::U64>::copy_from_slice(b"world")
+    ));
+    // str/[u8] on the left (existing blanket direction).
+    assert!($equiv::<str, B>("hello", &b));
+    assert!($equiv::<[u8], B>(b"hello", &b));
+  }};
+}
+
+#[cfg(all(
+  any(feature = "packvec_0_2", feature = "packvec_0_3"),
+  any(feature = "std", feature = "alloc")
+))]
+macro_rules! packvec_utf8_equiv_matrix {
+  ($packvec:ident, $size:ty, $equiv:ident) => {{
+    type U = $packvec::Utf8Vec<$size>;
+    let u = U::copy_from_str("hello");
+    // `U` on the left (the previously-missing direction).
+    assert!($equiv::<U, str>(&u, "hello"));
+    assert!(!$equiv::<U, str>(&u, "world"));
+    assert!($equiv::<U, [u8]>(&u, b"hello"));
+    assert!(!$equiv::<U, [u8]>(&u, b"world"));
+    assert!($equiv::<U, U>(&u, &U::copy_from_str("hello")));
+    assert!(!$equiv::<U, U>(&u, &U::copy_from_str("world")));
+    // The other budgets compare by their bytes.
+    assert!($equiv::<U, $packvec::Utf8Vec<$packvec::typenum::U0>>(
+      &u,
+      &$packvec::Utf8Vec::<$packvec::typenum::U0>::copy_from_str("hello")
+    ));
+    assert!(!$equiv::<U, $packvec::Utf8Vec<$packvec::typenum::U64>>(
+      &u,
+      &$packvec::Utf8Vec::<$packvec::typenum::U64>::copy_from_str("world")
+    ));
+    // str/[u8] on the left (existing blanket direction).
+    assert!($equiv::<str, U>("hello", &u));
+    assert!($equiv::<[u8], U>(b"hello", &u));
+  }};
+}
+
 // The `U0` budget keeps its bytes on the heap, which `packvec` has under `std` or `alloc`.
-#[cfg(all(feature = "packvec_0_2", any(feature = "std", feature = "alloc")))]
-#[test]
-fn packvec_equivalent_both_directions() {
-  use packvec_0_2::{
-    DefaultSize, Utf8Vec, Vec as PackVec,
-    typenum::{U0, U64},
+#[cfg(all(
+  any(feature = "packvec_0_2", feature = "packvec_0_3"),
+  any(feature = "std", feature = "alloc")
+))]
+macro_rules! packvec_equivalent_test {
+  ($test_name:ident, $packvec:ident) => {
+    #[test]
+    fn $test_name() {
+      use tokora::utils::Equivalent;
+      use $packvec::{
+        DefaultSize,
+        typenum::{U0, U64},
+      };
+
+      // Same rationale as `hipstr_equivalent_both_directions` above: this helper
+      // forces the *impl* to be resolved for the concrete `A`, so method-call
+      // syntax can't silently deref-coerce past a missing `A: Equivalent<B>` impl.
+      fn equiv<A, B>(a: &A, b: &B) -> bool
+      where
+        A: Equivalent<B> + ?Sized,
+        B: ?Sized,
+      {
+        a.equivalent(b)
+      }
+
+      // The byte vector, for a budget that holds the bytes inline, a wider one, and one that holds none.
+      packvec_bytes_equiv_matrix!($packvec, DefaultSize, equiv);
+      packvec_bytes_equiv_matrix!($packvec, U64, equiv);
+      packvec_bytes_equiv_matrix!($packvec, U0, equiv);
+
+      packvec_utf8_equiv_matrix!($packvec, DefaultSize, equiv);
+      packvec_utf8_equiv_matrix!($packvec, U64, equiv);
+      packvec_utf8_equiv_matrix!($packvec, U0, equiv);
+    }
   };
+}
+
+#[cfg(all(feature = "packvec_0_2", any(feature = "std", feature = "alloc")))]
+packvec_equivalent_test!(packvec_0_2_equivalent_both_directions, packvec_0_2);
+
+#[cfg(all(feature = "packvec_0_3", any(feature = "std", feature = "alloc")))]
+packvec_equivalent_test!(packvec_0_3_equivalent_both_directions, packvec_0_3);
+
+#[cfg(all(
+  feature = "packvec_0_2",
+  feature = "packvec_0_3",
+  any(feature = "std", feature = "alloc")
+))]
+#[test]
+fn packvec_0_2_and_0_3_coexist() {
   use tokora::utils::Equivalent;
 
-  // Same rationale as `hipstr_equivalent_both_directions` above: this helper
-  // forces the *impl* to be resolved for the concrete `A`, so method-call
-  // syntax can't silently deref-coerce past a missing `A: Equivalent<B>` impl.
-  fn equiv<A, B>(a: &A, b: &B) -> bool
-  where
-    A: Equivalent<B> + ?Sized,
-    B: ?Sized,
-  {
-    a.equivalent(b)
-  }
+  let b2 = packvec_0_2::Bytes::copy_from_slice(b"hello");
+  let b3 = packvec_0_3::Bytes::copy_from_slice(b"hello");
+  let u2 = packvec_0_2::Utf8Bytes::copy_from_str("hello");
+  let u3 = packvec_0_3::Utf8Bytes::copy_from_str("hello");
 
-  // The byte vector, for a budget that holds the bytes inline, a wider one, and one that holds none.
-  macro_rules! bytes_matrix {
-    ($size:ty) => {{
-      type B = PackVec<u8, $size>;
-      let b = B::copy_from_slice(b"hello");
-      // `B` on the left (the previously-missing direction).
-      assert!(equiv::<B, str>(&b, "hello"));
-      assert!(!equiv::<B, str>(&b, "world"));
-      assert!(equiv::<B, [u8]>(&b, b"hello"));
-      assert!(!equiv::<B, [u8]>(&b, b"world"));
-      assert!(equiv::<B, B>(&b, &B::copy_from_slice(b"hello")));
-      assert!(!equiv::<B, B>(&b, &B::copy_from_slice(b"world")));
-      // The other budgets compare by their bytes.
-      assert!(equiv::<B, PackVec<u8, U0>>(
-        &b,
-        &PackVec::<u8, U0>::copy_from_slice(b"hello")
-      ));
-      assert!(!equiv::<B, PackVec<u8, U64>>(
-        &b,
-        &PackVec::<u8, U64>::copy_from_slice(b"world")
-      ));
-      // str/[u8] on the left (existing blanket direction).
-      assert!(equiv::<str, B>("hello", &b));
-      assert!(equiv::<[u8], B>(b"hello", &b));
-    }};
-  }
-
-  bytes_matrix!(DefaultSize);
-  bytes_matrix!(U64);
-  bytes_matrix!(U0);
-
-  macro_rules! utf8_matrix {
-    ($size:ty) => {{
-      type U = Utf8Vec<$size>;
-      let u = U::copy_from_str("hello");
-      // `U` on the left (the previously-missing direction).
-      assert!(equiv::<U, str>(&u, "hello"));
-      assert!(!equiv::<U, str>(&u, "world"));
-      assert!(equiv::<U, [u8]>(&u, b"hello"));
-      assert!(!equiv::<U, [u8]>(&u, b"world"));
-      assert!(equiv::<U, U>(&u, &U::copy_from_str("hello")));
-      assert!(!equiv::<U, U>(&u, &U::copy_from_str("world")));
-      // The other budgets compare by their bytes.
-      assert!(equiv::<U, Utf8Vec<U0>>(
-        &u,
-        &Utf8Vec::<U0>::copy_from_str("hello")
-      ));
-      assert!(!equiv::<U, Utf8Vec<U64>>(
-        &u,
-        &Utf8Vec::<U64>::copy_from_str("world")
-      ));
-      // str/[u8] on the left (existing blanket direction).
-      assert!(equiv::<str, U>("hello", &u));
-      assert!(equiv::<[u8], U>(b"hello", &u));
-    }};
-  }
-
-  utf8_matrix!(DefaultSize);
-  utf8_matrix!(U64);
-  utf8_matrix!(U0);
+  assert!(b2.equivalent(&b3));
+  assert!(b3.equivalent(&b2));
+  assert!(u2.equivalent(&u3));
+  assert!(u3.equivalent(&u2));
+  assert!(b2.equivalent(&u3));
+  assert!(u3.equivalent(&b2));
 }

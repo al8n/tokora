@@ -73,6 +73,11 @@ and will red until they do.
 
 ### Added
 
+- **packvec 0.3: the `packvec_0_3` feature beside `packvec_0_2`.** Provides the same `Source`,
+  `Slice`, `CstText`, `Container`, `NewIn`, `Equivalent`, `ToEquivalent`, `IntoEquivalent`, and
+  repetition-policy implementations for `packvec` 0.3 from one shared macro definition, with weak
+  `alloc` and `std` forwarding and simultaneous `packvec_0_2` + `packvec_0_3` builds. The
+  unversioned `packvec` alias remains `packvec_0_2` until 0.15.
 - **`PartialSession::parse_lossless` and `PartialSession::parse_lossless_in`** (under
   `rowan_0_17`) run a lossless syntax-tree parse over growing prefixes under one `Budget` and
   latch, minting a fresh `Sink` per attempt (#251).

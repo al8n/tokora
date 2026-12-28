@@ -1,13 +1,4 @@
-use packvec_0_2::{
-  DefaultSize, Utf8Vec, Vec as PackVec,
-  typenum::{U0, U64},
-};
-
-use crate::Slice;
-
-// ── PackVec<u8, S> Slice tests ─────────────────────────────────────
-
-macro_rules! byte_slice_tests {
+macro_rules! packvec_byte_slice_tests {
   ($modname:ident, $ty:ty) => {
     mod $modname {
       use super::*;
@@ -50,13 +41,7 @@ macro_rules! byte_slice_tests {
   };
 }
 
-byte_slice_tests!(default_budget_bytes, PackVec<u8, DefaultSize>);
-byte_slice_tests!(wide_budget_bytes, PackVec<u8, U64>);
-byte_slice_tests!(heap_budget_bytes, PackVec<u8, U0>);
-
-// ── Utf8Vec<S> Slice tests ─────────────────────────────────────────
-
-macro_rules! utf8_slice_tests {
+macro_rules! packvec_utf8_slice_tests {
   ($modname:ident, $ty:ty) => {
     mod $modname {
       use super::*;
@@ -99,6 +84,23 @@ macro_rules! utf8_slice_tests {
   };
 }
 
-utf8_slice_tests!(default_budget_utf8, Utf8Vec<DefaultSize>);
-utf8_slice_tests!(wide_budget_utf8, Utf8Vec<U64>);
-utf8_slice_tests!(heap_budget_utf8, Utf8Vec<U0>);
+macro_rules! packvec_slice_tests {
+  ($packvec:ident) => {
+    mod slice {
+      use $packvec::{
+        DefaultSize, Utf8Vec, Vec as PackVec,
+        typenum::{U0, U64},
+      };
+
+      use crate::Slice;
+
+      packvec_byte_slice_tests!(default_budget_bytes, PackVec<u8, DefaultSize>);
+      packvec_byte_slice_tests!(wide_budget_bytes, PackVec<u8, U64>);
+      packvec_byte_slice_tests!(heap_budget_bytes, PackVec<u8, U0>);
+
+      packvec_utf8_slice_tests!(default_budget_utf8, Utf8Vec<DefaultSize>);
+      packvec_utf8_slice_tests!(wide_budget_utf8, Utf8Vec<U64>);
+      packvec_utf8_slice_tests!(heap_budget_utf8, Utf8Vec<U0>);
+    }
+  };
+}

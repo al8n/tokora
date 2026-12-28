@@ -171,10 +171,10 @@ delegate `is_boundary` straight to the `[u8]` rule (`i <= len`); the text-shaped
 | [`bstr`](https://docs.rs/bstr) | `bstr_1` | `BStr` | borrowed | bytes — `u8` | `&'a BStr` |
 | [`hipstr`](https://docs.rs/hipstr) | `hipstr_0_8` | `HipStr<'_>` | owned *or* borrowed | text — `char` | `HipStr<'_>` |
 | [`hipstr`](https://docs.rs/hipstr) | `hipstr_0_8` | `HipByt<'_>` | owned *or* borrowed | bytes — `u8` | `HipByt<'_>` |
-| [`packvec`](https://docs.rs/packvec) | `packvec_0_2` | `Vec<u8, S, A>` | owned (inline up to its budget `S`, else shared) | bytes — `u8` | `Vec<u8, S, A>` |
-| [`packvec`](https://docs.rs/packvec) | `packvec_0_2` | `Utf8Vec<S, A>` | owned (inline up to its budget `S`, else shared) | text — `char` | `Utf8Vec<S, A>` |
-| [`packvec`](https://docs.rs/packvec) | `packvec_0_2` | `LocalVec<u8, S, A>`, `ThinVec<u8, A>`, `LocalThinVec<u8, A>`, `VecMut<u8, S, A>` | lends its bytes | bytes — `u8` | `&[u8]` |
-| [`packvec`](https://docs.rs/packvec) | `packvec_0_2` | `Utf8VecMut<S, A>` | lends its text | text — `char` | `&str` |
+| [`packvec`](https://docs.rs/packvec) | `packvec_0_2`, `packvec_0_3` | `Vec<u8, S, A>` | owned (inline up to its budget `S`, else shared) | bytes — `u8` | `Vec<u8, S, A>` |
+| [`packvec`](https://docs.rs/packvec) | `packvec_0_2`, `packvec_0_3` | `Utf8Vec<S, A>` | owned (inline up to its budget `S`, else shared) | text — `char` | `Utf8Vec<S, A>` |
+| [`packvec`](https://docs.rs/packvec) | `packvec_0_2`, `packvec_0_3` | `LocalVec<u8, S, A>`, `ThinVec<u8, A>`, `LocalThinVec<u8, A>`, `VecMut<u8, S, A>` | lends its bytes | bytes — `u8` | `&[u8]` |
+| [`packvec`](https://docs.rs/packvec) | `packvec_0_2`, `packvec_0_3` | `Utf8VecMut<S, A>` | lends its text | text — `char` | `&str` |
 
 The single most important column is **`Slice<'a>`**. For the borrowed backends it is a plain
 reference, as you would expect. But for the *owned* backends it is the owner type again, not a
@@ -200,7 +200,7 @@ A quick tour of what each backend is *for*:
   stored inline, a reference-counted heap share, or a borrow — and slicing it preserves whichever
   it is, so it is the flexible choice when you do not know in advance whether inputs are tiny or
   huge.
-- **`packvec_0_2`** exposes two generic families from [`packvec`](https://docs.rs/packvec), each
+- **`packvec_0_2` / `packvec_0_3`** expose two generic families from [`packvec`](https://docs.rs/packvec), each
   over every inline budget `S` (a `typenum` size, or `BytesN<N>` / `Utf8BytesN<N>` for a byte
   count; the default is four machine words, and `U0` keeps every byte out of the handle): the
   byte-shaped `packvec::Vec<u8, S>` (`packvec::Bytes` at the default budget) and the text-shaped
@@ -215,9 +215,10 @@ The feature that turns a backend on is `bytes_1`, not `bytes`; `hipstr_0_8`, not
 versioned feature enables a `package`-renamed optional dependency pinned to one SemVer-major line
 of the upstream crate (`bytes_1 = { package = "bytes", version = "1", … }`), and a bare alias
 forwards to the current one (`bytes = ["bytes_1"]`). The name is the crate's own plus its version,
-so the feature, the module and the extern crate carry one spelling
-(`packvec_0_2` → `integration::packvec_0_2`, `packvec_0_2::Utf8Vec`), and a crate with two
-supported lines would carry both side by side, the unversioned alias selecting the newer. This is the
+so the feature and the extern crate carry one spelling (`packvec_0_2::Utf8Vec`,
+`packvec_0_3::Utf8Vec`), and two supported major lines sit side by side without conflict
+(`packvec` stays an alias for `packvec_0_2` throughout 0.14 so callers naming it keep their 0.2
+types). This is the
 same discipline the crate uses for the logos adapter (`logos_0_16`, the only supported major —
 0.14 and 0.15 have been retired): the version in the name is what lets a future major be added
 as a purely additive feature, no breaking change to anyone pinned to the current one.
@@ -250,12 +251,12 @@ The feature graph layers up from there:
 
 The backend features themselves are uniform about `std`: none implies it.
 
-- `bytes_1`, `bstr_1`, `hipstr_0_8` and `packvec_0_2` all bring their crates
+- `bytes_1`, `bstr_1`, `hipstr_0_8`, `packvec_0_2` and `packvec_0_3` all bring their crates
   in with `default-features = false`, so enabling a backend does **not** drag in `std`. Every
   backend compiles with neither `std` nor `alloc` turned on in tokora (the owned buffers still need
   a global allocator to *link* into a final binary, but tokora's feature graph leaves that choice
   to you rather than forcing it).
-- `packvec_0_2` follows tokora's own tiers: `std` forwards to packvec's `std` and `alloc` to its
+- `packvec_0_2` and `packvec_0_3` follow tokora's own tiers: `std` forwards to packvec's `std` and `alloc` to its
   `alloc`, each weakly, so neither tier turns packvec on. With neither, a handle holds only what
   fits inline (or a static borrow). The conversions that copy an input (`ToEquivalent` and
   `IntoEquivalent`) are implemented for the budgets that are `packvec::SharedSize`, which take an

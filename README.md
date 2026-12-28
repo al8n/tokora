@@ -248,7 +248,7 @@ version.
 | `bytes`, `bytes_1` | `bytes::Bytes` as a source. |
 | `bstr`, `bstr_1` | `bstr::BStr` as a source. |
 | `hipstr`, `hipstr_0_8` | `HipStr` and `HipByt` as sources. |
-| `packvec`, `packvec_0_2` | The vectors of `packvec` as sources, and `VecMut` as a container. |
+| `packvec`, `packvec_0_2`, `packvec_0_3` | The vectors of `packvec` 0.2 (`packvec` / `packvec_0_2`) and 0.3 (`packvec_0_3`) as sources, and `VecMut` as a container. |
 | `smallvec`, `smallvec_1` | `SmallVec` as a container, with `alloc` or `std`. |
 | `heapless`, `heapless_0_9` | `heapless::Vec` and `Deque` as containers. |
 | `tinyvec`, `tinyvec_1` | `ArrayVec` and `SliceVec` as containers, and `TinyVec` with `alloc`. |
