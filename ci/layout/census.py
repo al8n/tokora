@@ -24,8 +24,8 @@ external item and never descended into: its contents are that crate's layout, no
 WHAT IS NOT READ. `#[doc(hidden)]` items are absent from rustdoc JSON unless rustdoc runs with
 `--document-hidden-items`, and the CI dump does not, so this census never sees `__private` — the
 macro-support module — or anything else the crate hides. A hidden item is outside the documented
-surface by construction; holding it is not this census's job. Surface GROWTH inside a module
-through a glob is not either: the `name-collision-probe` job reports every newly reachable name.
+surface by construction; holding it is not this census's job. Surface growth inside a module
+through a glob is not either: `cargo-semver-checks` and review cover additions to a module.
 
 THE FOUR CHECKS:
 

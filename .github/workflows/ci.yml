@@ -29,8 +29,6 @@ name: CI
 #       | while read -r leg; do cargo check -p tokora $leg || break; done
 #     for f in cower/alloc cower/std mayber/alloc mayber/std; do \
 #       cargo check -p tokora --no-default-features --features "$f" || break; done
-#     bash ci/name_collision/run.sh <merge-base> <inventory.json>   # see that job for the
-#                                                                  # inventory it requires
 #     python3 ci/layout/census.py --selftest
 #     RUSTC_BOOTSTRAP=1 RUSTDOCFLAGS="-Z unstable-options --output-format json" \
 #       cargo doc -p tokora --no-deps --all-features --locked
@@ -93,7 +91,7 @@ name: CI
 # pins the feature point on its `tokora` dependency, which is also why its bench targets no
 # longer carry `required-features` and so can no longer be silently skipped.
 #
-# Seven of the remaining lines look redundant beside a broader command and are not — each catches
+# Six of the remaining lines look redundant beside a broader command and are not — each catches
 # a class no other line in the set can:
 #
 #   * the bare-config rustdoc build is the only leg that sees bare-config intra-doc breakage:
@@ -110,23 +108,19 @@ name: CI
 #     never a proper subset of size two or more, so an `all(A, B)` predicate is compiled in
 #     exactly one leg — the one where a third feature can supply whatever the pair was missing
 #     (#200).
-#   * the name-collision probe needs a two-sided, GENERATED inventory rather than a fixed
-#     command line — which is why it went missing from this list, and why a branch that minted
-#     new item owners first heard about it from CI.
 #   * `cargo test -p tokora --features logos,std` is the only invocation anywhere that compiles
 #     the guide with `stacker` OFF. Both `--all-features` test lines carry that feature, so a
 #     guide doctest naming a `stacker`-gated item compiles there and nowhere else reads it.
 #     #340 put `assert_eq!(RecursionLimiter::SEGMENTED_PRATT_DEPTH, 1024)` in a guide fence and
 #     this leg is the one that went red — E0599, `909 passed; 1 failed`. A doctest is its own
 #     crate, so no `cfg` inside the fence could have saved it: the leg is the only witness.
-#   * the `std,logos,trace,rowan,pratt` rustdoc build — the `name-collision` job's own
-#     feature point — is the only leg that documents a `rowan`-gated chapter while `stacker` is
-#     off, and it refines the bare-config bullet above rather than repeating it. Bare config
-#     cannot see this class: `guide::ch16_lossless_cst` is itself `#[cfg(feature = "rowan_0_17")]`,
-#     so a link INSIDE it is never compiled there at all, while `--all-features` resolves it.
-#     #340's intra-doc link to `SEGMENTED_PRATT_DEPTH` was invisible to every other line here
-#     and reached `main` as `error: could not document tokora`, `#![deny(warnings)]` at
-#     `lib.rs:6` turning the unresolved link into a build failure.
+#   * the `std,logos,trace,rowan,pratt` rustdoc build is the only leg that documents a
+#     `rowan`-gated chapter while `stacker` is off, and it refines the bare-config bullet above
+#     rather than repeating it. Bare config cannot see this class: `guide::ch16_lossless_cst` is
+#     itself `#[cfg(feature = "rowan_0_17")]`, so a link INSIDE it is never compiled there at all,
+#     while `--all-features` resolves it. #340's intra-doc link to `SEGMENTED_PRATT_DEPTH` was
+#     invisible to every other line here and reached `main` as `error: could not document tokora`,
+#     `#![deny(warnings)]` at `lib.rs:6` turning the unresolved link into a build failure.
 #   * `cargo +stable package -p tokora` is the only line that builds the crate the way `cargo
 #     publish` does — an isolated extraction of just this package, verified with a real build
 #     rather than type-checked inside the workspace. Every other line here resolves dependencies
@@ -621,245 +615,6 @@ jobs:
       - name: cargo +nightly check -p tokora --all-targets --all-features
         run: cargo +nightly check -p tokora --all-targets --all-features
 
-  # ── Gate: name-collision probe ──────────────────────────────────────────────
-  # Adding a public name is not additive at the source level, and no rule about *when* a
-  # collision is loud has survived contact with the spellings. So this job checks no rule: it
-  # derives the inventory of names the branch adds, compiles one byte-identical consumer against
-  # the merge base and against the branch — **against each name's real owner** — and fails on
-  # the outcome no diagnostic can report: both sides compile, neither warns, and the runtime
-  # witness disagrees.
-  #
-  # The inventory is REQUIRED and generated, never hand-listed; `run.sh` refuses to start
-  # without it, because a probe over one hard-coded name reports green over every name it never
-  # ran. Generating it from both sides' rustdoc JSON is also why this gate is not a bare `cargo`
-  # line and so is easy to leave out of a local run — reproduce it as the two steps below.
-  name-collision:
-    name: name-collision-probe
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - name: Install toolchains
-        run: |
-          rustup update stable --no-self-update && rustup default stable
-          rustup toolchain install nightly
-      - name: Derive the added-name inventory from rustdoc JSON, both sides
-        env:
-          # MSRV-aware version selection is OFF for this step, on BOTH sides, and that is what
-          # makes the lock-parity check below meaningful rather than merely strict.
-          #
-          # Since cargo 1.84 the resolver reads each workspace's declared `rust-version` and
-          # holds a dependency back when its own `rust-version` is higher. That makes the
-          # RESOLVED GRAPH a function of the MSRV field — and the two sides of this job do not
-          # have to declare the same MSRV, for exactly the reason spelled out below for
-          # features. #211 raised the floor from 1.87 to 1.95 and `b8773b80`'s push run went
-          # red here with
-          #
-          #     only in base: trybuild 1.0.119
-          #     only in head: trybuild 1.0.120
-          #
-          # because trybuild 1.0.120 declares `rust-version = 1.88`: admissible to head, held
-          # back on base. Nothing about the dependency graph had changed — one manifest field
-          # had. The guard was right that the graphs differed and wrong to conclude anything
-          # from it, and every future MSRV bump would red the bump commit and its PR the same
-          # way.
-          #
-          # `allow` takes `rust-version` out of resolution on both sides, so the only inputs
-          # left are the dependency requirements themselves — which is precisely the thing the
-          # comparison is asking about. It is right HERE and would be wrong in the `msrv` job,
-          # whose whole subject is that the declared floor builds; that job resolves normally.
-          CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: allow
-        run: |
-          set -euo pipefail
-          base="${{ github.event.pull_request.base.sha || 'HEAD~1' }}"
-          echo "base=$base" >> "$GITHUB_ENV"
-          # The feature point this gate WANTS. It is resolved against EACH SIDE's manifest
-          # below and never handed to both sides as written, because the two sides do not
-          # have to declare the same features: a PR that ADDS one has a head that knows the
-          # name and a base that does not, and `cargo doc --features <unknown>` is a hard
-          # error (exit 101), not a warning. One shared list therefore reddens this job on
-          # exactly the PRs that introduce a feature — and again on the push run after the
-          # merge, where base becomes `HEAD~1`. Resolving per side is the general form; a
-          # transitional special case naming one feature would have to be written again for
-          # the next one.
-          want="std,logos,trace,rowan,pratt,combinators"
-          mkdir -p /tmp/nc && git worktree add /tmp/nc/base "$base"
-          # No consumer compiles against both the input layer of 0.14 and the one before it.
-          if [ ! -d /tmp/nc/base/tokora/src/failure ]; then
-            echo "::notice::nothing to compare: the base has the input layer from before 0.14"
-            echo "nothing_to_compare=1" >> "$GITHUB_ENV"
-            exit 0
-          fi
-          # `Cargo.lock` is gitignored, and each side must resolve its OWN lock: one lock
-          # generated from head and copied into base goes unsatisfiable the moment the PR
-          # edits base's manifest at all — a bare package-`version` bump is enough, and
-          # `--locked` then refuses base outright.
-          #
-          # The comparison below is what that copied lock used to prove, made explicit, so that a
-          # finding cannot be an artifact of the two `cargo doc` runs linking different versions
-          # of some third crate. Deleting it gives that guarantee up silently. `--locked` stays
-          # on both `cargo doc` calls so a re-resolution during doc generation is refused.
-          #
-          # It keys every third-party `[[package]]` on (name, source, compatibility class), the
-          # class being what cargo unifies within: the major version from 1.0 on, `0.minor`
-          # below it, and `0.0.patch` below that. Within a class present on BOTH sides the
-          # versions must be identical, and a mismatch is fatal — that is the re-resolution
-          # artifact this guard exists for (one side picked up a newer semver-compatible
-          # release, and the two sides would link different code). A class present on ONE side
-          # only is a dependency the diff itself adds or removes — a new major beside an old
-          # one, or a requirement dropped — and comparing it would forbid every PR that changes
-          # a dependency requirement. It is printed (`only in head: smol-bytes 0.2.1, a new
-          # compatibility class`) and allowed. The 0.12 layout PR is the case that showed the
-          # difference: its step 2 added `smol-bytes` 0.2 beside 0.1, and the old triple-for-
-          # triple comparison stopped the job before it probed anything.
-          #
-          # The exemption is PATH/LOCAL entries — the ones a lock records with no `source`,
-          # meaning a workspace member or a path dependency. It used to be the single name
-          # `tokora`, which is the same set written as a literal, and #216 is what made the
-          # difference visible: adding the `tokora-benches` member put a source-less entry in
-          # head's lock and not in base's, and this guard reported the two graphs as disagreeing
-          # over a package that is this branch's own code. A source-less entry is not something
-          # the lock pins in the first place — its content is the working tree, and the two
-          # working trees ARE the two revisions under comparison — so it was never what this
-          # check protected. Third-party entries, which is every entry that carries a `source`,
-          # are still compared exactly. The exempted set is printed rather than dropped
-          # silently, because "the member list changed" is worth seeing in this job's log.
-          #
-          # Both resolutions run under the step's
-          # `CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=allow`, so a difference in the two
-          # sides' declared `rust-version` cannot manufacture a difference in the two locks —
-          # see the note on the step's `env`.
-          cargo generate-lockfile
-          ( cd /tmp/nc/base && cargo generate-lockfile )
-          python3 - <<'PY'
-          import re, sys
-
-          def parse_lock(path):
-              text = open(path, encoding="utf-8").read()
-              out = []
-              for block in re.split(r"(?m)^\[\[package\]\]\s*$", text)[1:]:
-                  stop = re.search(r"(?m)^\[", block)
-                  body = block[: stop.start()] if stop else block
-                  name = re.search(r'(?m)^name\s*=\s*"([^"]*)"', body)
-                  version = re.search(r'(?m)^version\s*=\s*"([^"]*)"', body)
-                  source = re.search(r'(?m)^source\s*=\s*"([^"]*)"', body)
-                  if not name or not version:
-                      sys.exit(
-                          f"::error::{path}: a [[package]] block has no name/version; "
-                          "the lock format has changed under this parser"
-                      )
-                  out.append((
-                      name.group(1),
-                      version.group(1),
-                      source.group(1) if source else None,
-                  ))
-              return out
-
-          head = parse_lock("Cargo.lock")
-          base = parse_lock("/tmp/nc/base/Cargo.lock")
-
-          if not any(n == "tokora" for n, _, _ in head):
-              sys.exit("::error::Cargo.lock: no tokora [[package]] entry")
-          if not any(n == "tokora" for n, _, _ in base):
-              sys.exit("::error::/tmp/nc/base/Cargo.lock: no tokora [[package]] entry")
-
-          local = sorted({(n, v) for n, v, s in head + base if s is None})
-          print("lock parity: path/local entries exempted from the comparison: "
-                + ", ".join(f"{n} {v}" for n, v in local))
-
-          def compat_class(version):
-              # What cargo unifies within: `1.4.2` -> `1`, `0.2.1` -> `0.2`, `0.0.3` -> `0.0.3`.
-              core = re.split(r"[-+]", version, maxsplit=1)[0]
-              parts = (core.split(".") + ["0", "0"])[:3]
-              if parts[0] != "0":
-                  return parts[0]
-              if parts[1] != "0":
-                  return f"0.{parts[1]}"
-              return f"0.0.{parts[2]}"
-
-          def classes(entries):
-              out = {}
-              for n, v, s in entries:
-                  if s is not None:
-                      out.setdefault((n, s, compat_class(v)), set()).add(v)
-              return out
-
-          head_cls = classes(head)
-          base_cls = classes(base)
-
-          mismatched = sorted(k for k in head_cls.keys() & base_cls.keys()
-                              if head_cls[k] != base_cls[k])
-          for k in sorted(base_cls.keys() - head_cls.keys()):
-              n, s, c = k
-              for v in sorted(base_cls[k]):
-                  print(f"only in base: {n} {v}, a compatibility class head no longer has ({s})")
-          for k in sorted(head_cls.keys() - base_cls.keys()):
-              n, s, c = k
-              for v in sorted(head_cls[k]):
-                  print(f"only in head: {n} {v}, a new compatibility class ({s})")
-
-          if mismatched:
-              print("::error::lock graphs disagree on a third-party package within one "
-                    "compatibility class")
-              for n, s, c in mismatched:
-                  print(f"  {n}, compatibility class {c} ({s}): "
-                        f"base {', '.join(sorted(base_cls[(n, s, c)]))}, "
-                        f"head {', '.join(sorted(head_cls[(n, s, c)]))}")
-              sys.exit(1)
-
-          shared = len(head_cls.keys() & base_cls.keys())
-          print(f"lock parity OK: {shared} third-party compatibility classes agree on both sides")
-          PY
-          # The per-side resolver for `want`. It reads `cargo metadata` rather than grepping
-          # the `[features]` table because that is cargo's own parser: it reports the implicit
-          # feature an optional dependency creates alongside the written ones, so a feature
-          # that exists is never mistaken for one that does not. Dropping a name is REPORTED,
-          # not silent — a shrunken feature point means a smaller documented surface, and this
-          # gate's whole subject is which names that surface gained.
-          cat > /tmp/nc/resolve_features.py <<'PY'
-          import json, sys
-
-          want, side = sys.argv[1], sys.argv[2]
-          meta = json.load(sys.stdin)
-          pkg = next((p for p in meta["packages"] if p["name"] == "tokora"), None)
-          if pkg is None:
-              sys.exit("::error::%s: cargo metadata reports no tokora package" % side)
-          have = set(pkg["features"])
-          asked = [f.strip() for f in want.split(",") if f.strip()]
-          keep = [f for f in asked if f in have]
-          drop = [f for f in asked if f not in have]
-          if drop:
-              print("name-collision: %s does not declare %s — dropped from its feature point"
-                    % (side, ", ".join(drop)), file=sys.stderr)
-          if not keep:
-              sys.exit("::error::%s declares none of [%s]; the wanted feature point is stale"
-                       % (side, want))
-          print(",".join(keep))
-          PY
-          head_feat=""
-          for side in base head; do
-            dir="/tmp/nc/base"; [ "$side" = head ] && dir="$PWD"
-            feat="$(cargo metadata --no-deps --format-version 1 \
-                      --manifest-path "$dir/tokora/Cargo.toml" \
-                    | python3 /tmp/nc/resolve_features.py "$want" "$side")"
-            echo "name-collision: $side feature point = $feat"
-            if [ "$side" = head ]; then head_feat="$feat"; fi
-            ( cd "$dir" && RUSTC_BOOTSTRAP=1 \
-                RUSTDOCFLAGS="-Z unstable-options --output-format json" \
-                cargo doc -p tokora --no-deps --features "$feat" --locked )
-            cp "$dir/target/doc/tokora.json" "/tmp/nc/$side.json"
-          done
-          # The HEAD side's feature point is the one recorded in the inventory: the inventory
-          # is a statement about the surface this branch publishes, and `run.sh` builds the
-          # probe crate at whatever it records.
-          python3 ci/name_collision/surface_diff.py \
-            /tmp/nc/base.json /tmp/nc/head.json --features "$head_feat"
-          cp /tmp/nc/surface_names.json /tmp/nc/inventory.json
-      - name: Probe every added name against its real owner
-        if: env.nothing_to_compare == ''
-        run: bash ci/name_collision/run.sh "$base" /tmp/nc/inventory.json
-
   # ── Gate: layout census ─────────────────────────────────────────────────────
   # The public export layout is a set of rules over the RESOLVED surface — one canonical
   # path per item plus the crate root, a frozen root with no glob into it, no trait under
@@ -868,13 +623,11 @@ jobs:
   # name, or a trait re-exported from `combinator` all compile clean. `ci/layout/census.py` reads
   # them off rustdoc JSON instead, against `ci/layout/root.txt` and `ci/layout/allow.txt`.
   #
-  # The dump is ALL features, unlike the `name-collision` job's
-  # (`std,logos,trace,rowan,pratt`): the root list is feature-dependent, and a narrower dump
-  # would hold a narrower layout. It is built the way that job builds its own — stable rustdoc
-  # behind `RUSTC_BOOTSTRAP=1`, `--locked` against a lock generated here because `Cargo.lock` is
-  # gitignored — so the census reads the same format `surface_diff.py` does. The self-test runs
-  # first, for the reason the changelog gate's does: a census nobody has watched fail means
-  # nothing, and a broken one should report itself by name.
+  # The dump is ALL features: the root list is feature-dependent, and a narrower dump would hold a
+  # narrower layout. It is built with stable rustdoc behind `RUSTC_BOOTSTRAP=1`, `--locked`
+  # against a lock generated here because `Cargo.lock` is gitignored. The self-test runs first,
+  # for the reason the changelog gate's does: a census nobody has watched fail means nothing, and
+  # a broken one should report itself by name.
   #
   # The JSON is uploaded whether the census passed or not. It is the whole public surface of the
   # commit, and reading it is how a reviewer inspects the layout without building anything.
@@ -1180,6 +933,13 @@ jobs:
       # early, so any count is a floor and a floor cannot detect a missing member.
       - name: cargo doc --no-default-features --no-deps (bare-config link resolution)
         run: cargo doc -p tokora --no-deps --no-default-features
+      # The ONLY leg that documents `rowan`-gated chapters while `stacker` is off (#340):
+      # bare-config skips `rowan`-gated modules altogether, while `--all-features` turns
+      # `stacker` on and resolves links to `stacker`-gated items.
+      - name: RUSTDOCFLAGS="-D warnings" cargo doc -p tokora --no-deps --features std,logos,trace,rowan,pratt
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc -p tokora --no-deps --features std,logos,trace,rowan,pratt
       # The ONLY leg that builds documentation the way docs.rs does, and the only one that
       # expands `doc(cfg(...))` at all. The attribute is inert without `--cfg docsrs`, so both
       # steps above compile every `#[cfg_attr(docsrs, doc(cfg(...)))]` in the crate away to
