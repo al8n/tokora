@@ -7,7 +7,7 @@ feature ALONE, and `--all-features`. It never runs a proper subset of size two o
 — where a third feature may supply whatever the pair itself was missing. The pair's own
 configuration is never built, and the matrix reads as coverage while covering a slice of it.
 
-That is not hypothetical. In downstream downstream a `rowan + extended` pair had been failing since
+That is not hypothetical. In a downstream parser a `rowan + extended` pair had been failing since
 the commit that introduced it, with green CI on every run in between: `rowan` alone did not
 compile the macros, `extended` alone did not compile the substrate, and `--all-features` also
 had `graphql`, which supplied the consumers whose absence was the bug.

@@ -143,7 +143,7 @@ impl<const N: usize> fmt::Write for StackBuffer<N> {
 // A fixture whose texts are string literals spells `primary_label` and `help` as
 // `Option<&'static str>`, the trait's 0.12 spelling, and keeps it on purpose: that pins an impl
 // whose texts are literals compiling unchanged against the trait's `Option<&str>`, which is what
-// downstream's eight impls rely on. `Composed` is the one subject that spells the trait's own.
+// downstream parsers' impls rely on. `Composed` is the one subject that spells the trait's own.
 
 /// The document-shaped diagnostic: two source positions, no result path.
 ///

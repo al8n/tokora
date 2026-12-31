@@ -1,13 +1,9 @@
-//! The dialect-free atom surface: the `ComposableEmitter`/`ComposableParseContext` bundles and the
-//! policy atoms promoted from downstream-parser (W-MOVE).
+//! The dialect-free atom surface: the `ComposableEmitter`/`ComposableParseContext` bundles and
+//! ready-made policy atoms.
 //!
-//! The cases are ported one-for-one from the downstream-side suites (`combinator/tests.rs`
-//! for the bundle gate, `combinator/shape/tests.rs` for the atoms), with the fixtures
-//! adapted from downstream's GraphQL lexers to the shared `common` logos fixture: downstream's
-//! three-source matrix (`str`/`[u8]`/`Bytes`) collapses to the fixture's `str`, its two
-//! dialects collapse to `TestLexer` driven under two context shapes, and its `@`/`|`
-//! tokens map to the fixture's `,`/`;` punctuators. Every assertion is otherwise the
-//! same as the downstream original it pins.
+//! All cases run against the shared `common` logos fixture (`TestLexer` over `str`, driven under
+//! both fail-fast `Fatal` and collecting `Verbose` contexts, using `,` and `;` as stand-in
+//! punctuators).
 
 use crate::support::*;
 
@@ -20,11 +16,10 @@ impl IdentifierToken<'_> for Token {
   }
 }
 
-// ── The atom harness (downstream: shape/tests.rs) ─────────────────────────────────
+// ── The atom harness ──────────────────────────────────────────────────────────
 //
-// The port of downstream's `drive_str`, the surviving arm of its `drive_all!` source
-// matrix: one concrete lexer, still generic over the emitter, so the same closure
-// runs under a fail-fast `Fatal` and a collecting `Verbose` context.
+// One concrete lexer, still generic over the emitter, so the same closure runs under a
+// fail-fast `Fatal` and a collecting `Verbose` context.
 
 pub(crate) fn drive<'inp, O, Em>(
   emitter: Em,
@@ -39,11 +34,11 @@ where
 
 pub(crate) type In<'inp, E, Em> = Input<'inp, ParserContext<'inp, TestLexer<'inp>, E, Em>>;
 
-// ── `peek_kind` (downstream: shape/tests.rs) ──────────────────────────────────────
+// ── `peek_kind` ───────────────────────────────────────────────────────────────
 //
 // Reports the next kind without consuming, so the same peek repeats and a committed
-// atom still parses the leftover; end of input peeks as `None`. Downstream peeked an `@`;
-// the fixture's stand-in punctuator is the comma.
+// atom still parses the leftover; end of input peeks as `None`. The fixture's
+// stand-in punctuator is the comma.
 
 #[test]
 fn peek_kind_reports_comma_twice_then_comma_parses() {
@@ -71,11 +66,11 @@ fn peek_kind_none_on_empty_input() {
   assert!(matches!(out, Ok(None)));
 }
 
-// ── `opt` (downstream: shape/tests.rs) ────────────────────────────────────────────
+// ── `opt` ─────────────────────────────────────────────────────────────────────
 //
 // An accepted `try_`-attempt becomes `Some`, a decline becomes `None` with the
-// leftover left in place for the next atom. Downstream lifted `try_at` over `@`/`:`; the
-// fixture's stand-ins are the comma and the semicolon.
+// leftover left in place for the next atom, tested with comma and semicolon
+// punctuators.
 
 #[test]
 fn opt_try_comma_accepts_comma() {
@@ -110,14 +105,14 @@ fn opt_try_comma_declines_on_semicolon_and_leaves_it() {
   assert!(matches!(out, Ok(true)));
 }
 
-// ── Delimited shapes (downstream: shape/tests.rs) ─────────────────────────────────
+// ── Delimited shapes ──────────────────────────────────────────────────────────
 //
 // `parens`/`braces`/`brackets`/`angles` commit the opener, run the inner sub-parser,
 // commit the closer, and wrap the three in a `Delimited` spanning the whole construct;
 // the generic `delimited::<D>` does the same through the `Delimiter` pair type. The
 // accept paths assert the wrapped data (slice and span), each delimiter's span, and the
-// construct span; the unterminated paths run under both emitter modes. Downstream's `ident`
-// inner becomes the fixture's `ident()`.
+// construct span; the unterminated paths run under both emitter modes using the
+// fixture's `ident()`.
 
 /// An inner sub-parser that records one non-fatal diagnostic and then yields `()`. Under
 /// a fail-fast emitter the emit is fatal and this errors; under a collecting emitter the
@@ -287,8 +282,7 @@ fn braces_thread_collecting_mode_inner_emit() {
   assert!(out.is_ok());
 }
 
-// New coverage: `angles` (the pair with no downstream-side dialect vehicle) over the fixture,
-// which wires both capability routes for `<`/`>`.
+// Coverage for `angles` over the fixture, which wires both capability routes for `<`/`>`.
 #[test]
 fn angles_wrap_ident() {
   let out = drive(

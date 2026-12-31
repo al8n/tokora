@@ -750,7 +750,7 @@ jobs:
   # `--all-features` — 41 legs, and never a proper subset of size two or more. So an
   # `all(A, B)` predicate is compiled in exactly ONE of them, `--all-features`, where a third
   # feature may supply whatever the pair itself was missing. That is coverage-shaped and is not
-  # coverage: downstream in downstream, a `rowan + extended` pair failed from the commit that
+  # coverage: in a downstream parser, a `rowan + extended` pair failed from the commit that
   # introduced it with green CI on every run in between, because `rowan` alone did not compile
   # the macros, `extended` alone did not compile the substrate, and `--all-features` also had
   # `graphql`, which supplied the consumers whose absence was the bug (#200).

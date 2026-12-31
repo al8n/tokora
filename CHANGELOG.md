@@ -915,7 +915,7 @@ leave every future plan, and the harness can never re-litigate them.
   effectively sealed and implemented for `U0` through `U513` contiguously and for thirty-nine
   sizes above that, sparsely, from `U521` to `U8192` (the `extra-sizes` feature, not enabled here,
   adds more). `generic-array 1` admitted any `UInt` by the recursion this change retires. The
-  largest size this crate names is `U32`; downstream's is `U2`.
+  largest size this crate names is `U32`; a downstream parser's is `U2`.
 
   The deque is the same code ported onto `hybrid_array::Array` — the `unsafe` ring over
   `MaybeUninit`, the drain and `extract_if` guards, the `io` adapters — and its own CI runs Miri
@@ -1661,7 +1661,7 @@ leave every future plan, and the harness can never re-litigate them.
   two carriers this counter was added because they cannot be trusted. The bodies and every in-crate
   call site are unchanged; what moved is the visibility and the baseline's type.
 
-  **The consumer, and what not having them cost it.** example/downstream#169. A hand-written document-root
+  **The consumer, and what not having them cost it.** A hand-written document-root
   loop catches a failed definition and decides whether that failure ends the document; deciding by
   reading the error, a nesting refusal reached the loop looking ordinary, the loop resynchronised
   and re-read the abandoned nest at document level, and one refusal became one diagnostic per
@@ -2008,8 +2008,8 @@ leave every future plan, and the harness can never re-litigate them.
   by that parameter, so a caller who leaves it open gets `error[E0283]: type annotations needed`
   and no annotation at the call site helps — the ambiguity is in selecting the method, not in
   typing its result. Every `.spanned()`-shaped extension method leaves it open, because the output
-  is a parameter of such a trait and never appears in the method's return type; `downstream-parser`'s
-  `.token_spanned()` is one, and it took 34 of them across two dialects.
+  is a parameter of such a trait and never appears in the method's return type; a downstream
+  parser's `.token_spanned()` is one, and it took 34 of them across two dialects.
 
   This crate could not see it. An uninstantiated generic instantiates no ambiguity, and the tests
   that exercise these destinations pin the output through an annotated return type, which resolves
@@ -3157,9 +3157,9 @@ leave every future plan, and the harness can never re-litigate them.
   door, with the boundary converted into *descents* (the unit `RecursionLimiter::limitation` is
   compared against) by an in-process oracle: the smallest ceiling under which the same document
   parses clean. `aarch64-apple-darwin`, rustc 1.99.0-nightly (771916f90). Debug, last descent count
-  that returns: GraphQL inline fragments **717**, Extended inline fragments **715**, Extended
-  generic angle brackets **843**, GraphQL recovery bypass **669**, Extended recovery bypass with
-  `)` and with `>` alike **667**, object-value cycle **875**, list-value cycle **1294**; x86_64
+  that returns: GraphQL inline fragments **717**, extended-dialect inline fragments **715**,
+  extended-dialect generic angle brackets **843**, GraphQL recovery bypass **669**,
+  extended-dialect recovery bypass with `)` and with `>` alike **667**, object-value cycle **875**, list-value cycle **1294**; x86_64
   moves the first cell to 805, so aarch64 stays the binding architecture. The syntactic row's fifth
   axis — a `bytes::Bytes` source backing — has **no lossless counterpart**: all twelve of that
   consumer's lossless entry points take `&str`.
@@ -5304,7 +5304,7 @@ row on `Cst` takes the pre-existing-owner shape rather than the seven original o
     compiled in exactly one leg — `--all-features`, where a third feature can supply whatever the
     pair itself was missing.** The matrix runs `--no-default-features`, each of the 40 features
     alone, and `--all-features`: 42 legs, never a proper subset of size two or more. That is
-    coverage-shaped and is not coverage — downstream in downstream the same hole let a `rowan +
+    coverage-shaped and is not coverage — in a downstream parser the same hole let a `rowan +
     extended` pair fail from the commit that introduced it with green CI on every run in between.
 
     Three legs now build combinations the matrix cannot reach, and they are derived from the cfgs

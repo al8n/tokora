@@ -354,10 +354,10 @@ pub(crate) mod measured {
   /// |---|---|---|
   /// | GraphQL, inline fragments, `str`, aarch64 | 717 | 718 |
   /// | GraphQL, inline fragments, `str`, x86_64 | 805 | 806 |
-  /// | Extended, inline fragments, `str`, aarch64 | 715 | 716 |
-  /// | Extended, generic angle brackets, `str`, aarch64 | 843 | 844 |
+  /// | Extended dialect, inline fragments, `str`, aarch64 | 715 | 716 |
+  /// | Extended dialect, generic angle brackets, `str`, aarch64 | 843 | 844 |
   /// | GraphQL, the recovery bypass `{ ) f {`, `str`, aarch64 | 669 | 670 |
-  /// | Extended, the same with `)` and with `>` alike, `str`, aarch64 | **667** | 668 |
+  /// | Extended dialect, the same with `)` and with `>` alike, `str`, aarch64 | **667** | 668 |
   /// | GraphQL, the object-value cycle, `str`, aarch64 | 875 | 876 |
   /// | GraphQL, the list-value cycle, `str`, aarch64 | 1294 | 1295 |
   ///
@@ -378,7 +378,7 @@ pub(crate) mod measured {
   /// same instrument against the *syntactic* door here reproduces that row's recorded 57 / 53 / 52
   /// / 60 at 64 / 60 / 60 / 68 — 12-15% looser, on a newer toolchain and a newer branch of the
   /// consumer, with the same architecture relation (x86_64 the looser of the two) and the same
-  /// ordering up to a tie between the two Extended cells. It also reproduces that row's recorded
+  /// ordering up to a tie between the two extended-dialect cells. It also reproduces that row's recorded
   /// release reading, "500 levels of the syntactic door need about 1.95 MiB of the 2 MiB
   /// available", at 505. **So each figure here is an expectation to re-check on another host
   /// rather than a constant**, which is what the headroom policy is there to absorb.
@@ -390,10 +390,10 @@ pub(crate) mod measured {
   /// | cell (lossless door, 2 MiB, release, aarch64) | last that returns | first that aborts |
   /// |---|---|---|
   /// | GraphQL, inline fragments, `str` | 4238 | 4239 |
-  /// | Extended, inline fragments, `str` | 3861 | 3862 |
-  /// | Extended, generic angle brackets, `str` | **3282** | 3283 |
+  /// | Extended dialect, inline fragments, `str` | 3861 | 3862 |
+  /// | Extended dialect, generic angle brackets, `str` | **3282** | 3283 |
   /// | GraphQL, the recovery bypass `{ ) f {`, `str` | 5472 | 5473 |
-  /// | Extended, the same with `)` and with `>` alike, `str` | 4863 | 4864 |
+  /// | Extended dialect, the same with `)` and with `>` alike, `str` | 4863 | 4864 |
   /// | GraphQL, the object-value cycle, `str` | 3455 | 3456 |
   /// | GraphQL, the list-value cycle, `str` | 3455 | 3456 |
   ///
@@ -448,10 +448,10 @@ pub(crate) mod measured {
   /// | cell (syntactic door, 2 MiB, release) | returns | aborts |
   /// |---|---|---|
   /// | GraphQL, inline fragments, `str`, aarch64 | 504 | 505 |
-  /// | Extended, inline fragments, `str`, aarch64 | **471** | 472 |
-  /// | Extended, generic angle brackets, `str`, aarch64 | 567 | 568 |
+  /// | Extended dialect, inline fragments, `str`, aarch64 | **471** | 472 |
+  /// | Extended dialect, generic angle brackets, `str`, aarch64 | 567 | 568 |
   /// | GraphQL, inline fragments, `str`, x86_64 | 513 | 514 |
-  /// | Extended, inline fragments, `str`, x86_64 | 490 | 491 |
+  /// | Extended dialect, inline fragments, `str`, x86_64 | 490 | 491 |
   ///
   /// The fifth axis — a `bytes::Bytes` source backing — is **not** measured here. On the debug
   /// table that backing cost 0.89x and was the binding cell; the same discount over 471 would be

@@ -12,8 +12,8 @@
 utils::knowledge
 
 # `child`, `children`, `token`, `tokens` and `token_any` read only qualified — flattened,
-# `cst::token` would sit beside the trait `cst::Token` — and downstream re-exports and expands the
-# module inside its own macro.
+# `cst::token` would sit beside the trait `cst::Token` — and downstream parsers re-export and
+# expand the module inside their own macros.
 cst::cast
 
 # `RecoveryState`, `FromComponents` and `Components` stay out of `types::*` so that a consumer's

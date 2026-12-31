@@ -18,9 +18,9 @@
 //! | `cst_current_era` | `1 1 … 1` | the same, after a look-ahead that consumes the operand, peeks past it and is rolled back | an entry for each operand so far, none of them younger than the mark |
 //! | `cst_held_mark` | `1 + 1 + … + 1 ;`, [`CHAINS`] times | the typed Pratt driver with its CST seam, which wraps each fold in a `Bin` node | the expression's own entries: fold `i` spends a mark that `i` entries are younger than |
 //!
-//! `cst_current_era` is the issue's scenario. downstream's `peek_second_kind` consumes a token inside an
-//! attempt that it always rolls back, and then a mark is minted and spent with no rollback between,
-//! so every spend meets a long ledger with nothing in it younger than the mark.
+//! `cst_current_era` is the issue's scenario. A downstream parser's two-token look-ahead consumes
+//! a token inside an attempt that it always rolls back, and then a mark is minted and spent with no
+//! rollback between, so every spend meets a long ledger with nothing in it younger than the mark.
 //!
 //! `cst_held_mark` is the other population, and tokora's own: `examples/calculator_cst.rs`'s
 //! driver over a recording sink. An expression's frame mints its mark before anything of the

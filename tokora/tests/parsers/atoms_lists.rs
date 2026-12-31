@@ -14,12 +14,10 @@ fn is_close_brace(tok: &Token) -> bool {
   matches!(tok, Token::RBrace)
 }
 
-// ── `separated1` (downstream: shape/tests.rs) ─────────────────────────────────────
+// ── `separated1` ──────────────────────────────────────────────────────────────
 //
-// One-or-more `,`-separated idents (downstream drove `|`; the fixture's separator is the
-// comma), leading separator allowed, trailing rejected, at least one required. The
-// sources are spaced exactly like downstream's, so every span assertion carries over
-// unchanged.
+// One-or-more `,`-separated idents, leading separator allowed, trailing rejected, at
+// least one required.
 
 #[test]
 fn separated1_three_idents() {
@@ -120,7 +118,7 @@ fn separated1_empty_errors() {
   assert!(out.is_ok());
 }
 
-// ── `list` (downstream: shape/tests.rs) ────────────────────────────────────────
+// ── `list` ────────────────────────────────────────────────────────────────────
 //
 // Zero-or-more idents, no separator, stopping at the `}` the stop predicate accepts.
 // The accept path asserts each item's slice and span, then commits `CloseBrace` to

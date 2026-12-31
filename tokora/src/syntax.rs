@@ -328,7 +328,7 @@ pub trait Syntax {
 /// # Type Parameters
 ///
 /// - `Lang`: The language or dialect this AST node belongs to. This enables:
-///   - Distinguishing GraphQL from Extended nodes
+///   - Distinguishing GraphQL from an extended dialect's nodes
 ///   - Supporting multiple language dialects in one codebase
 ///   - Language-specific syntax customization
 ///
@@ -424,7 +424,7 @@ pub trait Syntax {
 ///     type Syntax = GraphQLNameSyntax;
 /// }
 ///
-/// // Extended implementation (extended dialect)
+/// // Extended dialect implementation
 /// impl<S> AstNode<Extended> for Name<S> {
 ///     type Syntax = ExtendedNameSyntax; // Different syntax rules
 /// }

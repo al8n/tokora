@@ -125,7 +125,7 @@ cargo miri setup
 # had it reported since 2021 — rust-analyzer/rowan#108, #163, #192, all three still open — and
 # the only fix attempt, PR #211, is a draft whose own description says the immutable path still
 # fails. Bumping is not a known answer either: the `arc.rs` construct above is present unchanged
-# in `0.17.0`, the newest release, and example/downstream#77 reproduced both reds against it standalone.
+# in `0.17.0`, the newest release, and both reds reproduce against it standalone.
 #
 # WHAT WOULD FLIP THIS ANSWER. A published rowan whose `arc.rs` `Deref` and whose `cursor.rs`
 # `free` are both clean under `-Zmiri-strict-provenance` and under `-Zmiri-tree-borrows`. Then
